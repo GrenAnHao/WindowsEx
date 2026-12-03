@@ -1,0 +1,82 @@
+//! Live Windows Taskbar Window Model, Shell Hook / WinEvent Tracking, Pinned `.lnk`
+//! Shortcut Merging, Window Activation/Minimize Toggle, and System Status APIs.
+
+mod actions;
+mod enumerate;
+mod events;
+mod fullscreen;
+mod geometry;
+mod system_status;
+
+pub use actions::{
+    CycleWindowCandidate, activate_or_toggle_app, close_all_windows,
+    close_all_windows_for_app_hwnd, cycle_foreground_app_windows, force_quit_app,
+    force_quit_app_by_hwnd, launch_new_window, minimize_all_windows,
+    minimize_all_windows_for_app_hwnd, quit_app, restore_window_preserve_others,
+    select_next_cycle_window,
+};
+pub(crate) use actions::{
+    activate_non_minimized_hwnd, focus_window_hwnd, post_polite_close_to_hwnd,
+};
+
+pub use enumerate::{
+    DockAppEntry, DockOrderTracker, DockSnapshot, DockWindowItem, ForegroundInfo,
+    ForegroundWindowProps, PinnedShortcut, RunningWindowInfo, WindowFilterInput, best_pinned_match,
+    canonical_app_family_stem, enumerate_taskbar_windows, extract_profile_directory_arg,
+    extract_squirrel_process_start_arg, get_foreground_info,
+    is_eligible_foreground_menubar_window, is_manageable_foreground_window,
+    is_shell_desktop_or_taskbar_class, is_taskbar_eligible_window, load_pinned_shortcuts_from_dir,
+    load_pinned_taskbar_shortcuts, merge_pinned_and_running, normalize_helper_exe_path,
+    pinned_match_score, squirrel_stub_matches,
+};
+pub(crate) use enumerate::{
+    extract_app_install_dirs, has_window_title_nonblocking, normalize_app_id, normalize_path_key,
+    query_process_exe_and_aumid,
+};
+#[allow(unused_imports)]
+pub(crate) use enumerate::read_window_title_nonblocking;
+
+pub use events::{
+    CoalescedWinEventBatch, HSHELL_FLASH_CODE, TrayHoverWinEventCallback,
+    WINEVENT_FRAME_COALESCE_MS, WinEventFrameCoalescer, WindowFlashEvent, WindowTracker,
+    dispatch_win_event_for_test, is_focus_or_minimize_win_event, is_foreground_location_dirty,
+    is_shell_flash_code, is_window_movesize_active, resolve_flash_event_for_snapshot,
+    set_tray_hover_winevent_watch, should_accept_winevent_entry,
+    should_dispatch_tray_hover_winevent, take_external_foreground_zorder_dirty,
+    take_foreground_location_dirty, take_pending_genie_recapture_hwnd,
+};
+pub(crate) use events::current_process_id_cached;
+
+pub use fullscreen::{
+    FullscreenMonitorWindow, MonitorWindowMode, MonitorWindowProbe, classify_monitor_window_modes,
+    evaluate_fullscreen_monitor_ids, fullscreen_monitor_ids, fullscreen_monitor_ids_ignoring,
+    is_bottom_aero_snap_rect, is_foreground_maximized_on_primary, is_fullscreen_window_candidate,
+    is_monitor_fullscreen, is_native_popup_menu_open, is_primary_monitor_fullscreen,
+    is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
+    probe_foreground_window_mode, query_active_focus_monitor, query_monitor_window_modes,
+    rect_covers_monitor, rect_covers_monitor_with_tolerance,
+};
+pub(crate) use fullscreen::{is_screenshot_or_overlay_exe, is_wallpaper_engine_or_lively_exe};
+
+pub use geometry::{
+    DEFAULT_WINDOW_RESIZE_MAX_MS, DEFAULT_WINDOW_RESIZE_MIN_MS, DesktopWindowPlacement,
+    DockDodgeContext, DodgeWindowCandidate, OFFICIAL_WINDOW_RESIZE_SEC_PER_150PX, ScreenRectPx,
+    WindowResizeAnimator, apply_window_placement_on_usable_desktop,
+    compute_usable_desktop_window_rect, compute_window_resize_duration_ms,
+    compute_window_resize_duration_ms_from_rects, evaluate_should_dodge_maximized_windows,
+    evaluate_should_dodge_windows, get_cursor_pos_px, interpolate_window_rect,
+    is_bottom_dock_obstructed, query_primary_usable_desktop_rect,
+    query_should_dodge_maximized_windows, query_should_dodge_windows,
+    query_usable_desktop_rect_for_hwnd, query_usable_desktop_rect_for_hwnd_on_active_dock,
+    rect_overlaps_dock_resting_zone, rect_spans_workarea_height, usable_desktop_rect,
+    usable_desktop_rect_for_monitor,
+};
+
+pub use system_status::{
+    SystemStatus, detect_system_locale_is_zh, format_macos_datetime,
+    format_macos_datetime_localized, format_macos_datetime_parts, get_system_status,
+    get_system_status_localized, query_audio_volume_live, release_thread_audio_endpoint,
+};
+
+#[cfg(test)]
+mod tests;
