@@ -30,7 +30,7 @@ mod multi_monitor;
 #[path = "../src/os_services/mod.rs"]
 mod os_services;
 #[allow(dead_code)]
-#[path = "../src/popovers.rs"]
+#[path = "../src/popovers/mod.rs"]
 mod popovers;
 #[allow(dead_code)]
 #[path = "../src/spotlight.rs"]
