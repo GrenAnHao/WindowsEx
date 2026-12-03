@@ -4,7 +4,7 @@
 //! `shell_ui::toast_banner` (`ToastBannerState`, `ToastPresentationPolicy`), and
 //! `shell_compositor::toast_banner` (`ToastBannerSurfaceController`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::WindowHandle;
@@ -19,10 +19,12 @@ use shell_ui::{
     TOAST_BANNER_WIDTH_DIP, ToastBannerCallbacks, ToastBannerInput, ToastBannerState,
     ToastPresentationPolicy, ToastPushOutcome,
 };
+use shell_win32::ShellTrayBalloonEvent;
 
 use crate::os_services::wpn::{
-    ActivationTarget, NIN_BALLOONTIMEOUT, TrayBalloonCallbackTarget, WpnEvent, WpnNotification,
-    activate_notification_async, post_balloon_event, post_balloon_show, post_balloon_user_click,
+    ActivationTarget, NIN_BALLOONTIMEOUT, TrayBalloon, TrayBalloonAction,
+    TrayBalloonCallbackTarget, WpnEvent, WpnNotification, activate_notification_async,
+    convert_tray_balloon, post_balloon_event, post_balloon_show, post_balloon_user_click,
     query_user_notification_state,
 };
 use crate::os_services::wpn_notification_to_system_item_on_mta;
@@ -432,6 +434,15 @@ pub fn build_toast_banner_callbacks(
         rt_act.dismiss_notification(id);
     });
 
+    let rt_dis = Arc::clone(&runtime);
+    let on_dismiss = Arc::new(move |id: u32| {
+        if let Some(notif) = rt_dis.lookup_wpn_notification(id)
+            && let Some(ref target) = notif.tray_balloon
+        {
+            let _ = post_balloon_event(target, NIN_BALLOONTIMEOUT, (0, 0));
+        }
+    });
+
     let rt_exp = Arc::clone(&runtime);
     let on_expired = Arc::new(move |id: u32| {
         if let Some(notif) = rt_exp.lookup_wpn_notification(id)
@@ -459,7 +470,7 @@ pub fn build_toast_banner_callbacks(
 
     ToastBannerCallbacks {
         on_activate: Some(on_activate),
-        on_dismiss: None,
+        on_dismiss: Some(on_dismiss),
         on_expired: Some(on_expired),
         on_rects_changed: Some(on_rects_changed),
         on_visibility_changed: Some(on_visibility_changed),
@@ -518,6 +529,103 @@ pub fn handle_incoming_wpn_event(
                     let _ = state.dismiss_by_id(id);
                 });
             }
+        }
+    }
+}
+
+/// Monotonic synthetic ID generator for tray balloon notifications (kept in the high `0x4000_0000`
+/// range so synthetic balloon IDs never collide with native Windows WPN database row IDs).
+static NEXT_TRAY_BALLOON_ID: AtomicU32 = AtomicU32::new(0x4000_0001);
+
+fn allocate_tray_balloon_id() -> u32 {
+    let raw = NEXT_TRAY_BALLOON_ID.fetch_add(1, Ordering::Relaxed);
+    if raw < 0x4000_0000 {
+        0x4000_0001
+    } else {
+        raw
+    }
+}
+
+/// Converts a [`ShellTrayBalloonEvent`] received from `tray-readonly-tap` into a
+/// [`TrayBalloonAction`] via `os_services::wpn::balloon::convert_tray_balloon`.
+pub fn convert_shell_tray_balloon_event(
+    event: &ShellTrayBalloonEvent,
+    synthetic_id: u32,
+) -> TrayBalloonAction {
+    let balloon = TrayBalloon {
+        id: synthetic_id,
+        owner_hwnd: event.owner_hwnd,
+        uid: event.uid,
+        callback_message: event.callback_message,
+        protocol_version: event.protocol_version,
+        exe_name: event.exe_name.clone(),
+        app_name: None,
+        title: event.title.clone(),
+        body: event.body.clone(),
+        info_flags: event.info_flags,
+        arrival_time: 0,
+    };
+    convert_tray_balloon(&balloon)
+}
+
+/// Handles a live `Shell_NotifyIconW(NIF_INFO)` balloon notification (or empty-body withdrawal)
+/// emitted by `TrayTracker` / `tray_tap.dll`:
+/// - Non-empty `body`: writes to Notification Center and submits to [`ToastBannerController`]
+///   (which fires `NIN_BALLOONSHOW` on presentation, `NIN_BALLOONUSERCLICK` on click, and
+///   `NIN_BALLOONTIMEOUT` on close/expiry).
+/// - Empty `body`: immediately withdraws any active banner card matching `(aumid, tag)` and
+///   clears matching balloon items from Notification Center.
+pub fn handle_incoming_tray_balloon(
+    event: ShellTrayBalloonEvent,
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+    toast_banner: Option<&Arc<Mutex<ToastBannerController>>>,
+) {
+    let synthetic_id = allocate_tray_balloon_id();
+    match convert_shell_tray_balloon_event(&event, synthetic_id) {
+        TrayBalloonAction::Show(notif) => {
+            let mut sys_item = wpn_notification_to_system_item_on_mta(&notif);
+            if let Some((w, h, px)) = event.icon_rgba {
+                sys_item.icon_rgba = Some((w, h, px));
+            }
+            let icon_rgba = sys_item
+                .icon_rgba
+                .as_ref()
+                .and_then(|(w, h, px)| RgbaImage::new(*w, *h, px.clone()))
+                .or_else(|| runtime.resolve_notification_fallback_icon(&sys_item));
+
+            let added_ev = WpnEvent::Added((*notif).clone());
+            let _snap = runtime.apply_wpn_event(&added_ev, Some(sys_item), false);
+            refresh_notification_center_if_open(runtime, popovers);
+
+            if let Some(ctrl) = toast_banner {
+                let quns = query_user_notification_state();
+                let policy = ToastPresentationPolicy::from_quns(
+                    runtime.is_do_not_disturb(),
+                    runtime.wpn_user_originally_disabled(),
+                    quns,
+                );
+                let input = build_toast_banner_input(&notif, icon_rgba);
+                ToastBannerController::submit_banner(
+                    ctrl,
+                    runtime,
+                    input,
+                    policy,
+                    notif.tray_balloon.clone(),
+                );
+            }
+        }
+        TrayBalloonAction::Withdraw { aumid, tag, .. } => {
+            let aumid_banner = aumid.clone();
+            let tag_banner = tag.clone();
+            runtime.update_toast_banner(move |state| {
+                let _ = state.dismiss_by_tag(&aumid_banner, &tag_banner);
+            });
+            let matching_ids = runtime.find_wpn_notification_ids_by_tag(&aumid, &tag);
+            for id in matching_ids {
+                runtime.dismiss_notification(id);
+            }
+            refresh_notification_center_if_open(runtime, popovers);
         }
     }
 }
@@ -600,5 +708,73 @@ mod tests {
         assert!(matches!(out_ok, Some(ToastPushOutcome::Inserted { id: 404, .. })));
         assert_eq!(state.active_count(), 1);
         assert_eq!(state.slots()[0].visual_slide_offset_x(true), 0.0);
+    }
+
+    #[test]
+    fn tray_balloon_show_and_empty_body_withdraw_converge_with_toast_banner_state() {
+        let mut state = ToastBannerState::default();
+        let show_ev = ShellTrayBalloonEvent {
+            owner_hwnd: 0x0012_3456,
+            uid: 7,
+            callback_message: 0x0401,
+            protocol_version: 4,
+            exe_name: r"C:\Apps\WeChat\WeChat.exe".into(),
+            title: "微信".into(),
+            body: "收到一条新消息".into(),
+            info_flags: 1,
+            icon_rgba: Some((2, 2, vec![255; 16])),
+        };
+
+        let action = convert_shell_tray_balloon_event(&show_ev, 0x4000_0001);
+        let notif = match action {
+            TrayBalloonAction::Show(n) => n,
+            other => panic!("expected Show, got {other:?}"),
+        };
+        assert_eq!(notif.aumid, "tray:wechat.exe");
+        assert_eq!(notif.tag, "tray-balloon:0x123456:7");
+        let target = notif
+            .tray_balloon
+            .as_ref()
+            .expect("balloon callback target must be attached");
+        assert_eq!(target.owner_hwnd, 0x0012_3456);
+        assert_eq!(target.uid, 7);
+        assert_eq!(target.callback_message, 0x0401);
+        assert_eq!(target.protocol_version, 4);
+
+        let icon = show_ev
+            .icon_rgba
+            .as_ref()
+            .and_then(|(w, h, px)| RgbaImage::new(*w, *h, px.clone()));
+        let (dec, out) = state.push_with_policy(
+            build_toast_banner_input(&notif, icon),
+            ToastPresentationPolicy::from_quns(false, false, 5),
+        );
+        assert!(dec.should_show_banner());
+        assert!(matches!(
+            out,
+            Some(ToastPushOutcome::Inserted {
+                id: 0x4000_0001,
+                ..
+            })
+        ));
+        assert_eq!(state.active_count(), 1);
+
+        // Empty-body NIF_INFO withdraws the matching card immediately by `(aumid, tag)`.
+        let withdraw_ev = ShellTrayBalloonEvent {
+            body: String::new(),
+            title: String::new(),
+            ..show_ev
+        };
+        match convert_shell_tray_balloon_event(&withdraw_ev, 0x4000_0002) {
+            TrayBalloonAction::Withdraw { aumid, tag, .. } => {
+                assert!(state.dismiss_by_tag(&aumid, &tag));
+                assert_eq!(state.active_count(), 0);
+                for _ in 0..15 {
+                    let _ = state.step(0.05);
+                }
+                assert!(state.is_empty());
+            }
+            other => panic!("expected Withdraw, got {other:?}"),
+        }
     }
 }

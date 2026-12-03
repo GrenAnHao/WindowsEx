@@ -575,6 +575,7 @@ impl MenuBarCompositorState {
                             }
                         }
                         Some(trig) => {
+                            shell_win32::cancel_previous_tray_menu_owner();
                             if let Some((_, fsm_trig)) = menubar_trigger_to_session(trig) {
                                 let action = rt_ev.handle_menu_session(
                                     MenuSessionEvent::PressMenuBarTrigger { trigger: fsm_trig },
@@ -607,6 +608,23 @@ impl MenuBarCompositorState {
                             }
                         }
                         None => {
+                            let click_screen_x = mb_ctx.dock_layout.menubar_pos_px.0 + client_x;
+                            let click_screen_y = mb_ctx.dock_layout.menubar_pos_px.1 + client_y;
+                            let on_tray_icon = rt_ev
+                                .tray_screen_rects
+                                .read()
+                                .ok()
+                                .is_some_and(|rects| {
+                                    rects
+                                        .items
+                                        .values()
+                                        .any(|r| r.contains_point(click_screen_x, click_screen_y))
+                                });
+                            if !on_tray_icon {
+                                // Dismiss any lingering third-party tray menu (Huorong/WeChat/Electron)
+                                // when clicking empty MenuBar space, without activating the MenuBar.
+                                shell_win32::cancel_previous_tray_menu_owner();
+                            }
                             if matches!(
                                 rt_ev.handle_menu_session(MenuSessionEvent::PressMenuBarNonTrigger),
                                 MenuSessionAction::ClosePopover

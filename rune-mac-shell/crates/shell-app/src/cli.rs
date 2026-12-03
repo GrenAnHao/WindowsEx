@@ -77,6 +77,9 @@ pub struct ShellCliArgs {
     /// Disable WPN notification takeover & native toast suppression (rollback flag; restores any
     /// stale `wpn_suppress.json` marker on startup).
     pub no_wpn_takeover: bool,
+    /// Disable the read-only `tray_tap.dll` `Shell_TrayWnd` bypass (rollback flag; forces the
+    /// injection-free `NotifyIconSettings` / UIA tray pipeline with zero DLL loading).
+    pub no_tray_tap: bool,
     /// Global hotkey specification for Spotlight Search (default `"Alt+Space"`).
     pub launcher_hotkey: String,
     /// Optional explicit UI language override (`--lang zh` or `--lang en`).
@@ -119,6 +122,7 @@ impl ShellCliArgs {
         let mut keep_taskbar = false;
         let mut no_appbar = false;
         let mut no_wpn_takeover = false;
+        let mut no_tray_tap = false;
         let mut launcher_hotkey = DEFAULT_LAUNCHER_HOTKEY.to_string();
         let mut lang: Option<String> = None;
         let mut debug_log = false;
@@ -159,6 +163,7 @@ impl ShellCliArgs {
                 "--keep-taskbar" => keep_taskbar = true,
                 "--no-appbar" => no_appbar = true,
                 "--no-wpn-takeover" => no_wpn_takeover = true,
+                "--no-tray-tap" => no_tray_tap = true,
                 "--debug-log" => debug_log = true,
                 "--startup-metrics" => startup_metrics = true,
                 "--benchmark-startup" => {
@@ -193,6 +198,7 @@ impl ShellCliArgs {
             keep_taskbar,
             no_appbar,
             no_wpn_takeover,
+            no_tray_tap,
             launcher_hotkey,
             lang,
             debug_log,
@@ -274,6 +280,19 @@ impl ShellCliArgs {
         !self.is_headless() && !self.no_wpn_takeover
     }
 
+    /// Returns `true` when the read-only `tray_tap.dll` `Shell_TrayWnd` bypass should be enabled.
+    ///
+    /// Strictly `false` in ALL headless/diagnostic modes (`--snap`, `--tree`, `--list-windows`,
+    /// `--list-tray`, `--desktop`, `--script`, `--trace`, `--strip`, `--video`, `--html`,
+    /// `--first-pixels`, `-h`/`--help`, `-V`/`--version`) or when `--no-tray-tap` is passed.
+    pub fn should_enable_tray_tap(&self) -> bool {
+        !self.is_headless()
+            && !self.no_tray_tap
+            && !self.list_tray
+            && !self.show_help
+            && !self.show_version
+    }
+
     /// Returns `true` when Rune's `--desktop` virtual multi-window compositor mode is active.
     pub fn is_virtual_desktop(&self) -> bool {
         self.rune_args
@@ -333,6 +352,7 @@ OPTIONS:
     --keep-taskbar               Keep the native Windows taskbar visible (safe side-by-side mode)
     --no-appbar                  Do not register top AppBar or alter primary monitor work area
     --no-wpn-takeover            Disable WPN toast takeover (restores any stale suppression marker)
+    --no-tray-tap                Disable read-only tray_tap.dll bypass (use injection-free tray pipeline)
     --launcher-hotkey <SPEC>     Global hotkey to toggle Spotlight Search (default: Alt+Space)
     --lang <zh|en>               Set UI language (persisted to %APPDATA%\\rune-mac-shell\\settings.json)
     --debug-log                  Enable verbose INFO diagnostic file logging in Release mode
@@ -616,6 +636,45 @@ mod tests {
             assert!(
                 !parsed.should_enable_wpn_takeover(),
                 "headless mode {headless_args:?} MUST never enable WPN takeover or banner suppression"
+            );
+        }
+    }
+
+    #[test]
+    fn tray_tap_flag_respects_no_tray_tap_and_all_headless_modes() {
+        let live = ShellCliArgs::parse(Vec::<&str>::new());
+        assert!(!live.no_tray_tap);
+        assert!(live.should_enable_tray_tap());
+
+        let disabled = ShellCliArgs::parse(["--no-tray-tap", "--keep-taskbar"]);
+        assert!(disabled.no_tray_tap);
+        assert!(!disabled.is_headless());
+        assert!(!disabled.should_enable_tray_tap());
+        assert!(
+            disabled.rune_args.is_empty(),
+            "--no-tray-tap must be consumed by shell-app and never forwarded to Rune"
+        );
+
+        for non_live_args in [
+            vec!["--snap", "out.png"],
+            vec!["--snap=out.png"],
+            vec!["--tree", "out.json"],
+            vec!["--list-windows"],
+            vec!["--list-tray"],
+            vec!["--desktop", "bg.png"],
+            vec!["--script", "test.rune"],
+            vec!["--trace", "trace.json"],
+            vec!["--strip", "strip.png"],
+            vec!["--video", "video.mp4"],
+            vec!["--html", "out.html"],
+            vec!["--first-pixels"],
+            vec!["--help"],
+            vec!["--version"],
+        ] {
+            let parsed = ShellCliArgs::parse(non_live_args.clone());
+            assert!(
+                !parsed.should_enable_tray_tap(),
+                "non-live/headless mode {non_live_args:?} MUST never enable tray_tap.dll"
             );
         }
     }

@@ -42,7 +42,7 @@ pub use notification_center::build_notification_center_state;
 #[allow(unused_imports)]
 pub use toast_banner::{
     ToastBannerController, build_toast_banner_callbacks, build_toast_banner_input,
-    handle_incoming_wpn_event,
+    convert_shell_tray_balloon_event, handle_incoming_tray_balloon, handle_incoming_wpn_event,
 };
 #[allow(unused_imports)]
 pub use volume_hud::VolumeHudController;

@@ -1730,6 +1730,20 @@ impl ShellRuntime {
             .cloned()
     }
 
+    /// Finds all tracked notification IDs matching `(aumid, tag)` (used for tray balloon withdrawal).
+    pub fn find_wpn_notification_ids_by_tag(&self, aumid: &str, tag: &str) -> Vec<u32> {
+        if aumid.is_empty() || tag.is_empty() {
+            return Vec::new();
+        }
+        self.wpn_notifications
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|n| n.aumid.eq_ignore_ascii_case(aumid) && n.tag == tag)
+            .map(|n| n.id)
+            .collect()
+    }
+
 
     /// Registers or clears the live event-driven [`crate::os_services::OsServicesHub`] handle.
     pub fn set_os_services_hub(&self, hub: Option<Arc<crate::os_services::OsServicesHub>>) {

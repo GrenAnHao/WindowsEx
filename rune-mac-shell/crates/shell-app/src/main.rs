@@ -104,9 +104,10 @@ use crate::os_services::wpn::{
 };
 use crate::popovers::{
     PopoverController, PopoverMonitorContext, ToastBannerController, VolumeHudController,
-    build_popover_callbacks, build_toast_banner_callbacks, handle_incoming_wpn_event,
-    handle_window_fan_select_action, open_dock_app_context_menu, open_dock_settings_menu,
-    open_downloads_stack_context_menu, open_downloads_stack_popover, open_recycle_bin_context_menu,
+    build_popover_callbacks, build_toast_banner_callbacks, handle_incoming_tray_balloon,
+    handle_incoming_wpn_event, handle_window_fan_select_action, open_dock_app_context_menu,
+    open_dock_settings_menu, open_downloads_stack_context_menu, open_downloads_stack_popover,
+    open_recycle_bin_context_menu,
 };
 use crate::spotlight::{SpotlightController, build_spotlight_callbacks};
 use crate::state::{ShellRuntime, UiIconStore, sync_apps_launcher_pin};
@@ -207,6 +208,7 @@ fn main() {
 
     let is_headless = cli.is_headless();
     let wpn_takeover_enabled = cli.should_enable_wpn_takeover();
+    let tray_tap_enabled = cli.should_enable_tray_tap();
     let is_virtual_desktop = cli.is_virtual_desktop();
     let targeted_window = cli.targeted_window().map(str::to_string);
     let requested_size_dip = cli.requested_size_dip();
@@ -759,9 +761,10 @@ fn main() {
             }
 
             // Floating top-right desktop Toast Notification Banner window (strictly omitted in
-            // headless modes and when `--no-wpn-takeover` is active; 0 cards => 0 fps & GPU released).
+            // headless modes and when both `--no-wpn-takeover` and `--no-tray-tap` are active;
+            // 0 cards => 0 fps & GPU released).
             let (mut toast_banner_app_opt, toast_banner_handle_opt, toast_banner_controller_opt) =
-                if !is_headless && wpn_takeover_enabled {
+                if !is_headless && (wpn_takeover_enabled || tray_tap_enabled) {
                     let toast_banner_spec = AppSpec {
                         poll: Some(toast_banner_poll),
                         ..AppSpec::new(
@@ -1661,12 +1664,29 @@ fn main() {
                             }
                         }
 
-                        // 3. Live System Tray tracker (`120 ms` incremental `TrayScanner` +
-                        //    `Shell_TrayWnd` proxy + `NotifyIconSettings` + WIC PNG)
+                        // 3. Live System Tray tracker (read-only `tray_tap.dll` bypass +
+                        //    `Shell_TrayWnd` proxy + `NotifyIconSettings` + WIC PNG + `NIF_INFO`
+                        //    balloon convergence into `ToastBannerController`).
                         if !stop_boot.load(Ordering::Acquire) {
                             let rt_tray_trk = Arc::clone(&rt_boot);
                             let tray_proxy_mode = rt_boot.tray_proxy_mode();
-                            match TrayTracker::start_with_mode(
+                            let balloon_cb: Option<shell_win32::TrayBalloonCallback> =
+                                if tray_tap_enabled {
+                                    let rt_balloon = Arc::clone(&rt_boot);
+                                    let pop_balloon = Arc::clone(&pop_boot);
+                                    let toast_balloon = toast_banner_boot.clone();
+                                    Some(Arc::new(move |ev| {
+                                        handle_incoming_tray_balloon(
+                                            ev,
+                                            &rt_balloon,
+                                            &pop_balloon,
+                                            toast_balloon.as_ref(),
+                                        );
+                                    }))
+                                } else {
+                                    None
+                                };
+                            match TrayTracker::start_with_options(
                                 move |items| {
                                     let _ = rt_tray_trk.dispatch_live_tray_snapshot_with_hook(
                                         items,
@@ -1679,6 +1699,8 @@ fn main() {
                                     );
                                 },
                                 tray_proxy_mode,
+                                tray_tap_enabled,
+                                balloon_cb,
                             ) {
                                 Ok(tracker) => {
                                     rt_boot
