@@ -24,6 +24,7 @@ pub mod genie;
 pub mod hit_test;
 pub mod hotkey;
 pub mod popover;
+pub mod toast_banner;
 pub mod window_style;
 
 use std::fmt;
@@ -70,6 +71,14 @@ pub use popover::{
     local_dip_rect_to_screen_px, should_dismiss_outside_click, should_dismiss_outside_click_rects,
     show_popover_window, show_popover_window_with_margin, show_spotlight_window,
     show_spotlight_window_with_margin, show_volume_hud_window, show_volume_hud_window_with_margin,
+};
+pub use toast_banner::{
+    CursorMonitorInfo, TOAST_BANNER_DEFAULT_CORNER_RADIUS_DIP,
+    TOAST_BANNER_DEFAULT_MARGIN_RIGHT_DIP, TOAST_BANNER_DEFAULT_SHADOW_MARGIN_DIP,
+    TOAST_BANNER_DEFAULT_TOP_GAP_DIP, ToastBannerPlacement, ToastBannerSurfaceController,
+    card_dip_rects_to_backdrop_regions, card_dip_rects_to_hit_regions_px,
+    compute_toast_banner_placement, configure_toast_banner_window, get_cursor_monitor_info,
+    get_monitor_info_for_point_px, hide_toast_banner_window, show_toast_banner_window,
 };
 pub use window_style::{
     MAX_SAFE_WINDOW_EXTENT_PX, MAX_TOPMOST_ZORDER_WALK_STEPS, TopmostZOrderOps,

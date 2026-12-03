@@ -222,6 +222,26 @@ pub fn configure_hud_overlay_window(hwnd: isize) -> Result<()> {
     )
 }
 
+/// Configures a top-right floating desktop Toast Banner overlay window:
+///
+/// - Enforces `WS_POPUP` and strips `WS_VISIBLE` so the window stays hidden when 0 banners are
+///   active (0 fps idle).
+/// - Enforces `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and strips `WS_EX_APPWINDOW`,
+///   `WS_EX_LAYERED`, and `WS_EX_TRANSPARENT` so DirectComposition `HostBackdrop` compositing
+///   never hits layered-window alpha conflicts while `ClickThroughSubclass` routes transparent
+///   shadow margins and inter-card gaps to `HTTRANSPARENT` and card bodies to `HTCLIENT`.
+/// - Sets `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND`.
+pub fn configure_toast_banner_window(hwnd: isize) -> Result<()> {
+    apply_overlay_styles(
+        hwnd,
+        false,
+        true,
+        false,
+        false,
+        "SetWindowPos(configure_toast_banner_window)",
+    )
+}
+
 fn apply_overlay_styles(
     hwnd: isize,
     initially_visible: bool,

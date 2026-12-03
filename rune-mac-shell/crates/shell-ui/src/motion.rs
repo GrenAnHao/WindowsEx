@@ -49,6 +49,18 @@ pub const SPRING_TRAY_EXPAND: Spring = Spring::new(0.18, 0.06);
 /// System Tray drag-reorder sibling & divider displacement spring (`T = 0.14s`, `zeta = 0.95`).
 pub const SPRING_TRAY_REORDER: Spring = Spring::new(0.14, 0.05);
 
+/// Desktop toast notification banner entrance spring (`T = 0.22s`, `zeta = 0.92`, matching
+/// `macos_kit::overlay_host::SPRING_OVERLAY_LANE_ENTER`).
+pub const SPRING_TOAST_ENTER: Spring = Spring::new(0.22, 0.08);
+
+/// Desktop toast notification banner exit spring (`T = 0.14s`, `zeta = 1.00`, critically damped
+/// zero overshoot, matching `macos_kit::overlay_host::SPRING_OVERLAY_LANE_EXIT`).
+pub const SPRING_TOAST_EXIT: Spring = Spring::new(0.14, 0.0);
+
+/// Desktop toast notification stack vertical reflow spring when a sibling dismisses
+/// (`T = 0.20s`, `zeta = 0.95`).
+pub const SPRING_TOAST_REFLOW: Spring = Spring::new(0.20, 0.05);
+
 /// Settle delay (ms) after fullscreen slide begins before hiding or finalizing OS overlay windows.
 pub const FULLSCREEN_SLIDE_SETTLE_MS: u64 = 300;
 

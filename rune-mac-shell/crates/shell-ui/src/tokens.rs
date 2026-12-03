@@ -640,10 +640,53 @@ pub const SPOTLIGHT_ICON_RADIUS_DIP: f32 = 6.0;
 pub const SPOTLIGHT_MAX_VISIBLE_RESULTS: usize = 8;
 
 /// Uniform invisible outer margin reserved around floating overlay cards (`Menu`,
-/// `ControlCenter`, `AboutThisPC`, `Spotlight`, `AppsLauncher`, `VolumeHud`) so 2-layer
-/// elevation shadows decay cleanly to `< 1 LSB` well before `clip_fade` and remain strictly
+/// `ControlCenter`, `AboutThisPC`, `Spotlight`, `AppsLauncher`, `VolumeHud`, `ToastBanner`) so
+/// 2-layer elevation shadows decay cleanly to `< 1 LSB` well before `clip_fade` and remain strictly
 /// `Alpha == 0` on the outermost 1px HWND perimeter with zero rectangular cutoff halo.
 pub const POPOVER_SHADOW_MARGIN_DIP: f32 = 36.0;
+
+// ---------------------------------------------------------------------------
+// Desktop Toast Notification Banner Tokens (macOS 27 Tier 3 Liquid Glass)
+// ---------------------------------------------------------------------------
+
+/// Fixed logical width of a floating macOS 27 desktop toast notification banner in DIPs (`344.0`).
+pub const TOAST_BANNER_WIDTH_DIP: f32 = 344.0;
+/// Minimum natural height of a single desktop toast banner card in DIPs (`64.0`).
+pub const TOAST_BANNER_MIN_HEIGHT_DIP: f32 = 64.0;
+/// Canonical initial/1-line-body height of a desktop toast banner card in DIPs (`77.0`).
+pub const TOAST_BANNER_DEFAULT_HEIGHT_DIP: f32 = 77.0;
+/// Continuous Apple squircle corner radius (`sm = 0.6`) of a desktop toast banner card (`20.0`).
+pub const TOAST_BANNER_CORNER_RADIUS_DIP: f32 = 20.0;
+/// Left inner padding inside a desktop toast banner card in DIPs (`12.0`).
+pub const TOAST_BANNER_PAD_LEFT_DIP: f32 = 12.0;
+/// Top inner padding inside a desktop toast banner card in DIPs (`12.0`).
+pub const TOAST_BANNER_PAD_TOP_DIP: f32 = 12.0;
+/// Right inner padding inside a desktop toast banner card in DIPs (`14.0`).
+pub const TOAST_BANNER_PAD_RIGHT_DIP: f32 = 14.0;
+/// Bottom inner padding inside a desktop toast banner card in DIPs (`12.0`).
+pub const TOAST_BANNER_PAD_BOTTOM_DIP: f32 = 12.0;
+/// Horizontal gap between app icon and text column inside a desktop toast banner in DIPs (`10.0`).
+pub const TOAST_BANNER_CONTENT_GAP_DIP: f32 = 10.0;
+/// Square app icon size rendered on the leading edge of a desktop toast banner (`36.0 × 36.0 DIP`).
+pub const TOAST_BANNER_ICON_SIZE_DIP: f32 = 36.0;
+/// Concentric squircle corner radius of the leading app icon (`8.0 DIP`, `8 + 12 = 20`).
+pub const TOAST_BANNER_ICON_RADIUS_DIP: f32 = 8.0;
+/// Vertical gap separating stacked desktop toast banners (`10.0 DIP`, matches `NotificationLane`).
+pub const TOAST_BANNER_STACK_GAP_DIP: f32 = 10.0;
+/// Right screen edge inset locking desktop toast banners to the monitor top-right (`16.0 DIP`).
+pub const TOAST_BANNER_MARGIN_RIGHT_DIP: f32 = 16.0;
+/// Top gap below the MenuBar locking desktop toast banners cleanly beneath the top bar (`12.0 DIP`).
+pub const TOAST_BANNER_TOP_GAP_DIP: f32 = 12.0;
+/// Horizontal slide-in / slide-out travel along the top-right X axis (`24.0 DIP`).
+pub const TOAST_BANNER_SLIDE_X_DIP: f32 = 24.0;
+/// Diameter of the top-left hover close pill (`×`) in DIPs (`20.0`).
+pub const TOAST_BANNER_CLOSE_BUTTON_SIZE_DIP: f32 = 20.0;
+/// Top-left overhang offset (DIPs) of the hover close pill relative to the card corner (`-4.0`).
+pub const TOAST_BANNER_CLOSE_BUTTON_OFFSET_DIP: f32 = -4.0;
+/// Default auto-dismiss lifetime (seconds) for an unhovered desktop toast banner (`5.0 s`).
+pub const TOAST_BANNER_DEFAULT_LIFETIME_SECS: f32 = 5.0;
+/// Default maximum number of concurrently active desktop toast banners (`3`).
+pub const TOAST_BANNER_DEFAULT_MAX_ACTIVE: usize = 3;
 /// Width of the soft edge fade inside `POPOVER_SHADOW_MARGIN_DIP` for horizontal/top sides.
 pub const POPOVER_SOFT_CLIP_EDGE_DIP: f32 = 12.0;
 /// Width of the soft edge fade at the bottom of the expanded floating window shadow box.
@@ -741,6 +784,12 @@ pub const CONCENTRIC_CORNER_SPECS: &[ConcentricCornerSpec] = &[
         r_outer: APPS_LAUNCHER_CORNER_RADIUS_DIP,
         r_inner: APPS_LAUNCHER_INNER_RADIUS_DIP,
         padding: APPS_LAUNCHER_PADDING_DIP,
+    },
+    ConcentricCornerSpec {
+        name: "toast_banner_icon",
+        r_outer: TOAST_BANNER_CORNER_RADIUS_DIP,
+        r_inner: TOAST_BANNER_ICON_RADIUS_DIP,
+        padding: TOAST_BANNER_PAD_TOP_DIP,
     },
 ];
 

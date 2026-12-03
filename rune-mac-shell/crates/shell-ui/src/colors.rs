@@ -32,11 +32,14 @@ pub fn srgb_rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
 /// - [`Self::Regular`]: adaptive balanced frosted glass for text/control-dense surfaces (Popovers,
 ///   Control Center, Apps Launcher, Context Menus).
 /// - [`Self::Spotlight`]: dense legibility-first overlay glass for search inputs & ranked lists.
+/// - [`Self::NotificationBanner`]: Tier 3 high-legibility frosted glass (`blur = 36px`, Dark `0.88`
+///   / Light `0.91` tint) for floating desktop toast notification banners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlassMaterialVariant {
     Clear,
     Regular,
     Spotlight,
+    NotificationBanner,
 }
 
 /// Returns the `(top, bottom)` vertical optical fill gradient for a Liquid Glass surface.
@@ -77,6 +80,14 @@ pub fn glass_surface_gradient(
                 srgb_rgba(248, 249, 252, 0.98),
                 srgb_rgba(242, 244, 249, 0.99),
             ),
+            (GlassMaterialVariant::NotificationBanner, true) => (
+                srgb_rgba(38, 38, 44, 0.98),
+                srgb_rgba(30, 31, 37, 0.98),
+            ),
+            (GlassMaterialVariant::NotificationBanner, false) => (
+                srgb_rgba(248, 249, 252, 0.98),
+                srgb_rgba(241, 243, 248, 0.99),
+            ),
         };
     }
 
@@ -104,6 +115,14 @@ pub fn glass_surface_gradient(
         (GlassMaterialVariant::Spotlight, false) => (
             srgb_rgba(252, 253, 255, 0.88),
             srgb_rgba(245, 247, 252, 0.84),
+        ),
+        (GlassMaterialVariant::NotificationBanner, true) => (
+            srgb_rgba(36, 36, 42, 0.88),
+            srgb_rgba(30, 31, 37, 0.85),
+        ),
+        (GlassMaterialVariant::NotificationBanner, false) => (
+            srgb_rgba(248, 248, 250, 0.91),
+            srgb_rgba(242, 243, 247, 0.88),
         ),
     }
 }
@@ -679,6 +698,66 @@ pub fn menubar_hairline_accessible(dark: bool, reduce_transparency: bool) -> Col
     }
 }
 
+/// Top-left hover close pill fill for floating desktop toast notification banners.
+pub fn toast_banner_close_pill_fill(dark: bool, reduce_transparency: bool) -> Color {
+    if reduce_transparency {
+        if dark {
+            srgb_rgba(52, 54, 62, 0.99)
+        } else {
+            srgb_rgba(246, 247, 250, 0.99)
+        }
+    } else if dark {
+        srgb_rgba(48, 50, 58, 0.94)
+    } else {
+        srgb_rgba(248, 249, 252, 0.96)
+    }
+}
+
+/// Top-left hover close pill hovered fill for floating desktop toast notification banners.
+pub fn toast_banner_close_pill_hover_fill(dark: bool, reduce_transparency: bool) -> Color {
+    if reduce_transparency {
+        if dark {
+            srgb_rgba(68, 71, 82, 1.0)
+        } else {
+            srgb_rgba(232, 234, 240, 1.0)
+        }
+    } else if dark {
+        srgb_rgba(64, 67, 78, 0.98)
+    } else {
+        srgb_rgba(236, 238, 244, 0.98)
+    }
+}
+
+/// Top-left hover close pill hairline border for floating desktop toast notification banners.
+pub fn toast_banner_close_pill_border(dark: bool, reduce_transparency: bool) -> Color {
+    if reduce_transparency {
+        if dark {
+            Color::WHITE.alpha(0.36)
+        } else {
+            srgb_rgba(0, 0, 0, 0.30)
+        }
+    } else if dark {
+        Color::WHITE.alpha(0.24)
+    } else {
+        srgb_rgba(0, 0, 0, 0.16)
+    }
+}
+
+/// Soft translucent tint applied when hovering a desktop toast banner body.
+pub fn toast_banner_body_hover_fill(dark: bool, reduce_transparency: bool) -> Color {
+    if reduce_transparency {
+        if dark {
+            Color::WHITE.alpha(0.08)
+        } else {
+            srgb_rgba(0, 0, 0, 0.05)
+        }
+    } else if dark {
+        Color::WHITE.alpha(0.05)
+    } else {
+        srgb_rgba(0, 0, 0, 0.035)
+    }
+}
+
 /// Tooltip dark frosted capsule fill.
 pub fn tooltip_fill(dark: bool) -> Color {
     if dark {
@@ -849,6 +928,7 @@ mod tests {
             GlassMaterialVariant::Clear,
             GlassMaterialVariant::Regular,
             GlassMaterialVariant::Spotlight,
+            GlassMaterialVariant::NotificationBanner,
         ] {
             for dark in [true, false] {
                 let (glass_top, glass_bot) = glass_surface_gradient(variant, dark, false);
