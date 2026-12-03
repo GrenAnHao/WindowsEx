@@ -18,10 +18,10 @@
 //!    [`spotlight::SpotlightController`].
 
 #[allow(dead_code)]
-#[path = "../src/genie_actor.rs"]
+#[path = "../src/genie_actor/mod.rs"]
 mod genie_actor;
 #[allow(dead_code)]
-#[path = "../src/layout.rs"]
+#[path = "../src/layout/mod.rs"]
 mod layout;
 #[allow(dead_code)]
 #[path = "../src/multi_monitor.rs"]

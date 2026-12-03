@@ -1,0 +1,299 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+
+fn sample_catalog() -> Vec<AppsLauncherItem> {
+    let cats = [
+        AppsLauncherCategory::Productivity,
+        AppsLauncherCategory::Utilities,
+        AppsLauncherCategory::Developer,
+        AppsLauncherCategory::Media,
+        AppsLauncherCategory::Social,
+        AppsLauncherCategory::Games,
+        AppsLauncherCategory::System,
+    ];
+    (0..30)
+        .map(|i| {
+            let cat = cats[i % cats.len()];
+            let kw = if i == 4 { "wx weixin" } else { "" };
+            AppsLauncherItem::new(format!("app-{i:02}"), format!("App {i:02}"), cat)
+                .with_keywords(kw)
+                .with_pinned(i < 3)
+        })
+        .collect()
+}
+
+#[test]
+fn apps_launcher_filtering_grid_navigation_wheel_scroll_and_pin_toggle() {
+    let launched = Arc::new(Mutex::new(Vec::<String>::new()));
+    let launched_cb = Arc::clone(&launched);
+    let pinned_events = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+    let pinned_cb = Arc::clone(&pinned_events);
+    let dismissed = Arc::new(AtomicUsize::new(0));
+    let dismissed_cb = Arc::clone(&dismissed);
+
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks {
+        on_launch_app: Some(Arc::new(move |id| {
+            launched_cb.lock().unwrap().push(id.to_string());
+        })),
+        on_toggle_pin_app: Some(Arc::new(move |id, pin| {
+            pinned_cb.lock().unwrap().push((id.to_string(), pin));
+        })),
+        on_dismiss: Some(Arc::new(move || {
+            dismissed_cb.fetch_add(1, Ordering::SeqCst);
+        })),
+        ..Default::default()
+    });
+    st.set_all_apps(sample_catalog());
+    st.set_recent_apps(sample_catalog().into_iter().take(8).collect());
+    assert_eq!(st.recent_apps.len(), APPS_LAUNCHER_MAX_RECENT);
+    assert!(st.should_show_recent_row());
+    assert_eq!(st.visible_apps().len(), 30);
+
+    // Arrow-key 6-column navigation + auto-scroll when crossing below viewport.
+    assert_eq!(st.selected_index, 0);
+    st.move_right();
+    assert_eq!(st.selected_index, 1);
+    st.move_down();
+    assert_eq!(st.selected_index, 1 + APPS_LAUNCHER_GRID_COLUMNS);
+    st.move_down();
+    st.move_down();
+    st.move_down();
+    assert!(st.scroll_offset_y > 0.0, "down-arrow navigation must auto-scroll grid");
+    st.move_up();
+    st.move_left();
+    st.activate_selected();
+    assert_eq!(launched.lock().unwrap().len(), 1);
+
+    // Mouse-wheel scroll operates in DIPs (never 44x teleport) and clamps strictly to [0, max].
+    let max_scroll = st.max_scroll_offset_y();
+    st.scroll_by_wheel(-100.0);
+    assert!(
+        st.scroll_offset_y > 0.0 && st.scroll_offset_y <= max_scroll,
+        "single 100 DIP wheel notch should move smoothly without exploding"
+    );
+    st.scroll_by_wheel(-5000.0);
+    assert!((st.scroll_offset_y - max_scroll).abs() < 1e-3);
+    st.scroll_by_wheel(5000.0);
+    assert!(st.scroll_offset_y.abs() < 1e-3);
+
+    // Category filtering narrows displayed apps & hides recent row.
+    st.set_category(AppsLauncherCategory::Developer);
+    assert!(!st.should_show_recent_row());
+    assert!(
+        st.visible_apps()
+            .iter()
+            .all(|it| it.category == AppsLauncherCategory::Developer)
+    );
+    assert!(!st.visible_apps().is_empty());
+
+    // Instant query overrides category filter & matches keywords / Pinyin initials.
+    st.set_query("wx");
+    let vis = st.visible_apps();
+    assert_eq!(vis.len(), 1);
+    assert_eq!(vis[0].id, "app-04");
+
+    // Reset to All + empty query -> render in Rune runtime and right-click pin toggle.
+    st.set_category(AppsLauncherCategory::All);
+    st.set_query("");
+    st.snap_open_settled();
+    let win_sz = st.window_size_dip();
+    let mut rt = rune::Runtime::new(st, apps_launcher_view, win_sz, rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.presented("apps-launcher-recent-row").is_some());
+    assert!(rt.presented("apps-tile-app-04").is_some());
+
+    // Right-click unpinned app-04 -> opens context menu -> click "Pin to Dock" without closing launcher.
+    let (tx, ty) = rt.find("apps-tile-app-04").expect("tile app-04");
+    rt.secondary_down(tx, ty);
+    rt.secondary_up(tx, ty);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("apps-launcher-ctx-pin-toggle").is_some());
+    let (mx, my) = rt.find("apps-launcher-ctx-pin-toggle").expect("pin toggle");
+    rt.pointer_down(mx, my);
+    rt.pointer_up(mx, my);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(*pinned_events.lock().unwrap(), vec![("app-04".to_string(), true)]);
+    assert!(rt.state.is_app_pinned("app-04"));
+    assert_eq!(dismissed.load(Ordering::SeqCst), 0, "Pin to Dock must not close launcher");
+
+    // Escape dismisses the Apps Launcher cleanly.
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(dismissed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn apps_launcher_reduce_motion_disables_scale_travel() {
+    let mut st = AppsLauncherState::default();
+    st.set_reduce_motion(true);
+    st.reset_for_open();
+    assert_eq!(st.enter_scale.get(), 1.0);
+    assert_eq!(st.enter_opacity.get(), 0.0);
+    assert!(st.motion_config.effective_reduce_motion_fade_ms() <= 80);
+}
+
+#[test]
+fn apps_launcher_scroll_reports_visible_start_and_batch_updates_icons() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let last_vis = Arc::new(AtomicUsize::new(0));
+    let vis_cb = Arc::clone(&last_vis);
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks {
+        on_visible_range_change: Some(Arc::new(move |idx| {
+            vis_cb.store(idx, Ordering::SeqCst);
+        })),
+        ..AppsLauncherCallbacks::default()
+    });
+    let items: Vec<AppsLauncherItem> = (0..176)
+        .map(|i| {
+            AppsLauncherItem::new(
+                format!("app-{i:03}"),
+                format!("App {i}"),
+                AppsLauncherCategory::Utilities,
+            )
+        })
+        .collect();
+    st.set_all_apps(items);
+    assert_eq!(st.first_visible_item_index(), 0);
+
+    // Scroll deeply toward the bottom (in DIPs) -> callback reports non-zero first visible grid index.
+    st.scroll_by_wheel(-1200.0);
+    let reported = last_vis.load(Ordering::SeqCst);
+    assert!(
+        reported >= APPS_LAUNCHER_GRID_COLUMNS * 10,
+        "expected deep scroll visible index, got {reported}"
+    );
+
+    let applied = st.update_app_icons_batch(vec![
+        ("app-170".into(), 2, 2, vec![255; 16]),
+        ("app-175".into(), 2, 2, vec![255; 16]),
+    ]);
+    assert_eq!(applied, 2);
+    assert!(st.all_apps[170].has_icon);
+    assert!(st.all_apps[175].has_icon);
+}
+
+#[test]
+fn apps_launcher_native_wheel_and_draggable_scrollbar_scroll_smoothly() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let last_vis = Arc::new(AtomicUsize::new(0));
+    let vis_cb = Arc::clone(&last_vis);
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks {
+        on_visible_range_change: Some(Arc::new(move |idx| {
+            vis_cb.store(idx, Ordering::SeqCst);
+        })),
+        ..AppsLauncherCallbacks::default()
+    });
+    let items: Vec<AppsLauncherItem> = (0..72)
+        .map(|i| {
+            AppsLauncherItem::new(
+                format!("item-{i:03}"),
+                format!("Item {i:03}"),
+                AppsLauncherCategory::Utilities,
+            )
+        })
+        .collect();
+    st.set_all_apps(items);
+    st.snap_open_settled();
+
+    let win_sz = st.window_size_dip();
+    let mut rt = rune::Runtime::new(st, apps_launcher_view, win_sz, rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let initial_pos = *rt.state.live_scroll_pos.lock().unwrap();
+    assert!(
+        initial_pos.max[1] > 400.0,
+        "72 items must overflow scroll viewport, got max_y={}",
+        initial_pos.max[1]
+    );
+    assert!(
+        rt.state.scrollbar_opacity.get() > 0.5,
+        "overflowing grid must show interactive scrollbar"
+    );
+
+    // 1. Single Windows wheel notch (-100 DIP) scrolls smoothly to an intermediate offset,
+    //    NEVER teleporting straight to `max_scroll` (which caused top/bottom strobing).
+    let (gx, gy) = rt.find(APPS_LAUNCHER_SCROLL_KEY).expect("scroll viewport");
+    rt.wheel_event(rune::WheelEvent::new(0.0, -100.0).at(gx, gy));
+    for step in 1..=30 {
+        rt.frame(step as f64 / 60.0);
+    }
+    let after_wheel = *rt.state.live_scroll_pos.lock().unwrap();
+    assert!(
+        after_wheel.offset[1] > 40.0 && after_wheel.offset[1] < initial_pos.max[1] * 0.5,
+        "single wheel notch must move smoothly to an intermediate offset (got {}, max={})",
+        after_wheel.offset[1],
+        initial_pos.max[1]
+    );
+
+    // 2. Manual scrollbar drag from thumb down toward track bottom moves the viewport smoothly
+    //    to the bottom and notifies `on_visible_range_change`.
+    let (track_rect, _) = rt
+        .presented("apps-launcher-scrollbar-track")
+        .expect("draggable scrollbar track");
+    let track_cx = track_rect[0] + track_rect[2] * 0.5;
+    let thumb_rect = rt.state.scrollbar_thumb_rect.get();
+    let thumb_grab_y = track_rect[1] + thumb_rect[1] + thumb_rect[3] * 0.5;
+    let mid_y = track_rect[1] + track_rect[3] * 0.55;
+    let bottom_y = track_rect[1] + track_rect[3] - 4.0;
+
+    rt.pointer_down(track_cx, thumb_grab_y);
+    rt.frame(31.0 / 60.0);
+    rt.pointer_move(track_cx, mid_y);
+    rt.frame(32.0 / 60.0);
+    let after_mid_drag = *rt.state.live_scroll_pos.lock().unwrap();
+    assert!(
+        after_mid_drag.offset[1] > after_wheel.offset[1] + 80.0,
+        "dragging scrollbar thumb down must scroll viewport further (was {}, now {})",
+        after_wheel.offset[1],
+        after_mid_drag.offset[1]
+    );
+
+    rt.pointer_move(track_cx, bottom_y);
+    rt.frame(33.0 / 60.0);
+    rt.pointer_up(track_cx, bottom_y);
+    rt.frame(34.0 / 60.0);
+    let after_bottom_drag = *rt.state.live_scroll_pos.lock().unwrap();
+    assert!(
+        (after_bottom_drag.offset[1] - initial_pos.max[1]).abs() <= 4.0,
+        "dragging scrollbar thumb to bottom must reach max scroll (got {}, max={})",
+        after_bottom_drag.offset[1],
+        initial_pos.max[1]
+    );
+    assert!(
+        last_vis.load(Ordering::SeqCst) > 0,
+        "dragging scrollbar must update visible range for background icon hydration"
+    );
+
+    // 3. Clicking near the top of the scrollbar track jumps straight back toward the top.
+    let top_click_y = track_rect[1] + 8.0;
+    rt.pointer_down(track_cx, top_click_y);
+    rt.frame(35.0 / 60.0);
+    rt.pointer_up(track_cx, top_click_y);
+    rt.frame(36.0 / 60.0);
+    let after_top_click = *rt.state.live_scroll_pos.lock().unwrap();
+    assert!(
+        after_top_click.offset[1] < 40.0,
+        "clicking top of scrollbar track must jump near 0.0 (got {})",
+        after_top_click.offset[1]
+    );
+}
+
+#[test]
+fn apps_launcher_shares_canonical_macos27_scrollbar_width_and_inset() {
+    assert_eq!(SCROLLBAR_THUMB_REST_WIDTH_DIP, 6.0);
+    assert_eq!(SCROLLBAR_INSET_DIP, 3.0);
+    assert_eq!(SCROLLBAR_THUMB_EXPANDED_WIDTH_DIP, 10.0);
+
+    let rest = scrollbar_thumb_rect_for(SCROLLBAR_INSET_DIP, 48.0, false);
+    assert!((rest[2] - 6.0).abs() < 1e-5);
+    assert!((rest[0] - (APPS_LAUNCHER_SCROLLBAR_GUTTER_DIP - 3.0 - 6.0)).abs() < 1e-5);
+
+    let active = scrollbar_thumb_rect_for(SCROLLBAR_INSET_DIP, 48.0, true);
+    assert!((active[2] - 10.0).abs() < 1e-5);
+    assert!((active[0] - (APPS_LAUNCHER_SCROLLBAR_GUTTER_DIP - 3.0 - 10.0)).abs() < 1e-5);
+}

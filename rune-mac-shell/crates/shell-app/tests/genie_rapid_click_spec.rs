@@ -12,7 +12,7 @@
 //!    (`gen = 1`) is completely ignored once the second click (`gen = 2`) reversed the session.
 
 #[allow(dead_code)]
-#[path = "../src/genie_actor.rs"]
+#[path = "../src/genie_actor/mod.rs"]
 mod genie_actor;
 #[allow(dead_code)]
 #[path = "../src/os_services/mod.rs"]
