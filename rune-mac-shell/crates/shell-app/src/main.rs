@@ -62,9 +62,9 @@ use shell_win32::{
     emergency_restore_all, enumerate_all_monitor_metrics, enumerate_notify_icon_settings,
     init_shell_logger_with_level, initial_recycle_bin_status, install_menubar_appbar_subclass,
     log_info, log_warn, open_recycle_bin, prune_dead_app_hidden_hwnds,
-    query_monitor_metrics_for_hwnd, query_recycle_bin_async, release_thread_audio_endpoint,
-    release_thread_tray_uia, resolve_downloads_folder, set_tray_hover_winevent_watch,
-    signal_previous_shell_instance, take_pending_genie_recapture_hwnd,
+    query_monitor_metrics_for_hwnd, query_recycle_bin_async, release_thread_tray_uia,
+    resolve_downloads_folder, set_tray_hover_winevent_watch, signal_previous_shell_instance,
+    take_pending_genie_recapture_hwnd,
 };
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
@@ -189,7 +189,6 @@ fn main() {
             });
             release_thread_backdrop_state();
             release_thread_tray_uia();
-            release_thread_audio_endpoint();
         }
     }
     let _main_tls_guard = MainThreadTlsCleanupGuard;

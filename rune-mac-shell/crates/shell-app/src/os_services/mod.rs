@@ -45,10 +45,12 @@ pub use app_discovery::{
 };
 #[allow(unused_imports)]
 pub use audio_endpoint::{
-    AudioEndpointWatcher, AudioOutputDevice, enumerate_output_devices,
+    AudioEndpointWatcher, AudioOutputDevice, adjust_master_volume_scalar, enumerate_output_devices,
     enumerate_output_devices_async, invalidate_cached_audio_endpoint, percent_to_scalar,
-    read_current_audio, scalar_to_percent, set_default_output_device,
+    read_current_audio, request_master_volume_async, request_master_volume_with_mute_async,
+    request_mute_async, scalar_to_percent, set_default_output_device,
     set_default_output_device_async, set_master_mute, set_master_volume_scalar,
+    set_master_volume_with_mute, toggle_master_mute,
 };
 #[allow(unused_imports)]
 pub use bluetooth::{
@@ -540,18 +542,26 @@ impl OsServicesHub {
     }
 
     /// Asynchronously sets the master audio volume scalar (`0.0..=1.0`) on the MTA thread pool
-    /// (with self-healing endpoint rebind and automatic unmute when positive).
+    /// (latest-value-wins coalesced, self-healing endpoint rebind, automatic unmute when positive).
     pub fn set_volume_scalar(&self, scalar: f32) {
-        submit_mta(move || {
-            let _ = audio_endpoint::set_master_volume_scalar(scalar);
-        });
+        let clamped = if scalar.is_finite() {
+            scalar.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let muted = (clamped > 0.0).then_some(false);
+        audio_endpoint::request_master_volume_with_mute_async(clamped, muted);
+    }
+
+    /// Asynchronously sets the master audio volume scalar (`0.0..=1.0`) and optional mute state
+    /// via the coalesced MTA audio writer.
+    pub fn set_volume_with_mute(&self, scalar: f32, muted: Option<bool>) {
+        audio_endpoint::request_master_volume_with_mute_async(scalar, muted);
     }
 
     /// Asynchronously sets the master audio mute state on the MTA thread pool.
     pub fn set_muted(&self, muted: bool) {
-        submit_mta(move || {
-            let _ = audio_endpoint::set_master_mute(muted);
-        });
+        audio_endpoint::request_mute_async(muted);
     }
 
     /// Triggers a single-flight asynchronous refresh of active CoreAudio playback endpoints.

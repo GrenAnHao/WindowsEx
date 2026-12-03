@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use shell_ui::{PopoverContent, UiLocale, next_light_wallpaper_top_for_luma};
 use shell_win32::{
     DragTarget, MenuSessionAction, MenuSessionEvent, MenuSessionState, MenuSessionTrigger,
-    capture_desktop_wallpaper_bgra, compute_bgra_mean_luma, request_master_volume_with_mute_async,
-    request_mute_async,
+    capture_desktop_wallpaper_bgra, compute_bgra_mean_luma,
 };
+
+use crate::os_services::{request_master_volume_with_mute_async, request_mute_async};
 
 use super::dock::compute_wallpaper_bottom_strip_luma;
 use super::runtime::ShellRuntime;
@@ -219,17 +220,7 @@ impl ShellRuntime {
         self.sync_audio_into_ui(pct, ui_muted);
         if !self.is_headless {
             if let Some(hub) = self.os_services_hub() {
-                if pct == 0 {
-                    hub.set_volume_scalar(0.0);
-                    hub.set_muted(true);
-                } else {
-                    // `set_volume_scalar` self-heals cached `IAudioEndpointVolume` and calls
-                    // `SetMute(false, null())` automatically when scalar > 0.
-                    hub.set_volume_scalar(clamped);
-                    if let Some(true) = mute_cmd {
-                        hub.set_muted(true);
-                    }
-                }
+                hub.set_volume_with_mute(clamped, mute_cmd);
             } else {
                 request_master_volume_with_mute_async(clamped, mute_cmd);
             }

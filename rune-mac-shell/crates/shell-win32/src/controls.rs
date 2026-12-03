@@ -1,19 +1,17 @@
 //! Interactive MenuBar System Actions, About This PC Telemetry, Live Desktop Icons Toggle,
-//! Foreground Window Tiling & Management, Core Audio Volume Control, and WinRT Media Controls.
+//! Foreground Window Tiling & Management, and Location-Free Native Wi-Fi Status.
+//!
+//! CoreAudio master volume/mute, display brightness, and WinRT GSMTC media transport live
+//! exclusively in `crates/shell-app/src/os_services/`.
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_future::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncInfo, IAsyncOperation};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 use windows_version::OsVersion;
-use windows::Media::Control::{
-    GlobalSystemMediaTransportControlsSessionManager,
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
-};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::{
@@ -22,15 +20,11 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
 };
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
 use windows::Win32::NetworkManagement::WiFi::{
     WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WLAN_OPCODE_VALUE_TYPE,
     WlanEnumInterfaces, WlanOpenHandle, WlanQueryInterface, wlan_interface_state_connected,
     wlan_interface_state_not_ready, wlan_intf_opcode_current_connection,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
-use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::{
@@ -53,21 +47,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, ShowWindowAsync,
     SystemParametersInfoW, WM_SYSCOMMAND, WS_EX_TOPMOST, WS_SYSMENU,
 };
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, RuntimeType, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 use crate::explorer_guard::{
     ExplorerGuard, find_desktop_listview_hwnd, register_hidden_hwnd, unregister_hidden_hwnd,
 };
-use crate::raii::{
-    OwnedHandle, OwnedPidl, OwnedWlanHandle, WlanMemoryGuard, open_lcd_device_handle,
-};
+use crate::raii::{OwnedHandle, OwnedPidl, OwnedWlanHandle, WlanMemoryGuard};
 use crate::window_tracker::{focus_window_hwnd, query_process_exe_and_aumid};
 use crate::{ComGuard, Result, ShellWin32Error, utf16_slice_to_string};
 
 const PERSONALIZE_REG_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-
-const WINRT_MEDIA_TIMEOUT: Duration = Duration::from_millis(300);
 
 // ---------------------------------------------------------------------------
 // System Actions & About This PC
@@ -871,340 +861,8 @@ pub fn execute_window_action(hwnd: isize, action: WindowAction) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Core Audio Master Volume & Mute (`IAudioEndpointVolume`)
+// Location-Free Native Wi-Fi Status (`Wlanapi`)
 // ---------------------------------------------------------------------------
-
-fn acquire_audio_endpoint() -> Result<IAudioEndpointVolume> {
-    let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|e| ShellWin32Error::win32("CoCreateInstance(MMDeviceEnumerator)", e))?;
-    let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-        .map_err(|e| ShellWin32Error::win32("GetDefaultAudioEndpoint", e))?;
-    unsafe { device.Activate(CLSCTX_ALL, None) }
-        .map_err(|e| ShellWin32Error::win32("IMMDevice::Activate(IAudioEndpointVolume)", e))
-}
-
-/// Reads the default render endpoint's current volume percentage (`0..=100`) and mute state.
-pub fn get_master_volume_and_mute() -> Result<(u8, bool)> {
-    let _com = ComGuard::init_sta();
-    let endpoint = acquire_audio_endpoint()?;
-    let scalar = unsafe { endpoint.GetMasterVolumeLevelScalar() }
-        .map_err(|e| ShellWin32Error::win32("GetMasterVolumeLevelScalar", e))?;
-    let muted = unsafe { endpoint.GetMute() }
-        .map_err(|e| ShellWin32Error::win32("IAudioEndpointVolume::GetMute", e))?
-        .as_bool();
-    Ok(((scalar.clamp(0.0, 1.0) * 100.0).round() as u8, muted))
-}
-
-/// Sets the default render endpoint's master volume scalar (`0.0..=1.0`) and returns the
-/// resulting rounded percentage (`0..=100`).
-pub fn set_master_volume(scalar: f32) -> Result<u8> {
-    let _com = ComGuard::init_sta();
-    let clamped = scalar.clamp(0.0, 1.0);
-    let endpoint = acquire_audio_endpoint()?;
-    unsafe { endpoint.SetMasterVolumeLevelScalar(clamped, std::ptr::null()) }
-        .map_err(|e| ShellWin32Error::win32("SetMasterVolumeLevelScalar", e))?;
-    Ok((clamped * 100.0).round() as u8)
-}
-
-/// Adjusts master volume by `delta` (e.g. `±0.04` for MenuBar scroll wheel) and returns the
-/// resulting rounded percentage (`0..=100`).
-pub fn adjust_master_volume(delta: f32) -> Result<u8> {
-    let _com = ComGuard::init_sta();
-    let endpoint = acquire_audio_endpoint()?;
-    let current = unsafe { endpoint.GetMasterVolumeLevelScalar() }
-        .map_err(|e| ShellWin32Error::win32("GetMasterVolumeLevelScalar", e))?;
-    let next = (current + delta).clamp(0.0, 1.0);
-    unsafe { endpoint.SetMasterVolumeLevelScalar(next, std::ptr::null()) }
-        .map_err(|e| ShellWin32Error::win32("SetMasterVolumeLevelScalar", e))?;
-    Ok((next * 100.0).round() as u8)
-}
-
-/// Sets the default render endpoint's mute state and returns the applied state.
-pub fn set_mute(muted: bool) -> Result<bool> {
-    let _com = ComGuard::init_sta();
-    let endpoint = acquire_audio_endpoint()?;
-    unsafe { endpoint.SetMute(muted, std::ptr::null()) }
-        .map_err(|e| ShellWin32Error::win32("IAudioEndpointVolume::SetMute", e))?;
-    Ok(muted)
-}
-
-/// Toggles the default render endpoint's mute state and returns the new muted state.
-pub fn toggle_mute() -> Result<bool> {
-    let _com = ComGuard::init_sta();
-    let endpoint = acquire_audio_endpoint()?;
-    let current = unsafe { endpoint.GetMute() }
-        .map_err(|e| ShellWin32Error::win32("IAudioEndpointVolume::GetMute", e))?
-        .as_bool();
-    let next = !current;
-    unsafe { endpoint.SetMute(next, std::ptr::null()) }
-        .map_err(|e| ShellWin32Error::win32("IAudioEndpointVolume::SetMute", e))?;
-    Ok(next)
-}
-
-const AUDIO_ACTOR_NO_VOLUME_BITS: u32 = u32::MAX;
-const AUDIO_ACTOR_NO_MUTE: u8 = u8::MAX;
-const AUDIO_ACTOR_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
-
-static AUDIO_PENDING_VOLUME_BITS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(AUDIO_ACTOR_NO_VOLUME_BITS);
-static AUDIO_PENDING_MUTE: std::sync::atomic::AtomicU8 =
-    std::sync::atomic::AtomicU8::new(AUDIO_ACTOR_NO_MUTE);
-static AUDIO_ACTOR_WAKE: std::sync::OnceLock<(std::sync::Mutex<()>, std::sync::Condvar)> =
-    std::sync::OnceLock::new();
-
-fn ensure_audio_actor_wake() -> &'static (std::sync::Mutex<()>, std::sync::Condvar) {
-    AUDIO_ACTOR_WAKE.get_or_init(|| {
-        let pair = (std::sync::Mutex::new(()), std::sync::Condvar::new());
-        let _ = std::thread::Builder::new()
-            .name("rune-audio-actor".into())
-            .spawn(audio_actor_thread_loop);
-        pair
-    })
-}
-
-fn audio_actor_thread_loop() {
-    let _com = ComGuard::init_mta();
-    let wake = AUDIO_ACTOR_WAKE.get_or_init(|| (std::sync::Mutex::new(()), std::sync::Condvar::new()));
-    let mut cached_enumerator: Option<IMMDeviceEnumerator> = None;
-    let mut cached_endpoint: Option<IAudioEndpointVolume> = None;
-    let mut last_apply_at = std::time::Instant::now()
-        .checked_sub(AUDIO_ACTOR_MIN_INTERVAL)
-        .unwrap_or_else(std::time::Instant::now);
-
-    loop {
-        {
-            let mut guard = wake.0.lock().unwrap_or_else(|e| e.into_inner());
-            while AUDIO_PENDING_VOLUME_BITS.load(std::sync::atomic::Ordering::Acquire)
-                == AUDIO_ACTOR_NO_VOLUME_BITS
-                && AUDIO_PENDING_MUTE.load(std::sync::atomic::Ordering::Acquire)
-                    == AUDIO_ACTOR_NO_MUTE
-            {
-                guard = wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
-            }
-        }
-
-        let elapsed = last_apply_at.elapsed();
-        if elapsed < AUDIO_ACTOR_MIN_INTERVAL {
-            std::thread::sleep(AUDIO_ACTOR_MIN_INTERVAL - elapsed);
-        }
-
-        // Drain the latest desired state so intermediate drag events are coalesced.
-        let mute_cmd = AUDIO_PENDING_MUTE.swap(AUDIO_ACTOR_NO_MUTE, std::sync::atomic::Ordering::AcqRel);
-        let vol_bits = AUDIO_PENDING_VOLUME_BITS.swap(
-            AUDIO_ACTOR_NO_VOLUME_BITS,
-            std::sync::atomic::Ordering::AcqRel,
-        );
-        if mute_cmd == AUDIO_ACTOR_NO_MUTE && vol_bits == AUDIO_ACTOR_NO_VOLUME_BITS {
-            continue;
-        }
-
-        if cached_endpoint.is_none() {
-            rebind_cached_audio_endpoint(&mut cached_enumerator, &mut cached_endpoint);
-        }
-
-        let mut needs_rebind = false;
-        if let Some(ep) = cached_endpoint.as_ref() {
-            if mute_cmd != AUDIO_ACTOR_NO_MUTE {
-                let muted = mute_cmd != 0;
-                if unsafe { ep.SetMute(muted, std::ptr::null()) }.is_err() {
-                    needs_rebind = true;
-                }
-            }
-            if !needs_rebind && vol_bits != AUDIO_ACTOR_NO_VOLUME_BITS {
-                let scalar = f32::from_bits(vol_bits).clamp(0.0, 1.0);
-                if unsafe { ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null()) }.is_err() {
-                    needs_rebind = true;
-                }
-            }
-        }
-
-        if needs_rebind {
-            rebind_cached_audio_endpoint(&mut cached_enumerator, &mut cached_endpoint);
-            if let Some(ep) = cached_endpoint.as_ref() {
-                if mute_cmd != AUDIO_ACTOR_NO_MUTE {
-                    let _ = unsafe { ep.SetMute(mute_cmd != 0, std::ptr::null()) };
-                }
-                if vol_bits != AUDIO_ACTOR_NO_VOLUME_BITS {
-                    let scalar = f32::from_bits(vol_bits).clamp(0.0, 1.0);
-                    let _ = unsafe { ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null()) };
-                }
-            }
-        }
-
-        last_apply_at = std::time::Instant::now();
-    }
-}
-
-fn rebind_cached_audio_endpoint(
-    enumerator: &mut Option<IMMDeviceEnumerator>,
-    endpoint: &mut Option<IAudioEndpointVolume>,
-) {
-    if enumerator.is_none() {
-        *enumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
-    }
-    let next_ep = enumerator.as_ref().and_then(|en| {
-        let dev = unsafe { en.GetDefaultAudioEndpoint(eRender, eConsole) }.ok()?;
-        unsafe { dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }.ok()
-    });
-    if next_ep.is_none() {
-        *enumerator = None;
-    }
-    *endpoint = next_ep;
-}
-
-/// Schedules a lock-free asynchronous master volume update on the persistent background MTA
-/// audio worker (`AUDIO_ACTOR`), dropping intermediate values and never touching COM on the UI
-/// thread.
-pub fn request_master_volume_with_mute_async(scalar: f32, muted: Option<bool>) {
-    let clamped = if scalar.is_finite() {
-        scalar.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let bits = clamped.to_bits();
-    debug_assert_ne!(bits, AUDIO_ACTOR_NO_VOLUME_BITS);
-    AUDIO_PENDING_VOLUME_BITS.store(bits, std::sync::atomic::Ordering::Release);
-    if let Some(m) = muted {
-        AUDIO_PENDING_MUTE.store(u8::from(m), std::sync::atomic::Ordering::Release);
-    }
-    let wake = ensure_audio_actor_wake();
-    wake.1.notify_one();
-}
-
-/// Schedules a lock-free asynchronous master volume update (`0.0..=1.0`) without changing mute.
-pub fn request_master_volume_async(scalar: f32) {
-    request_master_volume_with_mute_async(scalar, None);
-}
-
-/// Schedules a lock-free asynchronous mute state update on the background audio worker.
-pub fn request_mute_async(muted: bool) {
-    AUDIO_PENDING_MUTE.store(u8::from(muted), std::sync::atomic::Ordering::Release);
-    let wake = ensure_audio_actor_wake();
-    wake.1.notify_one();
-}
-
-// ---------------------------------------------------------------------------
-// Built-in LCD Panel Brightness (\\.\LCD IOCTL) & Location-Free Native Wifi
-// ---------------------------------------------------------------------------
-
-const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
-const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049C;
-
-const BRIGHTNESS_ACTOR_NONE: u8 = u8::MAX;
-const BRIGHTNESS_ACTOR_MIN_INTERVAL: Duration = Duration::from_millis(16);
-
-static BRIGHTNESS_PENDING_PCT: std::sync::atomic::AtomicU8 =
-    std::sync::atomic::AtomicU8::new(BRIGHTNESS_ACTOR_NONE);
-static BRIGHTNESS_ACTOR_WAKE: std::sync::OnceLock<(std::sync::Mutex<()>, std::sync::Condvar)> =
-    std::sync::OnceLock::new();
-
-fn ensure_brightness_actor_wake() -> &'static (std::sync::Mutex<()>, std::sync::Condvar) {
-    BRIGHTNESS_ACTOR_WAKE.get_or_init(|| {
-        let pair = (std::sync::Mutex::new(()), std::sync::Condvar::new());
-        let _ = std::thread::Builder::new()
-            .name("rune-brightness-actor".into())
-            .spawn(brightness_actor_thread_loop);
-        pair
-    })
-}
-
-fn brightness_actor_thread_loop() {
-    let wake = BRIGHTNESS_ACTOR_WAKE
-        .get_or_init(|| (std::sync::Mutex::new(()), std::sync::Condvar::new()));
-    let mut last_apply_at = std::time::Instant::now()
-        .checked_sub(BRIGHTNESS_ACTOR_MIN_INTERVAL)
-        .unwrap_or_else(std::time::Instant::now);
-
-    loop {
-        {
-            let mut guard = wake.0.lock().unwrap_or_else(|e| e.into_inner());
-            while BRIGHTNESS_PENDING_PCT.load(std::sync::atomic::Ordering::Acquire)
-                == BRIGHTNESS_ACTOR_NONE
-            {
-                guard = wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
-            }
-        }
-
-        let elapsed = last_apply_at.elapsed();
-        if elapsed < BRIGHTNESS_ACTOR_MIN_INTERVAL {
-            std::thread::sleep(BRIGHTNESS_ACTOR_MIN_INTERVAL - elapsed);
-        }
-
-        let pending = BRIGHTNESS_PENDING_PCT.swap(
-            BRIGHTNESS_ACTOR_NONE,
-            std::sync::atomic::Ordering::AcqRel,
-        );
-        if pending == BRIGHTNESS_ACTOR_NONE {
-            continue;
-        }
-
-        let _ = set_panel_brightness(pending);
-        last_apply_at = std::time::Instant::now();
-    }
-}
-
-/// Queries the built-in panel backlight brightness (`0..=100`) directly via `\\.\LCD`
-/// (`IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS`), returning `None` on desktop displays without
-/// an internal backlight device.
-pub fn get_panel_brightness() -> Option<u8> {
-    let lcd = open_lcd_device_handle()?;
-    let mut out = [0u8; 3];
-    let mut returned = 0u32;
-    let ok = unsafe {
-        DeviceIoControl(
-            lcd.0,
-            IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
-            None,
-            0,
-            Some(out.as_mut_ptr().cast()),
-            out.len() as u32,
-            Some(&mut returned),
-            None,
-        )
-    }
-    .is_ok();
-    if !ok || returned < 3 {
-        return None;
-    }
-    let raw = if out[0] == 2 { out[2] } else { out[1] };
-    Some(raw.min(100))
-}
-
-/// Sets the built-in panel backlight brightness (`0..=100`) synchronously via `\\.\LCD`
-/// (`IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS`), bypassing WMI `WBEM_E_ACCESS_DENIED`.
-pub fn set_panel_brightness(percent: u8) -> Result<u8> {
-    let clamped = percent.min(100);
-    let lcd = open_lcd_device_handle().ok_or_else(|| {
-        ShellWin32Error::InvalidState(
-            "internal LCD backlight device (\\\\.\\LCD) unavailable".into(),
-        )
-    })?;
-    // DISPLAY_BRIGHTNESS: ucDisplayPolicy (AC | DC = 3), ucACBrightness, ucDCBrightness.
-    let buf = [3u8, clamped, clamped];
-    let mut returned = 0u32;
-    unsafe {
-        DeviceIoControl(
-            lcd.0,
-            IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
-            Some(buf.as_ptr().cast()),
-            buf.len() as u32,
-            None,
-            0,
-            Some(&mut returned),
-            None,
-        )
-    }
-    .map_err(|e| ShellWin32Error::win32("DeviceIoControl(SET_DISPLAY_BRIGHTNESS)", e))?;
-    Ok(clamped)
-}
-
-/// Schedules a lock-free latest-value-wins asynchronous panel brightness update (`0..=100`).
-pub fn request_panel_brightness_async(percent: u8) {
-    BRIGHTNESS_PENDING_PCT.store(percent.min(100), std::sync::atomic::Ordering::Release);
-    let wake = ensure_brightness_actor_wake();
-    wake.1.notify_one();
-}
 
 /// Wi-Fi adapter and active SSID status read from Native Wifi (`Wlanapi`) without location prompts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1341,10 +999,10 @@ pub fn query_wifi_status() -> WifiStatus {
 }
 
 // ---------------------------------------------------------------------------
-// WinRT Now Playing Media Controls (GSMTC)
+// Now Playing Media Status DTO (populated by `shell-app/os_services`)
 // ---------------------------------------------------------------------------
 
-/// Live Now Playing media session status for Control Center.
+/// Live Now Playing media session status DTO for Control Center.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MediaStatus {
     pub has_session: bool,
@@ -1353,185 +1011,6 @@ pub struct MediaStatus {
     pub is_playing: bool,
     pub can_prev: bool,
     pub can_next: bool,
-}
-
-/// Playback transport command dispatched to the active WinRT GSMTC session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaCommand {
-    PlayPause,
-    Next,
-    Previous,
-}
-
-struct AsyncOpCloseGuard<T: RuntimeType + 'static>(IAsyncOperation<T>);
-
-impl<T: RuntimeType + 'static> Drop for AsyncOpCloseGuard<T> {
-    fn drop(&mut self) {
-        if let Ok(info) = self.0.cast::<IAsyncInfo>()
-            && let Ok(st) = info.Status()
-            && st != AsyncStatus::Started
-        {
-            let _ = info.Close();
-        }
-    }
-}
-
-fn await_winrt_op<T: RuntimeType + 'static>(op: IAsyncOperation<T>, timeout: Duration) -> Result<T> {
-    let guard = AsyncOpCloseGuard(op);
-    if let Ok(status) = guard.0.Status()
-        && status == AsyncStatus::Completed
-    {
-        return guard
-            .0
-            .GetResults()
-            .map_err(|e| ShellWin32Error::win32("IAsyncOperation::GetResults", e));
-    }
-
-    let (tx, rx) = mpsc::sync_channel::<AsyncStatus>(1);
-    let handler = AsyncOperationCompletedHandler::<T>::new(move |_, status| {
-        let _ = tx.try_send(status);
-        Ok(())
-    });
-    guard
-        .0
-        .SetCompleted(&handler)
-        .map_err(|e| ShellWin32Error::win32("IAsyncOperation::SetCompleted", e))?;
-
-    match rx.recv_timeout(timeout) {
-        Ok(AsyncStatus::Completed) => guard
-            .0
-            .GetResults()
-            .map_err(|e| ShellWin32Error::win32("IAsyncOperation::GetResults", e)),
-        Ok(other) => Err(ShellWin32Error::InvalidState(format!(
-            "WinRT async operation ended with status {other:?}"
-        ))),
-        Err(_) => {
-            let _ = guard.0.Cancel();
-            Err(ShellWin32Error::InvalidState(
-                "WinRT async operation timed out".into(),
-            ))
-        }
-    }
-}
-
-static GSMTC_SESSION_MANAGER: OnceLock<
-    Mutex<Option<GlobalSystemMediaTransportControlsSessionManager>>,
-> = OnceLock::new();
-
-fn gsmtc_manager_cache() -> &'static Mutex<Option<GlobalSystemMediaTransportControlsSessionManager>>
-{
-    GSMTC_SESSION_MANAGER.get_or_init(|| Mutex::new(None))
-}
-
-fn acquire_gsmtc_manager() -> Result<GlobalSystemMediaTransportControlsSessionManager> {
-    if let Some(existing) = gsmtc_manager_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-    {
-        return Ok(existing);
-    }
-    let op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .map_err(|e| ShellWin32Error::win32("GSMTC::RequestAsync", e))?;
-    let manager = await_winrt_op(op, WINRT_MEDIA_TIMEOUT)?;
-    *gsmtc_manager_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(manager.clone());
-    Ok(manager)
-}
-
-fn acquire_current_gsmtc_session(
-) -> Result<Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>> {
-    let manager = acquire_gsmtc_manager()?;
-    match manager.GetCurrentSession() {
-        Ok(session) => Ok(Some(session)),
-        Err(err) if err.code().0 == 0 => {
-            // `S_OK` + null out-pointer means no active media session; keep cached manager!
-            Ok(None)
-        }
-        Err(_) => {
-            // Stale RPC proxy — drop cached manager and retry once.
-            *gsmtc_manager_cache()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = None;
-            let fresh = acquire_gsmtc_manager()?;
-            match fresh.GetCurrentSession() {
-                Ok(session) => Ok(Some(session)),
-                Err(err) if err.code().0 == 0 => Ok(None),
-                Err(err) => Err(ShellWin32Error::win32("GSMTC::GetCurrentSession", err)),
-            }
-        }
-    }
-}
-
-/// Queries the active Windows Global System Media Transport Controls (GSMTC) session.
-///
-/// Reuses a cached `GlobalSystemMediaTransportControlsSessionManager` across polls and closes
-/// finished `IAsyncOperation` state machines so repeated 1s Control Center polls leak zero WinRT
-/// heap memory.
-pub fn get_media_status() -> MediaStatus {
-    let _com = ComGuard::init_mta();
-    let Ok(Some(session)) = acquire_current_gsmtc_session() else {
-        return MediaStatus::default();
-    };
-
-    let (is_playing, can_prev, can_next) = match session.GetPlaybackInfo() {
-        Ok(info) => {
-            let playing = info
-                .PlaybackStatus()
-                .map(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
-                .unwrap_or(false);
-            let (prev, next) = info
-                .Controls()
-                .map(|c| {
-                    (
-                        c.IsPreviousEnabled().unwrap_or(false),
-                        c.IsNextEnabled().unwrap_or(false),
-                    )
-                })
-                .unwrap_or((false, false));
-            (playing, prev, next)
-        }
-        Err(_) => (false, false, false),
-    };
-
-    let (title, artist) = match session.TryGetMediaPropertiesAsync() {
-        Ok(props_op) => match await_winrt_op(props_op, WINRT_MEDIA_TIMEOUT) {
-            Ok(props) => (
-                props.Title().map(|s| s.to_string()).unwrap_or_default(),
-                props.Artist().map(|s| s.to_string()).unwrap_or_default(),
-            ),
-            Err(_) => (String::new(), String::new()),
-        },
-        Err(_) => (String::new(), String::new()),
-    };
-
-    MediaStatus {
-        has_session: true,
-        title,
-        artist,
-        is_playing,
-        can_prev,
-        can_next,
-    }
-}
-
-/// Sends a media playback command (`PlayPause`, `Next`, `Previous`) to the current GSMTC session.
-pub fn send_media_command(cmd: MediaCommand) -> Result<()> {
-    let _com = ComGuard::init_mta();
-    let session = acquire_current_gsmtc_session()?.ok_or_else(|| {
-        ShellWin32Error::NotFound("no active WinRT GSMTC media session".to_string())
-    })?;
-
-    let cmd_op = match cmd {
-        MediaCommand::PlayPause => session.TryTogglePlayPauseAsync(),
-        MediaCommand::Next => session.TrySkipNextAsync(),
-        MediaCommand::Previous => session.TrySkipPreviousAsync(),
-    }
-    .map_err(|e| ShellWin32Error::win32("GSMTC::media_command", e))?;
-
-    let _ = await_winrt_op(cmd_op, WINRT_MEDIA_TIMEOUT)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1589,13 +1068,6 @@ mod tests {
     }
 
     #[test]
-    fn media_status_is_non_blocking() {
-        let start = std::time::Instant::now();
-        let _status = get_media_status();
-        assert!(start.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
     fn open_settings_uri_rejects_empty() {
         assert!(open_settings_uri("   ").is_err());
         assert!(open_path_safely(Path::new("   ")).is_err());
@@ -1619,7 +1091,6 @@ mod tests {
         assert_eq!(parse_dot11_ssid(b"", 0), "");
 
         let _wifi = query_wifi_status();
-        let _bright = get_panel_brightness();
     }
 
     #[test]

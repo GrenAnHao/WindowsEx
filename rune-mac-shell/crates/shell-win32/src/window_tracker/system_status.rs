@@ -1,25 +1,13 @@
-use std::cell::RefCell;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Foundation::{FILETIME, PROPERTYKEY};
+use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{
-    DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
-};
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows::Win32::System::Threading::GetSystemTimes;
-use windows::core::PCWSTR;
-
-use crate::ComGuard;
 
 /// System status summary for the Top MenuBar right status area.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,216 +63,6 @@ fn sample_cpu_usage() -> Option<f32> {
     });
     *prev_guard = Some(cur);
     result
-}
-
-#[windows_core::implement(IMMNotificationClient)]
-struct AudioNotifyClient {
-    dirty: Arc<AtomicBool>,
-}
-
-impl IMMNotificationClient_Impl for AudioNotifyClient_Impl {
-    fn OnDeviceStateChanged(
-        &self,
-        _pwstrdeviceid: &PCWSTR,
-        _dwnewstate: DEVICE_STATE,
-    ) -> windows::core::Result<()> {
-        self.dirty.store(true, Ordering::Release);
-        Ok(())
-    }
-
-    fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
-        self.dirty.store(true, Ordering::Release);
-        Ok(())
-    }
-
-    fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
-        self.dirty.store(true, Ordering::Release);
-        Ok(())
-    }
-
-    fn OnDefaultDeviceChanged(
-        &self,
-        flow: EDataFlow,
-        _role: ERole,
-        _pwstrdefaultdeviceid: &PCWSTR,
-    ) -> windows::core::Result<()> {
-        if flow == eRender {
-            self.dirty.store(true, Ordering::Release);
-        }
-        Ok(())
-    }
-
-    fn OnPropertyValueChanged(
-        &self,
-        _pwstrdeviceid: &PCWSTR,
-        _key: &PROPERTYKEY,
-    ) -> windows::core::Result<()> {
-        Ok(())
-    }
-}
-
-/// Persistent per-thread COM handle to the default audio render endpoint volume, refreshed via
-/// `IMMNotificationClient` rather than periodic re-activation.
-/// Drop order inside [`Drop`] is load-bearing: `notify_client`, `endpoint`, & `enumerator` MUST
-/// drop strictly BEFORE `_com` (`CoUninitialize`).
-struct CachedAudioEndpoint {
-    endpoint: Option<IAudioEndpointVolume>,
-    enumerator: Option<IMMDeviceEnumerator>,
-    notify_client: Option<IMMNotificationClient>,
-    device_dirty: Arc<AtomicBool>,
-    notify_registered: bool,
-    last_fallback_probe: Instant,
-    _com: Option<ComGuard>,
-}
-
-impl CachedAudioEndpoint {
-    fn new() -> Self {
-        let com = ComGuard::init_mta_or_retain();
-        let enumerator: Option<IMMDeviceEnumerator> =
-            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
-        let device_dirty = Arc::new(AtomicBool::new(false));
-        let mut this = Self {
-            endpoint: None,
-            enumerator,
-            notify_client: None,
-            device_dirty,
-            notify_registered: false,
-            last_fallback_probe: Instant::now(),
-            _com: Some(com),
-        };
-        this.register_notify_if_needed();
-        this.endpoint = this.enumerator.as_ref().and_then(bind_default_audio_endpoint);
-        this
-    }
-
-    fn register_notify_if_needed(&mut self) {
-        if self.notify_registered {
-            return;
-        }
-        let Some(ref enum_ref) = self.enumerator else {
-            return;
-        };
-        let client = self.notify_client.get_or_insert_with(|| {
-            AudioNotifyClient {
-                dirty: Arc::clone(&self.device_dirty),
-            }
-            .into()
-        });
-        if unsafe { enum_ref.RegisterEndpointNotificationCallback(&*client) }.is_ok() {
-            self.notify_registered = true;
-        }
-    }
-
-    fn unregister_notify(&mut self) {
-        if self.notify_registered
-            && let (Some(enum_ref), Some(client)) = (&self.enumerator, &self.notify_client)
-        {
-            unsafe {
-                let _ = enum_ref.UnregisterEndpointNotificationCallback(client);
-            }
-        }
-        self.notify_registered = false;
-    }
-
-    fn rebind(&mut self, force_new_enumerator: bool) {
-        if force_new_enumerator {
-            self.unregister_notify();
-            self.endpoint = None;
-            self.enumerator = None;
-        }
-        if self.enumerator.is_none() {
-            self.enumerator =
-                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
-        }
-        self.register_notify_if_needed();
-        self.endpoint = self.enumerator.as_ref().and_then(bind_default_audio_endpoint);
-        if self.endpoint.is_none() && !force_new_enumerator && self.enumerator.is_some() {
-            // Enumerator RPC proxy may be stale (e.g. `Audiosrv` restarted): recreate once.
-            self.unregister_notify();
-            self.enumerator =
-                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
-            self.register_notify_if_needed();
-            self.endpoint = self.enumerator.as_ref().and_then(bind_default_audio_endpoint);
-        }
-        self.last_fallback_probe = Instant::now();
-    }
-
-    fn query(&mut self) -> (Option<u8>, bool) {
-        let dirty = self.device_dirty.swap(false, Ordering::AcqRel);
-        let fallback_due = !self.notify_registered
-            && self.last_fallback_probe.elapsed() >= Duration::from_secs(30);
-        if dirty || fallback_due {
-            self.rebind(false);
-        }
-
-        if let Some(ref ep) = self.endpoint {
-            if let (Ok(scalar), Ok(muted)) = unsafe {
-                (ep.GetMasterVolumeLevelScalar(), ep.GetMute())
-            } {
-                let percent = (scalar.clamp(0.0, 1.0) * 100.0).round() as u8;
-                return (Some(percent), muted.as_bool());
-            }
-            // Endpoint invalidated — rebind once immediately (refreshing enumerator if dead).
-            self.rebind(true);
-            if let Some(ref fresh_ep) = self.endpoint
-                && let (Ok(scalar), Ok(muted)) = unsafe {
-                    (fresh_ep.GetMasterVolumeLevelScalar(), fresh_ep.GetMute())
-                }
-            {
-                let percent = (scalar.clamp(0.0, 1.0) * 100.0).round() as u8;
-                return (Some(percent), muted.as_bool());
-            }
-        }
-        (None, false)
-    }
-}
-
-impl Drop for CachedAudioEndpoint {
-    fn drop(&mut self) {
-        if crate::is_process_shutting_down() {
-            std::mem::forget(self.notify_client.take());
-            std::mem::forget(self.endpoint.take());
-            std::mem::forget(self.enumerator.take());
-            std::mem::forget(self._com.take());
-            return;
-        }
-        self.unregister_notify();
-        self.notify_client = None;
-        self.endpoint = None;
-        self.enumerator = None;
-        let _ = self._com.take();
-    }
-}
-
-fn bind_default_audio_endpoint(enumerator: &IMMDeviceEnumerator) -> Option<IAudioEndpointVolume> {
-    let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.ok()?;
-    unsafe { device.Activate(CLSCTX_ALL, None) }.ok()
-}
-
-thread_local! {
-    static THREAD_AUDIO_ENDPOINT: RefCell<Option<CachedAudioEndpoint>> = const { RefCell::new(None) };
-}
-
-/// Explicitly drops the calling thread's cached `IAudioEndpointVolume` + `IMMNotificationClient`
-/// before its enclosing `ComGuard` tears down the thread's COM apartment.
-pub fn release_thread_audio_endpoint() {
-    let _ = THREAD_AUDIO_ENDPOINT.try_with(|cell| {
-        let _ = cell.borrow_mut().take();
-    });
-}
-
-fn query_audio_volume() -> (Option<u8>, bool) {
-    THREAD_AUDIO_ENDPOINT.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let cached = guard.get_or_insert_with(CachedAudioEndpoint::new);
-        cached.query()
-    })
-}
-
-/// Queries live Windows endpoint audio volume `(percent, is_muted)` directly via
-/// `IAudioEndpointVolume`.
-pub fn query_audio_volume_live() -> (Option<u8>, bool) {
-    query_audio_volume()
 }
 
 /// Returns `true` when the active Windows user default UI language is Chinese (`LANG_CHINESE == 0x04`).
@@ -399,7 +177,8 @@ pub fn get_system_status_localized(is_zh: bool) -> SystemStatus {
             (false, None, false)
         };
 
-    let (volume_percent, is_muted) = query_audio_volume();
+    // CoreAudio volume/mute telemetry is owned exclusively by `shell-app/os_services/audio_endpoint`.
+    let (volume_percent, is_muted) = (None, false);
 
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,

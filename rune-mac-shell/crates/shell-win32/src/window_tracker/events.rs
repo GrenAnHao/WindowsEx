@@ -46,7 +46,6 @@ use super::enumerate::{
     is_shell_desktop_or_taskbar_class, is_taskbar_eligible_window, read_dwm_cloaked,
     read_window_class,
 };
-use super::system_status::release_thread_audio_endpoint;
 
 const WM_TRACKER_REFRESH: u32 = WM_USER + 0x201;
 pub(super) const WM_TRACKER_WINEVENT: u32 = WM_USER + 0x202;
@@ -1285,7 +1284,6 @@ fn run_tracker_thread(
             drop(reclaimed);
         }
     }
-    release_thread_audio_endpoint();
     crate::tray::release_thread_tray_uia();
 }
 

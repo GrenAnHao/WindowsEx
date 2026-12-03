@@ -22,7 +22,7 @@
 //!   active, and otherwise unregisters both callbacks on an MTA worker.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -202,6 +202,147 @@ pub fn set_master_mute(muted: bool) -> Result<bool, String> {
             .map_err(|e| format!("SetMute failed: {e}"))?;
         Ok(muted)
     })
+}
+
+/// Sets the default render endpoint's master volume scalar (`0.0..=1.0`) and optionally updates
+/// mute state in a single self-healing COM transaction.
+pub fn set_master_volume_with_mute(scalar: f32, muted: Option<bool>) -> Result<u8, String> {
+    let clamped = if scalar.is_finite() {
+        scalar.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    with_self_healing_endpoint(|ep| {
+        if let Some(m) = muted {
+            unsafe { ep.SetMute(m, std::ptr::null()) }
+                .map_err(|e| format!("SetMute failed: {e}"))?;
+        }
+        unsafe { ep.SetMasterVolumeLevelScalar(clamped, std::ptr::null()) }
+            .map_err(|e| format!("SetMasterVolumeLevelScalar failed: {e}"))?;
+        Ok(scalar_to_percent(clamped))
+    })
+}
+
+/// Adjusts the default render endpoint's master volume by `delta` (e.g. `±0.04`) with
+/// stale-endpoint self-healing and returns the resulting rounded percentage (`0..=100`).
+pub fn adjust_master_volume_scalar(delta: f32) -> Result<u8, String> {
+    with_self_healing_endpoint(|ep| {
+        let current = unsafe { ep.GetMasterVolumeLevelScalar() }
+            .map_err(|e| format!("GetMasterVolumeLevelScalar failed: {e}"))?;
+        let next = if delta.is_finite() {
+            (current + delta).clamp(0.0, 1.0)
+        } else {
+            current.clamp(0.0, 1.0)
+        };
+        unsafe { ep.SetMasterVolumeLevelScalar(next, std::ptr::null()) }
+            .map_err(|e| format!("SetMasterVolumeLevelScalar failed: {e}"))?;
+        Ok(scalar_to_percent(next))
+    })
+}
+
+/// Toggles the default render endpoint's mute state with stale-endpoint self-healing.
+pub fn toggle_master_mute() -> Result<bool, String> {
+    with_self_healing_endpoint(|ep| {
+        let current = unsafe { ep.GetMute() }
+            .map_err(|e| format!("GetMute failed: {e}"))?
+            .as_bool();
+        let next = !current;
+        unsafe { ep.SetMute(next, std::ptr::null()) }
+            .map_err(|e| format!("SetMute failed: {e}"))?;
+        Ok(next)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Lock-Free Coalescing Async Volume / Mute Dispatch (OS MTA Thread Pool)
+// ---------------------------------------------------------------------------
+
+const AUDIO_PENDING_NO_VOLUME_BITS: u32 = u32::MAX;
+const AUDIO_PENDING_NO_MUTE: u8 = u8::MAX;
+
+static AUDIO_PENDING_VOLUME_BITS: AtomicU32 = AtomicU32::new(AUDIO_PENDING_NO_VOLUME_BITS);
+static AUDIO_PENDING_MUTE: AtomicU8 = AtomicU8::new(AUDIO_PENDING_NO_MUTE);
+static AUDIO_WRITE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn encode_pending_volume_bits(scalar: f32) -> u32 {
+    let clamped = if scalar.is_finite() {
+        scalar.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let bits = clamped.to_bits();
+    debug_assert_ne!(bits, AUDIO_PENDING_NO_VOLUME_BITS);
+    bits
+}
+
+fn schedule_pending_audio_drain() {
+    if AUDIO_WRITE_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    submit_mta(drain_pending_audio_writes);
+}
+
+fn drain_pending_audio_writes() {
+    loop {
+        let mute_cmd = AUDIO_PENDING_MUTE.swap(AUDIO_PENDING_NO_MUTE, Ordering::AcqRel);
+        let vol_bits =
+            AUDIO_PENDING_VOLUME_BITS.swap(AUDIO_PENDING_NO_VOLUME_BITS, Ordering::AcqRel);
+        if mute_cmd != AUDIO_PENDING_NO_MUTE || vol_bits != AUDIO_PENDING_NO_VOLUME_BITS {
+            let mute_opt = (mute_cmd != AUDIO_PENDING_NO_MUTE).then_some(mute_cmd != 0);
+            let vol_opt = (vol_bits != AUDIO_PENDING_NO_VOLUME_BITS)
+                .then(|| f32::from_bits(vol_bits).clamp(0.0, 1.0));
+            let _ = with_self_healing_endpoint(|ep| {
+                if let Some(m) = mute_opt {
+                    unsafe { ep.SetMute(m, std::ptr::null()) }
+                        .map_err(|e| format!("SetMute failed: {e}"))?;
+                }
+                if let Some(scalar) = vol_opt {
+                    unsafe { ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null()) }
+                        .map_err(|e| format!("SetMasterVolumeLevelScalar failed: {e}"))?;
+                }
+                Ok(())
+            });
+        }
+
+        AUDIO_WRITE_ACTIVE.store(false, Ordering::Release);
+        let has_more = AUDIO_PENDING_VOLUME_BITS.load(Ordering::Acquire)
+            != AUDIO_PENDING_NO_VOLUME_BITS
+            || AUDIO_PENDING_MUTE.load(Ordering::Acquire) != AUDIO_PENDING_NO_MUTE;
+        if !has_more
+            || AUDIO_WRITE_ACTIVE
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            break;
+        }
+    }
+}
+
+/// Schedules a lock-free latest-value-wins asynchronous master volume (and optional mute) update
+/// on the OS MTA thread pool, coalescing rapid slider drags without ever touching COM on the UI
+/// thread.
+pub fn request_master_volume_with_mute_async(scalar: f32, muted: Option<bool>) {
+    let bits = encode_pending_volume_bits(scalar);
+    AUDIO_PENDING_VOLUME_BITS.store(bits, Ordering::Release);
+    if let Some(m) = muted {
+        AUDIO_PENDING_MUTE.store(u8::from(m), Ordering::Release);
+    }
+    schedule_pending_audio_drain();
+}
+
+/// Schedules a lock-free latest-value-wins asynchronous master volume update (`0.0..=1.0`) on the
+/// OS MTA thread pool without changing mute state.
+pub fn request_master_volume_async(scalar: f32) {
+    request_master_volume_with_mute_async(scalar, None);
+}
+
+/// Schedules a lock-free latest-value-wins asynchronous mute state update on the OS MTA pool.
+pub fn request_mute_async(muted: bool) {
+    AUDIO_PENDING_MUTE.store(u8::from(muted), Ordering::Release);
+    schedule_pending_audio_drain();
 }
 
 // ---------------------------------------------------------------------------
@@ -827,5 +968,15 @@ mod tests {
             );
         }
         drop(watcher);
+
+        // Repeated cache invalidation + live reads must rebind cleanly without panicking.
+        for _ in 0..8 {
+            invalidate_cached_audio_endpoint();
+            let _ = read_current_audio();
+        }
+        assert_ne!(encode_pending_volume_bits(0.0), AUDIO_PENDING_NO_VOLUME_BITS);
+        assert_ne!(encode_pending_volume_bits(1.0), AUDIO_PENDING_NO_VOLUME_BITS);
+        assert_eq!(encode_pending_volume_bits(f32::NAN), 0.0_f32.to_bits());
+        assert_eq!(encode_pending_volume_bits(1.5), 1.0_f32.to_bits());
     }
 }

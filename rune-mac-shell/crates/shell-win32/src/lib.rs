@@ -47,21 +47,17 @@ pub use badges::{
     resolve_toast_icon_uri,
 };
 pub use controls::{
-    AboutPcInfo, MediaCommand, MediaStatus, TileMode, WifiStatus, WindowAction,
-    adjust_master_volume, are_desktop_icons_visible, center_window_75_percent, close_window,
-    compute_tiled_rect, current_os_version, execute_window_action, focus_specific_hwnd,
-    force_quit_window_process, get_about_pc_summary, get_master_volume_and_mute, get_media_status,
-    get_panel_brightness, has_file_association, is_window_minimized, is_window_topmost,
-    lock_workstation, maximize_window, minimize_window, open_path_safely, open_settings_uri,
-    open_system_information, open_system_settings, open_task_manager, query_system_min_animate,
-    query_system_reduce_motion, query_system_reduce_transparency,
-    query_system_window_animations_disabled, query_wifi_status, read_apps_use_light_theme,
-    read_enable_transparency, read_system_uses_light_theme, request_master_volume_async,
-    request_master_volume_with_mute_async, request_mute_async, request_panel_brightness_async,
+    AboutPcInfo, MediaStatus, TileMode, WifiStatus, WindowAction, are_desktop_icons_visible,
+    center_window_75_percent, close_window, compute_tiled_rect, current_os_version,
+    execute_window_action, focus_specific_hwnd, force_quit_window_process, get_about_pc_summary,
+    has_file_association, is_window_minimized, is_window_topmost, lock_workstation,
+    maximize_window, minimize_window, open_path_safely, open_settings_uri, open_system_information,
+    open_system_settings, open_task_manager, query_system_min_animate, query_system_reduce_motion,
+    query_system_reduce_transparency, query_system_window_animations_disabled, query_wifi_status,
+    read_apps_use_light_theme, read_enable_transparency, read_system_uses_light_theme,
     resolve_reduce_transparency, resolve_system_window_animations_disabled, reveal_in_explorer,
-    send_media_command, set_desktop_icons_visible, set_master_volume, set_mute,
-    set_panel_brightness, sleep_system, tile_window_left_half, tile_window_right_half,
-    toggle_mute, toggle_window_topmost,
+    set_desktop_icons_visible, sleep_system, tile_window_left_half, tile_window_right_half,
+    toggle_window_topmost,
 };
 pub use dock_click::{
     AtomicRestoreOps, AtomicRestoreOutcome, DockClickAction, DockClickInput, DockClickOutcome,
@@ -276,13 +272,12 @@ pub use window_tracker::{
     is_true_fullscreen_window_on_monitor, is_window_movesize_active, launch_new_window,
     load_pinned_taskbar_shortcuts, merge_pinned_and_running, minimize_all_windows,
     minimize_all_windows_for_app_hwnd, normalize_helper_exe_path, pinned_match_score,
-    probe_foreground_window_mode, query_active_focus_monitor, query_audio_volume_live,
-    query_monitor_window_modes, query_primary_usable_desktop_rect,
-    query_should_dodge_maximized_windows, query_should_dodge_windows,
-    query_usable_desktop_rect_for_hwnd, query_usable_desktop_rect_for_hwnd_on_active_dock,
-    quit_app, rect_covers_monitor, rect_covers_monitor_with_tolerance,
-    rect_overlaps_dock_resting_zone, rect_spans_workarea_height, release_thread_audio_endpoint,
-    resolve_flash_event_for_snapshot, restore_window_preserve_others, select_next_cycle_window,
+    probe_foreground_window_mode, query_active_focus_monitor, query_monitor_window_modes,
+    query_primary_usable_desktop_rect, query_should_dodge_maximized_windows,
+    query_should_dodge_windows, query_usable_desktop_rect_for_hwnd,
+    query_usable_desktop_rect_for_hwnd_on_active_dock, quit_app, rect_covers_monitor,
+    rect_covers_monitor_with_tolerance, rect_overlaps_dock_resting_zone,
+    rect_spans_workarea_height, resolve_flash_event_for_snapshot, restore_window_preserve_others, select_next_cycle_window,
     set_tray_hover_winevent_watch, should_accept_winevent_entry,
     should_dispatch_tray_hover_winevent, squirrel_stub_matches,
     take_external_foreground_zorder_dirty,
@@ -382,6 +377,7 @@ impl ComGuard {
     /// the thread's existing STA reference count when already initialized in
     /// `COINIT_APARTMENTTHREADED` (`RPC_E_CHANGED_MODE`), guaranteeing the thread's COM apartment
     /// stays alive for the full lifetime of TLS-cached COM interfaces.
+    #[cfg(test)]
     pub(crate) fn init_mta_or_retain() -> Self {
         use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
         use windows::Win32::System::Com::{

@@ -153,7 +153,6 @@ fn write_internal_lcd_brightness(percent: u8) -> bool {
 // ---------------------------------------------------------------------------
 
 fn connect_wmi_root_wmi() -> Option<IWbemServices> {
-    let _com = MtaComGuard::enter();
     unsafe {
         let locator: IWbemLocator =
             CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -207,6 +206,8 @@ fn read_wmi_variant(obj: &IWbemClassObject, prop: &str) -> Option<VARIANT> {
 }
 
 fn read_wmi_brightness() -> Option<u8> {
+    // Keep MTA COM initialized strictly longer than all WMI COM interfaces (`svc`, `obj`).
+    let _com = MtaComGuard::enter();
     let svc = connect_wmi_root_wmi()?;
     let obj = query_first_wmi_object(
         &svc,
@@ -238,6 +239,8 @@ fn put_wmi_int(obj: &IWbemClassObject, name: &str, vt: VARENUM, val: i32) -> boo
 }
 
 fn write_wmi_brightness(percent: u8) -> bool {
+    // Keep MTA COM initialized strictly longer than all WMI COM interfaces (`svc`, `inst`, `args`).
+    let _com = MtaComGuard::enter();
     let Some(svc) = connect_wmi_root_wmi() else {
         return false;
     };

@@ -97,7 +97,13 @@ pub(crate) fn build_initial_menubar_state(
         tray_items: icon_store.build_tray_items(seeded_tray),
         ..Default::default()
     };
-    let status = get_system_status_localized(locale == UiLocale::ZhCn);
+    let mut status = get_system_status_localized(locale == UiLocale::ZhCn);
+    if status.volume_percent.is_none()
+        && let Some(audio) = crate::os_services::read_current_audio()
+    {
+        status.volume_percent = Some(audio.volume_percent);
+        status.is_muted = audio.muted;
+    }
     apply_system_status(&mut state, &status, locale);
     let fg = get_foreground_info();
     let manageable = fg.hwnd != 0 && is_manageable_foreground_window(fg.hwnd);

@@ -3133,7 +3133,6 @@ dependencies = [
  "shell-ui",
  "windows",
  "windows-core",
- "windows-future",
  "windows-link",
  "windows-registry",
  "windows-threading",

@@ -7,31 +7,17 @@ description = "Win32 Shell, ExplorerGuard, AppBar, Window Tracking, System Statu
 
 [dependencies]
 windows-core = { workspace = true }
-windows-future = "0.3"
 windows-link = { workspace = true }
 windows-registry = { workspace = true }
 windows-threading = { workspace = true }
 windows-version = { workspace = true }
 windows = { workspace = true, features = [
-    "ApplicationModel",
-    "ApplicationModel_Core",
-    "Devices_Radios",
-    "Foundation",
-    "Foundation_Collections",
-    "Graphics_Imaging",
-    "Management_Deployment",
-    "Media_Control",
-    "Networking_Connectivity",
-    "Storage_Streams",
-    "System_Power",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
-    "Win32_Media_Audio",
-    "Win32_Media_Audio_Endpoints",
     "Win32_NetworkManagement_WiFi",
     "Win32_Security",
     "Win32_Storage_EnhancedStorage",

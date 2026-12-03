@@ -1023,24 +1023,24 @@ fn cached_audio_endpoint_retains_sta_when_outer_sta_guard_drops_early() {
 
     thread::spawn(move || {
         assert_eq!(explicit_apt(), None);
+        let retained_guard;
         {
             let _outer_sta = ComGuard::init_sta();
-            let _ = query_audio_volume_live();
+            retained_guard = ComGuard::init_mta_or_retain();
         }
         let retained = explicit_apt()
             .expect("STA refcount must be retained after scoped outer ComGuard::init_sta drops");
         assert!(retained == APTTYPE_STA || retained == APTTYPE_MAINSTA);
 
-        let _ = query_audio_volume_live();
-        release_thread_audio_endpoint();
+        drop(retained_guard);
         assert_eq!(
             explicit_apt(),
             None,
-            "STA refcount must drop to zero once release_thread_audio_endpoint() runs"
+            "STA refcount must drop to zero once inner retained ComGuard drops"
         );
     })
     .join()
-    .expect("scoped STA audio endpoint test panicked");
+    .expect("scoped STA retention test panicked");
 }
 
 #[test]

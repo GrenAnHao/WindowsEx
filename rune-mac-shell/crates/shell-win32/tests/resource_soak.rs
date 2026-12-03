@@ -20,10 +20,9 @@ use shell_ui::{
 use shell_win32::{
     DOCK_ICON_SIZE, DockOrderTracker, GenieSnapshotCache, PinnedShortcut, WindowBgraSnapshot,
     clear_app_hidden_hwnds, enumerate_taskbar_windows, enumerate_toolbar_tray_icons,
-    extract_icon_from_path, extract_recycle_bin_icon, get_media_status,
-    get_process_resource_snapshot, hidden_app_hwnds, prune_dead_app_hidden_hwnds,
-    query_action_center_toasts, query_audio_volume_live, query_wifi_status,
-    record_app_hidden_hwnds, release_thread_audio_endpoint,
+    extract_icon_from_path, extract_recycle_bin_icon, get_process_resource_snapshot,
+    hidden_app_hwnds, prune_dead_app_hidden_hwnds, query_action_center_toasts, query_wifi_status,
+    record_app_hidden_hwnds,
 };
 
 static PROCESS_SOAK_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
@@ -36,15 +35,13 @@ fn soak_300_cycles_zero_gdi_and_user_handle_leak() {
     let notepad = Path::new(r"C:\Windows\System32\notepad.exe");
     assert!(notepad.exists(), "notepad.exe required for icon soak test");
 
-    // Warm up once-per-process caches / COM / Shell image factory / Wlan / GSMTC / SQLite before baseline.
+    // Warm up once-per-process caches / COM / Shell image factory / Wlan / SQLite before baseline.
     let mut prev_tray_fingerprints = HashSet::new();
     for _ in 0..5 {
         let _ = extract_icon_from_path(notepad, DOCK_ICON_SIZE);
         let _ = extract_recycle_bin_icon(true);
         let _ = enumerate_taskbar_windows();
-        let _ = query_audio_volume_live();
         let _ = query_wifi_status();
-        let _ = get_media_status();
         let _ = query_action_center_toasts();
         let tray = enumerate_toolbar_tray_icons();
         prev_tray_fingerprints.extend(tray.into_iter().map(|t| t.id));
@@ -57,10 +54,8 @@ fn soak_300_cycles_zero_gdi_and_user_handle_leak() {
         assert!(icon.width > 0 && icon.height > 0);
         let _ = extract_recycle_bin_icon(cycle % 2 == 0);
         let _windows = enumerate_taskbar_windows();
-        let _audio = query_audio_volume_live();
         if cycle % 5 == 0 {
             let _wifi = query_wifi_status();
-            let _media = get_media_status();
             let _toasts = query_action_center_toasts();
         }
         let tray = enumerate_toolbar_tray_icons();
@@ -483,29 +478,4 @@ fn genie_snapshot_cache_rejects_pid_reused_hwnd_in_ram_and_disk() {
         let _ = DestroyWindow(live_hwnd);
     }
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn audio_endpoint_cache_reinitializes_and_releases_thread_state_without_handle_leak() {
-    let _exclusive = PROCESS_SOAK_LOCK
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
-    for _ in 0..3 {
-        let _ = query_audio_volume_live();
-        release_thread_audio_endpoint();
-    }
-    let before = get_process_resource_snapshot();
-    for _ in 0..25 {
-        let _ = query_audio_volume_live();
-        release_thread_audio_endpoint();
-    }
-    let after = get_process_resource_snapshot();
-    assert_eq!(after.gdi_objects, before.gdi_objects);
-    assert!(after.user_objects <= before.user_objects);
-    assert!(
-        after.kernel_handles <= before.kernel_handles + 8,
-        "repeated CachedAudioEndpoint init + release leaked kernel handles: before={}, after={}",
-        before.kernel_handles,
-        after.kernel_handles
-    );
 }

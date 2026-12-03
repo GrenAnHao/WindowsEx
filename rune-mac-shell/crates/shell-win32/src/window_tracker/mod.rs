@@ -75,7 +75,7 @@ pub use geometry::{
 pub use system_status::{
     SystemStatus, detect_system_locale_is_zh, format_macos_datetime,
     format_macos_datetime_localized, format_macos_datetime_parts, get_system_status,
-    get_system_status_localized, query_audio_volume_live, release_thread_audio_endpoint,
+    get_system_status_localized,
 };
 
 #[cfg(test)]
