@@ -8,7 +8,8 @@
 //!    anywhere in the workspace).
 //! 4. No blocking WinRT `.get()` calls inside UI, compositor, or WinRT modules, and WinRT `.join()`
 //!    strictly confined to `crates/shell-app/src/os_services/` MTA thread-pool paths.
-//! 5. `GetIconInfo`, `OpenProcess`, and `VirtualAllocEx` strictly inside `shell-win32/src/raii.rs`.
+//! 5. `GetIconInfo`, `OpenProcess`, and `VirtualAllocEx` strictly inside `shell-win32/src/raii`
+//!    module (`raii.rs` or `raii/**/*.rs`).
 //! 6. Every entry in `shell_ui::CONCENTRIC_CORNER_SPECS` obeys `|R_outer - (R_inner + Pad)| <= 1.0`.
 //! 7. Pure UI crates (`shell-ui`, `macos-kit`, `macos-kit-studio`) have zero `windows*` dependencies
 //!    and enforce `#![forbid(unsafe_code)]`; workspace never depends on competing `windows-*` UI
@@ -41,10 +42,45 @@ fn collect_prod_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
                 continue;
             }
             collect_prod_rs_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
+        } else if path.extension().is_some_and(|e| e == "rs")
+            && !path.file_name().is_some_and(|n| n == "tests.rs")
+        {
             out.push(path);
         }
     }
+}
+
+/// Collects all production `.rs` source files for `crates/<crate_name>/src/<module_name>`,
+/// matching both single-file (`<module_name>.rs`) and directory (`<module_name>/**/*.rs`) modules.
+fn module_sources(crate_name: &str, module_name: &str) -> Vec<PathBuf> {
+    let src_dir = workspace_crates_dir().join(crate_name).join("src");
+    let mut out = Vec::new();
+    let single_file = src_dir.join(format!("{module_name}.rs"));
+    if single_file.is_file() {
+        out.push(single_file);
+    }
+    let mod_dir = src_dir.join(module_name);
+    if mod_dir.is_dir() {
+        collect_prod_rs_files(&mod_dir, &mut out);
+    }
+    out.sort();
+    out
+}
+
+/// Returns `true` when `path` belongs to `crates/<crate_name>/src/<module_name>` (either
+/// `<module_name>.rs` or any `.rs` file inside `<module_name>/`).
+fn is_in_module(path: &Path, crate_name: &str, module_name: &str) -> bool {
+    let src_dir = workspace_crates_dir().join(crate_name).join("src");
+    path == src_dir.join(format!("{module_name}.rs")) || path.starts_with(src_dir.join(module_name))
+}
+
+/// Collects all production `.rs` source files belonging to `shell-app`'s entrypoint and extracted
+/// `app` orchestration modules (`src/main.rs`, `src/main/**/*.rs`, `src/app.rs`, `src/app/**/*.rs`).
+fn shell_app_main_sources() -> Vec<PathBuf> {
+    let mut out = module_sources("shell-app", "main");
+    out.extend(module_sources("shell-app", "app"));
+    out.sort();
+    out
 }
 
 /// Strips `//` line comments, `/* ... */` block comments, and any `#[cfg(test)] mod ... { ... }`
@@ -174,30 +210,56 @@ fn strip_comments_and_inline_tests(src: &str) -> String {
 
     let no_comments = String::from_utf8_lossy(&no_comments).into_owned();
 
-    // Strip any `#[cfg(test)]` item blocks by tracking brace balance.
+    // Strip any `#[cfg(test)]` item blocks (`{ ... }`) or semicolon declarations (`mod tests;`,
+    // `static ...;`), respecting `[...]` / `(...)` nesting so array types like `[f32; 4]` don't
+    // terminate early.
     let mut out = String::with_capacity(no_comments.len());
     let mut rest = no_comments.as_str();
     while let Some(pos) = rest.find("#[cfg(test)]") {
         out.push_str(&rest[..pos]);
         let after_attr = &rest[pos + "#[cfg(test)]".len()..];
-        let Some(open_brace) = after_attr.find('{') else {
-            rest = after_attr;
-            break;
-        };
-        let mut depth = 0usize;
+        let bytes = after_attr.as_bytes();
+        let mut idx = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut paren_depth = 0usize;
         let mut end_idx = after_attr.len();
-        for (idx, ch) in after_attr[open_brace..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        end_idx = open_brace + idx + 1;
-                        break;
+        let mut found_delimiter = false;
+        while idx < bytes.len() {
+            match bytes[idx] {
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.saturating_sub(1),
+                b';' if bracket_depth == 0 && paren_depth == 0 => {
+                    end_idx = idx + 1;
+                    found_delimiter = true;
+                    break;
+                }
+                b'{' if bracket_depth == 0 && paren_depth == 0 => {
+                    let mut depth = 0usize;
+                    for (rel, ch) in after_attr[idx..].char_indices() {
+                        match ch {
+                            '{' => depth += 1,
+                            '}' => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    end_idx = idx + rel + 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
                     }
+                    found_delimiter = true;
+                    break;
                 }
                 _ => {}
             }
+            idx += 1;
+        }
+        if !found_delimiter {
+            rest = after_attr;
+            break;
         }
         rest = &after_attr[end_idx..];
     }
@@ -246,8 +308,15 @@ fn redline_no_load_system_fonts_anywhere() {
 
 #[test]
 fn redline_dock_never_uses_appbar_or_spi_setworkarea() {
+    let crates_dir = workspace_crates_dir();
     let mut files = Vec::new();
-    collect_prod_rs_files(&workspace_crates_dir(), &mut files);
+    collect_prod_rs_files(&crates_dir, &mut files);
+
+    let multi_monitor_files = module_sources("shell-app", "multi_monitor");
+    assert!(
+        !multi_monitor_files.is_empty(),
+        "expected crates/shell-app/src/multi_monitor module to exist for Dock AppBar/WorkArea lint"
+    );
 
     let mut saw_multi_monitor = false;
     let mut violations = Vec::new();
@@ -259,15 +328,18 @@ fn redline_dock_never_uses_appbar_or_spi_setworkarea() {
             violations.push(format!("ABE_BOTTOM forbidden globally: {}", path.display()));
         }
 
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if name == "multi_monitor.rs" {
+        let is_multi_monitor = is_in_module(&path, "shell-app", "multi_monitor");
+        if is_multi_monitor {
             saw_multi_monitor = true;
         }
-        let is_dock_file = name.contains("dock") || name == "multi_monitor.rs";
+        let is_dock_file = is_multi_monitor
+            || path.strip_prefix(&crates_dir).ok().is_some_and(|rel| {
+                rel.components().skip(2).any(|c| {
+                    c.as_os_str()
+                        .to_str()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("dock"))
+                })
+            });
         if is_dock_file {
             for forbidden in ["SHAppBarMessage", "ABE_BOTTOM", "SPI_SETWORKAREA"] {
                 if prod.contains(forbidden) {
@@ -278,7 +350,7 @@ fn redline_dock_never_uses_appbar_or_spi_setworkarea() {
     }
     assert!(
         saw_multi_monitor,
-        "expected crates/shell-app/src/multi_monitor.rs to be scanned by Dock AppBar/WorkArea lint"
+        "expected crates/shell-app/src/multi_monitor module to be scanned by Dock AppBar/WorkArea lint"
     );
     assert!(
         violations.is_empty(),
@@ -288,6 +360,10 @@ fn redline_dock_never_uses_appbar_or_spi_setworkarea() {
 
 #[test]
 fn redline_no_blocking_winrt_get_in_ui_or_winrt_modules() {
+    assert!(
+        !module_sources("shell-win32", "controls").is_empty(),
+        "expected crates/shell-win32/src/controls module to exist"
+    );
     let mut files = Vec::new();
     collect_prod_rs_files(&workspace_crates_dir(), &mut files);
 
@@ -295,6 +371,7 @@ fn redline_no_blocking_winrt_get_in_ui_or_winrt_modules() {
     for path in files {
         let content = fs::read_to_string(&path).expect("read .rs");
         let prod = strip_comments_and_inline_tests(&content);
+        let in_controls = is_in_module(&path, "shell-win32", "controls");
         for (idx, line) in prod.lines().enumerate() {
             if !line.contains(".get()") {
                 continue;
@@ -302,12 +379,8 @@ fn redline_no_blocking_winrt_get_in_ui_or_winrt_modules() {
             // Note: `rune::Live::get()` in UI transforms has receiver like `slot.icon_lift.get()`,
             // `slot.offset_x.get()`, or `self.enter_opacity.get()`. Reject any `.get()` that looks
             // like WinRT async completion (`Async`, `Request`, `Media`, `TryGet`, `hwnd.get()`, etc.
-            // except RawWindowHandle `win32.hwnd.get()`), and forbid all `.get()` inside `controls.rs`.
+            // except RawWindowHandle `win32.hwnd.get()`), and forbid all `.get()` inside `controls`.
             let normalized = line.trim();
-            let in_controls = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n == "controls.rs");
             let is_known_safe_non_winrt = normalized.contains(".icon_lift.get()")
                 || normalized.contains(".offset_x.get()")
                 || normalized.contains("enter_opacity.get()")
@@ -330,12 +403,16 @@ fn redline_no_blocking_winrt_get_in_ui_or_winrt_modules() {
 
 #[test]
 fn redline_native_handles_contained_inside_raii_module() {
+    assert!(
+        !module_sources("shell-win32", "raii").is_empty(),
+        "expected crates/shell-win32/src/raii module to exist"
+    );
     let mut files = Vec::new();
     collect_prod_rs_files(&workspace_crates_dir(), &mut files);
 
     let mut violations = Vec::new();
     for path in files {
-        let is_raii_mod = path.ends_with(Path::new("shell-win32").join("src").join("raii.rs"));
+        let is_raii_mod = is_in_module(&path, "shell-win32", "raii");
         if is_raii_mod {
             continue;
         }
@@ -343,13 +420,13 @@ fn redline_native_handles_contained_inside_raii_module() {
         let prod = strip_comments_and_inline_tests(&content);
         for symbol in ["GetIconInfo", "OpenProcess", "VirtualAllocEx"] {
             if prod.contains(symbol) {
-                violations.push(format!("{} uses {symbol} outside raii.rs", path.display()));
+                violations.push(format!("{} uses {symbol} outside raii module", path.display()));
             }
         }
     }
     assert!(
         violations.is_empty(),
-        "bare Win32 resource API used outside raii.rs: {violations:?}"
+        "bare Win32 resource API used outside raii module: {violations:?}"
     );
 }
 
@@ -372,29 +449,45 @@ fn redline_concentric_corner_tokens_satisfy_equation() {
 /// Regression guard: emptying the process working set (or trimming the process-shared GPU
 /// device) on every popover / Spotlight / tooltip release pages out the live Dock and MenuBar
 /// and makes every later frame stall on page faults. Only the one-shot startup trim in
-/// `shell-app/src/main.rs` may call `trim_process_working_set`, and no crate may call
+/// `shell-app/src/{main,app}` may call `trim_process_working_set`, and no crate may call
 /// `trim_dxgi_device`.
 #[test]
 fn redline_no_working_set_or_gpu_trim_on_hot_paths() {
+    assert!(
+        !module_sources("shell-win32", "explorer_guard").is_empty(),
+        "expected crates/shell-win32/src/explorer_guard module to exist"
+    );
+    assert!(
+        !shell_app_main_sources().is_empty(),
+        "expected crates/shell-app/src/main module to exist"
+    );
+
     let mut files = Vec::new();
     collect_prod_rs_files(&workspace_crates_dir(), &mut files);
 
+    let mut startup_trim_calls = 0usize;
     let mut violations = Vec::new();
     for path in files {
         let content = fs::read_to_string(&path).expect("read .rs");
         let prod = strip_comments_and_inline_tests(&content);
-        let is_definition = path.ends_with(Path::new("shell-win32").join("src").join("explorer_guard.rs"))
+        let is_definition = is_in_module(&path, "shell-win32", "explorer_guard")
             || path.ends_with(Path::new("shell-win32").join("src").join("lib.rs"));
-        let is_startup_main = path.ends_with(Path::new("shell-app").join("src").join("main.rs"));
+        let is_startup_main =
+            is_in_module(&path, "shell-app", "main") || is_in_module(&path, "shell-app", "app");
         if !is_definition && !is_startup_main && prod.contains("trim_process_working_set") {
             violations.push(format!("{} calls trim_process_working_set", path.display()));
         }
-        if is_startup_main && prod.matches("trim_process_working_set()").count() > 1 {
-            violations.push(format!("{} trims the working set more than once", path.display()));
+        if is_startup_main {
+            startup_trim_calls += prod.matches("trim_process_working_set()").count();
         }
         if prod.contains("trim_dxgi_device") {
             violations.push(format!("{} calls trim_dxgi_device", path.display()));
         }
+    }
+    if startup_trim_calls > 1 {
+        violations.push(format!(
+            "shell-app main/app startup trims the working set {startup_trim_calls} times (max 1)"
+        ));
     }
 
     for rel in [
@@ -414,33 +507,42 @@ fn redline_no_working_set_or_gpu_trim_on_hot_paths() {
     );
 }
 
-/// Regression guard: MenuBar/Dock persistent overlays in `main.rs` must size & position in
-/// exact device pixels via `SetWindowPos` (`position_window_px`), never via Rune's DIP
+/// Regression guard: MenuBar/Dock persistent overlays in `shell-app/src/{main,app}` must size &
+/// position in exact device pixels via `SetWindowPos` (`position_window_px`), never via Rune's DIP
 /// `resize_instant` (which queues later on the event loop and multiplies by winit's cached scale
 /// factor, overwriting exact pixel bounds).
 #[test]
 fn redline_shell_overlays_never_resized_via_rune_dip_frames() {
-    let main_path = workspace_crates_dir()
-        .join("shell-app")
-        .join("src")
-        .join("main.rs");
-    let content = fs::read_to_string(&main_path).expect("read main.rs");
-    let prod = strip_comments_and_inline_tests(&content);
+    let main_files = shell_app_main_sources();
     assert!(
-        !prod.contains("resize_instant("),
-        "persistent overlay relayout in {} must not call resize_instant(",
-        main_path.display()
+        !main_files.is_empty(),
+        "expected crates/shell-app/src/main module to exist"
+    );
+    let mut violations = Vec::new();
+    for path in main_files {
+        let content = fs::read_to_string(&path).expect("read shell-app main/app source");
+        let prod = strip_comments_and_inline_tests(&content);
+        if prod.contains("resize_instant(") {
+            violations.push(format!(
+                "persistent overlay relayout in {} must not call resize_instant(",
+                path.display()
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "persistent overlay relayout used Rune DIP resize_instant(: {violations:?}"
     );
 }
 
 /// Regression guard (Round 2):
 /// 1. `fn main()` in `shell-app/src/main.rs` MUST enable `PER_MONITOR_AWARE_V2` on its first line
 ///    before any Win32 / winit / Rune initialization.
-/// 2. `shell-app/src/main.rs` MUST NOT register secondary/primary `MenuBarAppBar` or broadcast
+/// 2. `shell-app/src/{main,app}` MUST NOT register secondary/primary `MenuBarAppBar` or broadcast
 ///    `HWND_BROADCAST` `SPI_SETWORKAREA` (pure kernel `SPI_SETWORKAREA` + targeted single-HWND
 ///    clearance only).
 /// 3. No production file in `crates/` may combine `HWND_BROADCAST` with `SPI_SETWORKAREA` inside
-///    a broadcast call, and `appbar.rs` must contain zero `HWND_BROADCAST`.
+///    a broadcast call, and `shell-win32/src/appbar` module must contain zero `HWND_BROADCAST`.
 #[test]
 fn redline_pmv2_first_line_and_no_hwnd_broadcast_workarea() {
     let crates_dir = workspace_crates_dir();
@@ -459,22 +561,40 @@ fn redline_pmv2_first_line_and_no_hwnd_broadcast_workarea() {
         "first statement of fn main() MUST call enable_process_per_monitor_dpi_v2(); got: {:?}",
         &body_after_brace[..body_after_brace.len().min(120)]
     );
-    assert!(
-        !main_prod.contains("MenuBarAppBar::register"),
-        "shell-app/src/main.rs must use pure kernel SPI_SETWORKAREA, not MenuBarAppBar::register"
-    );
-    assert!(
-        !main_prod.contains("HWND_BROADCAST"),
-        "shell-app/src/main.rs must never use HWND_BROADCAST"
-    );
 
-    let appbar_path = crates_dir.join("shell-win32").join("src").join("appbar.rs");
-    let appbar_prod =
-        strip_comments_and_inline_tests(&fs::read_to_string(&appbar_path).expect("read appbar.rs"));
+    let main_files = shell_app_main_sources();
     assert!(
-        !appbar_prod.contains("HWND_BROADCAST"),
-        "shell-win32/src/appbar.rs must never broadcast HWND_BROADCAST"
+        !main_files.is_empty(),
+        "expected crates/shell-app/src/main module to exist"
     );
+    for path in main_files {
+        let prod = strip_comments_and_inline_tests(&fs::read_to_string(&path).expect("read main/app source"));
+        assert!(
+            !prod.contains("MenuBarAppBar::register"),
+            "{} must use pure kernel SPI_SETWORKAREA, not MenuBarAppBar::register",
+            path.display()
+        );
+        assert!(
+            !prod.contains("HWND_BROADCAST"),
+            "{} must never use HWND_BROADCAST",
+            path.display()
+        );
+    }
+
+    let appbar_files = module_sources("shell-win32", "appbar");
+    assert!(
+        !appbar_files.is_empty(),
+        "expected crates/shell-win32/src/appbar module to exist"
+    );
+    for path in appbar_files {
+        let appbar_prod =
+            strip_comments_and_inline_tests(&fs::read_to_string(&path).expect("read appbar source"));
+        assert!(
+            !appbar_prod.contains("HWND_BROADCAST"),
+            "{} must never broadcast HWND_BROADCAST",
+            path.display()
+        );
+    }
 
     assert!(
         !shell_win32::explorer_guard::is_spi_action_allowed_for_hwnd_broadcast(
@@ -722,23 +842,27 @@ fn redline_no_hand_rolled_extern_blocks_or_raw_registry_version_apis() {
 
 /// Stage 6 Gate 4: Blocking WinRT async `.join()` calls are strictly confined to
 /// `crates/shell-app/src/os_services/` MTA thread-pool paths and forbidden in `shell-ui`,
-/// `macos-kit`, `macos-kit-studio`, `shell-compositor`, `shell-win32/src/controls.rs`, and main/UI
-/// thread code.
+/// `macos-kit`, `macos-kit-studio`, `shell-compositor`, `shell-win32/src/controls` module, and
+/// main/UI thread code.
 #[test]
 fn redline_winrt_async_join_confined_to_os_services_mta() {
+    assert!(
+        !module_sources("shell-app", "os_services").is_empty(),
+        "expected crates/shell-app/src/os_services module to exist"
+    );
+    assert!(
+        !module_sources("shell-win32", "controls").is_empty(),
+        "expected crates/shell-win32/src/controls module to exist"
+    );
+
     let mut files = Vec::new();
     collect_prod_rs_files(&workspace_crates_dir(), &mut files);
     assert!(!files.is_empty());
 
-    let os_services_dir = workspace_crates_dir()
-        .join("shell-app")
-        .join("src")
-        .join("os_services");
-
     let mut saw_os_services_mta = false;
     let mut violations = Vec::new();
     for path in files {
-        if path.starts_with(&os_services_dir) {
+        if is_in_module(&path, "shell-app", "os_services") {
             saw_os_services_mta = true;
             continue;
         }
@@ -759,7 +883,7 @@ fn redline_winrt_async_join_confined_to_os_services_mta() {
             let in_strict_zero_join_surface = path
                 .components()
                 .any(|c| matches!(c.as_os_str().to_str(), Some("shell-ui" | "macos-kit" | "macos-kit-studio")))
-                || path.ends_with(Path::new("shell-win32").join("src").join("controls.rs"));
+                || is_in_module(&path, "shell-win32", "controls");
             if in_strict_zero_join_surface || !is_thread_handle_teardown {
                 violations.push(format!(
                     "{}:{}: blocking .join() outside os_services MTA pool -> {trimmed}",
