@@ -31,9 +31,14 @@ use super::types::{COPYDATA_APPBAR, COPYDATA_TRAY_GET_RECT, COPYDATA_TRAY_NOTIFY
 pub(super) static ACTIVE_PROXY_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// Re-raises the `Shell_TrayWnd` proxy to the top of the topmost band whenever
-/// `FindWindowW(L"Shell_TrayWnd")` no longer resolves to it (Explorer re-stacks its own hidden tray on
-/// top while absorbing `TaskbarCreated` re-registration bursts, which would let `Shell_NotifyIcon`
-/// calls bypass the proxy). Returns `true` when a re-raise was performed.
+/// `FindWindowW(L"Shell_TrayWnd")` no longer resolves to it. Returns `true` when a re-raise was
+/// performed.
+///
+/// Note: in Overlay mode (while `explorer.exe` is alive), winning Z-order / `HWND_TOPMOST` is
+/// ineffective for intercepting `Shell_NotifyIconW` (measured 0 hits from new processes, because
+/// `shell32` routes only to the shell process's tray window); this proxy only receives live
+/// `Shell_NotifyIconW` traffic when no `explorer.exe`-hosted tray is running (see
+/// `replace-explorer-shell` Spike findings).
 pub(crate) fn reassert_tray_proxy_topmost(proxy_hwnd: HWND) -> bool {
     if proxy_hwnd.0.is_null() || !unsafe { IsWindow(Some(proxy_hwnd)) }.as_bool() {
         return false;

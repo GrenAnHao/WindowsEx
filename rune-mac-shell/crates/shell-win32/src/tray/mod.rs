@@ -18,14 +18,16 @@
 //!    never-drop fallback chain (`decode_hicon_with_fallback`).
 //!
 //! **Tier 0b — XAML-only trays (Win11 26100+):** no `ToolbarWindow32` exists (`com = 0`); the list is the
-//! union of the `Shell_TrayWnd` `WM_COPYDATA` proxy (apps re-register on our synthetic
-//! `TaskbarCreated`) and the durable `NotifyIconSettings` rows. Because hiding `Shell_TrayWnd` makes
-//! Explorer answer "not registered" for every icon, a `NIM_DELETE` that lands inside the
-//! `TaskbarCreated` grace window is treated as a re-registration cycle (registry row kept), and
-//! rows without rect / UIA / helper proof survive on process liveness (`process_live_verified`)
-//! so 火绒 / Realtek / 汽水音乐 / GameViewer never vanish. The proxy re-asserts `HWND_TOPMOST` every
-//! `250 ms` (Explorer re-stacks its own hidden tray) so no `Shell_NotifyIcon` call bypasses it.
-//! `shell-app --list-tray` dumps both tiers read-only.
+//! union of the `Shell_TrayWnd` `WM_COPYDATA` proxy and the durable `NotifyIconSettings` rows.
+//! Measured on Win11 25H2: in Overlay mode (while `explorer.exe` is alive), a same-class `Shell_TrayWnd`
+//! proxy receives **0** `Shell_NotifyIconW` calls even when `FindWindowW("Shell_TrayWnd")` resolves to it
+//! and even when stacked `HWND_TOPMOST`, because `shell32` only delivers to the shell process's tray
+//! window; the proxy is only effective when this shell runs without an `explorer.exe`-hosted tray (see
+//! `replace-explorer-shell` Spike findings). Because hiding `Shell_TrayWnd` makes Explorer answer
+//! "not registered" for every icon, a `NIM_DELETE` that lands inside the `TaskbarCreated` grace window
+//! is treated as a re-registration cycle (registry row kept), and rows without rect / UIA / helper proof
+//! survive on process liveness (`process_live_verified`) so 火绒 / Realtek / 汽水音乐 / GameViewer never
+//! vanish. `shell-app --list-tray` dumps both tiers read-only.
 //! 2. **Tier 1 (`HKCU\Control Panel\NotifyIconSettings` — Win11 22H2–25H2 native):**
 //!    - Resolves KnownFolder `{GUID}\...` `ExecutablePath` values via `SHGetKnownFolderPath` +
 //!      deterministic fallback mapping.

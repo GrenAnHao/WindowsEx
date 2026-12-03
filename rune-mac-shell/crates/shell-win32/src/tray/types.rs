@@ -337,6 +337,11 @@ pub(super) fn open_explorer_allowlisted_fallback(kind: ExplorerAllowlistedTrayGu
 /// Controls whether [`TrayTracker`] registers a persistent `Shell_TrayWnd` `WM_COPYDATA` proxy
 /// on startup or defers proxy window creation until explicitly requested (preserving WinUI 3
 /// native taskbar flyouts such as Quick Settings and Calendar when `OnDemand` is selected).
+///
+/// Note: in Overlay mode (while `explorer.exe` is alive), competing for `HWND_TOPMOST` Z-order
+/// does **not** intercept `Shell_NotifyIconW` (measured 0 hits from new processes, because
+/// `shell32` only delivers to the shell process's tray window); the proxy is only effective when
+/// no `explorer.exe`-hosted tray is present (see `replace-explorer-shell` Spike findings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrayProxyMode {
     #[default]
