@@ -1,0 +1,89 @@
+//! Shared frosted-glass `PopoverView` for macOS Sequoia Bento Control Center, Dropdown Menus,
+//! and About This PC summary cards — with zero outer HWND shadow clipping and full `zh-CN` /
+//! `en-US` localization.
+
+mod control_center;
+mod control_center_sheets;
+mod hit_test;
+mod icons;
+mod layout;
+mod menu;
+mod model;
+mod notification;
+mod render;
+mod window_fan;
+
+pub use crate::tokens::{
+    ABOUT_PC_HEIGHT_DIP, ABOUT_PC_WIDTH_DIP, CC_BENTO_COL_W_DIP, CC_BENTO_ROW1_HEIGHT_DIP,
+    CC_BENTO_ROW2_HEIGHT_DIP, CC_CONNECTIVITY_CIRCLE_SIZE_DIP, CC_CONNECTIVITY_PAD_DIP,
+    CC_CONNECTIVITY_ROW_GAP_DIP, CC_CONNECTIVITY_ROW_HEIGHT_DIP, CC_CONNECTIVITY_ROW_RADIUS_DIP,
+    CC_FLOATING_SHEET_BACKDROP_SCALE, CC_FLOATING_SHEET_GRABBER_H_DIP,
+    CC_FLOATING_SHEET_GRABBER_W_DIP, CC_FLOATING_SHEET_HEADER_CIRCLE_DIP,
+    CC_FLOATING_SHEET_RADIUS_DIP, CC_FLOATING_SHEET_SCRIM_ALPHA, CC_FLOATING_SHEET_WIDTH_DIP,
+    CC_FOOTER_HEIGHT_DIP, CC_FULL_CARD_HEIGHT_DIP, CC_GAP_DIP, CC_GESTURE_CLICK_SLOP_DIP,
+    CC_LANG_PAD_DIP, CC_LANG_SEGMENT_RADIUS_DIP, CC_LOCALE_PILL_W_DIP, CC_MEDALLION_SIZE_DIP,
+    CC_MODULE_RADIUS_DIP, CC_PAD_DIP, CC_PULL_DOWN_OPEN_THRESHOLD_DIP,
+    CC_SHEET_PUSH_UP_CLOSE_THRESHOLD_DIP, CC_TELEMETRY_PILL_W_DIP, CC_TOGGLE_CARD_HEIGHT_DIP,
+    CC_TOGGLE_GAP_DIP, CC_TOGGLE_PAD_X_DIP, CC_TOGGLE_SUBTITLE_FONT_SIZE_DIP,
+    CC_TOGGLE_TITLE_FONT_SIZE_DIP, CONTROL_CENTER_TOTAL_HEIGHT_DIP, CONTROL_CENTER_WIDTH_DIP, DOWNLOADS_STACK_FOOTER_HEIGHT_DIP,
+    DOWNLOADS_STACK_HEADER_HEIGHT_DIP, DOWNLOADS_STACK_MAX_ITEMS,
+    DOWNLOADS_STACK_POPOVER_WIDTH_DIP, DOWNLOADS_STACK_ROW_HEIGHT_DIP,
+    NETWORK_POPOVER_HEIGHT_DIP, NETWORK_POPOVER_WIDTH_DIP, POPOVER_CORNER_RADIUS_DIP,
+    POPOVER_MENU_CORNER_RADIUS_DIP, POPOVER_MENU_FONT_SIZE_DIP,
+    POPOVER_MENU_HEADER_HEIGHT_DIP, POPOVER_MENU_ICON_SLOT_WIDTH_DIP, POPOVER_MENU_ITEM_GAP_DIP,
+    POPOVER_MENU_MAX_WIDTH_DIP, POPOVER_MENU_MIN_WIDTH_DIP, POPOVER_MENU_PADDING_DIP,
+    POPOVER_MENU_ROW_HEIGHT_DIP, POPOVER_MENU_ROW_RADIUS_DIP,
+    POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP, POPOVER_MENU_SHORTCUT_FONT_SIZE_DIP,
+    POPOVER_MENU_TITLE_HEIGHT_DIP, POPOVER_SHADOW_MARGIN_DIP, POPOVER_SOFT_CLIP_BOTTOM_DIP,
+    POPOVER_SOFT_CLIP_EDGE_DIP, POPOVER_TOOLTIP_CORNER_RADIUS_DIP, VOLUME_HUD_CORNER_RADIUS_DIP,
+    VOLUME_HUD_HEIGHT_DIP, VOLUME_HUD_ICON_BOX_RADIUS_DIP, VOLUME_HUD_ICON_SIZE_DIP,
+    VOLUME_HUD_MARGIN_RIGHT_DIP, VOLUME_HUD_MARGIN_TOP_DIP, VOLUME_HUD_PAD_X_DIP,
+    VOLUME_HUD_PAD_Y_DIP, VOLUME_HUD_TRACK_HEIGHT_DIP, VOLUME_HUD_TRACK_RADIUS_DIP,
+    VOLUME_HUD_WIDTH_DIP, WINDOW_FAN_CARD_GAP_DIP, WINDOW_FAN_CARD_HEIGHT_DIP,
+    WINDOW_FAN_CARD_MIN_WIDTH_DIP, WINDOW_FAN_CARD_PAD_DIP, WINDOW_FAN_CARD_RADIUS_DIP,
+    WINDOW_FAN_CARD_WIDTH_DIP, WINDOW_FAN_CORNER_RADIUS_DIP, WINDOW_FAN_HEADER_GAP_DIP,
+    WINDOW_FAN_HEADER_HEIGHT_DIP, WINDOW_FAN_MAX_CARDS, WINDOW_FAN_MAX_WIDTH_DIP,
+    WINDOW_FAN_PADDING_DIP, WINDOW_FAN_THUMB_HEIGHT_DIP, WINDOW_FAN_THUMB_RADIUS_DIP,
+    WINDOW_FAN_TITLE_HEIGHT_DIP,
+};
+
+pub use hit_test::{hit_test_menu_item_at, hit_test_window_fan_card_at};
+pub use icons::{
+    ETHERNET_RJ45_ICON, WIFI_BARS_1_ICON, WIFI_BARS_2_ICON, WIFI_BARS_3_ICON, WIFI_OFF_SLASH_ICON,
+    wifi_signal_icon_for_bars,
+};
+pub use layout::compute_popover_size_dip;
+pub use model::{
+    AboutPcState, AudioOutputDeviceItem, BluetoothDeviceViewItem, CC_SLIDER_LENS_H_DIP,
+    CC_SLIDER_LENS_W_DIP, CC_SLIDER_THUMB_REST_H_DIP, CC_SLIDER_THUMB_REST_W_DIP,
+    CC_SOUND_OUTPUT_MAX_VISIBLE, CC_SOUND_OUTPUT_ROW_HEIGHT_DIP, ControlCenterHitZone,
+    ControlCenterNetworkKind, ControlCenterSheetKind, ControlCenterState,
+    DOWNLOADS_STACK_OPEN_FOLDER_PREFIX, DOWNLOADS_STACK_OPEN_ITEM_PREFIX, DownloadsStackAction,
+    DownloadsStackItem, EthernetAdapterViewItem, MenuConfirmFlashPhase, MenuItemHit,
+    NetworkMenuState, NetworkMenuTab, PopoverBoolCallback, PopoverBtToggleDeviceCallback,
+    PopoverCallbacks, PopoverContent, PopoverLocaleCallback, PopoverMenuActionCallback,
+    PopoverMenuItem, PopoverNotificationIdCallback, PopoverSheetChangedCallback,
+    PopoverSimpleCallback, PopoverState, PopoverVolumeCallback,
+    PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback,
+    PopoverWiredToggleCallback, RgbaImage, WifiNetworkViewItem,
+    control_center_sound_outputs_extra_height_dip, format_bluetooth_subtitle,
+    format_wifi_subtitle, format_wired_subtitle, parse_downloads_stack_action,
+    popover_corner_radius_dip,
+};
+#[allow(unused_imports)]
+pub(crate) use model::{CcRowGestureState, ControlCenterSliderKind, MenuConfirmFlash};
+pub use notification::{
+    NC_CARD_ATTRIBUTION_EXTRA_DIP, NC_CARD_GAP_DIP, NC_CARD_HEIGHT_DIP,
+    NC_CARD_MORE_BADGE_EXTRA_DIP, NC_EMPTY_HEIGHT_DIP, NC_FOOTER_HEIGHT_DIP, NC_GROUP_GAP_DIP,
+    NC_GROUP_HEADER_HEIGHT_DIP, NC_HEADER_HEIGHT_DIP, NC_MAX_LIST_HEIGHT_DIP, NC_MAX_VISIBLE_CARDS,
+    NOTIFICATION_CENTER_WIDTH_DIP, NotificationCenterState, NotificationGroup,
+    NotificationItemView, compute_notification_center_list_height_dip, group_notification_items,
+};
+pub use render::{build_volume_hud_tree, popover_poll, popover_view};
+pub use window_fan::{
+    WINDOW_FAN_SELECT_PREFIX, WindowFanCard, WindowFanCardHit, WindowFanSelectAction,
+    WindowFanSelectCallback, compute_window_fan_card_width_dip, parse_window_fan_action,
+};
+
+#[cfg(test)]
+mod tests;

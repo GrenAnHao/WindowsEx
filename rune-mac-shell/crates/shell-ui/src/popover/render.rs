@@ -1,0 +1,673 @@
+use rune::{
+    Anim, Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Tx, col, el, icon, row, spacer, text,
+};
+
+use crate::colors::{
+    FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow,
+    apply_glass_surface, apply_popover_dual_hairline_bezel_with_accessibility, cc_slider_trough,
+    destructive_red, fg_disabled, fg_muted, fg_primary, fg_secondary, popover_hover_fill,
+    popover_separator, srgb_rgba,
+};
+use crate::i18n::UiLocale;
+use crate::motion::{
+    SPRING_CC_FLOATING_SHEET, SPRING_PANEL_POP, ShellMotionProfile, TRANSITION_MENU_HOVER_SWITCH,
+    TRANSITION_MENU_OPEN, popover_content_open_anim,
+};
+use crate::tokens::{
+    DOWNLOADS_STACK_FOOTER_HEIGHT_DIP, DOWNLOADS_STACK_HEADER_HEIGHT_DIP,
+    DOWNLOADS_STACK_MAX_ITEMS, DOWNLOADS_STACK_ROW_HEIGHT_DIP, POPOVER_MENU_FONT_SIZE_DIP,
+    POPOVER_MENU_PADDING_DIP,
+    POPOVER_MENU_ROW_RADIUS_DIP, POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
+    POPOVER_SOFT_CLIP_BOTTOM_DIP, POPOVER_SOFT_CLIP_EDGE_DIP, VOLUME_HUD_ICON_BOX_RADIUS_DIP,
+    VOLUME_HUD_ICON_SIZE_DIP, VOLUME_HUD_PAD_X_DIP, VOLUME_HUD_PAD_Y_DIP,
+    VOLUME_HUD_TRACK_HEIGHT_DIP, VOLUME_HUD_TRACK_RADIUS_DIP, VOLUME_HUD_WIDTH_DIP,
+};
+
+use super::control_center::control_center_body;
+use super::control_center_sheets::network_menu_body;
+use super::icons::{
+    PC_MONITOR_ICON, SPEAKER_ICON, SPEAKER_MUTED_ICON, STACK_EXPLORER_ICON, STACK_FILE_ICON,
+    STACK_FOLDER_ICON,
+};
+use super::menu::menu_body;
+use super::model::{
+    AboutPcState, DOWNLOADS_STACK_OPEN_FOLDER_PREFIX, DOWNLOADS_STACK_OPEN_ITEM_PREFIX,
+    DownloadsStackItem, PopoverContent, PopoverState, popover_corner_radius_dip,
+};
+use super::notification::notification_center_body;
+use super::window_fan::window_fan_body;
+
+/// Frame poll hook for `PopoverState` driving menu click confirmation flashes,
+/// Control Center iOS floating sheet morph springs (`SPRING_CC_FLOATING_SHEET`), and
+/// copied-IP toast expiry while emitting zero idle wakeups otherwise.
+pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
+    let prev_now = s.clock_now;
+    let dt = if prev_now > 0.0 && now > prev_now {
+        (now - prev_now).clamp(1.0 / 240.0, 0.05) as f32
+    } else {
+        1.0 / 60.0
+    };
+
+    let prev_phase = s.confirm_flash.as_ref().map(|f| f.phase);
+    let flash_active = s.advance_confirm_flash(now);
+    let next_phase = s.confirm_flash.as_ref().map(|f| f.phase);
+    let mut needs_rebuild = prev_phase != next_phase;
+
+    // Advance Control Center iOS floating sheet morph spring (`0.22s, zeta = 0.94`, or
+    // `<= 80ms` critically damped opacity fade under Reduce Motion).
+    let mut sheet_active = false;
+    if !s.sheet_anim.settled {
+        let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+        let sheet_spring = if motion_profile.reduce_motion {
+            motion_profile.opacity_spring(SPRING_CC_FLOATING_SHEET)
+        } else {
+            SPRING_CC_FLOATING_SHEET
+        };
+        if sheet_spring == Spring::NONE {
+            s.sheet_anim.snap_to(s.sheet_anim.target);
+        } else {
+            s.sheet_anim.step(sheet_spring, dt);
+        }
+        needs_rebuild = true;
+        if s.sheet_anim.settled && s.sheet_anim.target <= 0.0 {
+            s.sheet_render_kind = None;
+        } else if !s.sheet_anim.settled {
+            sheet_active = true;
+        }
+    }
+
+    // Expire transient `"Copied"` feedback badge in Wired floating sheet (zero spinning wakeups).
+    if let Some((_, expiry)) = s.cc_copied_ip_flash {
+        if now >= expiry {
+            s.cc_copied_ip_flash = None;
+            needs_rebuild = true;
+        } else {
+            tx.wake_at(expiry);
+        }
+    }
+
+    if flash_active || sheet_active {
+        tx.wake_at(now + 1.0 / 120.0);
+        if !needs_rebuild {
+            tx.live_only();
+        }
+    }
+    needs_rebuild
+}
+
+/// Declarative Rune view for the shared frosted-glass `PopoverWindow`.
+///
+/// Uses standard circular corners (`n = 2`) matching DirectComposition's `update_circular_rounded_region`
+/// plus a DPI-aware Dual-Hairline Bezel and an outer transparent shadow margin when `shadow_margin_dip > 0.0`.
+pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
+    let dark = s.dark;
+    let scale = cx.env().scale.max(0.5);
+    let radius = popover_corner_radius_dip(&s.content);
+    let flash = s.active_confirm_flash();
+    let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+    let body = match &s.content {
+        PopoverContent::Menu { title, items } => menu_body(
+            title.as_deref(),
+            items,
+            dark,
+            flash,
+            s.option_alt_held,
+            s.hovered_menu_index,
+        ),
+        PopoverContent::ControlCenter(cc) => {
+            control_center_body(s, cc, dark, scale, s.reduce_transparency, motion_profile)
+        }
+        PopoverContent::NetworkMenu(net) => {
+            network_menu_body(s, net, dark, s.reduce_transparency)
+        }
+        PopoverContent::NotificationCenter(nc) => notification_center_body(
+            nc,
+            &s.notification_icons,
+            dark,
+            s.reduce_transparency,
+            motion_profile,
+        ),
+        PopoverContent::AboutPc(about) => about_pc_body(about, dark),
+        PopoverContent::Tooltip(label) => tooltip_body(label, dark),
+        PopoverContent::VolumeHud {
+            level,
+            muted,
+            locale,
+        } => build_volume_hud_tree(*level, *muted, *locale, dark),
+        PopoverContent::DownloadsStack {
+            folder_title,
+            folder_path,
+            items,
+            error_or_empty_hint,
+            is_zh,
+        } => downloads_stack_body(
+            folder_title,
+            folder_path,
+            items,
+            error_or_empty_hint.as_deref(),
+            *is_zh,
+            dark,
+        ),
+        PopoverContent::WindowFan {
+            app_id,
+            app_name,
+            windows,
+            is_zh,
+        } => window_fan_body(
+            app_id,
+            app_name,
+            windows,
+            &s.window_fan_thumbs,
+            &s.window_fan_icons,
+            *is_zh,
+            dark,
+        ),
+    };
+
+    let is_panel = matches!(
+        s.content,
+        PopoverContent::ControlCenter(_)
+            | PopoverContent::NetworkMenu(_)
+            | PopoverContent::NotificationCenter(_)
+            | PopoverContent::AboutPc(_)
+    );
+    let enter_spring = if s.hover_switch_instant {
+        TRANSITION_MENU_HOVER_SWITCH
+    } else if is_panel {
+        SPRING_PANEL_POP
+    } else {
+        TRANSITION_MENU_OPEN
+    };
+    let scale_spring = motion_profile.spring_or_instant(enter_spring);
+    let opacity_spring = motion_profile.opacity_spring(enter_spring);
+    let content_open_anim =
+        popover_content_open_anim(is_panel, s.hover_switch_instant, s.reduce_motion);
+
+    let clip_body = col()
+        .key("popover-card-clip")
+        .w_full()
+        .h_full()
+        .radius(radius)
+        .clip_rounded(radius)
+        .child(body);
+    let clip_body = if s.confirm_flash.is_some() {
+        clip_body.live_opacity(&s.content_opacity)
+    } else {
+        clip_body.live_opacity(s.content_opacity.smooth_with(content_open_anim))
+    };
+
+    let glass_variant = if matches!(s.content, PopoverContent::VolumeHud { .. }) {
+        GlassMaterialVariant::Clear
+    } else {
+        GlassMaterialVariant::Regular
+    };
+    let margin = s.shadow_margin_dip.max(0.0);
+    let mut card_shell = apply_glass_surface(
+        col()
+            .key(format!("popover-card-{}", s.open_generation))
+            .radius(radius),
+        glass_variant,
+        dark,
+        s.reduce_transparency,
+    );
+    card_shell = if margin > 0.0 {
+        let (cw, ch) = s.card_size_dip();
+        let elevation = if is_panel {
+            FloatingElevation::Panel
+        } else {
+            FloatingElevation::Popover
+        };
+        apply_floating_elevation_shadow(card_shell.size(cw, ch), elevation, dark)
+    } else {
+        card_shell.w_full().h_full()
+    };
+
+    let mut card = apply_popover_dual_hairline_bezel_with_accessibility(
+        card_shell,
+        scale,
+        dark,
+        s.reduce_transparency,
+    )
+        .origin(0.5, 0.0)
+        .live_scale(s.enter_scale.smooth(scale_spring))
+        .on_mount(|state: &mut PopoverState, _tx: &mut Tx| {
+            if state.is_open && state.confirm_flash.is_none() {
+                state.enter_scale.set(1.0);
+                state.enter_opacity.set(1.0);
+                state.content_opacity.set(1.0);
+            }
+        })
+        .child(clip_body);
+
+    card = if s.confirm_flash.is_some() {
+        card.live_opacity(&s.enter_opacity)
+    } else {
+        card.live_opacity(s.enter_opacity.smooth(opacity_spring))
+    };
+
+    let root = el()
+        .key("popover-root")
+        .w_full()
+        .h_full()
+        .focusable(true)
+        .no_focus_ring()
+        .on_key_preview(|state: &mut PopoverState, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                if state.handle_escape_key(Some(tx)) {
+                    return true;
+                }
+                if let Some(cb) = &state.callbacks.on_dismiss {
+                    cb();
+                }
+                return true;
+            }
+            false
+        });
+
+    if margin > 0.0 {
+        let outer_pad = 1.0_f32.min(margin);
+        let inner_pad = (margin - outer_pad).max(0.0);
+        let shadow_clip = el()
+            .key("popover-shadow-clip")
+            .w_full()
+            .h_full()
+            .clip_fade(
+                POPOVER_SOFT_CLIP_EDGE_DIP,
+                POPOVER_SOFT_CLIP_EDGE_DIP,
+                POPOVER_SOFT_CLIP_EDGE_DIP,
+                POPOVER_SOFT_CLIP_BOTTOM_DIP,
+            )
+            .padding(inner_pad)
+            .child(card);
+        root.padding(outer_pad).child(shadow_clip)
+    } else {
+        root.child(card)
+    }
+}
+
+/// Pure declarative view builder for the Tahoe top-right mini Volume HUD capsule.
+pub fn build_volume_hud_tree(level: u8, muted: bool, locale: UiLocale, dark: bool) -> El {
+    let strings = locale.strings();
+    let clamped = level.min(100);
+    let primary = fg_primary(dark);
+    let secondary = fg_secondary(dark);
+    let icon_color = if muted {
+        destructive_red()
+    } else {
+        primary
+    };
+    let glyph = if muted || clamped == 0 {
+        &SPEAKER_MUTED_ICON
+    } else {
+        &SPEAKER_ICON
+    };
+
+    // Track width = total width - outer pad_x*2 - icon(16) - row_gap(10).
+    let track_w = (VOLUME_HUD_WIDTH_DIP - VOLUME_HUD_PAD_X_DIP * 2.0 - VOLUME_HUD_ICON_SIZE_DIP - 10.0)
+        .max(24.0);
+    let fill_w = if muted || clamped == 0 {
+        0.0
+    } else {
+        (track_w * (f32::from(clamped) / 100.0)).clamp(VOLUME_HUD_TRACK_HEIGHT_DIP, track_w)
+    };
+    let value_label = if muted {
+        strings.hud_muted.to_string()
+    } else {
+        format!("{clamped}%")
+    };
+
+    row()
+        .key("popover-volume-hud")
+        .w_full()
+        .h_full()
+        .px(VOLUME_HUD_PAD_X_DIP)
+        .py(VOLUME_HUD_PAD_Y_DIP)
+        .gap(10.0)
+        .center_y()
+        .child(
+            el().key("volume-hud-icon")
+                .size(VOLUME_HUD_ICON_SIZE_DIP, VOLUME_HUD_ICON_SIZE_DIP)
+                .radius(VOLUME_HUD_ICON_BOX_RADIUS_DIP)
+                .center()
+                .child(icon(glyph, VOLUME_HUD_ICON_SIZE_DIP).color(icon_color)),
+        )
+        .child(
+            col()
+                .key("volume-hud-meter")
+                .grow(1.0)
+                .gap(5.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .child(
+                            text(strings.hud_volume)
+                                .key("volume-hud-title")
+                                .font(TextStyle::new(11.0, 600.0))
+                                .color(primary),
+                        )
+                        .child(spacer())
+                        .child(
+                            text(value_label)
+                                .key("volume-hud-value")
+                                .font(TextStyle::new(11.0, 560.0).features("'tnum' 1"))
+                                .color(if muted { destructive_red() } else { secondary }),
+                        ),
+                )
+                .child(
+                    el().key("volume-hud-track")
+                        .w(track_w)
+                        .h(VOLUME_HUD_TRACK_HEIGHT_DIP)
+                        .radius(VOLUME_HUD_TRACK_RADIUS_DIP)
+                        .fill(cc_slider_trough(dark))
+                        .children((fill_w > 0.0).then(|| {
+                            el().key("volume-hud-fill")
+                                .size(fill_w, VOLUME_HUD_TRACK_HEIGHT_DIP)
+                                .radius(VOLUME_HUD_TRACK_RADIUS_DIP)
+                                .fill(primary)
+                        })),
+                ),
+        )
+}
+
+fn tooltip_body(label: &str, dark: bool) -> El {
+    row()
+        .key("popover-tooltip-body")
+        .w_full()
+        .h_full()
+        .px(10.0)
+        .center()
+        .child(
+            text(label)
+                .key("popover-tooltip-text")
+                .truncate()
+                .font(TextStyle::new(12.0, 500.0))
+                .color(fg_primary(dark)),
+        )
+}
+
+fn downloads_stack_body(
+    folder_title: &str,
+    folder_path: &str,
+    items: &[DownloadsStackItem],
+    error_or_empty_hint: Option<&str>,
+    is_zh: bool,
+    dark: bool,
+) -> El {
+    let locale = if is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
+    let strings = locale.strings();
+    let primary = fg_primary(dark);
+    let secondary = fg_secondary(dark);
+    let muted = fg_muted(dark);
+    let disabled_fg = fg_disabled(dark);
+    let hover_bg = popover_hover_fill(dark);
+    let sep_color = popover_separator(dark);
+    let folder_tint = srgb_rgba(90, 200, 250, 0.96);
+
+    let title_label = if folder_title.trim().is_empty() {
+        strings.dock_downloads_label
+    } else {
+        folder_title
+    };
+    let visible_items = &items[..items.len().min(DOWNLOADS_STACK_MAX_ITEMS)];
+
+    let mut list = col()
+        .key("popover-downloads-stack")
+        .w_full()
+        .h_full()
+        .padding(POPOVER_MENU_PADDING_DIP)
+        .gap(0.0)
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
+
+    // 1. Header row (folder title + optional item count badge).
+    let mut header = row()
+        .key("downloads-stack-header")
+        .w_full()
+        .h(DOWNLOADS_STACK_HEADER_HEIGHT_DIP)
+        .px(8.0)
+        .gap(7.0)
+        .center_y()
+        .child(icon(&STACK_FOLDER_ICON, 14.0).color(folder_tint))
+        .child(
+            text(title_label)
+                .key("downloads-stack-title")
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0)
+                .font(TextStyle::new(12.5, 650.0))
+                .color(primary),
+        );
+    if !visible_items.is_empty() {
+        header = header.child(
+            text(visible_items.len().to_string())
+                .key("downloads-stack-count")
+                .font(TextStyle::new(11.0, 600.0).features("'tnum' 1"))
+                .color(muted),
+        );
+    }
+    list = list.child(header).child(
+        row()
+            .key("downloads-stack-sep-top")
+            .w_full()
+            .h(POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP)
+            .px(6.0)
+            .center_y()
+            .child(el().w_full().h(1.0).fill(sep_color)),
+    );
+
+    // 2. Up to 15 recent visible entries, or a dimmed disabled empty/unreachable state row.
+    if visible_items.is_empty() {
+        let hint = error_or_empty_hint
+            .filter(|h| !h.trim().is_empty())
+            .unwrap_or(strings.downloads_empty);
+        list = list.child(
+            row()
+                .key("downloads-stack-empty")
+                .w_full()
+                .h(DOWNLOADS_STACK_ROW_HEIGHT_DIP)
+                .px(8.0)
+                .center_y()
+                .inert()
+                .child(
+                    text(hint)
+                        .truncate()
+                        .font(TextStyle::new(12.0, 480.0))
+                        .color(disabled_fg),
+                ),
+        );
+    } else {
+        for (idx, item) in visible_items.iter().enumerate() {
+            let action_id = format!("{DOWNLOADS_STACK_OPEN_ITEM_PREFIX}{}", item.full_path);
+            let glyph = if item.is_dir {
+                &STACK_FOLDER_ICON
+            } else {
+                &STACK_FILE_ICON
+            };
+            let glyph_color = if item.is_dir { folder_tint } else { secondary };
+            let mut item_row = row()
+                .key(format!("downloads-stack-item-{idx}"))
+                .role("menuitem")
+                .label(item.name.clone())
+                .w_full()
+                .h(DOWNLOADS_STACK_ROW_HEIGHT_DIP)
+                .px(8.0)
+                .gap(7.0)
+                .center_y()
+                .radius(POPOVER_MENU_ROW_RADIUS_DIP)
+                .continuous_corners()
+                .motion(Spring::NONE)
+                .hover(hover_bg)
+                .hit()
+                .on_press(move |state: &mut PopoverState| {
+                    state.emit_downloads_stack_action(&action_id);
+                })
+                .child(icon(glyph, 14.0).color(glyph_color))
+                .child(
+                    text(item.name.as_str())
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(TextStyle::new(POPOVER_MENU_FONT_SIZE_DIP, 500.0))
+                        .color(primary)
+                        .motion(Spring::NONE),
+                );
+            if !item.relative_time.is_empty() {
+                item_row = item_row.child(
+                    text(item.relative_time.as_str())
+                        .font(TextStyle::new(11.0, 500.0).features("'tnum' 1"))
+                        .color(muted)
+                        .motion(Spring::NONE),
+                );
+            }
+            list = list.child(item_row);
+        }
+    }
+
+    // 3. Trailing separator + "Open in Explorer" footer button.
+    let open_folder_action = format!("{DOWNLOADS_STACK_OPEN_FOLDER_PREFIX}{folder_path}");
+    list = list
+        .child(
+            row()
+                .key("downloads-stack-sep-bottom")
+                .w_full()
+                .h(POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP)
+                .px(6.0)
+                .center_y()
+                .child(el().w_full().h(1.0).fill(sep_color)),
+        )
+        .child(
+            row()
+                .key("downloads-stack-open-explorer")
+                .role("menuitem")
+                .label(strings.menu_open_in_explorer)
+                .w_full()
+                .h(DOWNLOADS_STACK_FOOTER_HEIGHT_DIP)
+                .px(8.0)
+                .gap(7.0)
+                .center_y()
+                .radius(POPOVER_MENU_ROW_RADIUS_DIP)
+                .continuous_corners()
+                .motion(Spring::NONE)
+                .hover(hover_bg)
+                .hit()
+                .on_press(move |state: &mut PopoverState| {
+                    state.emit_downloads_stack_action(&open_folder_action);
+                })
+                .child(icon(&STACK_EXPLORER_ICON, 13.5).color(secondary))
+                .child(
+                    text(strings.menu_open_in_explorer)
+                        .font(TextStyle::new(POPOVER_MENU_FONT_SIZE_DIP, 560.0))
+                        .color(primary)
+                        .motion(Spring::NONE),
+                )
+                .child(spacer()),
+        );
+
+    list
+}
+
+fn about_pc_body(about: &AboutPcState, dark: bool) -> El {
+    let strings = about.locale.strings();
+    let primary = fg_primary(dark);
+    let secondary = fg_secondary(dark);
+    let muted = fg_muted(dark);
+    let sep = popover_separator(dark);
+    let hover_bg = popover_hover_fill(dark);
+
+    let spec_row = |label: &'static str, value: &str| {
+        row()
+            .w_full()
+            .h(20.0)
+            .gap(10.0)
+            .center_y()
+            .child(
+                text(label)
+                    .w(74.0)
+                    .font(TextStyle::new(11.5, 560.0))
+                    .color(muted),
+            )
+            .child(
+                text(value)
+                    .grow(1.0)
+                    .shrink()
+                    .truncate()
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(secondary),
+            )
+    };
+
+    let os_summary = if about.os_build.trim().is_empty() {
+        about.os_name.clone()
+    } else {
+        format!("{} ({})", about.os_name, about.os_build)
+    };
+
+    col()
+        .key("popover-about-pc")
+        .w_full()
+        .h_full()
+        .padding(16.0)
+        .gap(8.0)
+        .items_center()
+        .child(
+            el().size(42.0, 42.0)
+                .center()
+                .radius(12.0)
+                .continuous_corners()
+                .gradient(
+                    srgb_rgba(68, 154, 255, 0.94),
+                    srgb_rgba(24, 92, 214, 0.94),
+                )
+                .border(1.0, Color::WHITE.alpha(0.22))
+                .child(icon(&PC_MONITOR_ICON, 21.0).color(Color::WHITE)),
+        )
+        .child(
+            col()
+                .items_center()
+                .gap(2.0)
+                .child(
+                    text(strings.about_title)
+                        .font(TextStyle::new(15.0, 680.0))
+                        .color(primary),
+                )
+                .child(
+                    text(about.os_name.as_str())
+                        .font(TextStyle::new(11.5, 480.0))
+                        .color(muted),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(sep))
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(spec_row(strings.about_system, &os_summary))
+                .child(spec_row(strings.about_processor, &about.cpu_name))
+                .child(spec_row(strings.about_memory, &about.ram_summary))
+                .child(spec_row(strings.about_graphics, &about.gpu_name)),
+        )
+        .child(spacer())
+        .child(
+            row()
+                .key("about-pc-dismiss")
+                .role("button")
+                .label(strings.about_done)
+                .h(26.0)
+                .px(18.0)
+                .center()
+                .radius(7.0)
+                .continuous_corners()
+                .fill(Color::WHITE.alpha(0.12))
+                .hover(hover_bg)
+                .on_press(|state: &mut PopoverState| {
+                    if let Some(cb) = &state.callbacks.on_dismiss {
+                        cb();
+                    }
+                })
+                .child(
+                    text(strings.about_done)
+                        .font(TextStyle::new(12.0, 580.0))
+                        .color(primary),
+                ),
+        )
+}
