@@ -1,0 +1,126 @@
+//! Native Windows 11 compositor integration for `rune-mac-shell`.
+//!
+//! Provides three focused primitives designed to pair with Rune's `transparent: true` +
+//! `WindowsWindowOptions::composition_topmost(true)` DX12 DirectComposition windows:
+//!
+//! 1. [`hit_test`] — Zero-lag `WM_NCHITTEST` air click-through via `SetWindowSubclass`
+//!    (`comctl32`) returning `HTTRANSPARENT` (`-1`) outside interactive regions.
+//! 2. [`backdrop`] — Synchronized `DWMWA_USE_HOSTBACKDROPBRUSH` + `Windows.UI.Composition`
+//!    `HostBackdrop` visual attached to the HWND's `isTopmost = false` slot (underneath Rune's
+//!    topmost UI swapchain) with a continuous `n = 4.0` superellipse (squircle) geometric clip.
+//! 3. [`window_style`] — Win32 shell overlay window styling (`WS_POPUP`, `WS_EX_TOPMOST`,
+//!    `WS_EX_TOOLWINDOW`, `WS_EX_NOACTIVATE`, `DWMWCP_DONOTROUND`), physical-pixel positioning,
+//!    and per-window DPI scaling helpers.
+//! 4. [`popover`] — Phase 2 multi-surface overlay controllers for `PopoverWindow`,
+//!    `SpotlightWindow`, and the Tahoe Mini Volume HUD: monitor-clamped smart placement,
+//!    focus-preserving / focus-acquiring show/hide synchronized with [`HostBackdropController`],
+//!    [`FocusDismissSubclass`], cross-surface press-drag-release hit-testing, and on-demand
+//!    [`OutsideClickDismissGuard`] with live `VK_MENU` (`Alt`) tracking.
+//! 5. [`hotkey`] — RAII global and window-scoped Win32 `RegisterHotKey` guards (including
+//!    `Alt + ~` / `VK_OEM_3`).
+
+pub mod backdrop;
+pub mod genie;
+pub mod hit_test;
+pub mod hotkey;
+pub mod popover;
+pub mod window_style;
+
+use std::fmt;
+
+pub use backdrop::{
+    BackdropRegion, BackdropStyle, HostBackdropController, PhysicalBackdropRegion,
+    generate_apple_continuous_contour, generate_squircle_contour, release_thread_backdrop_state,
+    saturation_color_matrix,
+};
+pub use genie::{
+    GENIE_MESH_ROWS, GENIE_OVERLAY_EX_STYLE_BITS, GenieAnimationCallbacks, GenieHandoffCallback,
+    GenieHandoffReadyPoll, GenieHandoffStrategy, GenieLiveFramePoll, GenieLook, GenieRect,
+    GenieSessionController, GenieSessionFrame, GenieSessionStep, GpuGenieOverlay,
+    HANDOFF_HOLD_DWM_ACRYLIC_COVER_MS, HandoffHoldConfig, HandoffHoldFsm, HandoffPhase,
+    HandoffReleaseReason, LiveTextureUpdate, genie_overlay_ex_style,
+    query_next_vblank_s, synthesize_genie_placeholder_bgra, wait_next_vblank,
+};
+pub use hit_test::{
+    ClickThroughSubclass, DOCK_ANIM_TIMER_ID, DOCK_ANIM_TIMER_INTERVAL_MS,
+    DOCK_LONG_PRESS_DRAG_THRESHOLD_DIP, DOCK_LONG_PRESS_MS, DOCK_LONG_PRESS_TIMER_ID,
+    DisplayChangeHook, DisplayChangeKind, DockDragCancelHook, DockDragCaptureCancelReason,
+    DockDragCaptureHandle, DockDropFilesEvent, DockSurfaceEvent, DockSurfaceEventHook,
+    InteractiveHitRegions, MenuSurfaceEvent, MenuSurfaceEventHook, MenuSurfaceSubclass,
+    PendingDpiReposition, PendingDpiSlot, PendingGeometryChange, PointerModifiers, RectPx,
+    RepositionGuard, SettingChangeEvent, SettingChangeKind, WM_APP_STATE_UPDATED,
+    current_pointer_modifiers, decode_lparam_screen_xy, is_alt_key_down, is_any_mouse_button_down,
+    is_client_area_animation_enabled, is_repositioning_hwnd, post_wm_app_state_updated,
+    sample_cursor_client_dip, sample_cursor_client_px, set_drag_accept_files,
+    sync_cursor_screen_point,
+};
+pub use hotkey::{
+    CompositorHotkeySpec, GlobalHotkeyGuard, HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL,
+    HOTKEY_MOD_NOREPEAT, HOTKEY_MOD_SHIFT, HOTKEY_MOD_WIN, VK_OEM_3_U32, WINDOW_CYCLE_HOTKEY_ID,
+    WINDOW_CYCLE_HOTKEY_LABEL, WindowHotkeyGuard,
+};
+pub use popover::{
+    FocusDismissSubclass, MenuDragTarget, MonitorBoundsPx, OutsideClickDismissGuard,
+    OutsideClickDismissOptions, POPOVER_ANCHOR_GAP_DIP, POPOVER_EDGE_MARGIN_DIP, PopoverAnchor,
+    PopoverDismissAction, PopoverDismissTarget, PopoverDismissTracker, compute_popover_rect_px,
+    compute_spotlight_rect_px, compute_volume_hud_rect_px,
+    expand_card_rect_with_shadow_margin_px, get_primary_monitor_bounds_px, get_window_rect_px,
+    hide_overlay_window, hide_volume_hud_window, hit_test_menubar_and_popover_rects,
+    hit_test_menubar_and_popover_screen_pt, hit_test_menubar_and_popover_with_card_px,
+    local_dip_rect_to_screen_px, should_dismiss_outside_click, should_dismiss_outside_click_rects,
+    show_popover_window, show_popover_window_with_margin, show_spotlight_window,
+    show_spotlight_window_with_margin, show_volume_hud_window, show_volume_hud_window_with_margin,
+};
+pub use window_style::{
+    MAX_SAFE_WINDOW_EXTENT_PX, MAX_TOPMOST_ZORDER_WALK_STEPS, TopmostZOrderOps,
+    WIN11_22H2_BUILD_MIN, WIN11_BUILD_MIN, WS_EX_TOPMOST_FLAG, Win32TopmostZOrderOps,
+    configure_hud_overlay_window, configure_menubar_overlay_window, configure_popover_window,
+    configure_shell_overlay_window, configure_spotlight_window, current_os_version,
+    dock_set_window_pos_count, ensure_menubar_overlay_topmost_interactive,
+    ensure_shell_overlay_topmost, ensure_shell_overlay_topmost_with, get_hwnd_dpi_scale,
+    has_window_no_activate_ex_style, has_window_transparent_ex_style,
+    is_os_version_win11_22h2_or_newer, is_os_version_win11_or_newer, is_win11_22h2_or_newer,
+    is_win11_or_newer, is_window_topmost, needs_topmost_raise, needs_topmost_raise_with,
+    notify_window_geometry_sync, notify_window_geometry_sync_at, position_window_px,
+    position_window_px_no_zorder, register_tracked_dock_hwnd, reposition_window_px_atomic,
+    reset_dock_set_window_pos_count, set_menubar_fullscreen_hidden,
+    set_shell_overlay_fullscreen_hidden, should_reconcile_post_dpi_rect,
+    strip_window_transparent_ex_style, sync_window_click_through_ex_style, sync_window_dpi_scale,
+    total_set_window_pos_count,
+};
+pub use windows_version::OsVersion;
+
+/// Unified error type returned by `shell-compositor` operations.
+#[derive(Debug, Clone)]
+pub enum CompositorError {
+    /// Caller passed a null or invalid `HWND`.
+    InvalidHwnd(isize),
+    /// A Win32, DWM, Direct2D, or WinRT Composition call failed.
+    Win32 {
+        context: &'static str,
+        detail: String,
+    },
+}
+
+impl CompositorError {
+    pub(crate) fn win32(context: &'static str, detail: impl Into<String>) -> Self {
+        Self::Win32 {
+            context,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl fmt::Display for CompositorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidHwnd(hwnd) => write!(f, "invalid HWND (0x{hwnd:x})"),
+            Self::Win32 { context, detail } => write!(f, "{context}: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for CompositorError {}
+
+/// Crate-local result alias.
+pub type Result<T> = std::result::Result<T, CompositorError>;

@@ -1,0 +1,12 @@
+[package]
+name = "macos-kit-studio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+macos-kit = { workspace = true }
+shell-ui = { workspace = true }
+rune = { workspace = true, features = ["tooling"] }
+mimalloc = { workspace = true }
+png = "0.18"

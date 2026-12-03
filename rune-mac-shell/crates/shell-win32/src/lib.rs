@@ -1,0 +1,473 @@
+//! `shell-win32`: Win32 Shell integration, Explorer safety guard, Top MenuBar AppBar,
+//! live taskbar window tracking, persistent Dock pins & Recycle Bin, live System Tray
+//! streaming & click forwarding, interactive system/window/audio/WinRT media controls,
+//! Spotlight indexer & calculator, and High-DPI 256px icon extraction for `rune-mac-shell`.
+
+pub mod appbar;
+pub mod badges;
+pub mod controls;
+pub mod dock_click;
+pub mod dock_store;
+pub mod dpi;
+pub mod drop_target;
+pub mod explorer_guard;
+pub mod folder_stack;
+pub mod genie_fsm;
+pub mod genie_guards;
+pub mod genie_hook;
+pub mod icon_cache;
+pub mod icons;
+pub mod indexer;
+pub mod interaction;
+pub mod logger;
+pub mod monitor_topology;
+pub mod raii;
+pub mod tray;
+pub mod tray_popup_detector;
+pub mod window_tracker;
+
+use std::fmt;
+
+pub use appbar::{
+    AbnPosChangedDecision, AbnPosChangedGuard, AppBarRect, DEFAULT_MENUBAR_HEIGHT_DIP,
+    MenuBarAppBar, PreExistingStartupAlignAction, PreExistingZoomedCandidate,
+    SetupMonitorWorkAreasReport, WM_MENUBAR_APPBAR_CALLBACK, ZoomedPlacementOnceGuard,
+    apply_abm_query_and_setpos_with, compute_preexisting_startup_align_action,
+    compute_primary_workarea_rect, compute_top_appbar_rect, install_menubar_appbar_subclass,
+    is_appbar_monitor_fullscreen, is_preexisting_floating_overlap_candidate,
+    is_preexisting_zoomed_true_fullscreen_after_workarea_setup,
+    realign_preexisting_zoomed_window_once_with, set_appbar_fullscreen_monitors,
+    setup_monitor_workareas_once, unregister_menubar_appbar_hwnd,
+};
+pub use badges::{
+    ActionCenterToast, ActionCenterToastDetail, BadgeSeenStore, ToastXmlMetadata,
+    compute_unread_badge_count, current_windows_filetime, filetime_to_unix_secs,
+    friendly_app_name_from_primary_id, parse_toast_xml_metadata, parse_toast_xml_texts,
+    parse_unread_count_from_title, query_action_center_toast_details, query_action_center_toasts,
+    resolve_toast_icon_uri,
+};
+pub use controls::{
+    AboutPcInfo, MediaCommand, MediaStatus, TileMode, WifiStatus, WindowAction,
+    adjust_master_volume, are_desktop_icons_visible, center_window_75_percent, close_window,
+    compute_tiled_rect, current_os_version, execute_window_action, focus_specific_hwnd,
+    force_quit_window_process, get_about_pc_summary, get_master_volume_and_mute, get_media_status,
+    get_panel_brightness, has_file_association, is_window_minimized, is_window_topmost,
+    lock_workstation, maximize_window, minimize_window, open_path_safely, open_settings_uri,
+    open_system_information, open_system_settings, open_task_manager, query_system_min_animate,
+    query_system_reduce_motion, query_system_reduce_transparency,
+    query_system_window_animations_disabled, query_wifi_status, read_apps_use_light_theme,
+    read_enable_transparency, read_system_uses_light_theme, request_master_volume_async,
+    request_master_volume_with_mute_async, request_mute_async, request_panel_brightness_async,
+    resolve_reduce_transparency, resolve_system_window_animations_disabled, reveal_in_explorer,
+    send_media_command, set_desktop_icons_visible, set_master_volume, set_mute,
+    set_panel_brightness, sleep_system, tile_window_left_half, tile_window_right_half,
+    toggle_mute, toggle_window_topmost,
+};
+pub use dock_click::{
+    AtomicRestoreOps, AtomicRestoreOutcome, DockClickAction, DockClickInput, DockClickOutcome,
+    DockModifiers, DockWindowInfo, OtherAppWindows, RestoreFallbackReason, Win32AtomicRestoreOps,
+    Win32WindowActionOps, WindowActionOps, all_hidden_app_hwnds, clear_app_hidden_hwnds,
+    collect_dock_windows_for_app, decide_dock_click, execute_atomic_restore_via_window_ops,
+    execute_dock_click, format_launch_file_arguments, hidden_app_hwnds, is_hwnd_app_hidden,
+    minimize_foreground_app_windows, open_files_with_app, order_minimize_hwnds_secondary_first,
+    prune_dead_app_hidden_hwnds, record_app_hidden_hwnds, restore_all_app_hidden_windows,
+    restore_minimized_window_atomic, restore_minimized_window_atomic_with, restore_or_reopen_hwnd,
+};
+pub use dock_store::{
+    APPS_LAUNCHER_APP_ID, AppsRecentRecord, AppsRecentStore, AsyncRecycleBinWatcher,
+    DEFAULT_DOCK_ICON_SIZE_DIP, DEFAULT_DOCK_MAGNIFY_PERCENT, IconOverrideStore,
+    MAX_APPS_LAUNCHER_RECENTS, MAX_DOCK_ICON_SIZE_DIP, MAX_DOCK_MAGNIFY_PERCENT, MAX_RECENT_APPS,
+    MIN_DOCK_ICON_SIZE_DIP, MIN_DOCK_MAGNIFY_PERCENT, PinStore, RecentAppRecord, RecentAppStore,
+    RecycleBinStatus, SHELL_SETTINGS_SCHEMA_VERSION, ShellSettings, ShellSettingsStore,
+    decode_apps_recent_json, decode_icon_overrides_json, decode_pins_json, decode_recents_json,
+    decode_settings_json, empty_recycle_bin, encode_apps_recent_json, encode_icon_overrides_json,
+    encode_pins_json, encode_recents_json, encode_settings_json, extract_recycle_bin_icon,
+    initial_recycle_bin_status, open_recycle_bin, query_recycle_bin, query_recycle_bin_async,
+    query_recycle_bin_channel,
+};
+pub use folder_stack::{
+    DEFAULT_FOLDER_STACK_LIMIT, FolderStackEntry, list_recent_folder_items,
+    resolve_downloads_folder,
+};
+pub use dpi::{
+    DisplayDescriptor, LogicalDip, MonitorMetrics, PhysicalPx, enable_per_monitor_dpi_v2,
+    enumerate_all_monitor_metrics, query_monitor_metrics_for_hwnd, query_primary_monitor_metrics,
+};
+pub use drop_target::{
+    DropTargetEvent, DropTargetHandler, DropZoneEffect, OleDropTargetGuard, OleThreadGuard,
+    format_double_null_file_list, open_files_with_target, recycle_files,
+};
+pub use explorer_guard::{
+    ESCAPE_HOTKEY_ID, ESCAPE_HOTKEY_VK, EscapeHotkeyListener, ExplorerGuard, ExplorerGuardOptions,
+    GlobalHotkeyListener, HotkeySpec, InstanceReplaceListener, SPOTLIGHT_DEFAULT_VK,
+    SPOTLIGHT_HOTKEY_ID, capture_desktop_wallpaper_bgra, capture_original_workarea_once,
+    compute_bgra_mean_luma, compute_zoomed_window_pos_rect, emergency_restore_all,
+    enforce_all_monitors_menubar_workarea, enforce_monitor_workarea, enforce_primary_workarea,
+    find_all_tray_hwnds, find_desktop_listview_hwnd, find_explorer_primary_tray_hwnd,
+    is_workarea_update_in_progress, parse_hotkey_spec, query_all_monitor_workareas,
+    query_monitor_workarea, query_primary_workarea, refresh_maximized_windows,
+    refresh_maximized_windows_on_monitor, register_appbar_hwnd, register_escape_hotkey,
+    restore_original_tray_state, restore_original_workarea, shell_owner_pid,
+    signal_previous_shell_instance, trim_process_working_set, unregister_appbar_hwnd,
+    unregister_escape_hotkey,
+};
+pub use genie_guards::{
+    ActiveLayeredCloak, CLOAK_LAYERED_ALPHA, DEFAULT_MIN_ANIMATE_RESTORE_DELAY, LWA_ALPHA_FLAG,
+    LWA_COLORKEY_FLAG, LayeredCloakLedger, LayeredRestoreGuard, LayeredRestoreToken,
+    LayeredWindowOps, MinAnimateGuard, MinAnimateOps, MinAnimateState, MinAnimateSuppressor,
+    SavedLayeredAttributes, WS_EX_LAYERED_BIT, Win32LayeredWindowOps, Win32MinAnimateOps,
+    emergency_restore_all_layered_cloaks, emergency_restore_min_animate,
+    is_min_animate_currently_suppressed, try_cloak_via_layered_alpha,
+    try_cloak_via_layered_alpha_with_ops,
+};
+pub use genie_fsm::{
+    DOCK_CLICK_BOUNCE_FILTER_MS, GENIE_RESTORE_COMMIT_U, GENIE_REVERSAL_MIN_SETTLE_MS,
+    GENIE_SETTLE_EPS_U, GENIE_SETTLE_EPS_V, GENIE_SETTLE_TAU_99, GENIE_U_MINIMIZED, GENIE_U_RESTORED,
+    GenieClickBounceFilter, GenieClickIntent, GenieCloakPath, GenieDeferredCommand, GenieFlip,
+    GenieHandoffFlags, GenieHandoffPlanner, GeniePhase, GenieRegistry, GenieTarget, GenieTick,
+    GenieWin32Command, GenieWindowFsm, SC_RESTORE_PRINTWINDOW_LOCKOUT_MS, SNAPSHOT_DEAD_RATIO_PCT,
+    SNAPSHOT_MIN_FRAME_PX, SNAPSHOT_PROBE_GRID, SNAPSHOT_STUB_EXCLUDE_H_PX, SNAPSHOT_STUB_EXCLUDE_W_PX,
+    SnapshotVerdict, WindowSnapshotProbe,
+    critically_damped_step, evaluate_window_snapshot, genie_reversal_omega,
+    genie_reversal_settle_duration, global_genie_click_bounce_filter_accept,
+    global_genie_registry, is_valid_window_snapshot, is_valid_window_snapshot_with,
+    probe_window_for_snapshot, resolve_dock_click_genie_intent, window_snapshot_body_is_dead,
+    window_snapshot_dead_sample_counts,
+};
+pub use genie_hook::{
+    GenieMinimizeHook, GenieMinimizeTrigger, GenieSnapshotCache, WindowBgraSnapshot,
+    bgra_to_rgba_bytes, capture_window_bgra, capture_window_rgba_thumbnail,
+    downscale_bgra_to_rgba_thumbnail, is_live_window, query_window_restore_rect,
+    restore_system_minimize_animation, rgba_to_bgra_opaque, suppress_system_minimize_animation,
+};
+pub use icon_cache::{
+    AsyncDockIconLoader, DiskIconCache, DockIconLookup, DockIconReady, DockIconReadyKind,
+    ICON_CACHE_HEADER_BYTES, ICON_CACHE_MAGIC, ICON_CACHE_VERSION, IconCacheKey,
+};
+pub use icons::{
+    AppExecLinkTarget, DEFAULT_ICON_SIZE, DEFAULT_PLACEHOLDER_ICON_SIZE, DOCK_ICON_SIZE, IconCache,
+    IconRgba, NormalizedIconBatchOutput, RawIconBatchItem, SPOTLIGHT_ICON_SIZE, SQUIRCLE_EXPONENT,
+    StraightIconRgba, WM_GETICON_TIMEOUT_MS, apply_squircle_tile, bgra_to_premultiplied_rgba,
+    build_apps_launcher_icon, build_default_placeholder_folder_icon,
+    build_default_placeholder_icon, build_icon_mipmap_chain, decode_dual_bg_premultiplied_rgba,
+    default_placeholder_app_icon, default_placeholder_app_icon_straight,
+    default_placeholder_folder_icon_straight, default_placeholder_recycle_bin_icon_straight,
+    downscale_2x2_box_rgba, downscale_icon_rgba_fast, extract_icon_for_app,
+    extract_icon_for_shortcut, extract_icon_from_apps_folder, extract_icon_from_hwnd,
+    extract_icon_from_path, extract_uwp_unplated_icon, fit_custom_icon, load_custom_icon_from_path,
+    normalize_icons_batch_parallel, normalize_shell_parsing_path, parse_app_exec_link_buffer,
+    pick_icon_file, resolve_app_exec_alias, select_best_mrt_logo_candidate,
+};
+pub use indexer::{
+    AppCategory, CMD_EMPTY_RECYCLE_BIN, CMD_LOCK_SCREEN, CMD_QUIT_SHELL, CMD_SLEEP,
+    CMD_SYSTEM_SETTINGS, CMD_TASK_MANAGER, CMD_TOGGLE_DOCK_AUTOHIDE, CMD_TOGGLE_LANGUAGE,
+    DEFAULT_SPOTLIGHT_SCAN_DELAY_MS, SpotlightEntry, SpotlightIndexer, SpotlightItemKind,
+    builtin_commands, builtin_commands_localized, classify_app_category, copy_text_to_clipboard,
+    evaluate_calculator, extract_pinyin_initials, filter_and_rank_apps, fuzzy_score,
+    score_builtin_command_query,
+};
+pub use interaction::{
+    DEFAULT_DOCK_AUTOHIDE_DELAY_MS, DOCK_FISHEYE_HEADROOM_DIP, DOCK_LONG_PRESS_DRAG_TOLERANCE_DIP,
+    DOCK_LONG_PRESS_MS, DOCK_PEEK_STRIP_DIP, DockAutoHideDecision, DockAutoHideInput,
+    DockAutoHideMachine, DockLongPressTracker, DragTarget, EdgeSummonChannel, EdgeSummonConfig,
+    EdgeSummonGate, EdgeSummonInput, EdgeSummonResult, EdgeSummonScenario,
+    FULLSCREEN_SLIDE_SETTLE_MS, FullscreenOverlayPeek, FullscreenOverlayPeekDecision,
+    FullscreenOverlayPeekInput, FullscreenTransitionEvent, FullscreenTransitionMachine,
+    HOVER_SWITCH_CLICK_GRACE_MS, MENU_CLICK_VS_DRAG_THRESHOLD_MS, MENU_PEEK_STRIP_DIP,
+    MenuBarGestureAction, MenuBarGestureEvent, MenuBarGestureFsm, MenuBarGestureState,
+    MenuSessionAction, MenuSessionEvent, MenuSessionFsm, MenuSessionState, MenuSessionTrigger,
+    PEEK_HIDE_DELAY_MS, PEEK_KEEP_OPEN_BUFFER_DIP, PEEK_WAKE_DWELL_MS, PEEK_WAKE_STRIP_DIP,
+    PopoverReleaseHit, PopoverToggleDecision, SUB_OVERLAY_RELEASE_GRACE_MS, SubOverlayHoldLock,
+    compute_expanded_dock_keep_open_rect_px, decide_toggle_transition,
+    is_cursor_at_bottom_wake_edge, is_cursor_at_top_wake_edge,
+};
+pub use logger::{
+    init_shell_logger, init_shell_logger_with_level, is_debug_log_enabled, log_error,
+    log_file_path, log_info, log_warn,
+};
+pub use monitor_topology::{
+    DockEdge, DockMigrationAction, DockMigrationConfig, DockMigrationController,
+    DockMigrationInput, DockMigrationPhase, MonitorTopology,
+};
+pub use raii::{
+    DirChangeWatcher, OwnedCoTaskMemPtr, OwnedCoTaskMemPwstr, OwnedCompatDc, OwnedHBitmap,
+    OwnedHGlobal, OwnedHIcon, OwnedHandle, OwnedIconInfo, OwnedLibrary, OwnedLocalPwstr, OwnedPidl,
+    OwnedScreenDc, OwnedStgMedium, OwnedWlanHandle, ProcessResourceSnapshot, RemoteAllocGuard,
+    SelectedGdiObject, WlanMemoryGuard, WtsProcessEntry, enumerate_wts_processes,
+    get_gui_resource_counts, get_process_handle_count, get_process_memory_bytes,
+    get_process_resource_snapshot,
+};
+pub use tray::{
+    AWT_TRAY_CALLBACK_MSG, BLANK_FRAME_HASH, CHROMIUM_TRAY_CALLBACK_MSG, CLSID_TRAY_NOTIFY,
+    ELECTRON_TRAY_CALLBACK_MSG, IID_INOTIFICATION_CB, IID_ITRAY_NOTIFY_LEGACY,
+    IID_ITRAY_NOTIFY_WIN8PLUS, MergedToolbarTrayItem, NIN_POPUPCLOSE, NIN_POPUPOPEN,
+    NIS_HIDDEN_FLAG, NOTIFYICON_VERSION_3, NisRowDiag, NisScanDiag, NotifyItem,
+    QT_TRAY_CALLBACK_MSG, RawToolbarSlotSample, SCITER_TRAY_CALLBACK_MSG, TAO_TRAY_CALLBACK_MSG,
+    TBSTATE_HIDDEN_FLAG, TRAY_BLINK_IDLE_CLEAR_MS, TRAY_BLINK_RECHECK_MS, TRAY_BLINK_WINDOW_MS,
+    TRAY_CLASS_IDENTITY_PREFIX, TRAY_GHOST_HOLD_MS,
+    TRAY_ICON_VISIBLE_ALPHA_THRESHOLD, TRAY_POLL_INTERVAL_MS, ToolbarIconFingerprint,
+    TrayButtonDiag, TrayButtonFacts,
+    TrayButtonOutcome, TrayClickKind, TrayClickOutcome, TrayFilterReason, TrayHoverOwnerContext,
+    TrayIconEntry, TrayIconFrame, TrayIdentityKind, TrayMergeReport, TrayPackedMessage,
+    TrayPollResult, TrayProxyMode, TrayRuntimeKey, TrayScanner, TrayScreenRectMap, TrayStableKey,
+    TrayToolbarContainer, TrayToolbarContainerDiag, TrayToolbarScanDiag, TrayTracker,
+    TRAY_UIPI_RELAY_STATE_RESTORE_MS, WINFORMS_TRAY_CALLBACK_MSG, arm_tray_hover_popup_guard,
+    arm_tray_menu_menubar_align, can_receive_tray_hover, cancel_previous_tray_menu_owner,
+    classify_toolbar_tray_button, classify_tray_helper_window, classify_tray_toolbar_ancestry,
+    compute_clamped_tray_popup_origin, compute_tray_click_anchor_pt_phys, compute_tray_frame_hash,
+    decode_png_bytes_wic,
+    decode_tray_hicon_frame, diagnose_notify_icon_settings, diagnose_toolbar_tray_buttons,
+    dismiss_lingering_hover_popups_excluding, encode_rgba_png_wic, enumerate_notify_icon_settings,
+    enumerate_toolbar_tray_icons, explorer_tray_is_rendering, find_tray_toolbars_detailed,
+    force_grant_tray_foreground, forward_tray_click, forward_tray_click_at,
+    forward_tray_click_with_anchor, forward_tray_hover, forward_tray_hover_leave,
+    forward_tray_hover_move, forward_tray_hover_move_immediate, forward_tray_hover_open,
+    icon_opaque_ratio, is_class_identity, is_cursor_over_tray_app_popup,
+    is_cursor_over_tray_app_popup_excluding, locate_tray_toolbar_button, merge_toolbar_tray_items,
+    merge_toolbar_tray_items_with_report, normalize_tray_owner_hwnd, normalize_tray_protocol_version,
+    pack_tray_click_messages, pack_tray_click_messages_with_anchor, pack_tray_params,
+    pinned_cursor_pos_for_tray_click, relay_tray_click_via_explorer_toolbar,
+    release_thread_tray_uia, resolve_notify_icon_exe_path, resolve_tray_hover_owner_context,
+    snapshot_tray_app_visible_hwnds, stabilize_tray_app_popups,
+    stabilize_tray_app_popups_excluding, tray_click_event_sequence, tray_icon_has_visible_pixels,
+    tray_icon_center_pt_phys, tray_icon_target_px_for_dpi, tray_uses_v4_protocol,
+};
+pub use tray_popup_detector::{
+    DetectedExternalPopup, EXTERNAL_POPUP_MIN_EXTENT_PX,
+    EXTERNAL_POPUP_REENTER_ABOVE_MENUBAR_TOL_DIP, EXTERNAL_POPUP_REENTER_BELOW_MENUBAR_MAX_DIP,
+    EXTERNAL_POPUP_RELOCATED_MAX_DIST_DIP, ExternalPopupMatchKind, ExternalTrayPopupDetector,
+    HoverGeoContext, TRAY_HOVER_MOVE_THROTTLE_MS, TRAY_HOVER_NIN_POPUPOPEN_DELAY_MS,
+    TRAY_POPUP_WS_EX_APPWINDOW, TRAY_POPUP_WS_EX_NOACTIVATE, TRAY_POPUP_WS_EX_TOOLWINDOW,
+    TRAY_CLICK_MENU_ALIGN_GAP_PX, TRAY_CLICK_MENU_ALIGN_MAX_WIDTH_DIP,
+    TRAY_CLICK_MENU_ALIGN_WINDOW_MS, TRAY_POPUP_WS_POPUP, TRAY_TOOLTIP_COLD_DELAY_MS,
+    TRAY_TOOLTIP_KNOWN_FLYOUT_DELAY_MS, TRAY_TOOLTIP_SWITCH_DELAY_MS, TopLevelWindowInfo,
+    TrayHoverEnterInput, TrayHoverProtocolAction, TrayHoverProtocolFsm, TrayHoverTimingConfig,
+    TrayMenuAlignEvent, TrayMenuAlignMove, TrayMenuMenubarAlignFsm, WINEVENT_OBJECT_LOCATIONCHANGE,
+    WINEVENT_OBJECT_SHOW, WINEVENT_SYSTEM_MENUPOPUPSTART, is_tray_menu_align_candidate,
+    snapshot_tray_top_level_windows,
+};
+pub use window_tracker::{
+    CoalescedWinEventBatch, CycleWindowCandidate, DEFAULT_WINDOW_RESIZE_MAX_MS,
+    DEFAULT_WINDOW_RESIZE_MIN_MS, DesktopWindowPlacement, DockAppEntry, DockDodgeContext,
+    DockOrderTracker, DockSnapshot, DockWindowItem, DodgeWindowCandidate, ForegroundInfo,
+    ForegroundWindowProps, FullscreenMonitorWindow, HSHELL_FLASH_CODE, MonitorWindowMode,
+    MonitorWindowProbe, OFFICIAL_WINDOW_RESIZE_SEC_PER_150PX, PinnedShortcut, RunningWindowInfo,
+    ScreenRectPx, SystemStatus, TrayHoverWinEventCallback, WINEVENT_FRAME_COALESCE_MS,
+    WinEventFrameCoalescer,
+    WindowFilterInput, WindowFlashEvent, WindowResizeAnimator, WindowTracker,
+    activate_or_toggle_app, apply_window_placement_on_usable_desktop, best_pinned_match,
+    canonical_app_family_stem, classify_monitor_window_modes, close_all_windows,
+    close_all_windows_for_app_hwnd, compute_usable_desktop_window_rect,
+    compute_window_resize_duration_ms, compute_window_resize_duration_ms_from_rects,
+    cycle_foreground_app_windows, detect_system_locale_is_zh, dispatch_win_event_for_test,
+    enumerate_taskbar_windows, evaluate_fullscreen_monitor_ids,
+    evaluate_should_dodge_maximized_windows, evaluate_should_dodge_windows,
+    extract_profile_directory_arg, extract_squirrel_process_start_arg, force_quit_app,
+    force_quit_app_by_hwnd, format_macos_datetime, format_macos_datetime_localized,
+    format_macos_datetime_parts, fullscreen_monitor_ids, fullscreen_monitor_ids_ignoring,
+    get_cursor_pos_px, get_foreground_info, get_system_status, get_system_status_localized,
+    interpolate_window_rect, is_bottom_aero_snap_rect, is_bottom_dock_obstructed,
+    is_eligible_foreground_menubar_window, is_focus_or_minimize_win_event,
+    is_foreground_location_dirty, is_foreground_maximized_on_primary,
+    is_fullscreen_window_candidate, is_manageable_foreground_window, is_monitor_fullscreen,
+    is_native_popup_menu_open, is_primary_monitor_fullscreen, is_shell_desktop_or_taskbar_class,
+    is_shell_flash_code, is_taskbar_eligible_window, is_transient_unreserved_maximized_window,
+    is_true_fullscreen_window_on_monitor, is_window_movesize_active, launch_new_window,
+    load_pinned_taskbar_shortcuts, merge_pinned_and_running, minimize_all_windows,
+    minimize_all_windows_for_app_hwnd, normalize_helper_exe_path, pinned_match_score,
+    probe_foreground_window_mode, query_active_focus_monitor, query_audio_volume_live,
+    query_monitor_window_modes, query_primary_usable_desktop_rect,
+    query_should_dodge_maximized_windows, query_should_dodge_windows,
+    query_usable_desktop_rect_for_hwnd, query_usable_desktop_rect_for_hwnd_on_active_dock,
+    quit_app, rect_covers_monitor, rect_covers_monitor_with_tolerance,
+    rect_overlaps_dock_resting_zone, rect_spans_workarea_height, release_thread_audio_endpoint,
+    resolve_flash_event_for_snapshot, restore_window_preserve_others, select_next_cycle_window,
+    set_tray_hover_winevent_watch, should_accept_winevent_entry,
+    should_dispatch_tray_hover_winevent, squirrel_stub_matches,
+    take_external_foreground_zorder_dirty,
+    take_foreground_location_dirty, take_pending_genie_recapture_hwnd, usable_desktop_rect,
+    usable_desktop_rect_for_monitor,
+};
+
+/// Unified error type returned by `shell-win32` operations.
+#[derive(Debug, Clone)]
+pub enum ShellWin32Error {
+    /// A Win32 / COM API returned an error.
+    Win32 { context: &'static str, message: String },
+    /// The requested resource was not found.
+    NotFound(String),
+    /// Invalid input or unsupported state.
+    InvalidState(String),
+}
+
+impl fmt::Display for ShellWin32Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Win32 { context, message } => write!(f, "{context}: {message}"),
+            Self::NotFound(msg) => write!(f, "not found: {msg}"),
+            Self::InvalidState(msg) => write!(f, "invalid state: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ShellWin32Error {}
+
+impl ShellWin32Error {
+    pub(crate) fn win32(context: &'static str, err: impl fmt::Display) -> Self {
+        Self::Win32 {
+            context,
+            message: err.to_string(),
+        }
+    }
+}
+
+/// Convenience result alias for `shell-win32`.
+pub type Result<T> = std::result::Result<T, ShellWin32Error>;
+
+/// RAII COM initializer for a thread.
+///
+/// Calls `CoUninitialize` on drop **only** if this guard actually initialized COM
+/// (i.e. `CoInitializeEx` returned `S_OK` or `S_FALSE`). If the thread already had
+/// COM initialized in a different apartment mode (`RPC_E_CHANGED_MODE`), COM calls
+/// still work and we intentionally do not call `CoUninitialize`.
+pub struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    /// Initializes COM in the Single-Threaded Apartment (`COINIT_APARTMENTTHREADED`) for Win32
+    /// Shell APIs (`IShellItemImageFactory`, `IExtractIconW`, `IShellLinkW`, `ShellExecuteExW`).
+    pub fn init_sta() -> Self {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+
+    /// Initializes STA (`COINIT_APARTMENTTHREADED`) on an uninitialized or STA thread, or
+    /// increments the thread's existing MTA reference count when already initialized in
+    /// `COINIT_MULTITHREADED` (`RPC_E_CHANGED_MODE`), guaranteeing the thread's COM apartment
+    /// stays alive for the full lifetime of TLS-cached COM interfaces.
+    pub(crate) fn init_sta_or_retain() -> Self {
+        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx,
+        };
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr == RPC_E_CHANGED_MODE {
+            let mta_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self {
+                should_uninit: mta_hr.is_ok(),
+            }
+        } else {
+            Self {
+                should_uninit: hr.is_ok(),
+            }
+        }
+    }
+
+    /// Initializes COM in the Multi-Threaded Apartment (`COINIT_MULTITHREADED`) for background
+    /// worker threads (e.g., WinRT GSMTC, audio endpoint telemetry, icon decoding).
+    pub fn init_mta() -> Self {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+
+    /// Initializes MTA (`COINIT_MULTITHREADED`) on an uninitialized or MTA thread, or increments
+    /// the thread's existing STA reference count when already initialized in
+    /// `COINIT_APARTMENTTHREADED` (`RPC_E_CHANGED_MODE`), guaranteeing the thread's COM apartment
+    /// stays alive for the full lifetime of TLS-cached COM interfaces.
+    pub(crate) fn init_mta_or_retain() -> Self {
+        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx,
+        };
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr == RPC_E_CHANGED_MODE {
+            let sta_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            Self {
+                should_uninit: sta_hr.is_ok(),
+            }
+        } else {
+            Self {
+                should_uninit: hr.is_ok(),
+            }
+        }
+    }
+}
+
+windows_link::link!("ntdll.dll" "system" fn RtlDllShutdownInProgress() -> u8);
+
+/// Returns `true` when Windows is tearing down the process (`ExitProcess` / `LdrShutdownProcess`),
+/// during which background COM/RPC worker threads have already been terminated and TLS destructors
+/// must not acquire cross-thread locks or invoke `IUnknown::Release` / `CoUninitialize`.
+#[inline]
+pub(crate) fn is_process_shutting_down() -> bool {
+    unsafe { RtlDllShutdownInProgress() != 0 }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+/// Decodes a UTF-16 slice up to its first NUL terminator (`0`), safely handling fixed-size Win32
+/// output buffers that may or may not contain a trailing NUL.
+#[inline]
+pub fn utf16_slice_to_string(buf: &[u16]) -> String {
+    let nul = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..nul])
+}
+
+/// Decodes a NUL-terminated Win32 `PCWSTR` into an owned `String`, returning an empty string when
+/// `p` is null.
+///
+/// # Safety
+/// If `p` is non-null, it must point to a valid NUL-terminated UTF-16 string readable up to its
+/// terminating NUL (capped at 32,768 UTF-16 code units as a defensive upper bound).
+#[inline]
+pub unsafe fn pcwstr_to_string(p: windows::core::PCWSTR) -> String {
+    if p.0.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while len < 32_768 {
+        if unsafe { *p.0.add(len) } == 0 {
+            break;
+        }
+        len += 1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(p.0, len) };
+    String::from_utf16_lossy(slice)
+}
+
+/// Canonical `PKEY_AppUserModel_ID` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}`, pid `5`).
+pub(crate) const PKEY_APP_USER_MODEL_ID: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+
+/// `PKEY_AppUserModel_RelaunchCommand` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}`, pid `2`).
+pub(crate) const PKEY_APP_USER_MODEL_RELAUNCH_COMMAND: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_RelaunchCommand;
+
+/// `PKEY_AppUserModel_PackageInstallPath` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}`, pid `15`).
+pub(crate) const PKEY_APP_USER_MODEL_PACKAGE_INSTALL_PATH: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 15,
+    };
+
+/// `PKEY_Tile_SmallLogoPath` (`{86D40B4D-9069-443C-819A-2A54090DCCEC}`, pid `2`).
+pub(crate) const PKEY_TILE_SMALL_LOGO_PATH: windows::Win32::Foundation::PROPERTYKEY =
+    windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x86D40B4D_9069_443C_819A_2A54090DCCEC),
+        pid: 2,
+    };

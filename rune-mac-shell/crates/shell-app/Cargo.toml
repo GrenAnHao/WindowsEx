@@ -1,0 +1,77 @@
+[package]
+name = "shell-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rune-mac-shell desktop shell binary combining MenuBar, Liquid Glass Dock, DirectComposition HostBackdrop, and Win32 ExplorerGuard"
+
+[dependencies]
+mimalloc = { workspace = true }
+rune = { workspace = true, features = ["tooling"] }
+shell-compositor = { workspace = true }
+shell-ui = { workspace = true }
+shell-win32 = { workspace = true }
+windows = { workspace = true, features = [
+    "ApplicationModel",
+    "ApplicationModel_Core",
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Graphics_Imaging",
+    "Management_Deployment",
+    "Media_Control",
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
+    "Storage_Streams",
+    "System_Power",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D10",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Rpc",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_System_Wmi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-collections = { workspace = true }
+windows-core = { workspace = true }
+windows-link = { workspace = true }
+windows-registry = { workspace = true }
+windows-threading = { workspace = true }
+windows-version = { workspace = true }

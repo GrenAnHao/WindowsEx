@@ -1,0 +1,211 @@
+//! `shell-ui`: pure declarative Rune UI views (`MenuBarView`, `DockView`, `PopoverView`,
+//! and `SpotlightView`) with full `zh-CN` / `en-US` localization and zero Win32 dependencies so
+//! headless layout & GPU snapshot tests run anywhere.
+
+#![forbid(unsafe_code)]
+
+pub mod apps_launcher;
+pub mod colors;
+pub mod dock;
+pub mod i18n;
+pub mod menubar;
+pub mod motion;
+pub mod motion_config;
+pub mod optical_lab;
+pub mod popover;
+pub mod spotlight;
+pub mod state;
+pub mod tokens;
+pub mod tray_strip;
+
+pub use apps_launcher::{
+    APPS_LAUNCHER_CHIPS_HEIGHT_DIP, APPS_LAUNCHER_CORNER_RADIUS_DIP, APPS_LAUNCHER_GRID_COLUMNS,
+    APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_INNER_RADIUS_DIP, APPS_LAUNCHER_MAX_RECENT,
+    APPS_LAUNCHER_PADDING_DIP, APPS_LAUNCHER_RECENT_SECTION_HEIGHT_DIP,
+    APPS_LAUNCHER_SEARCH_HEIGHT_DIP, APPS_LAUNCHER_SECTION_HEADER_HEIGHT_DIP,
+    APPS_LAUNCHER_TILE_GAP_DIP, APPS_LAUNCHER_TILE_HEIGHT_DIP, APPS_LAUNCHER_TILE_ICON_SIZE_DIP,
+    APPS_LAUNCHER_TILE_WIDTH_DIP, APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCallbacks,
+    AppsLauncherCategory, AppsLauncherItem, AppsLauncherPinCallback, AppsLauncherQueryCallback,
+    AppsLauncherSimpleCallback, AppsLauncherState, AppsLauncherStringCallback,
+    AppsLauncherVisibleStartCallback, apps_launcher_view,
+};
+pub use dock::{
+    DOCK_APPS_LAUNCHER_APP_ID, DOCK_ATTENTION_BOUNCE_CYCLE_SECS, DOCK_ATTENTION_BOUNCE_HOP_SECS,
+    DOCK_ATTENTION_BOUNCE_HOPS, DOCK_ATTENTION_BOUNCE_PEAK_DIP, DOCK_AUTO_HIDE_OFFSET_Y_DIP,
+    DOCK_BOTTOM_MARGIN_DIP, DOCK_CONFIG_MAX_ICON_SIZE_DIP, DOCK_CONFIG_MIN_ICON_SIZE_DIP,
+    DOCK_CORNER_RADIUS_DIP, DOCK_DIVIDER_EXTRA_SPAN_DIP, DOCK_DIVIDER_HEIGHT_DIP,
+    DOCK_DIVIDER_SIDE_MARGIN_DIP, DOCK_DIVIDER_SLOT_SPAN_DIP, DOCK_DIVIDER_WIDTH_DIP,
+    DOCK_DOT_GAP_DIP, DOCK_DOT_LIGHT_LUMA_HIGH, DOCK_DOT_LIGHT_LUMA_LOW, DOCK_DOT_SIZE_DIP,
+    DOCK_DRAG_OUT_ALPHA, DOCK_DRAG_OUT_THRESHOLD_DIP, DOCK_DRAG_THRESHOLD_DIP,
+    DOCK_FISHEYE_RADIUS_DIP, DOCK_GAUSSIAN_SIGMA_DIP, DOCK_HOVER_HYSTERESIS_BOTTOM_DIP,
+    DOCK_HOVER_HYSTERESIS_TOP_DIP, DOCK_HOVER_HYSTERESIS_X_DIP, DOCK_ICON_BASE_SIZE_DIP,
+    DOCK_ICON_CORNER_RADIUS_DIP, DOCK_ICON_GAP_DIP, DOCK_MAX_MAGNIFY_SCALE, DOCK_MAX_SCALE,
+    DOCK_MIN_ICON_SIZE_DIP, DOCK_MIN_MAGNIFY_SCALE, DOCK_MIN_WINDOW_HEIGHT_DIP,
+    DOCK_PAD_BOTTOM_DIP, DOCK_PAD_TOP_DIP, DOCK_PAD_X_DIP, DOCK_PILL_HEIGHT_DIP,
+    DOCK_SCREEN_EDGE_MARGIN_DIP, DOCK_SHADOW_MARGIN_DIP, DOCK_TOOLTIP_ARROW_CLEARANCE_DIP,
+    DOCK_TOOLTIP_GAP_DIP, DOCK_TOOLTIP_HEIGHT_DIP, DOCK_TOOLTIP_MIN_WIDTH_DIP,
+    DOCK_TOOLTIP_PAD_X_DIP, DOCK_TOOLTIP_SIDE_MARGIN_DIP, DOCK_WINDOW_HEADROOM_EXTRA_DIP,
+    DOCK_WINDOW_HEIGHT_DIP, DockAxisSegment, DockAxisSegmentKind, DockFisheyeParams,
+    DockLayoutConfig, DockScaleMetrics, DockSolvedDivider, DockSolvedFrame, DockSolvedSlot,
+    DockSolvedTooltip, compute_dock_fisheye,
+    compute_dock_fisheye_anchored_with_envelope_and_scale, compute_dock_fisheye_with_envelope,
+    compute_dock_fisheye_with_envelope_and_scale, compute_dock_fisheye_with_envelope_scaled,
+    compute_dock_fisheye_with_trash, compute_dock_max_canvas_size_dip, compute_dock_pill_bounds,
+    compute_dock_pill_bounds_for_layout, compute_dock_pill_bounds_for_layout_with_metrics,
+    compute_dock_pill_bounds_with_metrics, compute_dock_pill_bounds_with_trash,
+    compute_dock_window_height_dip, cosine_bell_weight, dock_divider_offset_x,
+    dock_divider_offset_x_scaled, dock_hide_opacity_for_progress, dock_icon_center_x,
+    dock_slot_center_x, dock_slot_center_x_with_metrics, dock_tooltip_capsule_width_dip,
+    dock_tooltip_text_style, dock_view, fisheye_displacement_kernel, fisheye_map_x,
+    format_dock_badge_label, gaussian_magnification, measure_dock_tooltip_text_dip,
+    solve_dock_fisheye_frame,
+};
+pub use i18n::{
+    EN_US_STRINGS, I18nStrings, UiLocale, ZH_CN_STRINGS, build_apple_menu_items,
+    build_apps_launcher_dock_menu, build_dock_settings_menu, build_dock_settings_menu_full,
+    build_downloads_stack_menu, build_trash_menu, build_window_menu_items,
+    build_workspace_menu_items, format_localized_clock,
+};
+pub use menubar::{
+    MENUBAR_HEIGHT_DIP, MENUBAR_SAFE_MARGIN_X_DIP, MENUBAR_TRAY_COLLAPSED_MAX,
+    MENUBAR_VOLUME_SCROLL_STEP, clear_menubar_toggle_consumed,
+    clear_menubar_trigger_rects_for_monitor, hit_test_menubar_trigger_dip,
+    hit_test_menubar_trigger_dip_for_monitor, is_clock_hit_dip, is_menubar_toggle_consumed,
+    menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor, menubar_view,
+};
+pub use motion::{
+    AnalyticSpring1D, CC_CIRCLE_PRESS_SCALE, FULLSCREEN_SLIDE_SETTLE_MS, GLASS_PRESS_CARD_SCALE,
+    GLASS_PRESS_DOCK_ICON_SCALE, GLASS_PRESS_PILL_SCALE, GLASS_PRESS_ROW_SCALE,
+    MENUBAR_INACTIVE_FOREGROUND_ALPHA, MENUBAR_POLARITY_TRANSITION_SECS, MENU_CONFIRM_FADEOUT_MS,
+    MENU_CONFIRM_FLASH_OFF_MS, MENU_CONFIRM_FLASH_ON_MS, MENU_CONFIRM_TOTAL_MS,
+    PANEL_POP_INITIAL_SCALE, POPOVER_CONTENT_OPEN_DELAY_SECS, POPOVER_DISMISS_CONTENT_LEAD_RATIO,
+    POPOVER_MENU_CONTENT_OPEN_DELAY_SECS, REDUCE_MOTION_MAX_FADE_MS, SPRING_CC_CIRCLE_PRESS,
+    SPRING_CC_FLOATING_SHEET, SPRING_DOCK_AUTOHIDE,
+    SPRING_DOCK_ENTER, SPRING_DOCK_ENVELOPE, SPRING_DOCK_ENVELOPE_ENTER, SPRING_DOCK_ENVELOPE_EXIT,
+    SPRING_DOCK_EXIT, SPRING_DOCK_MIGRATE_PRESENT,
+    SPRING_DOCK_MIGRATE_RETRACT, SPRING_DOCK_TOOLTIP_GLIDE, SPRING_FULLSCREEN_SLIDE,
+    SPRING_GLASS_PRESS_DOWN, SPRING_GLASS_PRESS_RELEASE, SPRING_MENUBAR_FOCUS,
+    SPRING_MENUBAR_POLARITY, SPRING_PANEL_POP, SPRING_POPOVER_CONTENT_FADE_IN, SPRING_TRAY_EXPAND,
+    SPRING_TRAY_REORDER, ShellMotionProfile, TRANSITION_MENU_HOVER_SWITCH, TRANSITION_MENU_OPEN,
+    glass_press_motion_pair, popover_content_open_anim, set_live_with_motion,
+    set_live2_with_motion, spring_for_motion,
+};
+pub use motion_config::{
+    BouncePolicy, MaximizedDockPolicy, MeasuredDefaults, MotionConfig, OfficialConstants,
+    ShellMotionTunables, compute_window_resize_duration_ms,
+    compute_window_resize_duration_ms_with_motion, should_trigger_informational_bounce,
+};
+pub use optical_lab::{
+    AutoFlickSequence, ComponentTuningSpec, CrossSectionRay, CrossSectionTrace,
+    DualSpringOscilloscope, LAB_LOUPE_CROP_PX, LAB_LOUPE_PX, LAB_STAGE_DIP, LabBackdropKind,
+    LabParamId, LabRenderOutput, LabRenderRequest, LabSpecimenKind, LiquidGlassUniforms,
+    OpticalSpring1D, OpticalTuning, OscilloscopeSample, PhysicsTuning, PopoverArrowAlign,
+    PopoverArrowSide, RayConvergence, ShaderDebugView, SpecimenGeometryDip, SurfaceProfile,
+    measure_air_identity_gpu_mae, popover_safe_arrow_offset, release_lab_gpu_resources,
+    render_lab_stage_and_loupe, render_pure_backdrop_pixels, resolve_component_tuning,
+    rubber_band_asymptotic, trace_cross_section_17_rays,
+};
+pub use popover::{
+    ABOUT_PC_WIDTH_DIP, CC_BENTO_ROW2_HEIGHT_DIP, CC_PAD_DIP, CONTROL_CENTER_TOTAL_HEIGHT_DIP,
+    CONTROL_CENTER_WIDTH_DIP, DOWNLOADS_STACK_FOOTER_HEIGHT_DIP,
+    DOWNLOADS_STACK_HEADER_HEIGHT_DIP, DOWNLOADS_STACK_MAX_ITEMS,
+    DOWNLOADS_STACK_OPEN_FOLDER_PREFIX, DOWNLOADS_STACK_OPEN_ITEM_PREFIX,
+    DOWNLOADS_STACK_POPOVER_WIDTH_DIP, DOWNLOADS_STACK_ROW_HEIGHT_DIP,
+    NC_CARD_ATTRIBUTION_EXTRA_DIP, NC_CARD_GAP_DIP, NC_CARD_HEIGHT_DIP,
+    NC_CARD_MORE_BADGE_EXTRA_DIP, NC_EMPTY_HEIGHT_DIP, NC_FOOTER_HEIGHT_DIP, NC_GROUP_GAP_DIP,
+    NC_GROUP_HEADER_HEIGHT_DIP, NC_HEADER_HEIGHT_DIP, NC_MAX_LIST_HEIGHT_DIP, NC_MAX_VISIBLE_CARDS,
+    NETWORK_POPOVER_HEIGHT_DIP, NETWORK_POPOVER_WIDTH_DIP, NOTIFICATION_CENTER_WIDTH_DIP,
+    POPOVER_CORNER_RADIUS_DIP,
+    POPOVER_MENU_CORNER_RADIUS_DIP, POPOVER_MENU_MAX_WIDTH_DIP, POPOVER_MENU_MIN_WIDTH_DIP,
+    POPOVER_TOOLTIP_CORNER_RADIUS_DIP, VOLUME_HUD_CORNER_RADIUS_DIP, VOLUME_HUD_HEIGHT_DIP,
+    VOLUME_HUD_ICON_BOX_RADIUS_DIP, VOLUME_HUD_ICON_SIZE_DIP, VOLUME_HUD_MARGIN_RIGHT_DIP,
+    VOLUME_HUD_MARGIN_TOP_DIP, VOLUME_HUD_PAD_X_DIP, VOLUME_HUD_PAD_Y_DIP,
+    VOLUME_HUD_TRACK_HEIGHT_DIP, VOLUME_HUD_TRACK_RADIUS_DIP, VOLUME_HUD_WIDTH_DIP,
+    WINDOW_FAN_CARD_GAP_DIP, WINDOW_FAN_CARD_HEIGHT_DIP, WINDOW_FAN_CARD_MIN_WIDTH_DIP,
+    WINDOW_FAN_CARD_PAD_DIP, WINDOW_FAN_CARD_RADIUS_DIP, WINDOW_FAN_CARD_WIDTH_DIP,
+    WINDOW_FAN_CORNER_RADIUS_DIP, WINDOW_FAN_HEADER_GAP_DIP, WINDOW_FAN_HEADER_HEIGHT_DIP,
+    WINDOW_FAN_MAX_CARDS, WINDOW_FAN_MAX_WIDTH_DIP, WINDOW_FAN_PADDING_DIP,
+    WINDOW_FAN_SELECT_PREFIX, WINDOW_FAN_THUMB_HEIGHT_DIP, WINDOW_FAN_THUMB_RADIUS_DIP,
+    WINDOW_FAN_TITLE_HEIGHT_DIP, AboutPcState, AudioOutputDeviceItem, BluetoothDeviceViewItem,
+    ControlCenterHitZone, ControlCenterNetworkKind, ControlCenterSheetKind, ControlCenterState,
+    DownloadsStackAction, DownloadsStackItem, ETHERNET_RJ45_ICON, EthernetAdapterViewItem,
+    MenuConfirmFlashPhase, MenuItemHit, NetworkMenuState, NetworkMenuTab, NotificationCenterState,
+    NotificationGroup, NotificationItemView,
+    PopoverBoolCallback, PopoverBtToggleDeviceCallback, PopoverCallbacks, PopoverContent,
+    PopoverLocaleCallback, PopoverMenuActionCallback, PopoverMenuItem,
+    PopoverNotificationIdCallback, PopoverSheetChangedCallback, PopoverSimpleCallback,
+    PopoverState, PopoverVolumeCallback, PopoverWifiConnectPasswordCallback,
+    PopoverWifiConnectSavedCallback, PopoverWiredToggleCallback, RgbaImage, WIFI_BARS_1_ICON,
+    WIFI_BARS_2_ICON, WIFI_BARS_3_ICON, WIFI_OFF_SLASH_ICON, WifiNetworkViewItem, WindowFanCard,
+    WindowFanCardHit, WindowFanSelectAction, WindowFanSelectCallback, build_volume_hud_tree,
+    compute_notification_center_list_height_dip, compute_popover_size_dip,
+    compute_window_fan_card_width_dip, control_center_sound_outputs_extra_height_dip,
+    format_bluetooth_subtitle, format_wifi_subtitle, format_wired_subtitle,
+    group_notification_items, hit_test_menu_item_at, hit_test_window_fan_card_at,
+    parse_downloads_stack_action, parse_window_fan_action, popover_corner_radius_dip,
+    popover_poll, popover_view, wifi_signal_icon_for_bars,
+};
+pub use spotlight::{
+    SPOTLIGHT_CALC_ROW_HEIGHT_DIP, SPOTLIGHT_CORNER_RADIUS_DIP, SPOTLIGHT_LIST_PADDING_DIP,
+    SPOTLIGHT_MAX_VISIBLE_RESULTS, SPOTLIGHT_RESULT_ROW_HEIGHT_DIP,
+    SPOTLIGHT_RESULTS_ROW_GAP_DIP, SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP, SPOTLIGHT_TOP_RATIO,
+    SPOTLIGHT_WIDTH_DIP, SpotlightCallbacks, SpotlightFocus, SpotlightResultItem,
+    SpotlightSimpleCallback, SpotlightState, SpotlightStringCallback, compute_spotlight_height_dip,
+    spotlight_view,
+};
+pub use state::{
+    AppClickCallback, AppSecondaryClickCallback, BLANK_FRAME_HASH, DockAnimationActiveCallback,
+    DockBoundsCallback, DockBoundsDip, DockCallbacks, DockDragCaptureCallback, DockDragOutcome,
+    DockDragPhase, DockDragState, DockFrameTickResult, DockItemState, DockPinReorderCallback,
+    DockPinUnpinCallback, DockState, DownloadsStackClickCallback, DownloadsStackViewState,
+    MENUBAR_LIGHT_LUMA_HIGH, MENUBAR_LIGHT_LUMA_LOW, MenuActionCallback, MenuBarBackdropMode,
+    MenuBarCallbacks, MenuBarNetworkIconState, MenuBarPopoverTrigger, MenuBarState,
+    MenuBarTriggerAnchors, MenuBarTriggerKind, NetworkHoverCallback, PopoverTriggerCallback,
+    RecycleBinClickCallback,
+    RecycleBinViewState, ShellAction, TrayClickCallback, TrayClickEvent, TrayDragCaptureCallback,
+    TrayExpandCallback, TrayHoverCallback, TrayIconViewItem, TrayPixelCache,
+    TrayPointerMoveCallback, TrayRectCallback, TrayReorderCallback, TrayRuntimeKey,
+    TraySlotCacheKey, TrayTooltipHardHideCallback, VolumeHudState, VolumeScrollCallback, dock_poll,
+    dock_poll_with_cursor, is_virtual_apps_launcher_id, load_straight_rgba, menubar_poll,
+    next_dark_running_dots_for_luma, next_light_wallpaper_top_for_luma,
+    pad_straight_rgba_to_square, resolve_menubar_network_icon,
+};
+pub use tokens::{
+    CONCENTRIC_CORNER_SPECS, CONCENTRICITY_MAX_ERROR_DIP, MENUBAR_HOVER_ALPHA,
+    MENUBAR_PRESS_ALPHA, MENUBAR_TRAY_CHEVRON_GAP_DIP, MENUBAR_TRAY_CHEVRON_W_DIP,
+    MENUBAR_TRAY_DIVIDER_ALPHA, MENUBAR_TRAY_DIVIDER_H_DIP, MENUBAR_TRAY_DIVIDER_SIDE_MARGIN_DIP,
+    MENUBAR_TRAY_DIVIDER_SLOT_SPAN_DIP, MENUBAR_TRAY_DIVIDER_W_DIP, MENUBAR_TRAY_DRAG_LIFT_SCALE,
+    MENUBAR_TRAY_DRAG_SHADOW_ALPHA, MENUBAR_TRAY_DRAG_SHADOW_BLUR_DIP,
+    MENUBAR_TRAY_DRAG_SHADOW_OFFSET_Y_DIP, MENUBAR_TRAY_DRAG_THRESHOLD_DIP,
+    MENUBAR_TRAY_EMPTY_DROP_ZONE_ACTIVE_ALPHA, MENUBAR_TRAY_EMPTY_DROP_ZONE_ALPHA,
+    MENUBAR_TRAY_EMPTY_DROP_ZONE_BORDER_ALPHA, MENUBAR_TRAY_EMPTY_DROP_ZONE_RADIUS_DIP,
+    MENUBAR_TRAY_EMPTY_DROP_ZONE_W_DIP, MENUBAR_TRAY_HOVER_ALPHA, MENUBAR_TRAY_HOVER_BORDER_ALPHA,
+    MENUBAR_TRAY_ITEM_GAP_DIP, MENUBAR_TRAY_ITEM_H_DIP, MENUBAR_TRAY_ITEM_W_DIP,
+    MENUBAR_TRAY_PRESS_ALPHA, MENUBAR_TRAY_PRESS_BORDER_ALPHA, MENUBAR_TRAY_TOOLTIP_DWELL_S,
+    MENUBAR_TRAY_TOOLTIP_KNOWN_FLYOUT_S, MENUBAR_TRAY_TOOLTIP_SWITCH_S,
+    PANEL_CONTACT_SHADOW_ALPHA, PANEL_CONTACT_SHADOW_BLUR_DIP, PANEL_CONTACT_SHADOW_OFFSET_Y_DIP,
+    PANEL_SHADOW_ALPHA, PANEL_SHADOW_BLUR_DIP, PANEL_SHADOW_OFFSET_Y_DIP,
+    POPOVER_CONTACT_SHADOW_ALPHA, POPOVER_CONTACT_SHADOW_BLUR_DIP,
+    POPOVER_CONTACT_SHADOW_OFFSET_Y_DIP, POPOVER_INNER_BEZEL_BOTTOM_ALPHA,
+    POPOVER_INNER_BEZEL_TOP_ALPHA, POPOVER_OUTLINE_ALPHA, POPOVER_SHADOW_ALPHA,
+    POPOVER_SHADOW_BLUR_DIP, POPOVER_SHADOW_MARGIN_DIP, POPOVER_SHADOW_OFFSET_Y_DIP,
+    POPOVER_SOFT_CLIP_BOTTOM_DIP, POPOVER_SOFT_CLIP_EDGE_DIP, SQUIRCLE_EXPONENT,
+};
+pub use colors::{
+    FloatingElevation, GlassMaterialVariant, adaptive_running_dot_color, apply_bento_card_border,
+    apply_dock_liquid_glass_rim_with_accessibility, apply_floating_elevation_shadow,
+    apply_glass_surface, apply_popover_dual_hairline_bezel,
+    apply_popover_dual_hairline_bezel_with_accessibility, cc_pill_press_energize_fill,
+    glass_surface_gradient, lerp_color, menubar_active_pill_border, menubar_hairline_accessible,
+    menubar_press_energize_fill, menubar_tahoe_scrim_gradient,
+    menubar_tahoe_scrim_gradient_blended, menubar_tray_hover_border, menubar_tray_hover_fill,
+    menubar_tray_press_border, menubar_tray_press_fill, popover_card_press_energize_border,
+    popover_card_press_energize_fill,
+};
+pub use tray_strip::{
+    PendingTrayPress, TrayDragPhase, TrayDragPreviewLayout, TrayDragSession, TrayPointerUpOutcome,
+    TrayReorderCommit, TrayStripGeometry, TrayTooltipCommand, TrayTooltipFsm, TrayZone,
+    build_tray_reorder_commit, compute_dual_zone_tray_geometry, compute_dual_zone_tray_geometry_ex,
+    compute_tray_drag_preview_layout, compute_tray_drag_target, compute_tray_strip_geometry,
+    should_activate_tray_drag,
+};

@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+# Workspace crates: crates/shell-win32, crates/shell-compositor, crates/shell-ui, crates/shell-app.
+# Using glob so individual crates can be checked/tested independently while sibling crates are being built.
+members = ["crates/*"]
+exclude = ["vendor/rune"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+# Internal workspace crates.
+shell-win32 = { path = "crates/shell-win32" }
+shell-compositor = { path = "crates/shell-compositor" }
+shell-ui = { path = "crates/shell-ui" }
+macos-kit = { path = "crates/macos-kit" }
+
+# Vendored Rune crate (`anomalyco/rune` branch `dev` + minimal DirectComposition topmost-slot patch).
+rune = { path = "vendor/rune/crates/rune" }
+
+# High-performance thread-local drop-in global allocator (mimalloc v3).
+mimalloc = "0.1"
+
+# Aligned platform crates matching `vendor/rune/Cargo.toml`.
+windows = "0.62"
+windows-collections = "0.3.2"
+windows-core = "0.62"
+windows-link = "0.2.1"
+windows-registry = "0.6.1"
+windows-threading = "0.2.1"
+windows-version = "0.1.7"
+
+# Required by Rune (`vendor/rune/Cargo.toml`): Cargo does not inherit `[patch.crates-io]` from path dependencies.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/rune/vendor/wgpu-hal" }
+naga = { path = "vendor/rune/vendor/naga" }
+winit = { path = "vendor/rune/vendor/winit" }
+sctk-adwaita = { path = "vendor/rune/vendor/sctk-adwaita" }
+parley_engine = { path = "vendor/rune/vendor/parley_engine" }
+accesskit_windows = { path = "vendor/rune/vendor/accesskit_windows" }
+accesskit_atspi_common = { path = "vendor/rune/vendor/accesskit_atspi_common" }
+accesskit_unix = { path = "vendor/rune/vendor/accesskit_unix" }
+accesskit_macos = { path = "vendor/rune/vendor/accesskit_macos" }
+
+# Keep dev builds fast and low-RAM (matching `vendor/rune/Cargo.toml`).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 16
+incremental = true

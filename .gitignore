@@ -1,0 +1,20 @@
+# Rust / Cargo build artifacts (covers rune-mac-shell/target/ and nested targets)
+target/
+**/*.rs.bk
+*.pdb
+
+# IDE & Editor settings
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local logs
+*.log
