@@ -30,6 +30,7 @@ pub mod system_status;
 pub mod thread_pool;
 pub mod version;
 pub mod wifi;
+pub mod wpn;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, mpsc};
@@ -140,6 +141,13 @@ pub use wifi::{
     merge_and_sort_wifi_networks, query_has_internet_hint, read_wifi_summary,
     refresh_wifi_summary_async, set_wifi_radio_enabled_async, set_wifi_radio_enabled_on_mta,
     trigger_wifi_scan_once_async, zeroize_bytes, zeroize_utf16,
+};
+#[allow(unused_imports)]
+pub use wpn::{
+    ActivationPlan, ActivationTarget, TrayBalloon, TrayBalloonAction, TrayBalloonCallbackTarget,
+    WpnEvent, WpnNotification, WpnServiceConfig, WpnServiceHandle, WpnSourceMode,
+    activate_notification_async, check_and_restore_stale_marker, convert_tray_balloon,
+    install_badges_db_hooks, post_balloon_show, post_balloon_user_click, restore_from_backup,
 };
 
 // ---------------------------------------------------------------------------

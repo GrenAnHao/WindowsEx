@@ -1,25 +1,59 @@
 //! Dock Unread Red Badges (`(N)` / `(99+)` title count + Windows Action Center toasts).
 //!
-//! Queries `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db` safely via a unique
-//! `%TEMP%` snapshot copy (`db` + `-wal` + `-shm`) using dynamically loaded `winsqlite3.dll`,
-//! and maintains per-app "last seen" FILETIME watermarks in `%APPDATA%\rune-mac-shell\badge_seen.json`.
+//! All `wpndatabase.db` SQLite access has been consolidated into
+//! `crates/shell-app/src/os_services/wpn/wpndb.rs` (single-source reader). This module retains
+//! pure unread badge counting, per-app "last seen" FILETIME watermarks in
+//! `%APPDATA%\rune-mac-shell\badge_seen.json`, Toast XML / URI utilities, and a read-only reader
+//! hook that `shell-app` registers at startup so legacy callers (`query_action_center_toasts*` and
+//! `resource_soak.rs`) continue to work with zero SQLite duplication.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::dock_store::{atomic_write_json_file, json_escape_str};
-use crate::raii::{DirChangeWatcher, OwnedLibrary};
 use crate::Result;
+use crate::dock_store::{atomic_write_json_file, json_escape_str};
 
-const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
-const SQLITE_OK: c_int = 0;
-const SQLITE_ROW: c_int = 100;
 const FILETIME_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
-static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Callback signature for delegating Action Center toast summary queries to `shell-app`'s single
+/// `wpndatabase.db` reader (`os_services::wpn::wpndb`).
+pub type ActionCenterToastReader = fn() -> Vec<ActionCenterToast>;
+
+/// Callback signature for delegating rich Action Center toast queries to `shell-app`'s single
+/// `wpndatabase.db` reader (`os_services::wpn::wpndb`).
+pub type ActionCenterToastDetailReader = fn(usize) -> Vec<ActionCenterToastDetail>;
+
+static ACTION_CENTER_TOAST_READER: OnceLock<RwLock<Option<ActionCenterToastReader>>> =
+    OnceLock::new();
+static ACTION_CENTER_TOAST_DETAIL_READER: OnceLock<RwLock<Option<ActionCenterToastDetailReader>>> =
+    OnceLock::new();
+
+fn toast_reader_slot() -> &'static RwLock<Option<ActionCenterToastReader>> {
+    ACTION_CENTER_TOAST_READER.get_or_init(|| RwLock::new(None))
+}
+
+fn toast_detail_reader_slot() -> &'static RwLock<Option<ActionCenterToastDetailReader>> {
+    ACTION_CENTER_TOAST_DETAIL_READER.get_or_init(|| RwLock::new(None))
+}
+
+/// Registers (or clears with `None`) the read-only callback backing [`query_action_center_toasts`].
+pub fn register_action_center_toast_reader(reader: Option<ActionCenterToastReader>) {
+    let mut guard = toast_reader_slot()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = reader;
+}
+
+/// Registers (or clears with `None`) the read-only callback backing
+/// [`query_action_center_toast_details`].
+pub fn register_action_center_toast_detail_reader(reader: Option<ActionCenterToastDetailReader>) {
+    let mut guard = toast_detail_reader_slot()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = reader;
+}
 
 /// A pending Action Center toast record queried from `wpndatabase.db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,274 +167,24 @@ pub fn parse_unread_count_from_title(title: &str) -> u32 {
     0
 }
 
-type FnSqliteOpenV2 =
-    unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
-type FnSqliteClose = unsafe extern "C" fn(*mut c_void) -> c_int;
-type FnSqliteBusyTimeout = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
-type FnSqlitePrepareV2 = unsafe extern "C" fn(
-    *mut c_void,
-    *const c_char,
-    c_int,
-    *mut *mut c_void,
-    *mut *const c_char,
-) -> c_int;
-type FnSqliteStep = unsafe extern "C" fn(*mut c_void) -> c_int;
-type FnSqliteFinalize = unsafe extern "C" fn(*mut c_void) -> c_int;
-type FnSqliteColumnText = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
-type FnSqliteColumnInt64 = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
-type FnSqliteColumnBlob = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_void;
-type FnSqliteColumnBytes = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
-
-struct WinSqliteApi {
-    _lib: OwnedLibrary,
-    open_v2: FnSqliteOpenV2,
-    close: FnSqliteClose,
-    busy_timeout: FnSqliteBusyTimeout,
-    prepare_v2: FnSqlitePrepareV2,
-    step: FnSqliteStep,
-    finalize: FnSqliteFinalize,
-    column_text: FnSqliteColumnText,
-    column_int64: FnSqliteColumnInt64,
-    column_blob: Option<FnSqliteColumnBlob>,
-    column_bytes: Option<FnSqliteColumnBytes>,
-}
-
-static WINSQLITE_API: OnceLock<Option<WinSqliteApi>> = OnceLock::new();
-
-fn winsqlite_api() -> Option<&'static WinSqliteApi> {
-    WINSQLITE_API
-        .get_or_init(|| {
-            let lib = OwnedLibrary::load("winsqlite3.dll")?;
-            unsafe {
-                macro_rules! load_sym {
-                    ($name:expr, $ty:ty) => {{
-                        let ptr = lib.proc_address($name)?;
-                        std::mem::transmute::<*const c_void, $ty>(ptr)
-                    }};
-                }
-                let open_v2 = load_sym!(c"sqlite3_open_v2", FnSqliteOpenV2);
-                let close = load_sym!(c"sqlite3_close", FnSqliteClose);
-                let busy_timeout = load_sym!(c"sqlite3_busy_timeout", FnSqliteBusyTimeout);
-                let prepare_v2 = load_sym!(c"sqlite3_prepare_v2", FnSqlitePrepareV2);
-                let step = load_sym!(c"sqlite3_step", FnSqliteStep);
-                let finalize = load_sym!(c"sqlite3_finalize", FnSqliteFinalize);
-                let column_text = load_sym!(c"sqlite3_column_text", FnSqliteColumnText);
-                let column_int64 = load_sym!(c"sqlite3_column_int64", FnSqliteColumnInt64);
-                let column_blob = lib
-                    .proc_address(c"sqlite3_column_blob")
-                    .map(|p| std::mem::transmute::<*const c_void, FnSqliteColumnBlob>(p));
-                let column_bytes = lib
-                    .proc_address(c"sqlite3_column_bytes")
-                    .map(|p| std::mem::transmute::<*const c_void, FnSqliteColumnBytes>(p));
-                Some(WinSqliteApi {
-                    _lib: lib,
-                    open_v2,
-                    close,
-                    busy_timeout,
-                    prepare_v2,
-                    step,
-                    finalize,
-                    column_text,
-                    column_int64,
-                    column_blob,
-                    column_bytes,
-                })
-            }
-        })
-        .as_ref()
-}
-
-struct TempDbFiles {
-    db_path: PathBuf,
-    wal_path: PathBuf,
-    shm_path: PathBuf,
-}
-
-impl Drop for TempDbFiles {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.db_path);
-        let _ = std::fs::remove_file(&self.wal_path);
-        let _ = std::fs::remove_file(&self.shm_path);
-    }
-}
-
-fn wpndatabase_path() -> Option<PathBuf> {
-    let local_app = std::env::var_os("LOCALAPPDATA")?;
-    Some(
-        PathBuf::from(local_app)
-            .join("Microsoft")
-            .join("Windows")
-            .join("Notifications")
-            .join("wpndatabase.db"),
-    )
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct WpnDbFingerprint {
-    db_path: PathBuf,
-    db_meta: Option<(std::time::SystemTime, u64)>,
-    wal_meta: Option<(std::time::SystemTime, u64)>,
-}
-
-fn file_mtime_and_len(path: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
-}
-
-struct WpnToastCache {
-    watched_dir: Option<PathBuf>,
-    watcher: Option<DirChangeWatcher>,
-    cached: Option<(WpnDbFingerprint, Vec<ActionCenterToast>)>,
-}
-
-/// Queries live toast records (`PrimaryId`, `ArrivalTime`) from Windows' Action Center database
-/// `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db` via a clean temporary copy
-/// (`db` + `-wal` + `-shm`) opened with `winsqlite3.dll`.
-///
-/// Uses an event-driven [`DirChangeWatcher`] (`FindFirstChangeNotificationW`) on the
-/// `Notifications` directory so idle ticks perform **zero** `fs::metadata`, `%TEMP%` copies, or
-/// SQLite reads; when the directory changes, `(mtime, len)` fingerprinting on `wpndatabase.db` +
-/// `-wal` further suppresses unrelated writes.
+/// Queries live toast records (`PrimaryId`, `ArrivalTime`) via the read-only reader registered by
+/// `shell-app::os_services::wpn::wpndb`. Returns an empty `Vec` when no reader is registered.
 pub fn query_action_center_toasts() -> Vec<ActionCenterToast> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<WpnToastCache>> =
-        std::sync::OnceLock::new();
-
-    let Some(src_db) = wpndatabase_path() else {
-        return Vec::new();
-    };
-    let parent_dir = src_db.parent().map(Path::to_path_buf);
-
-    let cache = CACHE.get_or_init(|| {
-        std::sync::Mutex::new(WpnToastCache {
-            watched_dir: None,
-            watcher: None,
-            cached: None,
-        })
-    });
-
-    let mut prev_fp_opt: Option<WpnDbFingerprint> = None;
-    if let Ok(mut guard) = cache.lock() {
-        if guard.watched_dir != parent_dir {
-            guard.watcher = parent_dir.as_deref().and_then(DirChangeWatcher::new);
-            guard.watched_dir = parent_dir.clone();
-            guard.cached = None;
-        }
-        let dir_changed = guard
-            .watcher
-            .as_mut()
-            .map(DirChangeWatcher::take_changed)
-            .unwrap_or(true);
-        if let Some((ref prev_fp, ref prev_toasts)) = guard.cached {
-            if !dir_changed && prev_fp.db_path == src_db {
-                return prev_toasts.clone();
-            }
-            prev_fp_opt = Some(prev_fp.clone());
-        }
-    }
-
-    let db_meta = file_mtime_and_len(&src_db);
-    if db_meta.is_none() {
-        return Vec::new();
-    }
-    let src_wal = PathBuf::from(format!("{}-wal", src_db.to_string_lossy()));
-    let wal_meta = file_mtime_and_len(&src_wal);
-    let fp = WpnDbFingerprint {
-        db_path: src_db.clone(),
-        db_meta,
-        wal_meta,
-    };
-
-    if prev_fp_opt.as_ref() == Some(&fp)
-        && let Ok(guard) = cache.lock()
-        && let Some((_, ref prev_toasts)) = guard.cached
-    {
-        return prev_toasts.clone();
-    }
-
-    let fresh = query_action_center_toasts_at(&src_db);
-    if let Ok(mut guard) = cache.lock() {
-        // Drain any watcher signal raised while copying/querying the same revision.
-        if let Some(ref mut w) = guard.watcher {
-            let _ = w.take_changed();
-        }
-        guard.cached = Some((fp, fresh.clone()));
-    }
-    fresh
+    let reader = *toast_reader_slot().read().unwrap_or_else(|e| e.into_inner());
+    reader.map(|f| f()).unwrap_or_default()
 }
 
-fn query_action_center_toasts_at(src_db: &Path) -> Vec<ActionCenterToast> {
-    if !src_db.is_file() {
+/// Queries up to `max_items` rich Action Center toast notifications via the read-only reader
+/// registered by `shell-app::os_services::wpn::wpndb`. Returns an empty `Vec` when `max_items == 0`
+/// or no reader is registered.
+pub fn query_action_center_toast_details(max_items: usize) -> Vec<ActionCenterToastDetail> {
+    if max_items == 0 {
         return Vec::new();
     }
-    let Some(api) = winsqlite_api() else {
-        return Vec::new();
-    };
-
-    let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir();
-    let stem = format!("rune-mac-shell-wpn-{}-{seq}.db", std::process::id());
-    let snap = TempDbFiles {
-        db_path: tmp_dir.join(&stem),
-        wal_path: tmp_dir.join(format!("{stem}-wal")),
-        shm_path: tmp_dir.join(format!("{stem}-shm")),
-    };
-
-    if std::fs::copy(src_db, &snap.db_path).is_err() {
-        return Vec::new();
-    }
-    let src_wal = PathBuf::from(format!("{}-wal", src_db.to_string_lossy()));
-    if src_wal.is_file() {
-        let _ = std::fs::copy(&src_wal, &snap.wal_path);
-    }
-    let src_shm = PathBuf::from(format!("{}-shm", src_db.to_string_lossy()));
-    if src_shm.is_file() {
-        let _ = std::fs::copy(&src_shm, &snap.shm_path);
-    }
-
-    let Ok(c_path) = CString::new(snap.db_path.to_string_lossy().as_bytes()) else {
-        return Vec::new();
-    };
-
-    let mut out = Vec::new();
-    unsafe {
-        let mut db: *mut c_void = std::ptr::null_mut();
-        if (api.open_v2)(c_path.as_ptr(), &mut db, SQLITE_OPEN_READWRITE, std::ptr::null())
-            != SQLITE_OK
-            || db.is_null()
-        {
-            if !db.is_null() {
-                (api.close)(db);
-            }
-            return out;
-        }
-        (api.busy_timeout)(db, 150);
-
-        let sql = c"SELECT nh.PrimaryId, n.ArrivalTime FROM Notification n JOIN NotificationHandler nh ON nh.RecordId = n.HandlerId WHERE n.Type = 'toast'";
-        let mut stmt: *mut c_void = std::ptr::null_mut();
-        if (api.prepare_v2)(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) == SQLITE_OK
-            && !stmt.is_null()
-        {
-            while (api.step)(stmt) == SQLITE_ROW {
-                let raw_id = (api.column_text)(stmt, 0);
-                let arrival = (api.column_int64)(stmt, 1);
-                if !raw_id.is_null() {
-                    let app_id = CStr::from_ptr(raw_id)
-                        .to_string_lossy()
-                        .trim()
-                        .to_ascii_lowercase();
-                    if !app_id.is_empty() {
-                        out.push(ActionCenterToast {
-                            app_id,
-                            arrival_time: arrival,
-                        });
-                    }
-                }
-            }
-            (api.finalize)(stmt);
-        }
-        (api.close)(db);
-    }
-    out
+    let reader = *toast_detail_reader_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    reader.map(|f| f(max_items)).unwrap_or_default()
 }
 
 fn unescape_xml_entities(input: &str) -> String {
@@ -709,7 +493,9 @@ pub fn friendly_app_name_from_primary_id(primary_id: &str) -> String {
     // Packaged AUMID (`PackageFamilyName!AppId`): strip publisher hash `_xxxxxxxxxxxxx`.
     let base = trimmed.split('!').next().unwrap_or(trimmed);
     let without_hash = match base.rsplit_once('_') {
-        Some((prefix, suffix)) if suffix.len() >= 10 && suffix.chars().all(|c| c.is_ascii_alphanumeric()) => {
+        Some((prefix, suffix))
+            if suffix.len() >= 10 && suffix.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
             prefix
         }
         _ => base,
@@ -724,228 +510,6 @@ pub fn friendly_app_name_from_primary_id(primary_id: &str) -> String {
     } else {
         tail.to_string()
     }
-}
-
-/// Queries up to `max_items` rich Action Center toast notifications (`Id`, `PrimaryId`,
-/// `ArrivalTime`, `Payload` XML -> `(title, body)`) safely via a `%TEMP%` snapshot copy of
-/// `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`.
-pub fn query_action_center_toast_details(max_items: usize) -> Vec<ActionCenterToastDetail> {
-    let Some(src_db) = wpndatabase_path() else {
-        return Vec::new();
-    };
-    query_action_center_toast_details_at(&src_db, max_items)
-}
-
-fn query_action_center_toast_details_at(
-    src_db: &Path,
-    max_items: usize,
-) -> Vec<ActionCenterToastDetail> {
-    if max_items == 0 || !src_db.is_file() {
-        return Vec::new();
-    }
-    let Some(api) = winsqlite_api() else {
-        return Vec::new();
-    };
-
-    let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir();
-    let stem = format!("rune-mac-shell-wpn-detail-{}-{seq}.db", std::process::id());
-    let snap = TempDbFiles {
-        db_path: tmp_dir.join(&stem),
-        wal_path: tmp_dir.join(format!("{stem}-wal")),
-        shm_path: tmp_dir.join(format!("{stem}-shm")),
-    };
-
-    if std::fs::copy(src_db, &snap.db_path).is_err() {
-        return Vec::new();
-    }
-    let src_wal = PathBuf::from(format!("{}-wal", src_db.to_string_lossy()));
-    if src_wal.is_file() {
-        let _ = std::fs::copy(&src_wal, &snap.wal_path);
-    }
-    // Intentionally do NOT copy `-shm`: omitting stale `-shm` forces SQLite to rebuild the
-    // WAL index from all committed frames in `-wal` cleanly.
-
-    let Ok(c_path) = CString::new(snap.db_path.to_string_lossy().as_bytes()) else {
-        return Vec::new();
-    };
-
-    let now_ft = current_windows_filetime();
-    let limit = max_items.min(200);
-    let sql_with_expiry = CString::new(format!(
-        "SELECT n.Id, n.HandlerId, nh.PrimaryId, nh.ParentId, n.ArrivalTime, n.Payload FROM Notification n \
-         JOIN NotificationHandler nh ON nh.RecordId = n.HandlerId \
-         WHERE n.Type = 'toast' AND (n.ExpiryTime IS NULL OR n.ExpiryTime = 0 OR n.ExpiryTime > {now_ft}) \
-         ORDER BY n.ArrivalTime DESC LIMIT {limit}"
-    ))
-    .ok();
-    let sql_fallback = CString::new(format!(
-        "SELECT n.Id, n.HandlerId, nh.PrimaryId, nh.ParentId, n.ArrivalTime, n.Payload FROM Notification n \
-         JOIN NotificationHandler nh ON nh.RecordId = n.HandlerId \
-         WHERE n.Type = 'toast' ORDER BY n.ArrivalTime DESC LIMIT {limit}"
-    ))
-    .ok();
-
-    #[derive(Default)]
-    struct HandlerAssetMeta {
-        display_name: Option<String>,
-        icon_uri: Option<String>,
-        launch_args: Option<String>,
-    }
-
-    let mut out = Vec::new();
-    unsafe {
-        let mut db: *mut c_void = std::ptr::null_mut();
-        if (api.open_v2)(c_path.as_ptr(), &mut db, SQLITE_OPEN_READWRITE, std::ptr::null())
-            != SQLITE_OK
-            || db.is_null()
-        {
-            if !db.is_null() {
-                (api.close)(db);
-            }
-            return out;
-        }
-        (api.busy_timeout)(db, 150);
-
-        // Preload HandlerAssets (`DisplayName`, `IconUri`, `LaunchArgs`) for web/PWA & collection handlers.
-        let mut assets_by_handler: HashMap<i64, HandlerAssetMeta> = HashMap::new();
-        let sql_assets = c"SELECT HandlerId, AssetKey, AssetValue FROM HandlerAssets";
-        let mut astmt: *mut c_void = std::ptr::null_mut();
-        if (api.prepare_v2)(db, sql_assets.as_ptr(), -1, &mut astmt, std::ptr::null_mut())
-            == SQLITE_OK
-            && !astmt.is_null()
-        {
-            while (api.step)(astmt) == SQLITE_ROW {
-                let hid = (api.column_int64)(astmt, 0);
-                let raw_k = (api.column_text)(astmt, 1);
-                let raw_v = (api.column_text)(astmt, 2);
-                if raw_k.is_null() || raw_v.is_null() {
-                    continue;
-                }
-                let k = CStr::from_ptr(raw_k).to_string_lossy();
-                let v = CStr::from_ptr(raw_v).to_string_lossy().trim().to_string();
-                if v.is_empty() {
-                    continue;
-                }
-                let entry = assets_by_handler.entry(hid).or_default();
-                if k.eq_ignore_ascii_case("DisplayName") {
-                    entry.display_name = Some(v);
-                } else if k.eq_ignore_ascii_case("IconUri") {
-                    entry.icon_uri = Some(v);
-                } else if k.eq_ignore_ascii_case("LaunchArgs") {
-                    entry.launch_args = Some(v);
-                }
-            }
-            (api.finalize)(astmt);
-        }
-
-        let mut stmt: *mut c_void = std::ptr::null_mut();
-        let mut prepared = false;
-        if let Some(ref sql) = sql_with_expiry
-            && (api.prepare_v2)(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) == SQLITE_OK
-            && !stmt.is_null()
-        {
-            prepared = true;
-        }
-        if !prepared
-            && let Some(ref sql) = sql_fallback
-            && (api.prepare_v2)(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) == SQLITE_OK
-            && !stmt.is_null()
-        {
-            prepared = true;
-        }
-
-        if prepared {
-            while (api.step)(stmt) == SQLITE_ROW {
-                let id_i64 = (api.column_int64)(stmt, 0);
-                let id = u32::try_from(id_i64).unwrap_or(0);
-                let handler_id = (api.column_int64)(stmt, 1);
-                let raw_app = (api.column_text)(stmt, 2);
-                let raw_parent = (api.column_text)(stmt, 3);
-                let arrival = (api.column_int64)(stmt, 4);
-
-                let primary_id = if !raw_app.is_null() {
-                    CStr::from_ptr(raw_app).to_string_lossy().trim().to_string()
-                } else {
-                    String::new()
-                };
-                let parent_id = if !raw_parent.is_null() {
-                    let s = CStr::from_ptr(raw_parent)
-                        .to_string_lossy()
-                        .trim()
-                        .to_string();
-                    (!s.is_empty()).then_some(s)
-                } else {
-                    None
-                };
-
-                let payload_str = if let (Some(col_blob), Some(col_bytes)) =
-                    (api.column_blob, api.column_bytes)
-                {
-                    let len = col_bytes(stmt, 5);
-                    let ptr = col_blob(stmt, 5);
-                    if !ptr.is_null() && len > 0 {
-                        let bytes = std::slice::from_raw_parts(ptr as *const u8, len as usize);
-                        String::from_utf8_lossy(bytes).into_owned()
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    let raw_payload = (api.column_text)(stmt, 5);
-                    if !raw_payload.is_null() {
-                        CStr::from_ptr(raw_payload).to_string_lossy().into_owned()
-                    } else {
-                        String::new()
-                    }
-                };
-
-                let xml_meta = parse_toast_xml_metadata(&payload_str);
-                let handler_asset = assets_by_handler.get(&handler_id);
-                let app_name = handler_asset
-                    .and_then(|a| a.display_name.clone())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| friendly_app_name_from_primary_id(&primary_id));
-                if xml_meta.title.is_empty() && xml_meta.body.is_empty() && app_name.is_empty() {
-                    continue;
-                }
-                let owner_hint = parent_id.as_deref().or(Some(primary_id.as_str()));
-                let logo_override_path = xml_meta
-                    .logo_override_path
-                    .as_deref()
-                    .and_then(|u| resolve_toast_icon_uri(u, owner_hint))
-                    .or_else(|| {
-                        handler_asset
-                            .and_then(|a| a.icon_uri.as_deref())
-                            .and_then(|u| resolve_toast_icon_uri(u, owner_hint))
-                    });
-                let launch_arg = if !xml_meta.launch_arg.is_empty() {
-                    xml_meta.launch_arg
-                } else {
-                    handler_asset
-                        .and_then(|a| a.launch_args.clone())
-                        .unwrap_or_default()
-                };
-
-                out.push(ActionCenterToastDetail {
-                    id,
-                    app_id: primary_id,
-                    parent_id,
-                    app_name,
-                    attribution: xml_meta.attribution,
-                    title: xml_meta.title,
-                    body: xml_meta.body,
-                    launch_arg,
-                    activation_type: xml_meta.activation_type,
-                    logo_override_path,
-                    arrival_time: arrival,
-                    arrival_unix_secs: filetime_to_unix_secs(arrival),
-                });
-            }
-            (api.finalize)(stmt);
-        }
-        (api.close)(db);
-    }
-    out
 }
 
 /// Persistent per-app "last viewed" FILETIME watermark store preventing historical toasts from
@@ -1162,7 +726,11 @@ fn decode_seen_map_json(input: &str) -> Option<HashMap<String, i64>> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    static HOOK_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
     #[test]
     fn title_unread_count_parser_handles_leading_trailing_and_rejects_years() {
@@ -1176,7 +744,8 @@ mod tests {
 
     #[test]
     fn badge_seen_store_roundtrip_and_unseen_toast_filtering() {
-        let tmp = std::env::temp_dir().join(format!("rune-badge-seen-{}.json", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("rune-badge-seen-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
 
         let mut store = BadgeSeenStore::load_or_init_at(tmp.clone());
@@ -1224,10 +793,60 @@ mod tests {
     }
 
     #[test]
-    fn missing_wpndatabase_returns_empty_gracefully() {
-        let missing = std::env::temp_dir().join("rune-nonexistent-wpndatabase.db");
-        assert!(query_action_center_toasts_at(&missing).is_empty());
-        assert!(query_action_center_toast_details_at(&missing, 20).is_empty());
+    fn action_center_reader_hooks_default_empty_and_delegate_when_registered() {
+        let _guard = HOOK_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        struct ResetHooks;
+        impl Drop for ResetHooks {
+            fn drop(&mut self) {
+                register_action_center_toast_reader(None);
+                register_action_center_toast_detail_reader(None);
+            }
+        }
+        let _reset = ResetHooks;
+
+        register_action_center_toast_reader(None);
+        register_action_center_toast_detail_reader(None);
+        assert!(query_action_center_toasts().is_empty());
+        assert!(query_action_center_toast_details(20).is_empty());
+
+        fn mock_toasts() -> Vec<ActionCenterToast> {
+            vec![ActionCenterToast {
+                app_id: "demo.app".into(),
+                arrival_time: 123_456,
+            }]
+        }
+        fn mock_details(limit: usize) -> Vec<ActionCenterToastDetail> {
+            vec![ActionCenterToastDetail {
+                id: limit as u32,
+                app_id: "demo.app".into(),
+                parent_id: None,
+                app_name: "Demo".into(),
+                attribution: String::new(),
+                title: "Hello".into(),
+                body: "World".into(),
+                launch_arg: String::new(),
+                activation_type: "foreground".into(),
+                logo_override_path: None,
+                arrival_time: 123_456,
+                arrival_unix_secs: 0,
+            }]
+        }
+
+        register_action_center_toast_reader(Some(mock_toasts));
+        register_action_center_toast_detail_reader(Some(mock_details));
+
+        let toasts = query_action_center_toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].app_id, "demo.app");
+
+        assert!(query_action_center_toast_details(0).is_empty());
+        let details = query_action_center_toast_details(15);
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].id, 15);
     }
 
     #[test]

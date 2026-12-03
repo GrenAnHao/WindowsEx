@@ -1255,14 +1255,90 @@ fn setting_change_queue() -> &'static Mutex<SettingChangeBroadcastQueue> {
     })
 }
 
-/// Dispatches `WM_SETTINGCHANGE` for non-WorkArea `spi_action` (e.g. `SPI_SETANIMATION.0`)
+const MAX_EXTRA_EMERGENCY_RESTORE_HOOKS: usize = 16;
+static EXTRA_EMERGENCY_RESTORE_HOOKS: [AtomicUsize; MAX_EXTRA_EMERGENCY_RESTORE_HOOKS] =
+    [const { AtomicUsize::new(0) }; MAX_EXTRA_EMERGENCY_RESTORE_HOOKS];
+static EXTRA_RESTORE_ACTIVE_TID: AtomicU32 = AtomicU32::new(0);
+
+/// Registers an idempotent process-global restoration hook invoked by [`emergency_restore_all`].
+///
+/// Used by higher-level crates such as `shell-app`'s WPN native toast suppression
+/// (`os_services::wpn::suppress::restore_from_backup`) so all four fail-safe restoration paths
+/// (panic hook, console Ctrl+C/close/logoff/shutdown handler, RAII drop, and `Ctrl+Alt+Shift+Q`)
+/// unconditionally restore external OS state.
+///
+/// Note: `shell-launcher` (planned under `replace-explorer-shell`, currently frozen) will also
+/// invoke this restoration path / WPN backup restoration before falling back to `explorer.exe`.
+///
+/// Lock-free and deduplicated by function pointer address. Returns `true` if registered (newly
+/// inserted or already present), or `false` if the hook table is full.
+pub fn register_extra_emergency_restore_hook(hook: fn()) -> bool {
+    let addr = hook as usize;
+    if addr == 0 {
+        return false;
+    }
+    for slot in &EXTRA_EMERGENCY_RESTORE_HOOKS {
+        let cur = slot.load(Ordering::Acquire);
+        if cur == addr {
+            return true;
+        }
+        if cur == 0
+            && slot
+                .compare_exchange(0, addr, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            return true;
+        }
+        if slot.load(Ordering::Acquire) == addr {
+            return true;
+        }
+    }
+    false
+}
+
+fn run_extra_emergency_restore_hooks() {
+    let tid = unsafe { GetCurrentThreadId() };
+    if tid != 0 && EXTRA_RESTORE_ACTIVE_TID.load(Ordering::Acquire) == tid {
+        return;
+    }
+    let claimed_tid = tid != 0
+        && EXTRA_RESTORE_ACTIVE_TID
+            .compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+    struct TidReset(bool, u32);
+    impl Drop for TidReset {
+        fn drop(&mut self) {
+            if self.0 {
+                let _ = EXTRA_RESTORE_ACTIVE_TID.compare_exchange(
+                    self.1,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+        }
+    }
+    let _reset = TidReset(claimed_tid, tid);
+
+    for slot in &EXTRA_EMERGENCY_RESTORE_HOOKS {
+        let addr = slot.load(Ordering::Acquire);
+        if addr == 0 {
+            continue;
+        }
+        // SAFETY: Every non-zero slot value was stored by `register_extra_emergency_restore_hook`
+        // from a valid `fn()` pointer.
+        let hook: fn() = unsafe { std::mem::transmute::<usize, fn()>(addr) };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(hook));
+    }
+}
+
+/// Dispatches `WM_SETTINGCHANGE` for non-WorkArea `spi_action` (e.g. `SPI_SETANIMATION.0` or `0`)
 /// asynchronously on the Windows MTA threadpool (`windows_threading::submit`) via
 /// `SendMessageTimeoutW(..., 80 ms)`, coalescing bursts without keeping an idle OS thread.
 ///
 /// Explicitly blocks `SPI_SETWORKAREA.0` from ever reaching `HWND_BROADCAST` so Explorer's hidden
 /// taskbars are never woken to overwrite secondary monitors' `rcWork`.
-#[allow(dead_code)]
-pub(crate) fn broadcast_setting_change_async(spi_action: u32) {
+pub fn broadcast_setting_change_async(spi_action: u32) {
     if spi_action == SPI_SETWORKAREA.0 {
         return;
     }
@@ -2284,6 +2360,9 @@ pub fn emergency_restore_all() {
     crate::genie_hook::restore_system_minimize_animation();
     crate::genie_guards::emergency_restore_min_animate();
     crate::genie_guards::emergency_restore_all_layered_cloaks();
+
+    // Run extra registered restoration hooks (e.g. WPN native toast suppression restoration).
+    run_extra_emergency_restore_hooks();
 
     // Destroy any active `Shell_TrayWnd` proxy FIRST so Explorer is the sole `Shell_TrayWnd`
     // before restoring taskbar state and visibility.
@@ -4440,5 +4519,71 @@ pub(crate) mod tests {
         clear_tracked_tray_hwnds();
         assert!(!is_discoverable_explorer_tray_hwnd(parent));
         assert_eq!(resolve_root_tray_target_hwnd(parent, EVENT_OBJECT_SHOW), None);
+    }
+
+    #[test]
+    fn extra_emergency_restore_hooks_deduplicate_survive_panics_and_prevent_reentrancy() {
+        let _state_guard = TEST_STATE_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        static HOOK_A_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static HOOK_B_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static REENTRANT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn hook_a() {
+            HOOK_A_CALLS.fetch_add(1, Ordering::AcqRel);
+        }
+        fn hook_panics() {
+            panic!("simulated emergency hook panic");
+        }
+        fn hook_reentrant() {
+            REENTRANT_CALLS.fetch_add(1, Ordering::AcqRel);
+            run_extra_emergency_restore_hooks();
+        }
+        fn hook_b() {
+            HOOK_B_CALLS.fetch_add(1, Ordering::AcqRel);
+        }
+
+        // Clear any pre-existing slots for deterministic test isolation and clean up on exit.
+        struct ClearHooksGuard;
+        impl Drop for ClearHooksGuard {
+            fn drop(&mut self) {
+                for slot in &EXTRA_EMERGENCY_RESTORE_HOOKS {
+                    slot.store(0, Ordering::Release);
+                }
+            }
+        }
+        let _cleanup = ClearHooksGuard;
+        for slot in &EXTRA_EMERGENCY_RESTORE_HOOKS {
+            slot.store(0, Ordering::Release);
+        }
+        HOOK_A_CALLS.store(0, Ordering::Release);
+        HOOK_B_CALLS.store(0, Ordering::Release);
+        REENTRANT_CALLS.store(0, Ordering::Release);
+
+        // Registering the same hook repeatedly must deduplicate cleanly.
+        assert!(register_extra_emergency_restore_hook(hook_a));
+        assert!(register_extra_emergency_restore_hook(hook_a));
+        assert!(register_extra_emergency_restore_hook(hook_panics));
+        assert!(register_extra_emergency_restore_hook(hook_reentrant));
+        assert!(register_extra_emergency_restore_hook(hook_b));
+        assert!(register_extra_emergency_restore_hook(hook_b));
+
+        emergency_restore_all();
+        assert_eq!(HOOK_A_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(REENTRANT_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(
+            HOOK_B_CALLS.load(Ordering::Acquire),
+            1,
+            "a panicking hook must not prevent subsequent hooks from executing"
+        );
+
+        // Second invocation runs every registered idempotent hook cleanly again.
+        emergency_restore_all();
+        assert_eq!(HOOK_A_CALLS.load(Ordering::Acquire), 2);
+        assert_eq!(REENTRANT_CALLS.load(Ordering::Acquire), 2);
+        assert_eq!(HOOK_B_CALLS.load(Ordering::Acquire), 2);
     }
 }
