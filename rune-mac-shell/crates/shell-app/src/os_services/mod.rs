@@ -93,11 +93,13 @@ pub use night_light::{
 pub use notifications::{
     MAX_NOTIFICATION_ITEMS, NOTIFICATION_ICON_PX, NotificationDataSource,
     NotificationDismissStore, SystemNotificationItem, SystemNotificationsSnapshot,
-    activate_system_notification_on_mta, clear_all_system_notifications_async,
-    current_notification_mutation_epoch, dismiss_system_notification_async,
-    dismiss_system_notification_group_async, filter_dismissed_notifications,
-    looks_like_activation_uri, read_system_notifications_on_mta,
-    read_system_notifications_snapshot_on_mta, refresh_system_notifications_async,
+    activate_system_notification_on_mta, apply_wpn_event_to_history,
+    clear_all_system_notifications_async, current_notification_mutation_epoch,
+    dismiss_system_notification_async, dismiss_system_notification_group_async,
+    filter_dismissed_notifications, looks_like_activation_uri, read_system_notifications_on_mta,
+    read_system_notifications_snapshot_on_mta, record_wpn_event_in_history,
+    refresh_system_notifications_async, wpn_notification_to_system_item,
+    wpn_notification_to_system_item_on_mta,
 };
 #[allow(unused_imports)]
 pub use power_mode::{
@@ -147,7 +149,8 @@ pub use wpn::{
     ActivationPlan, ActivationTarget, TrayBalloon, TrayBalloonAction, TrayBalloonCallbackTarget,
     WpnEvent, WpnNotification, WpnServiceConfig, WpnServiceHandle, WpnSourceMode,
     activate_notification_async, check_and_restore_stale_marker, convert_tray_balloon,
-    install_badges_db_hooks, post_balloon_show, post_balloon_user_click, restore_from_backup,
+    install_badges_db_hooks, post_balloon_show, post_balloon_user_click,
+    query_user_notification_state, restore_from_backup,
 };
 
 // ---------------------------------------------------------------------------

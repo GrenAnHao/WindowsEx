@@ -74,6 +74,9 @@ pub struct ShellCliArgs {
     pub keep_taskbar: bool,
     /// Skip `SHAppBarMessage(ABM_NEW)` / `SPI_SETWORKAREA` registration in live mode (safe soak mode).
     pub no_appbar: bool,
+    /// Disable WPN notification takeover & native toast suppression (rollback flag; restores any
+    /// stale `wpn_suppress.json` marker on startup).
+    pub no_wpn_takeover: bool,
     /// Global hotkey specification for Spotlight Search (default `"Alt+Space"`).
     pub launcher_hotkey: String,
     /// Optional explicit UI language override (`--lang zh` or `--lang en`).
@@ -115,6 +118,7 @@ impl ShellCliArgs {
         let mut hide_desktop_icons = false;
         let mut keep_taskbar = false;
         let mut no_appbar = false;
+        let mut no_wpn_takeover = false;
         let mut launcher_hotkey = DEFAULT_LAUNCHER_HOTKEY.to_string();
         let mut lang: Option<String> = None;
         let mut debug_log = false;
@@ -154,6 +158,7 @@ impl ShellCliArgs {
                 "--hide-desktop-icons" => hide_desktop_icons = true,
                 "--keep-taskbar" => keep_taskbar = true,
                 "--no-appbar" => no_appbar = true,
+                "--no-wpn-takeover" => no_wpn_takeover = true,
                 "--debug-log" => debug_log = true,
                 "--startup-metrics" => startup_metrics = true,
                 "--benchmark-startup" => {
@@ -187,6 +192,7 @@ impl ShellCliArgs {
             hide_desktop_icons,
             keep_taskbar,
             no_appbar,
+            no_wpn_takeover,
             launcher_hotkey,
             lang,
             debug_log,
@@ -259,6 +265,15 @@ impl ShellCliArgs {
         !self.is_headless() && !self.no_appbar
     }
 
+    /// Returns `true` when WPN notification takeover (native banner suppression, DataSink event
+    /// stream, and desktop toast banner window) should be enabled.
+    ///
+    /// Strictly `false` in ALL headless modes (`--snap`, `--tree`, `--list-windows`, `--list-tray`,
+    /// `--desktop`, `--script`, etc.) or when `--no-wpn-takeover` is explicitly passed.
+    pub fn should_enable_wpn_takeover(&self) -> bool {
+        !self.is_headless() && !self.no_wpn_takeover
+    }
+
     /// Returns `true` when Rune's `--desktop` virtual multi-window compositor mode is active.
     pub fn is_virtual_desktop(&self) -> bool {
         self.rune_args
@@ -317,6 +332,7 @@ OPTIONS:
     --hide-desktop-icons         Also hide desktop icons (SysListView32) while running
     --keep-taskbar               Keep the native Windows taskbar visible (safe side-by-side mode)
     --no-appbar                  Do not register top AppBar or alter primary monitor work area
+    --no-wpn-takeover            Disable WPN toast takeover (restores any stale suppression marker)
     --launcher-hotkey <SPEC>     Global hotkey to toggle Spotlight Search (default: Alt+Space)
     --lang <zh|en>               Set UI language (persisted to %APPDATA%\\rune-mac-shell\\settings.json)
     --debug-log                  Enable verbose INFO diagnostic file logging in Release mode
@@ -570,5 +586,37 @@ mod tests {
         assert!(b2.startup_metrics);
         assert_eq!(b2.benchmark_startup_ms, Some(450));
         assert!(b2.rune_args.is_empty());
+    }
+
+    #[test]
+    fn wpn_takeover_flag_respects_no_wpn_takeover_and_all_headless_modes() {
+        let live = ShellCliArgs::parse(Vec::<&str>::new());
+        assert!(!live.no_wpn_takeover);
+        assert!(live.should_enable_wpn_takeover());
+
+        let disabled = ShellCliArgs::parse(["--no-wpn-takeover", "--keep-taskbar"]);
+        assert!(disabled.no_wpn_takeover);
+        assert!(!disabled.is_headless());
+        assert!(!disabled.should_enable_wpn_takeover());
+        assert!(
+            disabled.rune_args.is_empty(),
+            "--no-wpn-takeover must be consumed by shell-app and never forwarded to Rune"
+        );
+
+        for headless_args in [
+            vec!["--snap", "out.png"],
+            vec!["--tree", "out.json"],
+            vec!["--list-windows"],
+            vec!["--list-tray"],
+            vec!["--desktop", "bg.png"],
+            vec!["--script", "test.rune"],
+        ] {
+            let parsed = ShellCliArgs::parse(headless_args.clone());
+            assert!(parsed.is_headless(), "expected headless for {headless_args:?}");
+            assert!(
+                !parsed.should_enable_wpn_takeover(),
+                "headless mode {headless_args:?} MUST never enable WPN takeover or banner suppression"
+            );
+        }
     }
 }

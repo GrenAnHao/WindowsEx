@@ -14,14 +14,14 @@ use shell_ui::{
     next_dark_running_dots_for_luma,
 };
 use shell_win32::{
-    APPS_LAUNCHER_APP_ID, AppsRecentStore, DOCK_FISHEYE_HEADROOM_DIP, DOCK_ICON_SIZE,
-    DockAppEntry, DockClickInput, DockModifiers, DockSnapshot, DockWindowInfo, IconOverrideStore,
-    MAX_DOCK_ICON_SIZE_DIP, MAX_DOCK_MAGNIFY_PERCENT, MAX_RECENT_APPS, MIN_DOCK_ICON_SIZE_DIP,
-    MIN_DOCK_MAGNIFY_PERCENT, OtherAppWindows, PinStore, PinnedShortcut, RecentAppRecord,
-    RecentAppStore, ScreenRectPx, ShellSettings, WindowFlashEvent, compute_bgra_mean_luma,
-    compute_unread_badge_count, current_windows_filetime, extract_icon_for_app,
-    extract_icon_from_hwnd, get_foreground_info, is_hwnd_app_hidden, query_action_center_toasts,
-    resolve_downloads_folder,
+    APPS_LAUNCHER_APP_ID, ActionCenterToast, AppsRecentStore, DOCK_FISHEYE_HEADROOM_DIP,
+    DOCK_ICON_SIZE, DockAppEntry, DockClickInput, DockModifiers, DockSnapshot, DockWindowInfo,
+    IconOverrideStore, MAX_DOCK_ICON_SIZE_DIP, MAX_DOCK_MAGNIFY_PERCENT, MAX_RECENT_APPS,
+    MIN_DOCK_ICON_SIZE_DIP, MIN_DOCK_MAGNIFY_PERCENT, OtherAppWindows, PinStore, PinnedShortcut,
+    RecentAppRecord, RecentAppStore, ScreenRectPx, ShellSettings, WindowFlashEvent,
+    compute_bgra_mean_luma, compute_unread_badge_count, current_windows_filetime,
+    extract_icon_for_app, extract_icon_from_hwnd, get_foreground_info, is_hwnd_app_hidden,
+    query_action_center_toasts, resolve_downloads_folder,
 };
 
 use crate::layout::{ShellWindowLayout, dock_scale_metrics_for_layout};
@@ -541,12 +541,38 @@ impl ShellRuntime {
     }
 
     /// Refreshes Action Center toasts (`wpndatabase.db`) off the UI thread and updates Dock badge
-    /// counts in place when changed.
+    /// counts in place when changed (used for one-shot startup seed when WPN starts).
     pub fn refresh_action_center_badges(&self) {
         if !self.dock_badges_enabled() {
             return;
         }
         let next_toasts = query_action_center_toasts();
+        self.apply_latest_toasts_to_dock_badges(next_toasts);
+    }
+
+    /// Event-driven Dock unread badge update derived directly from in-memory
+    /// [`crate::os_services::SystemNotificationItem`]s (zero SQLite reads, 0 Hz idle polling).
+    pub fn sync_dock_badges_from_notifications(
+        &self,
+        items: &[crate::os_services::SystemNotificationItem],
+    ) {
+        if !self.dock_badges_enabled() {
+            return;
+        }
+        let next_toasts: Vec<ActionCenterToast> = items
+            .iter()
+            .filter_map(|it| {
+                let app_id = it.app_id.trim().to_ascii_lowercase();
+                (!app_id.is_empty()).then_some(ActionCenterToast {
+                    app_id,
+                    arrival_time: it.creation_filetime,
+                })
+            })
+            .collect();
+        self.apply_latest_toasts_to_dock_badges(next_toasts);
+    }
+
+    fn apply_latest_toasts_to_dock_badges(&self, next_toasts: Vec<ActionCenterToast>) {
         {
             let mut guard = self
                 .latest_toasts

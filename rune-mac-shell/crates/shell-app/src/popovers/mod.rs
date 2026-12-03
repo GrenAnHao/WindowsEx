@@ -6,6 +6,7 @@ mod control_center;
 mod controller;
 mod menu;
 mod notification_center;
+mod toast_banner;
 mod volume_hud;
 mod window_fan;
 
@@ -38,6 +39,11 @@ pub use menu::{
 };
 #[allow(unused_imports)]
 pub use notification_center::build_notification_center_state;
+#[allow(unused_imports)]
+pub use toast_banner::{
+    ToastBannerController, build_toast_banner_callbacks, build_toast_banner_input,
+    handle_incoming_wpn_event,
+};
 #[allow(unused_imports)]
 pub use volume_hud::VolumeHudController;
 #[allow(unused_imports)]

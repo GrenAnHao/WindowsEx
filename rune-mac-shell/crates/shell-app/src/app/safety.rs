@@ -12,6 +12,7 @@ use shell_win32::{
 };
 
 use crate::genie_actor::GenieActorGuard;
+use crate::os_services::wpn::WpnServiceHandle;
 use crate::startup_metrics;
 use crate::state::ShellRuntime;
 use crate::watchdog::ShellWatchdog;
@@ -86,6 +87,7 @@ pub(crate) struct LiveServices {
     pub(crate) runtime: Option<Arc<ShellRuntime>>,
     pub(crate) _watchdog: Option<ShellWatchdog>,
     pub(crate) _os_services_hub: Option<Arc<crate::os_services::OsServicesHub>>,
+    pub(crate) _wpn_service: Option<WpnServiceHandle>,
     pub(crate) status_thread: Option<JoinHandle<()>>,
     pub(crate) autohide_thread: Option<JoinHandle<()>>,
     pub(crate) _window_tracker: Option<Arc<WindowTracker>>,
@@ -104,6 +106,7 @@ impl LiveServices {
             runtime: None,
             _watchdog: None,
             _os_services_hub: None,
+            _wpn_service: None,
             status_thread: None,
             autohide_thread: None,
             _window_tracker: None,
@@ -120,6 +123,9 @@ impl LiveServices {
 impl Drop for LiveServices {
     fn drop(&mut self) {
         self._watchdog.take();
+        // Deterministically tear down WPN takeover (WNF -> COM DataSink -> watcher -> restore
+        // `NOC_GLOBAL_SETTING_TOASTS_ENABLED`) before stopping remaining background services.
+        self._wpn_service.take();
         self.stop_flag.store(true, Ordering::Release);
         if let Some(rt) = self.runtime.take() {
             rt.set_os_services_hub(None);

@@ -12,7 +12,7 @@ use rune::AppHandle;
 use shell_compositor::{DockDragCaptureHandle, InteractiveHitRegions};
 use shell_ui::{
     AppsLauncherState, DockItemState, DockState, MenuBarState, MotionConfig, PopoverState,
-    SpotlightState, UiLocale,
+    SpotlightState, ToastBannerState, UiLocale,
 };
 use shell_win32::tray::TrayLayoutStore;
 use shell_win32::{
@@ -177,6 +177,9 @@ pub struct ShellRuntime {
     pub spotlight_indexer: Option<SpotlightIndexer>,
     pub(super) apps_launcher_handle: Mutex<Option<AppHandle<AppsLauncherState>>>,
     pub(super) apps_launcher_toggle_cb: Mutex<Option<AppsLauncherToggleFn>>,
+    pub(super) toast_banner_handle: Mutex<Option<AppHandle<ToastBannerState>>>,
+    pub(super) wpn_notifications: RwLock<HashMap<u32, crate::os_services::wpn::WpnNotification>>,
+    pub(super) wpn_user_originally_disabled: AtomicBool,
     pub(super) secondary_menubar_handles: RwLock<HashMap<isize, SecondaryMenuBarHandleEntry>>,
     pub(super) multi_monitor_reconcile_due_ms: AtomicU64,
     pub(super) raw_mouse_dy_handle: Mutex<Option<Arc<AtomicI32>>>,
@@ -535,6 +538,9 @@ impl ShellRuntime {
             spotlight_indexer,
             apps_launcher_handle: Mutex::new(None),
             apps_launcher_toggle_cb: Mutex::new(None),
+            toast_banner_handle: Mutex::new(None),
+            wpn_notifications: RwLock::new(HashMap::new()),
+            wpn_user_originally_disabled: AtomicBool::new(false),
             secondary_menubar_handles: RwLock::new(HashMap::new()),
             multi_monitor_reconcile_due_ms: AtomicU64::new(0),
             raw_mouse_dy_handle: Mutex::new(None),
@@ -821,6 +827,9 @@ impl ShellRuntime {
             state.set_locale(locale);
         });
         self.update_apps_launcher(move |state| {
+            state.set_locale(locale);
+        });
+        self.update_toast_banner(move |state| {
             state.set_locale(locale);
         });
         self.sync_menubar_network_icon();
@@ -1481,6 +1490,9 @@ impl ShellRuntime {
         self.spotlight_handle.update(move |state, _| {
             state.set_reduce_transparency(reduce_transparency);
         });
+        self.update_toast_banner(move |state| {
+            state.set_reduce_transparency(reduce_transparency);
+        });
         self.wake_dock_surface();
     }
 
@@ -1651,6 +1663,11 @@ impl ShellRuntime {
             state.motion_config = cfg_menu.clone();
             state.reduce_motion = effective_rm;
         });
+        let cfg_toast = cfg.clone();
+        self.update_toast_banner(move |state| {
+            state.set_motion_config(cfg_toast);
+            state.set_reduce_motion(effective_rm);
+        });
         self.popover_handle.update(move |state, _| {
             state.set_motion_config(cfg);
             state.set_reduce_motion(effective_rm);
@@ -1658,6 +1675,59 @@ impl ShellRuntime {
                 cc.reduce_motion = effective_rm;
             }
         });
+    }
+
+    /// Registers or clears the desktop Toast Notification Banner Rune [`AppHandle`].
+    pub fn set_toast_banner_handle(&self, handle: Option<AppHandle<ToastBannerState>>) {
+        *self
+            .toast_banner_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = handle;
+    }
+
+    /// Dispatches a state mutation closure onto the desktop Toast Notification Banner surface if
+    /// registered (no-op in headless mode).
+    pub fn update_toast_banner(&self, f: impl FnOnce(&mut ToastBannerState) + Send + 'static) {
+        let handle = self
+            .toast_banner_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(h) = handle {
+            h.update(move |state, _| f(state));
+        }
+    }
+
+    /// Records whether the user's pre-takeover `NOC_GLOBAL_SETTING_TOASTS_ENABLED` value was `0`.
+    pub fn set_wpn_user_originally_disabled(&self, disabled: bool) {
+        self.wpn_user_originally_disabled
+            .store(disabled, Ordering::Release);
+    }
+
+    /// Returns whether the user originally had Windows native toast banners disabled (`0`).
+    #[inline]
+    pub fn wpn_user_originally_disabled(&self) -> bool {
+        self.wpn_user_originally_disabled.load(Ordering::Acquire)
+    }
+
+    /// Returns `true` when the shell's active visual theme is Dark Mode (derived from Windows
+    /// Personalization `SystemUsesLightTheme`, defaulting to dark).
+    #[inline]
+    pub fn effective_dark_theme(&self) -> bool {
+        !self
+            .last_personalize
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .system_uses_light_theme
+    }
+
+    /// Looks up the captured [`crate::os_services::wpn::WpnNotification`] metadata for `id`.
+    pub fn lookup_wpn_notification(&self, id: u32) -> Option<crate::os_services::wpn::WpnNotification> {
+        self.wpn_notifications
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .cloned()
     }
 
 
@@ -1692,6 +1762,10 @@ impl ShellRuntime {
         } else {
             !snap.enable_transparency || query_system_reduce_transparency()
         };
+        let dark = !snap.system_uses_light_theme;
+        self.update_toast_banner(move |state| {
+            state.set_dark(dark);
+        });
         self.sync_os_reduce_transparency(reduce_tp);
     }
 

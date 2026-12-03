@@ -336,6 +336,7 @@ pub(crate) fn start_os_services_hub(
             }
             crate::os_services::OsServiceEvent::NotificationsChanged(mut notifs) => {
                 crate::os_services::filter_dismissed_notifications(&mut notifs.items);
+                let badge_items = notifs.items.clone();
                 {
                     let mut guard = rt
                         .last_notifications
@@ -343,6 +344,7 @@ pub(crate) fn start_os_services_hub(
                         .unwrap_or_else(|e| e.into_inner());
                     *guard = notifs;
                 }
+                rt.sync_dock_badges_from_notifications(&badge_items);
                 push_notification_center_update_if_open(&rt, &pop);
             }
             crate::os_services::OsServiceEvent::UwpAppsDiscovered(apps) => {
@@ -474,11 +476,8 @@ pub(crate) fn spawn_status_and_media_poller(
                     push_control_center_update_if_open(&runtime, &popovers);
                 }
 
-                // Every 3 seconds: check Action Center toasts (`wpndatabase.db`) via zero-I/O
-                // `DirChangeWatcher` (`FindFirstChangeNotificationW`) & update Dock badges.
-                if tick_count.is_multiple_of(3) {
-                    runtime.refresh_action_center_badges();
-                }
+                // Action Center toasts & Dock unread badges are event-driven via `WpnEvent`
+                // (0 Hz idle polling; no periodic `wpndatabase.db` polling loop).
 
                 // One-shot post-startup working-set trim (~4s after launch once initial GPU
                 // shaders, DirectWrite tables, and background Start Menu indexing settle).

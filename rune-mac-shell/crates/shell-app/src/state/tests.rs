@@ -1428,3 +1428,106 @@ fn format_menubar_network_tooltip_covers_dual_stack_zh_and_en_states() {
         "Network: Not Connected (Wi-Fi Off)"
     );
 }
+
+#[test]
+fn wpn_events_drive_notification_center_history_and_dock_unread_badges_without_polling() {
+    use crate::os_services::wpn::{WpnEvent, WpnNotification};
+
+    let (runtime, _pw, _s1w, _s2w, cleanup_paths) =
+        make_test_headless_runtime("wpn_events_dock_badges");
+
+    // Seed a running Dock entry matching the incoming WPN notification's AUMID/app name.
+    {
+        let mut dock = runtime.dock_entries.write().unwrap();
+        *dock = vec![DockAppEntry {
+            app_id: "electron.app.antigravity".to_string(),
+            title: "Antigravity".to_string(),
+            exe_path: Some(PathBuf::from(
+                r"C:\Users\dev\AppData\Local\Programs\Antigravity\Antigravity.exe",
+            )),
+            launch_path: None,
+            is_pinned: true,
+            is_running: true,
+            is_active: false,
+            is_flashing: false,
+            unread_count: 0,
+            first_seen_seq: 1,
+            hwnds: vec![909],
+            windows: Vec::new(),
+        }];
+    }
+
+    let now_ft = shell_win32::current_windows_filetime();
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1_800_000_000);
+    let mk_notif = |id: u32, tag: &str, body: &str| WpnNotification {
+        id,
+        aumid: "electron.app.Antigravity".to_string(),
+        app_name: "Antigravity".to_string(),
+        title: "Build".to_string(),
+        body: body.to_string(),
+        tag: tag.to_string(),
+        group: "ci".to_string(),
+        arrival_time: now_ft.saturating_add(10_000_000 + i64::from(id)),
+        arrival_unix_secs: now_unix.saturating_add(i64::from(id % 1000)),
+        activation_type: "foreground".to_string(),
+        ..WpnNotification::default()
+    };
+
+    // 1. Added -> Notification Center history + Dock badge == 1
+    let n1 = mk_notif(900_001, "t1", "Step 1 done");
+    let item1 = crate::os_services::wpn_notification_to_system_item(&n1, None);
+    let snap1 = runtime.apply_wpn_event(&WpnEvent::Added(n1), Some(item1), true);
+    assert!(snap1.items.iter().any(|i| i.id == 900_001));
+    assert_eq!(
+        runtime.dock_entries.read().unwrap()[0].unread_count,
+        1,
+        "Added WPN event must immediately raise Dock unread badge to 1"
+    );
+
+    // 2. Updated with same (aumid, tag) -> replaces in place, unread badge stays 1
+    let n1_upd = mk_notif(900_002, "t1", "Step 2 done");
+    let item1_upd = crate::os_services::wpn_notification_to_system_item(&n1_upd, None);
+    let snap2 = runtime.apply_wpn_event(&WpnEvent::Updated(n1_upd), Some(item1_upd), true);
+    assert!(snap2.items.iter().any(|i| i.id == 900_002 && i.body == "Step 2 done"));
+    assert!(!snap2.items.iter().any(|i| i.id == 900_001));
+    assert_eq!(
+        runtime.dock_entries.read().unwrap()[0].unread_count,
+        1,
+        "Same (aumid, tag) update must keep Dock unread badge at 1"
+    );
+
+    // 3. Second distinct notification -> Dock badge == 2
+    let n2 = mk_notif(900_003, "t2", "Deploy ready");
+    let item2 = crate::os_services::wpn_notification_to_system_item(&n2, None);
+    let _snap3 = runtime.apply_wpn_event(&WpnEvent::Added(n2), Some(item2), true);
+    assert_eq!(
+        runtime.dock_entries.read().unwrap()[0].unread_count,
+        2,
+        "Second distinct notification must increment Dock unread badge to 2"
+    );
+
+    // 4. Bulk Deleted(None) while `removed_from_native = true` -> preserves shell-owned history
+    let _snap_bulk = runtime.apply_wpn_event(&WpnEvent::Deleted(None), None, true);
+    assert_eq!(
+        runtime.dock_entries.read().unwrap()[0].unread_count,
+        2,
+        "Bulk Deleted(None) under native removal must preserve shell-owned history"
+    );
+
+    // 5. Explicit Deleted(Some(900_003)) -> drops to 1
+    let _snap_del = runtime.apply_wpn_event(&WpnEvent::Deleted(Some(900_003)), None, true);
+    assert_eq!(
+        runtime.dock_entries.read().unwrap()[0].unread_count,
+        1,
+        "Explicit Deleted(Some(id)) must decrement Dock unread badge to 1"
+    );
+
+    // Clean up our synthetic IDs from the shared process history & temp paths.
+    let _ = runtime.apply_wpn_event(&WpnEvent::Deleted(Some(900_002)), None, true);
+    for p in cleanup_paths {
+        let _ = fs::remove_file(p);
+    }
+}

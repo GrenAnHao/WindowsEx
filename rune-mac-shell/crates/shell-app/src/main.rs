@@ -48,8 +48,10 @@ use shell_ui::{
     DockState, DownloadsStackClickCallback, MENUBAR_HEIGHT_DIP, MenuBarCallbacks, MenuBarState,
     POPOVER_SHADOW_MARGIN_DIP, PopoverCallbacks, PopoverContent, PopoverState,
     SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP, SPOTLIGHT_WIDTH_DIP, SpotlightCallbacks, SpotlightState,
-    UiLocale, VOLUME_HUD_HEIGHT_DIP, VOLUME_HUD_WIDTH_DIP, apps_launcher_view, menubar_poll,
-    menubar_view, popover_poll, popover_view, spotlight_view,
+    TOAST_BANNER_DEFAULT_HEIGHT_DIP, TOAST_BANNER_WIDTH_DIP, ToastBannerCallbacks,
+    ToastBannerState, UiLocale, VOLUME_HUD_HEIGHT_DIP, VOLUME_HUD_WIDTH_DIP, apps_launcher_view,
+    menubar_poll, menubar_view, popover_poll, popover_view, spotlight_view, toast_banner_poll,
+    toast_banner_view,
 };
 use shell_win32::{
     AsyncDockIconLoader, ComGuard, DEFAULT_SPOTLIGHT_SCAN_DELAY_MS, DockSnapshot, ExplorerGuard,
@@ -59,10 +61,10 @@ use shell_win32::{
     capture_original_workarea_once, cycle_foreground_app_windows, detect_system_locale_is_zh,
     emergency_restore_all, enumerate_all_monitor_metrics, enumerate_notify_icon_settings,
     init_shell_logger_with_level, initial_recycle_bin_status, install_menubar_appbar_subclass,
-    log_info, open_recycle_bin, prune_dead_app_hidden_hwnds, query_monitor_metrics_for_hwnd,
-    query_recycle_bin_async, release_thread_audio_endpoint, release_thread_tray_uia,
-    resolve_downloads_folder, set_tray_hover_winevent_watch, signal_previous_shell_instance,
-    take_pending_genie_recapture_hwnd,
+    log_info, log_warn, open_recycle_bin, prune_dead_app_hidden_hwnds,
+    query_monitor_metrics_for_hwnd, query_recycle_bin_async, release_thread_audio_endpoint,
+    release_thread_tray_uia, resolve_downloads_folder, set_tray_hover_winevent_watch,
+    signal_previous_shell_instance, take_pending_genie_recapture_hwnd,
 };
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
@@ -97,8 +99,12 @@ use crate::apps_launcher::{AppsLauncherController, build_apps_launcher_callbacks
 use crate::cli::{ShellCliArgs, print_help, should_attach_parent_console};
 use crate::genie_actor::GenieActorGuard;
 use crate::layout::compute_shell_layout_from_metrics;
+use crate::os_services::wpn::{
+    WpnServiceConfig, WpnServiceHandle, suppress as wpn_suppress, wpndb as wpn_db,
+};
 use crate::popovers::{
-    PopoverController, PopoverMonitorContext, VolumeHudController, build_popover_callbacks,
+    PopoverController, PopoverMonitorContext, ToastBannerController, VolumeHudController,
+    build_popover_callbacks, build_toast_banner_callbacks, handle_incoming_wpn_event,
     handle_window_fan_select_action, open_dock_app_context_menu, open_dock_settings_menu,
     open_downloads_stack_context_menu, open_downloads_stack_popover, open_recycle_bin_context_menu,
 };
@@ -200,6 +206,7 @@ fn main() {
     let hotkey_label = spotlight_hotkey.label.clone();
 
     let is_headless = cli.is_headless();
+    let wpn_takeover_enabled = cli.should_enable_wpn_takeover();
     let is_virtual_desktop = cli.is_virtual_desktop();
     let targeted_window = cli.targeted_window().map(str::to_string);
     let requested_size_dip = cli.requested_size_dip();
@@ -264,6 +271,28 @@ fn main() {
     // Atomic Handoff (Req 2): engage `ExplorerGuard` with `defer_taskbar_hide: true` so the
     // native Windows taskbar stays visible until Dock Frame 0 finishes `surface.present()`!
     ExplorerGuard::install_panic_and_ctrlc_hooks();
+    if !is_headless {
+        wpn_db::install_badges_db_hooks();
+        shell_win32::explorer_guard::register_extra_emergency_restore_hook(
+            wpn_suppress::emergency_restore_wpn_suppression,
+        );
+        match wpn_suppress::check_and_restore_stale_marker(wpn_takeover_enabled) {
+            Ok(wpn_suppress::StaleMarkerAction::RestoredFromCrash { original_value }) => {
+                log_info(format!(
+                    "restored stale WPN toast suppression marker from previous run (original_value={original_value:?})"
+                ));
+            }
+            Ok(wpn_suppress::StaleMarkerAction::PreservedForTakeover { original_value }) => {
+                log_info(format!(
+                    "preserved pre-existing WPN toast suppression backup for takeover (original_value={original_value:?})"
+                ));
+            }
+            Ok(wpn_suppress::StaleMarkerAction::Clean) => {}
+            Err(err) => log_warn(format!(
+                "wpn stale suppression marker self-check failed: {err}"
+            )),
+        }
+    }
     if cli.should_register_appbar() {
         let _ = capture_original_workarea_once();
     }
@@ -729,6 +758,35 @@ fn main() {
                 pop.set_volume_hud(Arc::downgrade(&volume_hud_controller));
             }
 
+            // Floating top-right desktop Toast Notification Banner window (strictly omitted in
+            // headless modes and when `--no-wpn-takeover` is active; 0 cards => 0 fps & GPU released).
+            let (mut toast_banner_app_opt, toast_banner_handle_opt, toast_banner_controller_opt) =
+                if !is_headless && wpn_takeover_enabled {
+                    let toast_banner_spec = AppSpec {
+                        poll: Some(toast_banner_poll),
+                        ..AppSpec::new(
+                            "Rune Toast Banner",
+                            (TOAST_BANNER_WIDTH_DIP, TOAST_BANNER_DEFAULT_HEIGHT_DIP),
+                            ToastBannerState::default,
+                            toast_banner_view,
+                        )
+                    };
+                    let app = App::new(toast_banner_spec).frame_latency(1).init(move || {
+                        let mut st = ToastBannerState::new(ToastBannerCallbacks::default());
+                        st.set_locale(initial_locale);
+                        st.shadow_margin_dip = POPOVER_SHADOW_MARGIN_DIP;
+                        st
+                    });
+                    let handle = app.handle();
+                    let ctrl = Arc::new(Mutex::new(ToastBannerController::new(
+                        handle.clone(),
+                        true,
+                    )));
+                    (Some(app), Some(handle), Some(ctrl))
+                } else {
+                    (None, None, None)
+                };
+
             // Create deferred SpotlightIndexer only outside headless mode: scanning `%ProgramData%`
             // Start Menu `.lnk` shortcuts starts `>= 350ms` AFTER Dock Frame 0 presents!
             let spotlight_indexer = if !is_headless {
@@ -783,6 +841,26 @@ fn main() {
                     st.set_reduce_motion(init_rm);
                     st.set_reduce_transparency(init_rt);
                 });
+                if let (Some(tb_handle), Some(tb_ctrl)) = (
+                    toast_banner_handle_opt.as_ref(),
+                    toast_banner_controller_opt.as_ref(),
+                ) {
+                    runtime.set_toast_banner_handle(Some(tb_handle.clone()));
+                    let tb_callbacks = build_toast_banner_callbacks(
+                        Arc::clone(&runtime),
+                        Arc::clone(tb_ctrl),
+                    );
+                    let cfg_tb = runtime.current_motion_config();
+                    let init_dark = runtime.effective_dark_theme();
+                    tb_handle.update(move |st, _| {
+                        st.callbacks = tb_callbacks;
+                        st.set_locale(initial_locale);
+                        st.set_dark(init_dark);
+                        st.set_motion_config(cfg_tb);
+                        st.set_reduce_motion(init_rm);
+                        st.set_reduce_transparency(init_rt);
+                    });
+                }
             }
             if let Ok(mut comp) = dock_comp_for_factory.lock() {
                 comp.bind_runtime(&runtime);
@@ -1187,6 +1265,7 @@ fn main() {
                 let sec_boot = Arc::clone(&sec_for_factory);
                 let hud_boot = Arc::clone(&volume_hud_controller);
                 let hud_vis_boot = Arc::clone(&volume_hud_visible);
+                let toast_banner_boot = toast_banner_controller_opt.clone();
 
                 let boot_handle = thread::Builder::new()
                     .name("shell-app-post-frame0-bootstrap".into())
@@ -1660,6 +1739,55 @@ fn main() {
                             }
                         }
 
+                        // 4b. Event-driven WPN notification takeover (dedicated MTA DataSink +
+                        //     WNF auto-reconnect + WAL silent-zombie watchdog) + one-shot startup
+                        //     Dock badge seed (replaces legacy 3s `wpndatabase.db` polling).
+                        if !stop_boot.load(Ordering::Acquire) {
+                            if wpn_takeover_enabled {
+                                let rt_wpn = Arc::clone(&rt_boot);
+                                let pop_wpn = Arc::clone(&pop_boot);
+                                let toast_wpn = toast_banner_boot.clone();
+                                let wpn_cfg = WpnServiceConfig::default();
+                                let removed_from_native = wpn_cfg.remove_native_after_read;
+                                match WpnServiceHandle::start(wpn_cfg, move |ev| {
+                                    handle_incoming_wpn_event(
+                                        ev,
+                                        &rt_wpn,
+                                        &pop_wpn,
+                                        toast_wpn.as_ref(),
+                                        removed_from_native,
+                                    );
+                                }) {
+                                    Ok(wpn_handle) => {
+                                        let user_disabled = wpn_handle.user_originally_disabled();
+                                        rt_boot.set_wpn_user_originally_disabled(user_disabled);
+                                        log_info(format!(
+                                            "wpn notification takeover active mode={:?} user_originally_disabled={}",
+                                            wpn_handle.mode(),
+                                            user_disabled
+                                        ));
+                                        if !stop_boot.load(Ordering::Acquire)
+                                            && let Ok(mut svc) = services_arc.lock()
+                                        {
+                                            svc._wpn_service = Some(wpn_handle);
+                                        } else {
+                                            drop(wpn_handle);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        log_warn(format!(
+                                            "WpnServiceHandle::start failed (continuing without takeover): {err}"
+                                        ));
+                                    }
+                                }
+                            } else {
+                                log_info("wpn notification takeover disabled via --no-wpn-takeover");
+                            }
+                            if !stop_boot.load(Ordering::Acquire) {
+                                rt_boot.refresh_action_center_badges();
+                            }
+                        }
+
                         if !stop_boot.load(Ordering::Acquire) {
                             let handle = spawn_status_and_media_poller(
                                 Arc::clone(&svc_stop_flag),
@@ -2092,6 +2220,40 @@ fn main() {
                             ctrl.on_hwnd_released(&rt_hud_released);
                         }
                     });
+
+                if let (Some(tb_app), Some(tb_ctrl)) = (
+                    toast_banner_app_opt.take(),
+                    toast_banner_controller_opt.as_ref(),
+                ) {
+                    let tb_created = Arc::clone(tb_ctrl);
+                    let rt_tb_created = Arc::clone(&runtime);
+                    let tb_drawn = Arc::clone(tb_ctrl);
+                    let tb_released = Arc::clone(tb_ctrl);
+                    let rt_tb_released = Arc::clone(&runtime);
+                    toast_banner_app_opt = Some(
+                        tb_app
+                            .windowless()
+                            .release_gpu_when_closed()
+                            .on_window(move |handle| {
+                                if let Some(hwnd) = extract_win32_hwnd(handle)
+                                    && let Ok(mut ctrl) = tb_created.lock()
+                                {
+                                    ctrl.attach_hwnd(handle, hwnd, &rt_tb_created);
+                                }
+                            })
+                            .on_frame_drawn(move |rt| {
+                                let presented_rt = rt.state.reduce_transparency;
+                                if let Ok(mut ctrl) = tb_drawn.lock() {
+                                    ctrl.on_frame_drawn(presented_rt);
+                                }
+                            })
+                            .on_window_released(move |_handle| {
+                                if let Ok(mut ctrl) = tb_released.lock() {
+                                    ctrl.on_hwnd_released(&rt_tb_released);
+                                }
+                            }),
+                    );
+                }
             }
 
             let popover_window = WindowSpec::from_app("popover", popover_app)
@@ -2130,14 +2292,26 @@ fn main() {
                 ))
                 .boxed();
 
-            vec![
+            let mut windows = vec![
                 menubar_window,
                 dock_window,
                 popover_window,
                 spotlight_window,
                 apps_launcher_window,
                 volume_hud_window,
-            ]
+            ];
+            if let Some(toast_banner_app) = toast_banner_app_opt {
+                let toast_banner_window = WindowSpec::from_app("toast_banner", toast_banner_app)
+                    .configured_options(shell_overlay_window_options(
+                        layout.monitor_origin,
+                        None,
+                        true, // WS_EX_NOACTIVATE: desktop toast banners never steal keyboard focus
+                        false,
+                    ))
+                    .boxed();
+                windows.push(toast_banner_window);
+            }
+            windows
         },
     );
 

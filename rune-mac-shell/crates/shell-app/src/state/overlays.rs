@@ -435,13 +435,64 @@ impl ShellRuntime {
             });
     }
 
+    /// Event-driven ingestion of a live [`crate::os_services::wpn::WpnEvent`] (`Added`, `Updated`,
+    /// `Deleted`) updating:
+    /// 1. `self.wpn_notifications` click-activation metadata map,
+    /// 2. the shell-owned Notification Center history (`self.last_notifications` + global WPN
+    ///    history store so `RemoveNotification` DB deletion never erases Notification Center items),
+    /// 3. Dock unread red badges directly from in-memory notification items (0 SQLite reads).
+    pub fn apply_wpn_event(
+        &self,
+        event: &crate::os_services::wpn::WpnEvent,
+        hydrated_item: Option<crate::os_services::SystemNotificationItem>,
+        removed_from_native: bool,
+    ) -> crate::os_services::SystemNotificationsSnapshot {
+        match event {
+            crate::os_services::wpn::WpnEvent::Added(notif)
+            | crate::os_services::wpn::WpnEvent::Updated(notif) => {
+                let mut map = self
+                    .wpn_notifications
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                if map.len() >= crate::os_services::MAX_NOTIFICATION_ITEMS * 2
+                    && !map.contains_key(&notif.id)
+                {
+                    map.clear();
+                }
+                map.insert(notif.id, notif.clone());
+            }
+            crate::os_services::wpn::WpnEvent::Deleted(Some(id)) => {
+                self.wpn_notifications
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(id);
+            }
+            crate::os_services::wpn::WpnEvent::Deleted(None) => {}
+        }
+
+        let snap = crate::os_services::record_wpn_event_in_history(
+            event,
+            hydrated_item,
+            removed_from_native,
+        );
+        {
+            let mut guard = self
+                .last_notifications
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = snap.clone();
+        }
+        self.sync_dock_badges_from_notifications(&snap.items);
+        snap
+    }
+
     /// Optimistically (`0ms`) removes one notification from `last_notifications` and dispatches
     /// asynchronous MTA removal (`UserNotificationListener::RemoveNotification` + persistent
     /// `NotificationDismissStore`).
     pub fn dismiss_notification(&self, id: u32) {
         let mut seen_keys = Vec::new();
         let mut removed_ft = 0_i64;
-        {
+        let remaining_items = {
             let mut guard = self
                 .last_notifications
                 .write()
@@ -458,8 +509,17 @@ impl ShellRuntime {
                 }
             }
             guard.items.retain(|n| n.id != id);
-        }
+            guard.items.clone()
+        };
+        self.wpn_notifications
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         self.mark_notification_apps_seen(&seen_keys, removed_ft);
+        self.sync_dock_badges_from_notifications(&remaining_items);
+        self.update_toast_banner(move |state| {
+            let _ = state.dismiss_by_id(id);
+        });
         if self.is_headless {
             return;
         }
@@ -480,7 +540,7 @@ impl ShellRuntime {
         let mut ids = Vec::new();
         let mut max_filetime = 0_i64;
         let mut seen_keys = Vec::new();
-        {
+        let remaining_items = {
             let mut guard = self
                 .last_notifications
                 .write()
@@ -505,6 +565,16 @@ impl ShellRuntime {
                     true
                 }
             });
+            guard.items.clone()
+        };
+        {
+            let mut map = self
+                .wpn_notifications
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for &id in &ids {
+                map.remove(&id);
+            }
         }
         {
             let mut expanded = self
@@ -514,6 +584,13 @@ impl ShellRuntime {
             expanded.retain(|k| !k.eq_ignore_ascii_case(&norm_key));
         }
         self.mark_notification_apps_seen(&seen_keys, max_filetime);
+        self.sync_dock_badges_from_notifications(&remaining_items);
+        let dismiss_ids = ids.clone();
+        self.update_toast_banner(move |state| {
+            for id in dismiss_ids {
+                let _ = state.dismiss_by_id(id);
+            }
+        });
         if self.is_headless {
             return;
         }
@@ -557,8 +634,16 @@ impl ShellRuntime {
             guard.items.clear();
             (ids, max_ft, keys)
         };
+        self.wpn_notifications
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.clear_notification_expanded_groups();
         self.mark_notification_apps_seen(&seen_keys, max_filetime);
+        self.sync_dock_badges_from_notifications(&[]);
+        self.update_toast_banner(|state| {
+            let _ = state.dismiss_all();
+        });
         if self.is_headless {
             return;
         }
