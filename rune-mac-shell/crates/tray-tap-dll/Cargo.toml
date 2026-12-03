@@ -1,0 +1,27 @@
+[package]
+name = "tray-tap-dll"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal single-thread read-only Shell_TrayWnd tap DLL for rune-mac-shell"
+
+[lib]
+name = "tray_tap"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = { workspace = true }

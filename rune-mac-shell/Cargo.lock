@@ -3634,6 +3634,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tray-tap-dll"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "tree_magic_mini"
 version = "3.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
