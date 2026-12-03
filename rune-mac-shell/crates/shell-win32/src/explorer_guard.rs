@@ -2364,6 +2364,10 @@ pub fn emergency_restore_all() {
     // Run extra registered restoration hooks (e.g. WPN native toast suppression restoration).
     run_extra_emergency_restore_hooks();
 
+    // Signal any attached read-only `tray_tap.dll` Watchdog inside `explorer.exe` to detach and
+    // unload cleanly BEFORE restoring taskbar visibility / AppBar state.
+    crate::tray::emergency_stop_tray_tap();
+
     // Destroy any active `Shell_TrayWnd` proxy FIRST so Explorer is the sole `Shell_TrayWnd`
     // before restoring taskbar state and visibility.
     let had_tray_proxy = crate::tray::has_active_tray_proxy();

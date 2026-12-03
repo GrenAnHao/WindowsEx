@@ -262,7 +262,7 @@ pub(crate) fn parse_notify_icon_rect_query(bytes: &[u8]) -> Option<ParsedNotifyI
     }
 }
 
-fn resolve_exe_path_for_hwnd(hwnd: isize) -> String {
+pub(super) fn resolve_exe_path_for_hwnd(hwnd: isize) -> String {
     if hwnd == 0 {
         return String::new();
     }

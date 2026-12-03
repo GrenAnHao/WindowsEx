@@ -14,7 +14,7 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Shell::NOTIFYICON_VERSION_4;
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, BringWindowToTop, CHILDID_SELF, CallNextHookEx, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CANCELMODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NULL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WindowFromPoint};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, CHILDID_SELF, CallNextHookEx, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CANCELMODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NULL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WindowFromPoint};
 use windows::core::BOOL;
 use crate::explorer_guard::shell_owner_pid;
 use crate::raii::OwnedHandle;
@@ -1393,6 +1393,10 @@ pub fn force_grant_tray_foreground(
         }
     }
     unsafe {
+        // Release the foreground lock globally first (`ASFW_ANY`) so helper UI processes
+        // (Electron GPU/Renderer, Huorong/AV UI helpers, Steam `steamwebhelper`) spawned by the
+        // tray owner can immediately claim foreground before popping `TrackPopupMenuEx`.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         for p in std::iter::once(pid).chain(extra_pids.iter().copied()) {
             if p != 0 {
                 let _ = AllowSetForegroundWindow(p);
@@ -1423,6 +1427,7 @@ pub fn force_grant_tray_foreground(
         let attached = fg_tid != 0
             && fg_tid != cur_tid
             && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         if pid != 0 {
             let _ = AllowSetForegroundWindow(pid);
         }
@@ -1439,6 +1444,7 @@ pub fn force_grant_tray_foreground(
         // 3. Foreground lock still held (elevated foreground thread): modifier pulse.
         if fg_tid != 0 && fg_tid != cur_tid && !attached && pulse_alt_modifier_to_unlock_foreground()
         {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
             if pid != 0 {
                 let _ = AllowSetForegroundWindow(pid);
             }

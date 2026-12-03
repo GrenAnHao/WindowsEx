@@ -1602,8 +1602,10 @@ pub fn forward_tray_click_with_anchor(
                 callback_verified = true;
                 authoritative_class = true;
             }
-            effective.version = normalize_tray_protocol_version(meta.version);
-            version_verified = true;
+            if !version_verified {
+                effective.version = normalize_tray_protocol_version(meta.version);
+                version_verified = true;
+            }
             if meta.source_toolbar_hwnd != 0 && meta.toolbar_command_id != 0 {
                 effective.source_toolbar_hwnd = meta.source_toolbar_hwnd;
                 effective.toolbar_command_id = meta.toolbar_command_id;
@@ -1762,17 +1764,18 @@ pub fn forward_tray_click_with_anchor(
                 }
                 posted_cleanly = true;
             } else if access_denied {
-                // UIPI: the owner is elevated and filters its callback message. Borrow
-                // explorer.exe's own Medium-IL `ToolbarWindow32` button to deliver the click.
+                // UIPI: the owner is elevated (High IL) and blocks cross-IL `PostMessageW`.
+                // Try explorer.exe's Medium-IL `ToolbarWindow32` relay first; on Win11 XAML-only
+                // trays (`Ok(false)`), fall through below to Tier A UIAutomation invocation.
                 match relay_tray_click_via_explorer_toolbar(&effective, kind) {
                     Ok(true) => relayed_via_explorer = true,
                     Ok(false) => crate::logger::log_warn(format!(
-                        "tray UIPI relay skipped id={} (no live ToolbarWindow32 button)",
-                        item.id
+                        "tray UIPI blocked PostMessageW id={} hwnd=0x{:x} (no ToolbarWindow32 button); falling back to Tier A UIA",
+                        item.id, effective.hwnd
                     )),
                     Err(err) => crate::logger::log_warn(format!(
-                        "tray UIPI relay failed id={} err={err}",
-                        item.id
+                        "tray UIPI relay failed id={} hwnd=0x{:x} err={err}; falling back to Tier A UIA",
+                        item.id, effective.hwnd
                     )),
                 }
             }

@@ -1,6 +1,10 @@
 
 fn empty_tray_state_for_test() -> TrayState {
     TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
         proxy_items: HashMap::new(),
         proxy_order: Vec::new(),
         proxy_visuals: HashMap::new(),
@@ -1368,6 +1372,10 @@ fn nim_delete_tombstone_evicts_cached_nis_and_resurrects_on_nim_add() {
         ..Default::default()
     };
     let mut state = TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
         proxy_items: HashMap::new(),
         proxy_order: Vec::new(),
         proxy_visuals: HashMap::new(),

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem::size_of;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use windows::Win32::Foundation::{HGLOBAL, HWND};
@@ -71,6 +71,35 @@ pub(super) const WM_TRAY_APPLY_LOCAL_LAYOUT: u32 = WM_USER + 0x314;
 /// Posted lock-free when the user clicks (left/right/double) a tray icon so its automatic
 /// `is_blinking` state clears immediately without blocking the UI thread.
 pub(super) const WM_TRAY_CLEAR_BLINKING: u32 = WM_USER + 0x315;
+/// Posted by [`TrayTapClient`](super::tap_client::TrayTapClient) when read-only tap events
+/// arrived on the NamedPipe and are ready to merge into `TrayState` on the tracker STA thread.
+pub(super) const WM_TRAY_DRAIN_TAP: u32 = WM_USER + 0x316;
+/// Relaxed fast-tick interval (`1000 ms`) while `tray_tap.dll` is actively pushing real-time
+/// `Shell_NotifyIconW` updates (still advances Ghost Hold & blink idle timers without 8.3 Hz scans).
+pub(super) const TRAY_TAP_ACTIVE_FAST_POLL_MS: u32 = 1_000;
+/// Relaxed heavy `NotifyIconSettings` liveness sweep cadence (`10 s`) while `tray_tap.dll` is
+/// active (`RegNotifyChangeKeyValue` still triggers immediate event-driven refreshes).
+pub(super) const TRAY_TAP_ACTIVE_HEAVY_LIVENESS_MS: u64 = 10_000;
+
+/// Balloon notification event observed from `Shell_NotifyIconW` (`NIF_INFO`).
+///
+/// An empty `body` signals an explicit balloon withdrawal (`szInfo == ""`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellTrayBalloonEvent {
+    pub owner_hwnd: isize,
+    pub uid: u32,
+    pub callback_message: u32,
+    pub protocol_version: u32,
+    pub exe_name: String,
+    pub title: String,
+    pub body: String,
+    pub info_flags: u32,
+    /// Optional straight-alpha RGBA8888 icon (`(width, height, pixels)`).
+    pub icon_rgba: Option<(u32, u32, Vec<u8>)>,
+}
+
+/// Callback invoked when `TrayTracker` observes a `NIF_INFO` balloon notification or withdrawal.
+pub type TrayBalloonCallback = Arc<dyn Fn(ShellTrayBalloonEvent) + Send + Sync>;
 
 /// 64-bit pixel hash sentinel representing an intentional transparent blink-off or ghost-held
 /// blank frame (`0` never collides with any visible frame hash).

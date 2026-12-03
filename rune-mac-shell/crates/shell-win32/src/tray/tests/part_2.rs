@@ -650,6 +650,10 @@ fn lookup_proxy_rect_exe_fallback_and_unbound_dead_process_pruning() {
         },
     );
     let mut state = TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
         proxy_items,
         proxy_order: vec![ghost_entry.id.clone()],
         proxy_visuals: HashMap::new(),
@@ -1138,6 +1142,10 @@ fn proxy_nim_delete_of_transient_uid_preserves_sibling_nis_icon_of_same_exe() {
         },
     };
     let mut state = TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
         proxy_items: HashMap::new(),
         proxy_order: Vec::new(),
         proxy_visuals: HashMap::new(),
@@ -1928,6 +1936,10 @@ fn tray_proxy_wnd_proc_survives_reentrant_destroy_and_callback_panic_without_uaf
     let drops = Arc::new(AtomicUsize::new(0));
     let canary = DropCanary(Arc::clone(&drops));
     let state = Arc::new(Mutex::new(TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
         proxy_items: HashMap::new(),
         proxy_order: Vec::new(),
         proxy_visuals: HashMap::new(),
@@ -2143,6 +2155,10 @@ fn proxy_nim_delete_with_hwnd_evicts_unbound_and_zero_uid_cached_nis_items() {
     };
 
     let mut state = TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
         proxy_items: HashMap::new(),
         proxy_order: Vec::new(),
         proxy_visuals: HashMap::new(),

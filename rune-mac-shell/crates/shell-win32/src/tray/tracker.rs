@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak, mpsc};
 use std::thread;
 use std::thread::JoinHandle;
@@ -19,9 +19,10 @@ use crate::{ComGuard, Result, ShellWin32Error};
 
 use super::click::register_active_tray_screen_rects;
 use super::core::{TrayScanner, query_default_tray_icon_size_px};
-use super::proxy::{ACTIVE_PROXY_TRAY_HWND, PendingProxyEvent, TrayProxyThread, broadcast_taskbar_created_and_rehide_shell, drain_pending_proxy_events, reassert_tray_proxy_topmost};
+use super::proxy::{ACTIVE_PROXY_TRAY_HWND, PendingProxyEvent, TrayProxyThread, broadcast_taskbar_created_and_rehide_shell, drain_pending_proxy_events, reassert_tray_proxy_topmost, resolve_exe_path_for_hwnd};
 use super::state::{LocalTrayLayoutEntry, ProxyRectIdentity, TrayChangeCallback, TrayClearBlinkTarget, TrayState};
-use super::types::{CLSID_TRAY_NOTIFY, IID_INOTIFICATION_CB, IID_ITRAY_NOTIFY_LEGACY, IID_ITRAY_NOTIFY_WIN8PLUS, IID_IUNKNOWN, LAST_SELF_REGISTRY_WRITE_MS, SELF_REGISTRY_WRITE_DEBOUNCE_MS, TRAY_HEAVY_LIVENESS_INTERVAL_MS, TRAY_LIVENESS_SETTLE_MS, TRAY_LIVENESS_SETTLE_TIMER_ID, TRAY_POLL_INTERVAL_MS, TRAY_REFRESH_TIMER_ID, TrayIconEntry, TrayProxyMode, TrayRuntimeKey, TrayScreenRectMap, WM_TRAY_APPLY_LOCAL_LAYOUT, WM_TRAY_CHECK_LIVENESS, WM_TRAY_CLEAR_BLINKING, WM_TRAY_DRAIN_PROXY, WM_TRAY_FORCE_REFRESH, WM_TRAY_SET_PROXY_ACTIVE, monotonic_ms_now, remaining_self_write_debounce_ms};
+use super::tap_client::{TapClientEvent, TapClientStatus, TrayTapClient, emergency_stop_tray_tap};
+use super::types::{CLSID_TRAY_NOTIFY, IID_INOTIFICATION_CB, IID_ITRAY_NOTIFY_LEGACY, IID_ITRAY_NOTIFY_WIN8PLUS, IID_IUNKNOWN, LAST_SELF_REGISTRY_WRITE_MS, SELF_REGISTRY_WRITE_DEBOUNCE_MS, ShellTrayBalloonEvent, TRAY_HEAVY_LIVENESS_INTERVAL_MS, TRAY_LIVENESS_SETTLE_MS, TRAY_LIVENESS_SETTLE_TIMER_ID, TRAY_POLL_INTERVAL_MS, TRAY_REFRESH_TIMER_ID, TRAY_TAP_ACTIVE_FAST_POLL_MS, TRAY_TAP_ACTIVE_HEAVY_LIVENESS_MS, TrayBalloonCallback, TrayIconEntry, TrayProxyMode, TrayRuntimeKey, TrayScreenRectMap, WM_TRAY_APPLY_LOCAL_LAYOUT, WM_TRAY_CHECK_LIVENESS, WM_TRAY_CLEAR_BLINKING, WM_TRAY_DRAIN_PROXY, WM_TRAY_DRAIN_TAP, WM_TRAY_FORCE_REFRESH, WM_TRAY_SET_PROXY_ACTIVE, monotonic_ms_now, remaining_self_write_debounce_ms};
 use super::uia::release_thread_tray_uia;
 
 /// Binary layout of Explorer's `NOTIFYITEM` passed to `INotificationCb::Notify`.
@@ -249,6 +250,8 @@ pub struct TrayTracker {
     thread_id: Arc<AtomicU32>,
     refresh_pending: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
+    tap_enabled: bool,
+    tap_status: Arc<AtomicU8>,
     snapshot: Arc<RwLock<Vec<TrayIconEntry>>>,
     screen_rects: Arc<RwLock<TrayScreenRectMap>>,
     proxy_hwnd: Arc<AtomicIsize>,
@@ -275,6 +278,31 @@ impl TrayTracker {
         Self::start_with_mode(on_change, mode)
     }
 
+    /// Starts the background STA COM tray tracker thread with explicit [`TrayProxyMode`],
+    /// read-only `tray_tap.dll` bypass toggle, and optional `NIF_INFO` balloon notification
+    /// callback.
+    pub fn start_with_options<F>(
+        on_change: F,
+        mode: TrayProxyMode,
+        enable_tray_tap: bool,
+        on_tray_balloon: Option<TrayBalloonCallback>,
+    ) -> Result<Self>
+    where
+        F: Fn(Vec<TrayIconEntry>) + Send + Sync + 'static,
+    {
+        let strict_live_only = !cfg!(test);
+        let enable_proxy = !cfg!(test) && mode == TrayProxyMode::Persistent;
+        Self::start_with_proxy_internal(
+            on_change,
+            enable_proxy,
+            strict_live_only,
+            enable_proxy,
+            true,
+            enable_tray_tap && !cfg!(test),
+            on_tray_balloon,
+        )
+    }
+
     /// Starts the background STA COM tray tracker thread with explicit [`TrayProxyMode`].
     ///
     /// Non-blocking (`< 1 ms`): returns immediately once the tracker thread's Win32 message queue
@@ -286,7 +314,15 @@ impl TrayTracker {
     {
         let strict_live_only = !cfg!(test);
         let enable_proxy = !cfg!(test) && mode == TrayProxyMode::Persistent;
-        Self::start_with_proxy_internal(on_change, enable_proxy, strict_live_only, enable_proxy, true)
+        Self::start_with_proxy_internal(
+            on_change,
+            enable_proxy,
+            strict_live_only,
+            enable_proxy,
+            true,
+            false,
+            None,
+        )
     }
 
     /// Starts the tracker with explicit control over the `Shell_TrayWnd` transparent proxy,
@@ -306,15 +342,20 @@ impl TrayTracker {
             strict_live_only,
             broadcast_created,
             false,
+            false,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_with_proxy_internal<F>(
         on_change: F,
         enable_proxy: bool,
         strict_live_only: bool,
         broadcast_created: bool,
         defer_initial_scan: bool,
+        enable_tray_tap: bool,
+        on_tray_balloon: Option<TrayBalloonCallback>,
     ) -> Result<Self>
     where
         F: Fn(Vec<TrayIconEntry>) + Send + Sync + 'static,
@@ -332,6 +373,12 @@ impl TrayTracker {
         let refresh_clone = Arc::clone(&refresh_pending);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop_flag);
+        let tap_status = Arc::new(AtomicU8::new(if enable_tray_tap {
+            TapClientStatus::Connecting as u8
+        } else {
+            TapClientStatus::Disabled as u8
+        }));
+        let tap_status_clone = Arc::clone(&tap_status);
         let pending_local_override = Arc::new(Mutex::new(None));
         let pending_local_clone = Arc::clone(&pending_local_override);
         let pending_blink_clears = Arc::new(Mutex::new(Vec::new()));
@@ -349,10 +396,13 @@ impl TrayTracker {
                     tid_clone,
                     refresh_clone,
                     stop_clone,
+                    tap_status_clone,
                     pending_local_clone,
                     pending_blink_clone,
                     callback,
+                    on_tray_balloon,
                     enable_proxy,
+                    enable_tray_tap,
                     strict_live_only,
                     broadcast_created,
                     defer_initial_scan,
@@ -366,6 +416,8 @@ impl TrayTracker {
                 thread_id,
                 refresh_pending,
                 stop_flag,
+                tap_enabled: enable_tray_tap,
+                tap_status,
                 snapshot,
                 screen_rects,
                 proxy_hwnd,
@@ -384,6 +436,21 @@ impl TrayTracker {
                 ))
             }
         }
+    }
+
+    /// Returns the current lifecycle status of the read-only `tray_tap.dll` client.
+    pub fn tap_status(&self) -> TapClientStatus {
+        match self.tap_status.load(Ordering::Acquire) {
+            1 => TapClientStatus::Connecting,
+            2 => TapClientStatus::Active,
+            3 => TapClientStatus::Degraded,
+            _ => TapClientStatus::Disabled,
+        }
+    }
+
+    /// Returns `true` while the read-only `tray_tap.dll` bypass is actively streaming events.
+    pub fn is_tap_active(&self) -> bool {
+        self.tap_status() == TapClientStatus::Active
     }
 
     /// Returns a cloned snapshot of the current live system tray icons.
@@ -540,6 +607,9 @@ impl TrayTracker {
 impl Drop for TrayTracker {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
+        if self.tap_enabled {
+            emergency_stop_tray_tap();
+        }
         let tid = self.thread_id.load(Ordering::Acquire);
         if tid != 0 {
             unsafe {
@@ -720,6 +790,81 @@ unsafe extern "system" fn tray_destroy_win_event_proc(
     }
 }
 
+fn drain_pending_tap_events(
+    state: &Arc<Mutex<TrayState>>,
+    pending_tap: &Arc<Mutex<Vec<TapClientEvent>>>,
+    on_tray_balloon: &Option<TrayBalloonCallback>,
+    toolbar_only: bool,
+) {
+    let events = {
+        let mut guard = pending_tap.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *guard)
+    };
+
+    let mut latest_list: Option<(TrayChangeCallback, Vec<TrayIconEntry>)> = None;
+    let mut pending_balloons: Vec<ShellTrayBalloonEvent> = Vec::new();
+    let mut needs_fallback_refresh = false;
+
+    for event in events {
+        match event {
+            TapClientEvent::Connected(_) => {
+                if let Ok(mut guard) = state.lock() {
+                    guard.set_tap_active(true);
+                }
+            }
+            TapClientEvent::Detached(_) => {
+                if let Ok(mut guard) = state.lock() {
+                    guard.set_tap_active(false);
+                }
+                needs_fallback_refresh = true;
+            }
+            TapClientEvent::StatusChanged(status) => {
+                let active = status == TapClientStatus::Active;
+                if let Ok(mut guard) = state.lock() {
+                    guard.set_tap_active(active);
+                }
+                if status == TapClientStatus::Degraded {
+                    needs_fallback_refresh = true;
+                }
+            }
+            TapClientEvent::NotifyIcon(ev) => {
+                let exe_name = resolve_exe_path_for_hwnd(ev.owner_hwnd as isize);
+                if let Ok(mut guard) = state.lock() {
+                    let (list_opt, balloon_opt) = guard.apply_tap_event(&ev, exe_name);
+                    if let Some(list) = list_opt {
+                        latest_list = Some((Arc::clone(&guard.on_change), list));
+                    }
+                    if let Some(balloon) = balloon_opt {
+                        pending_balloons.push(balloon);
+                    }
+                }
+            }
+            TapClientEvent::OwnerProcessExited { owner_hwnd, .. } => {
+                if let Ok(mut guard) = state.lock()
+                    && let Some(list) = guard.remove_tap_owner(owner_hwnd)
+                {
+                    latest_list = Some((Arc::clone(&guard.on_change), list));
+                }
+            }
+        }
+    }
+
+    if let Some((cb, list)) = latest_list {
+        cb(list);
+    }
+    if let Some(balloon_cb) = on_tray_balloon {
+        for balloon in pending_balloons {
+            balloon_cb(balloon);
+        }
+    }
+    if needs_fallback_refresh {
+        trigger_state_refresh(state, toolbar_only, false, true);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_tray_tracker_thread(
     snapshot: Arc<RwLock<Vec<TrayIconEntry>>>,
@@ -728,10 +873,13 @@ fn run_tray_tracker_thread(
     thread_id: Arc<AtomicU32>,
     refresh_pending: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
+    tap_status_out: Arc<AtomicU8>,
     pending_local_override: Arc<Mutex<Option<Vec<LocalTrayLayoutEntry>>>>,
     pending_blink_clears: Arc<Mutex<Vec<TrayClearBlinkTarget>>>,
     on_change: TrayChangeCallback,
+    on_tray_balloon: Option<TrayBalloonCallback>,
     enable_proxy: bool,
+    enable_tray_tap: bool,
     strict_live_only: bool,
     broadcast_created: bool,
     defer_initial_scan: bool,
@@ -763,6 +911,10 @@ fn run_tray_tracker_thread(
     let icon_target_px = query_default_tray_icon_size_px();
     let proxy_identities = Arc::new(RwLock::new(Vec::new()));
     let state = Arc::new(Mutex::new(TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
         proxy_items: HashMap::new(),
         proxy_order: Vec::new(),
         proxy_visuals: HashMap::new(),
@@ -834,6 +986,33 @@ fn run_tray_tracker_thread(
             None
         };
 
+    let pending_tap: Arc<Mutex<Vec<TapClientEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let tap_active_flag = Arc::new(AtomicBool::new(false));
+    let tap_client_opt: Option<TrayTapClient> =
+        if enable_tray_tap && !stop_flag.load(Ordering::Acquire) {
+            let pending_tap_cb = Arc::clone(&pending_tap);
+            let tap_active_cb = Arc::clone(&tap_active_flag);
+            let tap_status_cb = Arc::clone(&tap_status_out);
+            Some(TrayTapClient::start(
+                true,
+                Arc::new(move |event| {
+                    if let TapClientEvent::StatusChanged(st) = event {
+                        tap_status_cb.store(st as u8, Ordering::Release);
+                        tap_active_cb.store(st == TapClientStatus::Active, Ordering::Release);
+                    }
+                    pending_tap_cb
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(event);
+                    unsafe {
+                        let _ = PostThreadMessageW(tid, WM_TRAY_DRAIN_TAP, WPARAM(0), LPARAM(0));
+                    }
+                }),
+            ))
+        } else {
+            None
+        };
+
     let mut settle_timer_id: usize = 0;
     if !stop_flag.load(Ordering::Acquire)
         && let Ok(mut watch_guard) = active_tray_destroy_watch().write()
@@ -881,21 +1060,47 @@ fn run_tray_tracker_thread(
     }
 
     let fast_poll_interval = Duration::from_millis(TRAY_POLL_INTERVAL_MS as u64);
+    let tap_fast_poll_interval = Duration::from_millis(TRAY_TAP_ACTIVE_FAST_POLL_MS as u64);
     let heavy_liveness_interval = Duration::from_millis(TRAY_HEAVY_LIVENESS_INTERVAL_MS);
+    let tap_heavy_liveness_interval = Duration::from_millis(TRAY_TAP_ACTIVE_HEAVY_LIVENESS_MS);
     let mut last_fast_poll_tick = Instant::now();
     let mut last_heavy_liveness_tick = Instant::now();
     let run_periodic_poll = |proxy_slot: &Option<TrayProxyThread>,
                              fast_tick: &mut Instant,
                              heavy_tick: &mut Instant| {
-        let run_heavy = heavy_tick.elapsed() >= heavy_liveness_interval;
+        let tap_is_active = tap_active_flag.load(Ordering::Acquire);
+        let eff_heavy = if tap_is_active {
+            tap_heavy_liveness_interval
+        } else {
+            heavy_liveness_interval
+        };
+        let run_heavy = heavy_tick.elapsed() >= eff_heavy;
         if run_heavy {
-            if let Some(proxy_hwnd) = proxy_slot.as_ref().map(TrayProxyThread::hwnd) {
+            if !tap_is_active
+                && let Some(proxy_hwnd) = proxy_slot.as_ref().map(TrayProxyThread::hwnd)
+            {
                 reassert_tray_proxy_topmost(proxy_hwnd);
             }
             trigger_state_refresh(&state, toolbar_only, false, true);
             *heavy_tick = Instant::now();
-        } else {
+        } else if !tap_is_active {
             trigger_state_refresh(&state, toolbar_only, false, false);
+        } else {
+            // While `tray_tap.dll` streams real-time updates, only advance Ghost Hold / blink
+            // timers without running 8.3 Hz ToolbarWindow32 scans.
+            let changed = {
+                if let Ok(mut guard) = state.lock() {
+                    guard.advance_proxy_visual_timers(monotonic_ms_now());
+                    guard
+                        .rebuild_and_commit(false, false, false)
+                        .map(|list| (Arc::clone(&guard.on_change), list))
+                } else {
+                    None
+                }
+            };
+            if let Some((cb, list)) = changed {
+                cb(list);
+            }
         }
         *fast_tick = Instant::now();
     };
@@ -905,6 +1110,10 @@ fn run_tray_tracker_thread(
                                   fast_tick: &mut Instant,
                                   heavy_tick: &mut Instant|
      -> bool {
+        if msg.message == WM_TRAY_DRAIN_TAP {
+            drain_pending_tap_events(&state, &pending_tap, &on_tray_balloon, toolbar_only);
+            return true;
+        }
         if msg.message == WM_TRAY_DRAIN_PROXY {
             drain_pending_proxy_events(&state, &pending_proxy);
             return true;
@@ -1004,11 +1213,16 @@ fn run_tray_tracker_thread(
         let mut quit = false;
         let mut deferred_reg_rescan_deadline: Option<Instant> = None;
         while !quit && !stop_flag.load(Ordering::Acquire) {
-            let wait_timeout_ms = if let Some(deadline) = deferred_reg_rescan_deadline {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                (rem.as_millis().min(TRAY_POLL_INTERVAL_MS as u128) as u32).max(1)
+            let active_poll_ms = if tap_active_flag.load(Ordering::Acquire) {
+                TRAY_TAP_ACTIVE_FAST_POLL_MS
             } else {
                 TRAY_POLL_INTERVAL_MS
+            };
+            let wait_timeout_ms = if let Some(deadline) = deferred_reg_rescan_deadline {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                (rem.as_millis().min(active_poll_ms as u128) as u32).max(1)
+            } else {
+                active_poll_ms
             };
             let wait_res = unsafe {
                 MsgWaitForMultipleObjectsEx(
@@ -1092,10 +1306,15 @@ fn run_tray_tracker_thread(
                 }
             }
 
+            let eff_fast_interval = if tap_active_flag.load(Ordering::Acquire) {
+                tap_fast_poll_interval
+            } else {
+                fast_poll_interval
+            };
             if !quit
                 && !stop_flag.load(Ordering::Acquire)
                 && ((wait_res == WAIT_TIMEOUT && deferred_reg_rescan_deadline.is_none())
-                    || last_fast_poll_tick.elapsed() >= fast_poll_interval)
+                    || last_fast_poll_tick.elapsed() >= eff_fast_interval)
             {
                 run_periodic_poll(
                     &proxy_hwnd_opt,
@@ -1144,6 +1363,9 @@ fn run_tray_tracker_thread(
             let _ = KillTimer(None, timer_id);
         }
     }
+
+    // Shut down read-only tap client cleanly BEFORE tearing down the tracker thread.
+    drop(tap_client_opt);
 
     if let Some(proxy) = proxy_hwnd_opt {
         proxy_hwnd_out.store(0, Ordering::Release);
