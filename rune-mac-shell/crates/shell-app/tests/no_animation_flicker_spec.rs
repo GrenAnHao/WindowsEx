@@ -26,7 +26,7 @@ mod multi_monitor;
 #[path = "../src/os_services/mod.rs"]
 mod os_services;
 #[allow(dead_code)]
-#[path = "../src/state.rs"]
+#[path = "../src/state/mod.rs"]
 mod state;
 #[allow(dead_code)]
 #[path = "../src/watchdog.rs"]

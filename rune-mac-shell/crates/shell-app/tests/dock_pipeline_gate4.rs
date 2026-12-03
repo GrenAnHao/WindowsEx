@@ -36,7 +36,7 @@ mod popovers;
 #[path = "../src/spotlight.rs"]
 mod spotlight;
 #[allow(dead_code)]
-#[path = "../src/state.rs"]
+#[path = "../src/state/mod.rs"]
 mod state;
 #[allow(dead_code)]
 #[path = "../src/watchdog.rs"]
