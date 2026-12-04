@@ -793,6 +793,47 @@ pub const CONCENTRIC_CORNER_SPECS: &[ConcentricCornerSpec] = &[
     },
 ];
 
+// Compile-time invariants enforced unconditionally during `cargo check` / compilation:
+const _: () = {
+    assert!(SQUIRCLE_EXPONENT == 4.0);
+    assert!(OPTICAL_TIER1_BLUR_SIGMA_MAX_PX <= 2.0);
+    assert!(OPTICAL_TIER1_TINT_DARK_SRGB[3] <= 0.05);
+    assert!(OPTICAL_TIER1_TINT_LIGHT_SRGB[3] <= 0.05);
+
+    // 4-tier optical density monotonicity (blur sigma and light/dark opacity).
+    assert!(OPTICAL_TIER1_BLUR_SIGMA_MAX_PX < OPTICAL_TIER2_BLUR_SIGMA_PX);
+    assert!(OPTICAL_TIER2_BLUR_SIGMA_PX < OPTICAL_TIER3_BLUR_SIGMA_PX);
+    assert!(OPTICAL_TIER3_BLUR_SIGMA_PX < OPTICAL_TIER4_BLUR_SIGMA_PX);
+    assert!(OPTICAL_TIER1_TINT_DARK_SRGB[3] < OPTICAL_TIER2_TINT_DARK_SRGB[3]);
+    assert!(OPTICAL_TIER2_TINT_DARK_SRGB[3] < OPTICAL_TIER3_TINT_DARK_SRGB[3]);
+    assert!(OPTICAL_TIER3_TINT_DARK_SRGB[3] < OPTICAL_TIER4_TINT_DARK_SRGB[3]);
+    assert!(OPTICAL_TIER1_TINT_LIGHT_SRGB[3] < OPTICAL_TIER2_TINT_LIGHT_SRGB[3]);
+    assert!(OPTICAL_TIER2_TINT_LIGHT_SRGB[3] < OPTICAL_TIER3_TINT_LIGHT_SRGB[3]);
+    assert!(OPTICAL_TIER3_TINT_LIGHT_SRGB[3] < OPTICAL_TIER4_TINT_LIGHT_SRGB[3]);
+
+    // Input 3-state smoked surface opacity monotonicity (Rest < Hover < Focused).
+    assert!(INPUT_REST_FILL_DARK_SRGB[3] < INPUT_HOVER_FILL_DARK_SRGB[3]);
+    assert!(INPUT_HOVER_FILL_DARK_SRGB[3] < INPUT_FOCUS_FILL_DARK_SRGB[3]);
+    assert!(INPUT_REST_FILL_LIGHT_SRGB[3] < INPUT_HOVER_FILL_LIGHT_SRGB[3]);
+    assert!(INPUT_HOVER_FILL_LIGHT_SRGB[3] < INPUT_FOCUS_FILL_LIGHT_SRGB[3]);
+
+    // Shadow margin must stay >= 2.5 * max(blur_radius) so Gaussians decay to < 1 LSB before clip.
+    assert!(POPOVER_SHADOW_MARGIN_DIP >= 2.5 * POPOVER_SHADOW_BLUR_DIP);
+    assert!(POPOVER_SHADOW_MARGIN_DIP >= 2.5 * PANEL_SHADOW_BLUR_DIP);
+
+    // Control Center exact spatial budget math.
+    assert!(CONTROL_CENTER_TOTAL_HEIGHT_DIP == 462.0);
+    assert!(CC_BENTO_COL_W_DIP * 2.0 + CC_GAP_DIP == CC_FULL_CARD_WIDTH_DIP);
+    assert!(CC_TELEMETRY_PILL_W_DIP + CC_GAP_DIP + CC_LOCALE_PILL_W_DIP == CC_FULL_CARD_WIDTH_DIP);
+
+    // Concentric corner equation across every registered pair.
+    let mut i = 0;
+    while i < CONCENTRIC_CORNER_SPECS.len() {
+        assert!(CONCENTRIC_CORNER_SPECS[i].error_dip() <= CONCENTRICITY_MAX_ERROR_DIP);
+        i += 1;
+    }
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

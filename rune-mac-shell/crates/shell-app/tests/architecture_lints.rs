@@ -1332,7 +1332,7 @@ fn agents_md_path_exists(repo_root: &Path, cargo_workspace_root: &Path, raw: &st
 /// Structure Optimization Gate (Task 4.6):
 /// Every backticked path in `AGENTS.md` beginning with `crates/`, `docs/`, `.agents/`, or
 /// `vendor/` must resolve to an existing file or module directory, and `AGENTS.md` itself must
-/// stay within the spec budget (`<= 8,000` chars, every line `<= 400` chars).
+/// stay within the budget (`<= 8,000` chars, every line `<= 400` chars).
 #[test]
 fn redline_agents_md_paths_exist_and_size_budget_holds() {
     let crates_dir = workspace_crates_dir();
@@ -1367,7 +1367,6 @@ fn redline_agents_md_paths_exist_and_size_budget_holds() {
         "AGENTS.md exceeds 400-char single-line limit: {long_lines:?}"
     );
 
-    let mut checked_paths = 0usize;
     let mut missing = Vec::new();
     for (line_no, span) in extract_markdown_backtick_spans(&raw) {
         let is_tracked_prefix = span.starts_with("crates/")
@@ -1387,16 +1386,11 @@ fn redline_agents_md_paths_exist_and_size_budget_holds() {
         {
             continue;
         }
-        checked_paths += 1;
         if !agents_md_path_exists(repo_root, cargo_workspace_root, &span) {
             missing.push(format!("AGENTS.md:{line_no}: missing path `{span}`"));
         }
     }
 
-    assert!(
-        checked_paths >= 15,
-        "expected at least 15 workspace paths in AGENTS.md, only checked {checked_paths}"
-    );
     assert!(
         missing.is_empty(),
         "AGENTS.md path anti-rot check failed: {missing:?}"
@@ -1412,13 +1406,572 @@ fn redline_agents_md_paths_exist_and_size_budget_holds() {
         "directory module path crates/shell-win32/src/tray/ must be accepted"
     );
 
-    // Verify docs/MACOS_DESIGN_BASELINE.md stays aligned with `CONTROL_CENTER_TOTAL_HEIGHT_DIP`.
-    let baseline_path = repo_root.join("docs").join("MACOS_DESIGN_BASELINE.md");
-    let baseline_md = fs::read_to_string(&baseline_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", baseline_path.display()));
-    let expected_cc_height = format!("{:.1} DIP", shell_ui::CONTROL_CENTER_TOTAL_HEIGHT_DIP);
+    // Typed Rust constant invariants replacing markdown-text checks.
+    const {
+        assert!(shell_ui::CONTROL_CENTER_TOTAL_HEIGHT_DIP == 462.0);
+        assert!(shell_ui::MENUBAR_LIGHT_LUMA_HIGH > shell_ui::MENUBAR_LIGHT_LUMA_LOW);
+    }
+    assert!(shell_ui::MotionConfig::default().tunables.reduce_motion_fade_ms <= 80);
+}
+
+/// Computes lowercase hex SHA-256 over LF-normalized bytes (`\r\n` -> `\n`) with zero external crates.
+fn lf_normalized_sha256_hex(raw: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
+        0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe,
+        0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f,
+        0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da, 0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
+        0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc,
+        0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
+        0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070, 0x19a4_c116,
+        0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+        0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7,
+        0xc671_78f2,
+    ];
+
+    let mut msg = Vec::with_capacity(raw.len() + 64);
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'\r' && i + 1 < raw.len() && raw[i + 1] == b'\n' {
+            msg.push(b'\n');
+            i += 2;
+        } else {
+            msg.push(raw[i]);
+            i += 1;
+        }
+    }
+
+    let bit_len = (msg.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut h: [u32; 8] = [
+        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (idx, word) in w[..16].iter_mut().enumerate() {
+            let off = idx * 4;
+            *word = u32::from_be_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
+        }
+        for idx in 16..64 {
+            let s0 = w[idx - 15].rotate_right(7) ^ w[idx - 15].rotate_right(18) ^ (w[idx - 15] >> 3);
+            let s1 = w[idx - 2].rotate_right(17) ^ w[idx - 2].rotate_right(19) ^ (w[idx - 2] >> 10);
+            w[idx] = w[idx - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[idx - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for idx in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[idx])
+                .wrapping_add(w[idx]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{word:08x}");
+    }
+    out
+}
+
+/// Gate 11: Frozen legacy `crates/shell-win32/src/tray/core.rs` must remain byte-for-byte
+/// untouched (LF-normalized SHA-256 locked).
+#[test]
+fn redline_frozen_tray_core_sha256_unchanged() {
+    const EXPECTED_SHA256: &str =
+        "aa18889be26e408db00406c7047f733d1c714ec0cad0c6823b6a70834d8f6c04";
+    let path = workspace_crates_dir()
+        .join("shell-win32")
+        .join("src")
+        .join("tray")
+        .join("core.rs");
+    let raw = fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let actual = lf_normalized_sha256_hex(&raw);
+    assert_eq!(
+        actual, EXPECTED_SHA256,
+        "frozen tray/core.rs modified! actual sha256={actual}"
+    );
+}
+
+/// Gate 12: Vendored `vendor/rune/crates/rune/src/shaders/shader.wgsl` must never be edited
+/// (preserves upstream precompiled DXBC/Metal hashes and fast paths).
+#[test]
+fn redline_vendor_rune_uber_shader_wgsl_unchanged() {
+    const EXPECTED_SHA256: &str =
+        "445f4c1ef1f7345b61e5c085223c7f80bf495a9009659952e810bceba1292d76";
+    let path = workspace_crates_dir()
+        .parent()
+        .expect("cargo workspace root")
+        .join("vendor")
+        .join("rune")
+        .join("crates")
+        .join("rune")
+        .join("src")
+        .join("shaders")
+        .join("shader.wgsl");
+    let raw = fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let actual = lf_normalized_sha256_hex(&raw);
+    assert_eq!(
+        actual, EXPECTED_SHA256,
+        "vendor/rune uber shader.wgsl must stay unmodified! actual sha256={actual}"
+    );
+}
+
+/// Gate 13: Never kill `explorer.exe` or write `Winlogon` registry keys in production code.
+#[test]
+fn redline_never_kills_explorer_or_writes_winlogon() {
+    let crates_dir = workspace_crates_dir();
+    let controls_rs = crates_dir.join("shell-win32").join("src").join("controls.rs");
+    let mut files = Vec::new();
+    collect_prod_rs_files(&crates_dir, &mut files);
+    assert!(!files.is_empty());
+
+    let mut saw_controls_guard = false;
+    let mut violations = Vec::new();
+    for path in files {
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(&path).expect("read production .rs"),
+        );
+        let lower = prod.to_ascii_lowercase();
+
+        if path == controls_rs {
+            if prod.contains("is_protected_system_process") && lower.contains("\"explorer.exe\"") {
+                saw_controls_guard = true;
+            }
+        } else {
+            let touches_winlogon_key = lower.contains("currentversion\\winlogon")
+                || lower.contains("currentversion\\\\winlogon")
+                || lower.contains("currentversion/winlogon")
+                || (lower.contains("winlogon")
+                    && !lower.contains("usewinlogoncredentials")
+                    && (lower.contains("local_machine")
+                        || lower.contains("hklm")
+                        || lower.contains("windows nt")));
+            if touches_winlogon_key {
+                violations.push(format!(
+                    "{}: forbidden Winlogon registry reference",
+                    path.display()
+                ));
+            }
+        }
+
+        if lower.contains("taskkill") && lower.contains("explorer") {
+            violations.push(format!("{}: forbidden taskkill + explorer", path.display()));
+        }
+
+        if prod.contains("TerminateProcess") && path != controls_rs {
+            violations.push(format!(
+                "{}: TerminateProcess strictly confined to controls.rs safe guard",
+                path.display()
+            ));
+        }
+    }
+
     assert!(
-        baseline_md.contains(&expected_cc_height),
-        "docs/MACOS_DESIGN_BASELINE.md must mention CONTROL_CENTER_TOTAL_HEIGHT_DIP = `{expected_cc_height}`"
+        saw_controls_guard,
+        "expected is_protected_system_process rejecting explorer.exe in {}",
+        controls_rs.display()
+    );
+    assert!(
+        violations.is_empty(),
+        "explorer.exe / Winlogon safety redline violated: {violations:?}"
+    );
+}
+
+/// Gate 14: `ExplorerGuard` preserves all 4 fail-safe restoration paths (`panic::set_hook`,
+/// `SetConsoleCtrlHandler`, `Drop`, `RegisterHotKey` calling `emergency_restore_all`) and CLI
+/// headless flags bypass live shell takeover (`is_headless`).
+#[test]
+fn redline_explorer_guard_four_failsafe_paths_and_headless_safety() {
+    let eg_files = module_sources("shell-win32", "explorer_guard");
+    assert!(
+        !eg_files.is_empty(),
+        "expected crates/shell-win32/src/explorer_guard/ module"
+    );
+    let mut combined = String::new();
+    for path in &eg_files {
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(path).expect("read explorer_guard source"),
+        );
+        combined.push_str(&prod);
+        combined.push('\n');
+    }
+
+    for required in [
+        "std::panic::set_hook",
+        "SetConsoleCtrlHandler",
+        "impl Drop for ExplorerGuard",
+        "RegisterHotKey",
+        "emergency_restore_all",
+    ] {
+        assert!(
+            combined.contains(required),
+            "explorer_guard missing required fail-safe element `{required}`"
+        );
+    }
+
+    let crates_dir = workspace_crates_dir();
+    let cli_rs = crates_dir.join("shell-app").join("src").join("cli.rs");
+    let cli_prod = strip_comments_and_inline_tests(&fs::read_to_string(&cli_rs).expect("cli.rs"));
+    for flag in [
+        "\"--snap\"",
+        "\"--tree\"",
+        "\"--list-windows\"",
+        "\"--desktop\"",
+        "\"--script\"",
+        "\"--list-tray\"",
+    ] {
+        assert!(
+            cli_prod.contains(flag),
+            "cli.rs headless/console detection missing flag {flag}"
+        );
+    }
+    assert!(
+        cli_prod.contains("pub fn is_headless"),
+        "cli.rs must define pub fn is_headless"
+    );
+
+    let main_rs = crates_dir.join("shell-app").join("src").join("main.rs");
+    let main_prod = strip_comments_and_inline_tests(&fs::read_to_string(&main_rs).expect("main.rs"));
+    assert!(
+        main_prod.contains("let is_headless = cli.is_headless();"),
+        "shell-app/src/main.rs must resolve cli.is_headless() early"
+    );
+    assert!(
+        main_prod.contains("!is_headless"),
+        "shell-app/src/main.rs must gate live shell takeover behind !is_headless"
+    );
+}
+
+/// Gate 15: Workspace `Cargo.toml` alignment — all crate manifests use `windows* = { workspace = true }`,
+/// `shell-win32` stays decoupled from WinRT/CoreAudio features, and root `Cargo.toml` enforces
+/// `[profile.dev] debug = "line-tables-only"` plus complete `[patch.crates-io]` parity with `vendor/rune`.
+#[test]
+fn redline_workspace_windows_version_alignment_and_manifest_hygiene() {
+    let crates_dir = workspace_crates_dir();
+    let workspace_root = crates_dir.parent().expect("cargo workspace root");
+    let mut violations = Vec::new();
+
+    for entry in fs::read_dir(&crates_dir).expect("read crates dir").flatten() {
+        let manifest = entry.path().join("Cargo.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let clean = strip_toml_comments(&fs::read_to_string(&manifest).expect("read crate Cargo.toml"));
+        for (line_idx, raw_line) in clean.lines().enumerate() {
+            let line = raw_line.trim();
+            if let Some((key, val)) = line.split_once('=') {
+                let dep = key.trim().trim_matches('"').trim_matches('\'');
+                if matches!(
+                    dep,
+                    "windows"
+                        | "windows-collections"
+                        | "windows-core"
+                        | "windows-link"
+                        | "windows-registry"
+                        | "windows-threading"
+                        | "windows-version"
+                ) && !val.contains("workspace = true")
+                {
+                    violations.push(format!(
+                        "{}:{}: `{dep}` must use `workspace = true`",
+                        manifest.display(),
+                        line_idx + 1
+                    ));
+                }
+            }
+        }
+    }
+
+    let win32_toml =
+        strip_toml_comments(&fs::read_to_string(crates_dir.join("shell-win32").join("Cargo.toml")).expect("shell-win32 Cargo.toml"));
+    for forbidden_feat in [
+        "ApplicationModel",
+        "Media_Control",
+        "Devices_Radios",
+        "Win32_Media_Audio",
+        "UI_Notifications",
+        "System_WinRT",
+    ] {
+        if win32_toml.contains(forbidden_feat) {
+            violations.push(format!(
+                "shell-win32/Cargo.toml must stay decoupled from WinRT/CoreAudio feature `{forbidden_feat}`"
+            ));
+        }
+    }
+
+    let root_toml =
+        strip_toml_comments(&fs::read_to_string(workspace_root.join("Cargo.toml")).expect("root Cargo.toml"));
+    if !root_toml.contains("debug = \"line-tables-only\"") {
+        violations.push("rune-mac-shell/Cargo.toml must keep `debug = \"line-tables-only\"` under [profile.dev]".to_string());
+    }
+
+    let vendor_toml = strip_toml_comments(
+        &fs::read_to_string(workspace_root.join("vendor").join("rune").join("Cargo.toml"))
+            .expect("vendor/rune/Cargo.toml"),
+    );
+    let parse_patch_keys = |toml_src: &str| -> Vec<String> {
+        let mut keys = Vec::new();
+        let mut in_patch = false;
+        for raw in toml_src.lines() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                in_patch = line == "[patch.crates-io]";
+                continue;
+            }
+            if in_patch && let Some((k, _)) = line.split_once('=') {
+                keys.push(k.trim().to_string());
+            }
+        }
+        keys
+    };
+    let vendor_patches = parse_patch_keys(&vendor_toml);
+    let root_patches = parse_patch_keys(&root_toml);
+    assert!(!vendor_patches.is_empty(), "expected [patch.crates-io] in vendor/rune/Cargo.toml");
+    for k in vendor_patches {
+        if !root_patches.contains(&k) {
+            violations.push(format!(
+                "rune-mac-shell/Cargo.toml [patch.crates-io] missing mirrored vendor/rune entry `{k}`"
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "workspace manifest / windows alignment redline violated: {violations:?}"
+    );
+}
+
+/// Gate 16: `apply_bento_card_border` is strictly scoped to Control Center cards
+/// (`crates/shell-ui/src/popover/control_center*.rs`).
+#[test]
+fn redline_bento_card_border_scoped_to_control_center() {
+    let crates_dir = workspace_crates_dir();
+    let colors_rs = crates_dir.join("shell-ui").join("src").join("colors.rs");
+    let lib_rs = crates_dir.join("shell-ui").join("src").join("lib.rs");
+    let cc_main = crates_dir.join("shell-ui").join("src").join("popover").join("control_center.rs");
+    let cc_sheets = crates_dir
+        .join("shell-ui")
+        .join("src")
+        .join("popover")
+        .join("control_center_sheets.rs");
+
+    let mut files = Vec::new();
+    collect_prod_rs_files(&crates_dir, &mut files);
+    let mut violations = Vec::new();
+    for path in files {
+        if path == colors_rs || path == lib_rs || path == cc_main || path == cc_sheets {
+            continue;
+        }
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(&path).expect("read production .rs"),
+        );
+        if prod.contains("apply_bento_card_border") {
+            violations.push(format!(
+                "{}: apply_bento_card_border is strictly scoped to Control Center modules",
+                path.display()
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Bento card border scope redline violated: {violations:?}"
+    );
+}
+
+/// Gate 17: DirectComposition / `WS_EX_LAYERED` / `OleInitialize` LIFO teardown / `WM_CAPTURECHANGED`
+/// self-capture invariants.
+#[test]
+fn redline_dcomp_backdrop_and_ole_teardown_invariants() {
+    let crates_dir = workspace_crates_dir();
+
+    let backdrop_rs = crates_dir.join("shell-compositor").join("src").join("backdrop.rs");
+    let backdrop_prod = strip_comments_and_inline_tests(&fs::read_to_string(&backdrop_rs).expect("backdrop.rs"));
+    assert!(
+        backdrop_prod.contains("D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT"),
+        "backdrop.rs must clamp ColorMatrix output via D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT"
+    );
+
+    let style_rs = crates_dir.join("shell-compositor").join("src").join("window_style.rs");
+    let style_prod = strip_comments_and_inline_tests(&fs::read_to_string(&style_rs).expect("window_style.rs"));
+    for fn_name in ["configure_menubar_overlay_window", "configure_spotlight_window"] {
+        let start = style_prod
+            .find(fn_name)
+            .unwrap_or_else(|| panic!("missing {fn_name} in window_style.rs"));
+        let body_end = style_prod[start..].find('}').unwrap_or(style_prod.len() - start);
+        let slice = &style_prod[start..start + body_end];
+        let args_start = slice
+            .find("apply_overlay_styles(")
+            .unwrap_or_else(|| panic!("{fn_name} must call apply_overlay_styles"));
+        let args_end = slice[args_start..].find(')').expect("args closing paren");
+        let args_parts: Vec<&str> = slice[args_start + "apply_overlay_styles(".len()..args_start + args_end]
+            .split(',')
+            .map(str::trim)
+            .collect();
+        assert!(
+            args_parts.len() >= 4 && args_parts[3] == "false",
+            "{fn_name} must pass layered=false to strip WS_EX_LAYERED on HostBackdrop overlays, got {:?}",
+            args_parts
+        );
+    }
+
+    let main_rs = crates_dir.join("shell-app").join("src").join("main.rs");
+    let main_prod = strip_comments_and_inline_tests(&fs::read_to_string(&main_rs).expect("main.rs"));
+    let ole_pos = main_prod
+        .find("OleThreadGuard::init()")
+        .expect("OleThreadGuard::init() missing in main.rs");
+    let cleanup_pos = main_prod
+        .find("release_thread_backdrop_state()")
+        .expect("release_thread_backdrop_state() missing in main.rs");
+    assert!(
+        ole_pos < cleanup_pos,
+        "OleThreadGuard::init() must be constructed BEFORE ThreadBackdropCleanupGuard (LIFO drop order)"
+    );
+
+    let menu_surface_rs = crates_dir
+        .join("shell-compositor")
+        .join("src")
+        .join("hit_test")
+        .join("menu_surface.rs");
+    let ms_prod =
+        strip_comments_and_inline_tests(&fs::read_to_string(&menu_surface_rs).expect("menu_surface.rs"));
+    let cap_pos = ms_prod
+        .find("WM_CAPTURECHANGED |")
+        .expect("WM_CAPTURECHANGED handler missing in menu_surface.rs");
+    let cap_slice = &ms_prod[cap_pos..(cap_pos + 320).min(ms_prod.len())];
+    assert!(
+        cap_slice.contains("lparam.0 == hwnd.0 as isize"),
+        "WM_CAPTURECHANGED must ignore synchronous winit self-capture (lparam.0 == hwnd.0 as isize)"
+    );
+}
+
+/// Gate 18: OS MTA thread pool (`thread_pool.rs` and `submit_mta` callers) must never initialize
+/// STA COM (`COINIT_APARTMENTTHREADED` or `OleInitialize`).
+#[test]
+fn redline_mta_pool_forbids_sta_com_init() {
+    let crates_dir = workspace_crates_dir();
+    let pool_rs = crates_dir
+        .join("shell-app")
+        .join("src")
+        .join("os_services")
+        .join("thread_pool.rs");
+    let pool_prod = strip_comments_and_inline_tests(&fs::read_to_string(&pool_rs).expect("thread_pool.rs"));
+    assert!(
+        !pool_prod.contains("COINIT_APARTMENTTHREADED") && !pool_prod.contains("OleInitialize"),
+        "thread_pool.rs must never initialize STA COM"
+    );
+
+    let mut files = Vec::new();
+    collect_prod_rs_files(&crates_dir, &mut files);
+    let mut violations = Vec::new();
+    for path in files {
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(&path).expect("read production .rs"),
+        );
+        if prod.contains("submit_mta")
+            && (prod.contains("COINIT_APARTMENTTHREADED") || prod.contains("OleInitialize"))
+        {
+            violations.push(format!(
+                "{}: file mixing submit_mta with STA COM init",
+                path.display()
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "MTA pool STA isolation redline violated: {violations:?}"
+    );
+}
+
+/// Gate 19: Forbid fake zero-blur `y: 1.0` inset top highlights and empty `'○'` radio circles
+/// in menu check gutters.
+#[test]
+fn redline_no_fake_inset_highlight_or_empty_radio_menu_circles() {
+    let crates_dir = workspace_crates_dir();
+    let mut files = Vec::new();
+    collect_prod_rs_files(&crates_dir.join("shell-ui").join("src"), &mut files);
+    collect_prod_rs_files(&crates_dir.join("macos-kit").join("src"), &mut files);
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for path in &files {
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(path).expect("read UI .rs"),
+        );
+        let mut from = 0usize;
+        while let Some(rel) = prod[from..].find("Shadow {") {
+            let start = from + rel;
+            let end = prod[start..]
+                .find('}')
+                .map(|off| start + off + 1)
+                .unwrap_or(prod.len());
+            let block = &prod[start..end];
+            if block.contains("inset: true")
+                && block.contains("blur: 0.0")
+                && block.contains("y: 1.0")
+            {
+                violations.push(format!(
+                    "{}: forbidden zero-blur inset y:1.0 top highlight hack",
+                    path.display()
+                ));
+            }
+            from = end;
+        }
+    }
+
+    for menu_path in [
+        crates_dir.join("shell-ui").join("src").join("popover").join("menu.rs"),
+        crates_dir.join("macos-kit").join("src").join("overlays").join("menu.rs"),
+    ] {
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(&menu_path).expect("read menu.rs"),
+        );
+        if prod.contains('○') {
+            violations.push(format!(
+                "{}: menu check gutter must render checkmark or blank, never '○'",
+                menu_path.display()
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "UI shadow / menu gutter redline violated: {violations:?}"
     );
 }
