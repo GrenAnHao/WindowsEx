@@ -180,6 +180,51 @@ fn sanitize_finite(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
+#[inline]
+fn scaled_round_i64(v: f32, scale: f32, min_px: i64) -> i64 {
+    let prod_f32 = v * scale;
+    let px = if prod_f32.is_finite() {
+        f64::from(prod_f32).round()
+    } else {
+        (f64::from(v) * f64::from(scale)).round()
+    };
+    let capped = if px.is_finite() {
+        px.clamp(i32::MIN as f64, i32::MAX as f64) as i64
+    } else if v < 0.0 {
+        i64::from(i32::MIN)
+    } else {
+        i64::from(i32::MAX)
+    };
+    capped.max(min_px)
+}
+
+#[inline]
+fn scaled_ceil_non_neg_i64(v: f32, scale: f32) -> i64 {
+    let safe_v = sanitize_non_neg(v);
+    let prod_f32 = safe_v * scale;
+    let px = if prod_f32.is_finite() {
+        f64::from(prod_f32).ceil()
+    } else {
+        (f64::from(safe_v) * f64::from(scale)).ceil()
+    };
+    if px.is_finite() {
+        px.clamp(0.0, i32::MAX as f64) as i64
+    } else {
+        i64::from(i32::MAX)
+    }
+}
+
+#[inline]
+fn non_inverted_rect_from_i64(left: i64, top: i64, w_px: i64, h_px: i64) -> RectPx {
+    let i32_min = i64::from(i32::MIN);
+    let i32_max = i64::from(i32::MAX);
+    let l = left.clamp(i32_min, i32_max);
+    let t = top.clamp(i32_min, i32_max);
+    let r = left.saturating_add(w_px.max(0)).clamp(l, i32_max);
+    let b = top.saturating_add(h_px.max(0)).clamp(t, i32_max);
+    RectPx::new(l as i32, t as i32, r as i32, b as i32)
+}
+
 /// Computes the exact physical-pixel screen rectangle for a popover anchored by `anchor`, clamped
 /// inside `monitor` with a `6 DIP` edge margin so popovers never clip off any screen edge.
 pub fn compute_popover_rect_px(
@@ -189,55 +234,91 @@ pub fn compute_popover_rect_px(
     dpi_scale: f32,
 ) -> RectPx {
     let scale = sanitize_dpi_scale(dpi_scale);
-    let w_px = (sanitize_non_neg(size_dip.0) * scale).round().max(1.0) as i32;
-    let h_px = (sanitize_non_neg(size_dip.1) * scale).round().max(1.0) as i32;
-    let margin_px = (POPOVER_EDGE_MARGIN_DIP * scale).round() as i32;
-    let gap_px = (POPOVER_ANCHOR_GAP_DIP * scale).round() as i32;
+    let w_px = scaled_round_i64(sanitize_non_neg(size_dip.0), scale, 1);
+    let h_px = scaled_round_i64(sanitize_non_neg(size_dip.1), scale, 1);
+    let margin_px = scaled_round_i64(POPOVER_EDGE_MARGIN_DIP, scale, 0);
+    let gap_px = scaled_round_i64(POPOVER_ANCHOR_GAP_DIP, scale, 0);
+
+    let mon_left = i64::from(monitor.left);
+    let mon_top = i64::from(monitor.top);
+    let mon_right = i64::from(monitor.right).max(mon_left);
+    let mon_bottom = i64::from(monitor.bottom).max(mon_top);
 
     let (raw_x, raw_y) = match anchor {
         PopoverAnchor::BelowMenuBar {
             anchor_x_dip,
             menubar_height_dip,
         } => {
-            let x = monitor.left + (sanitize_finite(anchor_x_dip) * scale).round() as i32;
-            let y = monitor.top
-                + (sanitize_non_neg(menubar_height_dip) * scale).round() as i32
-                + gap_px;
+            let x = mon_left.saturating_add(scaled_round_i64(
+                sanitize_finite(anchor_x_dip),
+                scale,
+                i64::from(i32::MIN),
+            ));
+            let y = mon_top
+                .saturating_add(scaled_round_i64(
+                    sanitize_non_neg(menubar_height_dip),
+                    scale,
+                    0,
+                ))
+                .saturating_add(gap_px);
             (x, y)
         }
         PopoverAnchor::AboveDock {
             anchor_x_dip,
             dock_top_y_dip,
         } => {
-            let center_x = monitor.left + (sanitize_finite(anchor_x_dip) * scale).round() as i32;
-            let x = center_x - (w_px / 2);
-            let y = monitor.top + (sanitize_finite(dock_top_y_dip) * scale).round() as i32
-                - gap_px
-                - h_px;
+            let center_x = mon_left.saturating_add(scaled_round_i64(
+                sanitize_finite(anchor_x_dip),
+                scale,
+                i64::from(i32::MIN),
+            ));
+            let x = center_x.saturating_sub(w_px / 2);
+            let y = mon_top
+                .saturating_add(scaled_round_i64(
+                    sanitize_finite(dock_top_y_dip),
+                    scale,
+                    i64::from(i32::MIN),
+                ))
+                .saturating_sub(gap_px)
+                .saturating_sub(h_px);
             (x, y)
         }
         PopoverAnchor::TopRight {
             margin_right_dip,
             menubar_height_dip,
         } => {
-            let right_inset = (sanitize_finite(margin_right_dip) * scale).round() as i32;
-            let x = monitor.right - right_inset - w_px;
-            let y = monitor.top
-                + (sanitize_non_neg(menubar_height_dip) * scale).round() as i32
-                + gap_px;
+            let right_inset = scaled_round_i64(
+                sanitize_finite(margin_right_dip),
+                scale,
+                i64::from(i32::MIN),
+            );
+            let x = mon_right.saturating_sub(right_inset).saturating_sub(w_px);
+            let y = mon_top
+                .saturating_add(scaled_round_i64(
+                    sanitize_non_neg(menubar_height_dip),
+                    scale,
+                    0,
+                ))
+                .saturating_add(gap_px);
             (x, y)
         }
     };
 
-    let min_x = monitor.left + margin_px;
-    let max_x = (monitor.right - margin_px - w_px).max(min_x);
-    let min_y = monitor.top + margin_px;
-    let max_y = (monitor.bottom - margin_px - h_px).max(min_y);
+    let min_x = mon_left.saturating_add(margin_px);
+    let max_x = mon_right
+        .saturating_sub(margin_px)
+        .saturating_sub(w_px)
+        .max(min_x);
+    let min_y = mon_top.saturating_add(margin_px);
+    let max_y = mon_bottom
+        .saturating_sub(margin_px)
+        .saturating_sub(h_px)
+        .max(min_y);
 
     let x = raw_x.clamp(min_x, max_x);
     let y = raw_y.clamp(min_y, max_y);
 
-    RectPx::new(x, y, x + w_px, y + h_px)
+    non_inverted_rect_from_i64(x, y, w_px, h_px)
 }
 
 /// Expands a card screen rectangle `card_rect_px` symmetrically by
@@ -254,19 +335,30 @@ pub fn expand_card_rect_with_shadow_margin_px(
     dpi_scale: f32,
 ) -> (RectPx, RectPx) {
     let scale = sanitize_dpi_scale(dpi_scale);
-    let margin_px = (sanitize_non_neg(shadow_margin_dip) * scale).ceil() as i32;
-    let outer_window_rect_px = RectPx::new(
-        card_rect_px.left - margin_px,
-        card_rect_px.top - margin_px,
-        card_rect_px.right + margin_px,
-        card_rect_px.bottom + margin_px,
-    );
-    let inner_card_client_rect_px = RectPx::new(
-        margin_px,
-        margin_px,
-        margin_px + card_rect_px.width(),
-        margin_px + card_rect_px.height(),
-    );
+    let margin_px = scaled_ceil_non_neg_i64(shadow_margin_dip, scale);
+    let i32_min = i64::from(i32::MIN);
+    let i32_max = i64::from(i32::MAX);
+
+    let left = i64::from(card_rect_px.left);
+    let top = i64::from(card_rect_px.top);
+    let right = i64::from(card_rect_px.right).max(left);
+    let bottom = i64::from(card_rect_px.bottom).max(top);
+
+    let out_l = left.saturating_sub(margin_px).clamp(i32_min, i32_max);
+    let out_t = top.saturating_sub(margin_px).clamp(i32_min, i32_max);
+    let out_r = right.saturating_add(margin_px).clamp(out_l, i32_max);
+    let out_b = bottom.saturating_add(margin_px).clamp(out_t, i32_max);
+    let outer_window_rect_px = RectPx::new(out_l as i32, out_t as i32, out_r as i32, out_b as i32);
+
+    let card_w = right.saturating_sub(left);
+    let card_h = bottom.saturating_sub(top);
+    let inner_l = margin_px.clamp(0, i32_max);
+    let inner_t = margin_px.clamp(0, i32_max);
+    let inner_r = inner_l.saturating_add(card_w).clamp(inner_l, i32_max);
+    let inner_b = inner_t.saturating_add(card_h).clamp(inner_t, i32_max);
+    let inner_card_client_rect_px =
+        RectPx::new(inner_l as i32, inner_t as i32, inner_r as i32, inner_b as i32);
+
     (outer_window_rect_px, inner_card_client_rect_px)
 }
 
@@ -279,22 +371,36 @@ pub fn compute_spotlight_rect_px(
     dpi_scale: f32,
 ) -> RectPx {
     let scale = sanitize_dpi_scale(dpi_scale);
-    let w_px = (sanitize_non_neg(size_dip.0) * scale).round().max(1.0) as i32;
-    let h_px = (sanitize_non_neg(size_dip.1) * scale).round().max(1.0) as i32;
-    let margin_px = (POPOVER_EDGE_MARGIN_DIP * scale).round() as i32;
+    let w_px = scaled_round_i64(sanitize_non_neg(size_dip.0), scale, 1);
+    let h_px = scaled_round_i64(sanitize_non_neg(size_dip.1), scale, 1);
+    let margin_px = scaled_round_i64(POPOVER_EDGE_MARGIN_DIP, scale, 0);
 
-    let raw_x = monitor.left + (monitor.width() - w_px) / 2;
-    let raw_y = monitor.top + ((monitor.height() as f32) * 0.20).round() as i32;
+    let mon_left = i64::from(monitor.left);
+    let mon_top = i64::from(monitor.top);
+    let mon_right = i64::from(monitor.right).max(mon_left);
+    let mon_bottom = i64::from(monitor.bottom).max(mon_top);
+    let mon_w = mon_right.saturating_sub(mon_left);
+    let mon_h = mon_bottom.saturating_sub(mon_top);
 
-    let min_x = monitor.left + margin_px;
-    let max_x = (monitor.right - margin_px - w_px).max(min_x);
-    let min_y = monitor.top + margin_px;
-    let max_y = (monitor.bottom - margin_px - h_px).max(min_y);
+    let raw_x = mon_left.saturating_add(mon_w.saturating_sub(w_px) / 2);
+    let top_offset = (mon_h as f64 * 0.20).round() as i64;
+    let raw_y = mon_top.saturating_add(top_offset);
+
+    let min_x = mon_left.saturating_add(margin_px);
+    let max_x = mon_right
+        .saturating_sub(margin_px)
+        .saturating_sub(w_px)
+        .max(min_x);
+    let min_y = mon_top.saturating_add(margin_px);
+    let max_y = mon_bottom
+        .saturating_sub(margin_px)
+        .saturating_sub(h_px)
+        .max(min_y);
 
     let x = raw_x.clamp(min_x, max_x);
     let y = raw_y.clamp(min_y, max_y);
 
-    RectPx::new(x, y, x + w_px, y + h_px)
+    non_inverted_rect_from_i64(x, y, w_px, h_px)
 }
 
 /// Positions and shows a non-activating popover window at `rect_px` and synchronizes its

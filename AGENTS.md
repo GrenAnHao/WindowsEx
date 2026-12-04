@@ -2,64 +2,18 @@
 
 Rule：使用中文回复
 
-## 0. Specification, Skills & MCP Navigation (Read Before Any UI/Shell Change)
-| Resource | Load Before Changing |
-|---|---|
-| `docs/MACOS_DESIGN_BASELINE.md` | DIP layout, concentricity, springs, widget/focus/`OverlayHost` (§7), 4-layer redlines |
-| `docs/APPLE_LIQUID_GLASS_SPEC.md` | 4-tier optical density, `Clear`/`Regular`/`Spotlight`, Frame-0 blur, arrowed SDF, buttons, a11y |
-| `docs/SHELL_BEHAVIOR_CONTRACT.md` | Dock, 3-state geometry, 4-source Launcher & HD icons, Tray & tap, multi-monitor, fisheye, WPN |
-| `docs/APPLE_PROTOTYPE_ASSETS.md` | Official Apple HIG, WWDC25 60fps sessions, macOS 27 Figma/Sketch Kits, SF Symbols, Fonts |
-| `docs/WWDC25_MOTION_INDEX.md` | WWDC25 motion choreography timestamps (219/356/310/323/256/284) & spring calibration |
-| `.agents/skills/macos27-rune-spec/SKILL.md` | Local `figma-native` MCP (`http://127.0.0.1:7620/mcp`), WGSL math; pair with `.agents/skills/macos27-rune-spec/interactions.md` |
-| `.agents/skills/ui-layout-architecture/SKILL.md` | Spatial budget math, Anti-AI-Slop, 10% accent color, single control source, human copy |
-| `.agents/skills/rune-win11-shell/SKILL.md` | Win11 + Rune DComp dual-slot, `WM_NCHITTEST`, UIPI cross-IL, icons, Win32 runbook |
+## 1. 不可约简的操作与终端守则
+- **严禁终止 `explorer.exe`**：任务栏隐藏、桌面隐藏与窗口隐藏均须保留在 `ExplorerGuard` 安全路径内；终端脚本与进程清理绝不允许结束 `explorer.exe`。
+- **Cargo 统一通过 `cargo gc` 执行**：所有 `check`、`clippy`、`test`、`build`、`run` 均使用 `cargo gc`（禁用裸 `cargo` 与 `cargo clean`）；压缩构建缓存时单独运行 `cargo gc`。
+- **Release 构建进程锁冲突**：当运行中的 `shell-app.exe` 或 `macos-kit-studio.exe` 占用输出目录时，严禁强杀进程，改用 `--target-dir target\release-verify` 完成 Release 验证构建。
+- **3 级验证范围与视觉核验**：
+  1. 单 crate 改动：`cargo gc clippy -p <crate> --tests -- -D warnings` 与对应 `cargo gc test -p <crate> <filter>`；UI 或视觉控件改动须查看 `--snap` PNG 或离线快照，确认亮/暗主题及 `Reduce Transparency` 效果。
+  2. 跨 crate 公开签名变更：追加 `cargo gc check --workspace` 与直接受影响的下游测试，并运行 `cargo gc test -p shell-app --test architecture_lints`。
+  3. 清单 / Win32 安全 / 里程碑交付：全量 `cargo gc clippy --workspace --all-targets -- -D warnings`、`cargo gc test --workspace` 与 Release 构建验证。
 
----
-
-## 1. Windows Shell & Explorer Safety (Non-Negotiable)
-- **Never kill `explorer.exe`.**
-- Hiding native shell surfaces (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, desktop `Progman`/`WorkerW` -> `SHELLDLL_DefView` -> `SysListView32`) or external app windows (`Alt+Click` / `Hide Others`) must be backed by idempotent `emergency_restore_all()` (`crates/shell-win32/src/explorer_guard/`).
-- `emergency_restore_all()` executes `ShowWindow(..., SW_SHOW)` + `SHAppBarMessage(ABM_REMOVE)` + `dock_click::restore_all_app_hidden_windows()` (plus tray-tap detach & WPN banner restore) via all 4 fail-safe paths:
-  1. `std::panic::set_hook` (preserving prior hook output),
-  2. `SetConsoleCtrlHandler` (`CTRL_C`, `CTRL_BREAK`, `CTRL_CLOSE`, `CTRL_LOGOFF`, `CTRL_SHUTDOWN`),
-  3. RAII `Drop` guards,
-  4. Global escape hotkey (`Ctrl + Alt + Shift + Q` via `RegisterHotKey`).
-- **Headless safety:** Never hide the taskbar, register live AppBars, or attach tray tap when headless/snapshot CLI flags (`--snap`, `--tree`, `--list-windows`, `--desktop`, `--script`) are active.
-- **XAML TAP scoping (`win11-mac-taskbar`):** Never match `BackgroundControl`, `BackgroundFill`, `BackgroundStroke`, or `RootGrid` globally by name/class. Classify via ancestor traversal rejecting `Popup`, `HoverFlyout*`, `Thumbnail`, `Overflow`, `JumpList`, `XamlExplorerHostIslandWindow`; never fall back to `if frames.len() == 1`.
-- **Controlled read-only tray bypass exemption:** Only the single-thread read-only `WH_GETMESSAGE` -> `SetWindowSubclass` observer in `crates/tray-tap-dll/` (host: `crates/shell-win32/src/tray/tap_client.rs`, Watchdog `FreeLibraryAndExitThread` + `emergency_restore_all()`) may observe `Shell_TrayWnd`.
-- Destructive hooks, `CreateRemoteThread`, PDB/symbol injection, or writing `HKLM` Winlogon keys are strictly forbidden.
-
----
-
-## 2. Design Truth, Liquid Glass & Desktop Shell Rules
-- **Single Source of Truth:** Centralize all dimensions, glass colors, springs, and tunables in `crates/shell-ui/src/tokens.rs`, `crates/shell-ui/src/colors.rs`, `crates/shell-ui/src/motion.rs`, and `crates/shell-ui/src/motion_config.rs` (lab tuning via `.with_lab_override`).
-- Never scatter magic numbers in views or replace official `24×24` centered-`viewBox` SVG icons/cursors (`Pointers`) with font glyphs or hand-drawn shapes.
-- **Materials, Optics & Shell Contracts:** Strictly follow `docs/APPLE_LIQUID_GLASS_SPEC.md`, `docs/MACOS_DESIGN_BASELINE.md`, and `docs/SHELL_BEHAVIOR_CONTRACT.md` (including `SPI_SETWORKAREA` top MenuBar only, zero Dock AppBars, live `Reduce Transparency`/`Reduce Motion`, and WPN takeover in `crates/shell-app/src/os_services/wpn/`).
-
----
-
-## 3. UI Layout Architecture & Authentic Widgets
-- **Layout & Anti-AI-Slop:** Execute `.agents/skills/ui-layout-architecture/SKILL.md` before layout edits (budget math, zero KPI/badge clutter, single control source, 10% accent, human copy).
-- **Authentic Widgets:** Follow `docs/MACOS_DESIGN_BASELINE.md` §7 (`OverlayHost`, single-responder `FocusManager`, seamless focus ring & GPU caret, optical midline, floating `PopUpButton`, measured `SegmentedControl`, `[ Cancel ]`/`[ Primary ]`).
-
----
-
-## 4. Architecture Boundaries, COM Iron Law, Cargo-GC & Verification
-- **Shader Boundary:** Never edit `vendor/rune/crates/rune/src/shaders/shader.wgsl`. Put custom macOS 27 optical shaders and unified SDF passes in workspace crates (`crates/shell-ui/`).
-- **Rune vs `windows-rs` Isolation:**
-  - Keep windowing, `HWND` subclassing, hit-testing, and GPU compositing on `vendor/rune` + `wgpu`. Forbid `windows-window`, `windows-reactor`, `windows-canvas`, `windows-composition`, and `windows-animation`.
-  - Keep `crates/shell-ui/`, `crates/macos-kit/`, and `crates/macos-kit-studio/` free of `windows*` dependencies with `#![forbid(unsafe_code)]`.
-  - Reuse the single workspace-locked `windows` version (minimal features) plus `windows-registry`, `windows-threading`, `windows-version`. Forbid hand-rolled `#[link(...)] extern` blocks and raw Registry/OS-version Win32 APIs; `windows_link::link!` is the sole FFI path for unexposed NTDLL APIs.
-- **Module Boundaries & Frozen Cores:**
-  - Confine peripheral OS services, watchers, UWP discovery, and WPN takeover in `crates/shell-app/src/os_services/` (pure-Rust DTOs; never write `PushNotifications\ToastEnabled` or per-app `Notifications\Settings\<AUMID>\Enabled`).
-  - Keep `crates/shell-win32/src/tray/core.rs` core function bodies verbatim; wrap native handles inside RAII modules.
-- **MTA vs STA COM Iron Law & `0 Hz` Zero Polling:**
-  - Use OS MTA thread pools (`windows_threading` / `os_services::thread_pool`) only for pure WinRT `.join()`, CoreAudio, and CPU batches — never initialize STA or call STA-only Shell COM inside MTA tasks.
-  - Keep STA-only Shell COM and Rune UI on dedicated STA threads and never block on WinRT `.join()`/`.get()` (enforced by `crates/shell-app/tests/architecture_lints.rs`).
-  - Keep all hardware, radio, media, network, Personalize, and WPN watchers strictly event-driven (`0 Hz` idle polling).
-- **Mandatory `cargo-gc` & Zero `cargo clean`:** Always run Cargo via `cargo gc` (`check`/`clippy`/`test`/`build`/`run`), never bare `cargo` or `cargo clean`; run standalone `cargo gc` to compact caches.
-- **Targeted Visual Verification:** Inspect `--snap` PNGs (`read_file`) and bounds/hit-test assertions for touched controls/routes; run full bright/dark matrices only for global tokens or shared render pipelines.
-- **3-Tier Scoped Build & Test Gate:**
-  1. **Tier 1 (single-crate edits, ~90%):** `cargo gc clippy -p <crate> --tests -- -D warnings` + filtered `cargo gc test -p <crate> <filter>`.
-  2. **Tier 2 (cross-crate public signatures):** Add `cargo gc check --workspace` + directly affected downstream tests.
-  3. **Tier 3 (`Cargo.toml`, Win32 safety, milestone sign-off):** Full `cargo gc clippy --workspace --all-targets -- -D warnings`, `cargo gc test --workspace`, and `cargo gc build --workspace --release` (`--target-dir target\release-verify` if `shell-app.exe` is locked).
+## 2. 按需加载的设计规范（已实证保留）
+建筑红线、Win32 安全边界、COM/MTA 纪律、着色器与同心圆角数值已由 `crates/shell-app/tests/architecture_lints.rs` 与 `crates/shell-ui/src/tokens.rs` 自动强制执行；仅在涉及界面视觉、玻璃材质或 macOS 控件设计判断时按需读取：
+- `.agents/skills/ui-layout-architecture/SKILL.md`：空间预算、反 AI 俗套（Anti-AI-Slop）、10% 强调色与自然文案
+- `.agents/skills/macos27-rune-spec/SKILL.md`：本地 `figma-native` MCP 导出护栏、SDF 向内折射符号规则与动态透镜交互
+- `docs/APPLE_LIQUID_GLASS_SPEC.md`：Liquid Glass 材质选型、边缘光学层次与无障碍对比度/动效直觉
+- `docs/MACOS_DESIGN_BASELINE.md`：macOS 浮层/菜单/控件解剖结构、焦点环、弹窗交互与自然状态语义

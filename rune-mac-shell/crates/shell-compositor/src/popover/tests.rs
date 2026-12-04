@@ -877,3 +877,76 @@ fn dismiss_guard_pause_and_unpause_rearms_tracker_cleanly() {
         PopoverDismissAction::Dismiss
     );
 }
+
+#[test]
+fn popover_and_spotlight_placement_survive_extreme_dpi_shadow_and_negative_monitors() {
+    let monitors = [
+        MonitorBoundsPx::new(-1920, -1080, 0, 0),
+        MonitorBoundsPx::new(-2560, 0, 0, 1440),
+        MonitorBoundsPx::new(0, 0, 1920, 1080),
+        MonitorBoundsPx::new(100, 100, 50, 50), // inverted monitor
+    ];
+    let extreme_scales = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        0.0,
+        -2.0,
+        1e18_f32,
+        f32::MAX,
+    ];
+    let anchors = [
+        PopoverAnchor::BelowMenuBar {
+            anchor_x_dip: f32::MAX,
+            menubar_height_dip: f32::NAN,
+        },
+        PopoverAnchor::AboveDock {
+            anchor_x_dip: f32::NEG_INFINITY,
+            dock_top_y_dip: 1e20_f32,
+        },
+        PopoverAnchor::TopRight {
+            margin_right_dip: f32::INFINITY,
+            menubar_height_dip: -50.0,
+        },
+    ];
+
+    for monitor in monitors {
+        for scale in extreme_scales {
+            for anchor in anchors {
+                let r = compute_popover_rect_px(anchor, (f32::MAX, -10.0), monitor, scale);
+                assert!(r.right >= r.left && r.bottom >= r.top, "inverted popover {r:?}");
+                let (outer, inner) =
+                    expand_card_rect_with_shadow_margin_px(r, f32::MAX, scale);
+                assert!(
+                    outer.right >= outer.left && outer.bottom >= outer.top,
+                    "inverted outer {outer:?}"
+                );
+                assert!(
+                    inner.right >= inner.left && inner.bottom >= inner.top,
+                    "inverted inner {inner:?}"
+                );
+            }
+            let spot = compute_spotlight_rect_px((f32::INFINITY, f32::MAX), monitor, scale);
+            assert!(
+                spot.right >= spot.left && spot.bottom >= spot.top,
+                "inverted spotlight {spot:?}"
+            );
+        }
+    }
+
+    // Normal double-negative quadrant round-trip remains exact.
+    let neg_mon = MonitorBoundsPx::new(-1920, -1080, 0, 0);
+    let card = compute_popover_rect_px(
+        PopoverAnchor::BelowMenuBar {
+            anchor_x_dip: 100.0,
+            menubar_height_dip: 28.0,
+        },
+        (280.0, 220.0),
+        neg_mon,
+        1.5,
+    );
+    assert_eq!(card, RectPx::new(-1770, -1029, -1350, -699));
+    let (outer, inner) = expand_card_rect_with_shadow_margin_px(card, 36.0, 1.5);
+    assert_eq!(outer, RectPx::new(-1824, -1083, -1296, -645));
+    assert_eq!(inner, RectPx::new(54, 54, 474, 384));
+}

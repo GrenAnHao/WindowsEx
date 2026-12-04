@@ -1332,7 +1332,7 @@ fn agents_md_path_exists(repo_root: &Path, cargo_workspace_root: &Path, raw: &st
 /// Structure Optimization Gate (Task 4.6):
 /// Every backticked path in `AGENTS.md` beginning with `crates/`, `docs/`, `.agents/`, or
 /// `vendor/` must resolve to an existing file or module directory, and `AGENTS.md` itself must
-/// stay within the budget (`<= 8,000` chars, every line `<= 400` chars).
+/// stay within the post-ablation budget (`<= 2,500` chars, every line `<= 400` chars).
 #[test]
 fn redline_agents_md_paths_exist_and_size_budget_holds() {
     let crates_dir = workspace_crates_dir();
@@ -1351,8 +1351,8 @@ fn redline_agents_md_paths_exist_and_size_budget_holds() {
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", agents_md_path.display()));
     let char_count = raw.chars().count();
     assert!(
-        char_count <= 8_000,
-        "AGENTS.md exceeds 8,000-character budget: {char_count} chars"
+        char_count <= 2_500,
+        "AGENTS.md exceeds 2,500-character budget: {char_count} chars"
     );
 
     let mut long_lines = Vec::new();
@@ -1973,5 +1973,157 @@ fn redline_no_fake_inset_highlight_or_empty_radio_menu_circles() {
     assert!(
         violations.is_empty(),
         "UI shadow / menu gutter redline violated: {violations:?}"
+    );
+}
+
+fn collect_shell_ui_rel(path: &Path, ui_src: &Path) -> String {
+    path.strip_prefix(ui_src)
+        .expect("under shell-ui/src")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Gate 20 (Post-Ablation Failure-Mode Conversion #1):
+/// Ratchet `srgb_rgba(` (outside `colors.rs`) and `Spring::new(` (outside `motion.rs` /
+/// `motion_config.rs`) inside `crates/shell-ui/src/` so newly added views or popovers never scatter
+/// inline RGBA literals or hardcoded springs (observed in 9/9 ablation Task 1 replicates).
+#[test]
+fn redline_shell_ui_views_ratchet_inline_srgb_rgba_and_spring_literals() {
+    let ui_src = workspace_crates_dir().join("shell-ui").join("src");
+    let mut files = Vec::new();
+    collect_prod_rs_files(&ui_src, &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    let srgb_caps: &[(&str, usize)] = &[
+        ("apps_launcher.rs", 1),
+        ("dock.rs", 21),
+        ("menubar.rs", 5),
+        ("optical_lab/pipeline.rs", 12),
+        ("popover/control_center.rs", 22),
+        ("popover/control_center_sheets.rs", 23),
+        ("popover/menu.rs", 1),
+        ("popover/notification.rs", 7),
+        ("popover/render.rs", 3),
+        ("popover/window_fan.rs", 7),
+        ("toast_banner.rs", 1),
+    ];
+    let spring_caps: &[(&str, usize)] = &[
+        ("apps_launcher.rs", 2),
+        ("dock.rs", 1),
+        ("popover/control_center.rs", 2),
+        ("state/dock.rs", 2),
+        ("state/dock_motion.rs", 1),
+        ("toast_banner.rs", 1),
+    ];
+
+    let mut violations = Vec::new();
+    for path in &files {
+        let rel = collect_shell_ui_rel(path, &ui_src);
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(path).expect("read shell-ui production .rs"),
+        );
+
+        if rel != "colors.rs" {
+            let count = prod.matches("srgb_rgba(").count();
+            let cap = srgb_caps
+                .iter()
+                .find(|(k, _)| *k == rel)
+                .map_or(0, |(_, v)| *v);
+            if count > cap {
+                violations.push(format!(
+                    "shell-ui/src/{rel}: {count} `srgb_rgba(` calls exceed ratchet ceiling {cap}; centralize in colors.rs"
+                ));
+            }
+        }
+
+        if rel != "motion.rs" && rel != "motion_config.rs" {
+            let count = prod.matches("Spring::new(").count();
+            let cap = spring_caps
+                .iter()
+                .find(|(k, _)| *k == rel)
+                .map_or(0, |(_, v)| *v);
+            if count > cap {
+                violations.push(format!(
+                    "shell-ui/src/{rel}: {count} `Spring::new(` calls exceed ratchet ceiling {cap}; centralize in motion.rs"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "shell-ui inline RGBA/Spring ratchet violated: {violations:?}"
+    );
+}
+
+fn find_non_interactive_popover_hover_statements(rel: &str, prod: &str) -> Vec<String> {
+    const INTERACTIVE_MARKERS: &[&str] = &[
+        ".hit()",
+        ".hit(",
+        ".on_press(",
+        ".on_click(",
+        ".on_down(",
+        ".on_up(",
+        ".on_right_click(",
+        ".on_drag(",
+        ".on_hover(",
+        ".press(",
+        ".press_scale(",
+    ];
+    let mut bad = Vec::new();
+    for stmt in prod.split(';') {
+        if !stmt.contains(".hover(") {
+            continue;
+        }
+        let has_interactive = INTERACTIVE_MARKERS.iter().any(|m| stmt.contains(m));
+        let is_legacy_notification_card =
+            rel == "popover/notification.rs" && stmt.contains("nc-card-") && stmt.contains("body_click_row");
+        if !has_interactive && !is_legacy_notification_card {
+            let compact: String = stmt.split_whitespace().collect::<Vec<_>>().join(" ");
+            let preview: String = compact.chars().take(120).collect();
+            bad.push(format!("shell-ui/src/{rel}: non-interactive `.hover(...)` in `{preview}`"));
+        }
+    }
+    bad
+}
+
+/// Gate 21 (Post-Ablation Failure-Mode Conversion #2):
+/// Any popover element styled with `.hover(...)` in `crates/shell-ui/src/popover/` must declare an
+/// interactive hit/press/hover handler so static display rows never show misleading hover states
+/// (observed in 4/9 ablation Task 1 replicates).
+#[test]
+fn redline_popover_hover_elements_must_be_interactive() {
+    // Negative self-test: static row with `.hover(...)` and no interaction must fail.
+    let bad_sample = r#"let row = el().key("battery-app-row-0").hover(hover_bg).child(text("App"));"#;
+    assert!(
+        !find_non_interactive_popover_hover_statements("popover/battery.rs", bad_sample).is_empty(),
+        "negative self-test failed: static .hover() sample must trigger violation"
+    );
+    let good_sample = r#"let row = el().key("battery-switch").hover(hover_bg).hit().on_press(|_| {});"#;
+    assert!(
+        find_non_interactive_popover_hover_statements("popover/battery.rs", good_sample).is_empty(),
+        "positive self-test failed: interactive .hover() sample must pass"
+    );
+
+    let ui_src = workspace_crates_dir().join("shell-ui").join("src");
+    let popover_dir = ui_src.join("popover");
+    let mut files = Vec::new();
+    collect_prod_rs_files(&popover_dir, &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for path in &files {
+        let rel = collect_shell_ui_rel(path, &ui_src);
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(path).expect("read popover production .rs"),
+        );
+        violations.extend(find_non_interactive_popover_hover_statements(&rel, &prod));
+    }
+
+    assert!(
+        violations.is_empty(),
+        "popover non-interactive .hover(...) redline violated: {violations:?}"
     );
 }
