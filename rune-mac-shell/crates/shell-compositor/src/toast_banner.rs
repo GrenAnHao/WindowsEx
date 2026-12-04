@@ -415,6 +415,27 @@ impl ToastBannerSurfaceController {
         }
     }
 
+    /// Releases `WM_PAINT` suppression and shows the newly attached HWND at `placement` while
+    /// keeping hit regions click-through (`HTTRANSPARENT`) and `HostBackdrop` hidden.
+    ///
+    /// Used when a windowless toast banner surface is woken by `submit_banner` before its first
+    /// `update(push_with_policy)` drains and emits `on_rects_changed`, so Rune receives `WM_PAINT`
+    /// to pump Frame 0 cleanly with zero opaque/blurred flash.
+    pub fn prepare_pending_show(&mut self, placement: ToastBannerPlacement) -> Result<()> {
+        self.dpi_scale = sanitize_dpi_scale(placement.dpi_scale);
+        self.click_through.set_cached_dpi_scale(self.dpi_scale);
+        self.hit_regions.set_click_through_all(true);
+        self.hit_regions.clear();
+        self.click_through.set_paint_suppressed(false);
+        if let Some(bd) = self.backdrop.as_mut() {
+            let _ = bd.atomic_clear_and_hide();
+        }
+        show_toast_banner_window(self.hwnd, placement.outer_window_rect_px)?;
+        self.last_outer_rect_px = Some(placement.outer_window_rect_px);
+        self.visible = true;
+        Ok(())
+    }
+
     /// Positions and reveals the Toast Banner window according to `placement` (anchored on the
     /// cursor monitor) and updates its interactive `WM_NCHITTEST` card rectangles.
     ///
@@ -507,6 +528,11 @@ impl ToastBannerSurfaceController {
     #[inline]
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    #[inline]
+    pub fn is_paint_suppressed(&self) -> bool {
+        self.click_through.is_paint_suppressed()
     }
 
     #[inline]
@@ -745,8 +771,75 @@ mod tests {
             .present_or_hide(placement, &[], false)
             .expect("present 0 cards auto-hide");
         assert!(!controller.is_visible());
+        assert!(controller.is_paint_suppressed());
         assert!(unsafe { !IsWindowVisible(hwnd).as_bool() });
         assert!(controller.hit_regions().is_click_through_all());
+
+        drop(controller);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn prepare_pending_show_lifts_paint_suppression_shows_hwnd_and_keeps_backdrop_hidden() {
+        let hwnd = unsafe {
+            let hinstance = GetModuleHandleW(None).expect("GetModuleHandleW");
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("shell-compositor-test-toast-banner-pending-show"),
+                WS_POPUP,
+                0,
+                0,
+                416,
+                149,
+                None,
+                None,
+                Some(hinstance.into()),
+                None,
+            )
+            .expect("CreateWindowExW")
+        };
+
+        let mut controller = ToastBannerSurfaceController::attach(hwnd.0 as isize)
+            .expect("ToastBannerSurfaceController::attach");
+        assert!(!controller.is_visible());
+        assert!(controller.is_paint_suppressed());
+        assert!(unsafe { !IsWindowVisible(hwnd).as_bool() });
+
+        let monitor = CursorMonitorInfo {
+            monitor_bounds_px: MonitorBoundsPx::new(0, 0, 1920, 1080),
+            work_area_px: MonitorBoundsPx::new(0, 28, 1920, 1080),
+            dpi_scale: 1.0,
+        };
+        let placement =
+            compute_toast_banner_placement((344.0, 77.0), 28.0, 16.0, 12.0, 36.0, monitor);
+
+        controller
+            .prepare_pending_show(placement)
+            .expect("prepare_pending_show");
+        assert!(controller.is_visible());
+        assert!(
+            !controller.is_paint_suppressed(),
+            "prepare_pending_show must lift WM_PAINT suppression so Rune pumps Frame 0"
+        );
+        assert!(unsafe { IsWindowVisible(hwnd).as_bool() });
+        assert!(
+            controller.hit_regions().is_click_through_all(),
+            "pending-show HWND must stay click-through until card rects arrive"
+        );
+        assert!(
+            !controller.backdrop().unwrap().is_visible(),
+            "backdrop must remain hidden before card rects arrive"
+        );
+
+        // Even if `on_frame_drawn` fires with empty rects before `on_rects_changed`, backdrop stays hidden.
+        controller
+            .on_frame_drawn(&[], 20.0, 1.0, false)
+            .expect("on_frame_drawn with empty rects");
+        assert!(!controller.backdrop().unwrap().is_visible());
+        assert_eq!(controller.backdrop().unwrap().active_region_count(), 0);
 
         drop(controller);
         unsafe {

@@ -196,16 +196,43 @@ impl ToastBannerController {
         if !self.last_hit_rects_dip.is_empty() || !self.last_backdrop_rects_dip.is_empty() {
             self.pending_show = false;
             self.present_live();
+            if self.surface.as_ref().is_some_and(|s| s.is_visible()) {
+                shell_win32::log_info(format!(
+                    "toast_banner presented {} card(s)",
+                    self.last_backdrop_rects_dip
+                        .len()
+                        .max(self.last_hit_rects_dip.len())
+                ));
+            }
         } else if self.pending_show {
             // `submit_banner` woke this windowless surface before `update()` emitted its first
-            // `on_rects_changed`; pre-size/position the new HWND and keep `pending_show` armed so
-            // the imminent `on_rects_changed` callback presents it without a hide flash.
-            if let Some(placement) = self.last_placement {
-                handle.resize_instant(placement.outer_window_size_dip);
-                handle.set_position((
-                    placement.outer_window_rect_px.left,
-                    placement.outer_window_rect_px.top,
-                ));
+            // `on_rects_changed`; pre-size/position AND release `WM_PAINT` suppression + `SW_HIDE`
+            // (keeping click-through and backdrop hidden) so Rune pumps Frame 0 and drains the
+            // queued `push_with_policy` update.
+            let placement = self.last_placement.unwrap_or_else(|| {
+                let monitor = *self
+                    .active_monitor
+                    .get_or_insert_with(get_cursor_monitor_info);
+                let p = compute_toast_banner_placement(
+                    (TOAST_BANNER_WIDTH_DIP, TOAST_BANNER_DEFAULT_HEIGHT_DIP),
+                    MENUBAR_HEIGHT_DIP,
+                    TOAST_BANNER_DEFAULT_MARGIN_RIGHT_DIP,
+                    TOAST_BANNER_DEFAULT_TOP_GAP_DIP,
+                    TOAST_BANNER_DEFAULT_SHADOW_MARGIN_DIP,
+                    monitor,
+                );
+                self.last_placement = Some(p);
+                p
+            });
+            handle.resize_instant(placement.outer_window_size_dip);
+            handle.set_position((
+                placement.outer_window_rect_px.left,
+                placement.outer_window_rect_px.top,
+            ));
+            if let Some(surface) = self.surface.as_mut()
+                && let Err(err) = surface.prepare_pending_show(placement)
+            {
+                shell_win32::log_warn(format!("toast_banner prepare_pending_show failed: {err}"));
             }
             self.set_visible_flag(true);
         } else {
@@ -258,6 +285,7 @@ impl ToastBannerController {
         backdrop_rects_dip: &[[f32; 4]],
         reduce_transparency: bool,
     ) {
+        let was_empty = self.last_hit_rects_dip.is_empty() && self.last_backdrop_rects_dip.is_empty();
         self.reduce_transparency = reduce_transparency;
         self.last_hit_rects_dip = hit_rects_dip.to_vec();
         self.last_backdrop_rects_dip = backdrop_rects_dip.to_vec();
@@ -270,6 +298,14 @@ impl ToastBannerController {
             self.pending_show = false;
         }
         self.present_live();
+        if was_empty && self.surface.as_ref().is_some_and(|s| s.is_visible()) {
+            shell_win32::log_info(format!(
+                "toast_banner presented {} card(s)",
+                self.last_backdrop_rects_dip
+                    .len()
+                    .max(self.last_hit_rects_dip.len())
+            ));
+        }
     }
 
     /// Handles `ToastBannerCallbacks::on_visibility_changed` emitted by `shell_ui::ToastBannerState`.
