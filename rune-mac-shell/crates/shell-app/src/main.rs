@@ -130,6 +130,20 @@ fn attach_parent_console_on_demand() {
     let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+/// Restores Explorer, AppBar, tray tap, and `NOC_GLOBAL_SETTING_TOASTS_ENABLED` synchronously
+/// when a primary shell surface (`menubar` or `dock`) receives `WM_CLOSE` (e.g. `taskkill /PID`
+/// or `Alt+F4`), then quits the multi-window Rune loop so `.windowless()` helper hosts
+/// (`keep_running = true`) never keep the process alive headless.
+fn on_primary_shell_window_close<S>(_state: &mut S, tx: &mut rune::Tx) {
+    emergency_restore_all();
+    tx.quit();
+}
+
+/// Idempotent quit-hook restoration guard covering OS session-end / programmatic quit paths.
+fn on_primary_shell_window_quit<S>(_state: &mut S, _tx: &mut rune::Tx) {
+    emergency_restore_all();
+}
+
 
 fn main() {
     let dpi_v2_ok = shell_win32::dpi::enable_process_per_monitor_dpi_v2();
@@ -490,7 +504,7 @@ fn main() {
             };
             let dock_comp_for_frame = Arc::clone(&dock_comp_for_factory);
             let frame0_gate_for_dock = Arc::clone(&frame0_gate_for_factory);
-            let dock_app = App::new(dock_spec)
+            let mut dock_app = App::new(dock_spec)
                 .frame_latency(1)
                 .init(move || initial_dock_state)
                 .on_frame_drawn(move |rt| {
@@ -553,6 +567,11 @@ fn main() {
                         || (prev_size.0 - width_dip).abs() > 0.25
                         || (prev_size.1 - height_dip).abs() > 0.25
                 });
+            if !is_headless {
+                dock_app = dock_app
+                    .on_close(on_primary_shell_window_close)
+                    .on_quit(on_primary_shell_window_quit);
+            }
             let dock_handle = dock_app.handle();
 
             // MenuBar window state + spec (fixed 28 DIP height — never resized for dropdowns!).
@@ -610,7 +629,7 @@ fn main() {
                     menubar_view,
                 )
             };
-            let menubar_app = App::new(menubar_spec)
+            let mut menubar_app = App::new(menubar_spec)
                 .frame_latency(1)
                 .init(move || initial_menubar_state)
                 .on_window_geometry(|state, geom, _| {
@@ -658,6 +677,11 @@ fn main() {
                         }
                     }
                 });
+            if !is_headless {
+                menubar_app = menubar_app
+                    .on_close(on_primary_shell_window_close)
+                    .on_quit(on_primary_shell_window_quit);
+            }
             let menubar_handle = menubar_app.handle();
 
             // Popover window (lazily created & GPU-released on close in live mode, WS_EX_NOACTIVATE).
