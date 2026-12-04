@@ -59,6 +59,11 @@ const RECONNECT_BACKOFF_MS: [u64; 5] = [300, 600, 1200, 2400, 4800];
 const SELF_REMOVED_TTL: Duration = Duration::from_secs(15);
 const SELF_REMOVED_MAX_ENTRIES: usize = 512;
 
+/// Grace window given to in-flight COM LRPC `DataSink` callbacks when `RawEvent::WalActivity`
+/// arrives while in `WpnSourceMode::DataSink`. Normal LRPC latency is 7–30 ms, so 180 ms
+/// eliminates burst-toast races while keeping Win11 26200 silent-zombie detection under ~400 ms.
+const WAL_WATCHDOG_DATASINK_GRACE: Duration = Duration::from_millis(180);
+
 const MODE_DATASINK: u8 = 0;
 const MODE_DIRECTORY_FALLBACK: u8 = 1;
 
@@ -418,13 +423,14 @@ fn try_remove_native_notification(id: u32, self_removed: &mut SelfRemovedTracker
     }
 }
 
-fn dispatch_rows(
+fn dispatch_rows_with(
     rows: Vec<ToastRow>,
     last_id: &mut u32,
     seen: &mut HashSet<u32>,
-    remove_native: bool,
+    remove_native_after_read: bool,
     self_removed: &mut SelfRemovedTracker,
-    on_event: &(impl Fn(WpnEvent) + Send + Sync),
+    remove_native: &mut impl FnMut(u32, &mut SelfRemovedTracker),
+    on_event: &mut impl FnMut(WpnEvent),
 ) -> usize {
     if seen.len() > 512 {
         seen.clear();
@@ -436,14 +442,185 @@ fn dispatch_rows(
         }
         if seen.insert(row.id) {
             let notif = resolve_toast_row(&row);
-            if remove_native {
-                try_remove_native_notification(row.id, self_removed);
+            if remove_native_after_read {
+                remove_native(row.id, self_removed);
             }
             on_event(WpnEvent::Added(notif));
             emitted += 1;
         }
     }
     emitted
+}
+
+struct DispatchRunner<'a, FSince, FSinceRetry, FById, FRemove, FEvent> {
+    mode: &'a AtomicU8,
+    last_id: u32,
+    seen: HashSet<u32>,
+    remove_native_after_read: bool,
+    self_removed: SelfRemovedTracker,
+    wal_grace: Duration,
+    toasts_since: FSince,
+    toasts_since_retry: FSinceRetry,
+    toast_by_id: FById,
+    remove_native: FRemove,
+    on_event: FEvent,
+}
+
+impl<FSince, FSinceRetry, FById, FRemove, FEvent>
+    DispatchRunner<'_, FSince, FSinceRetry, FById, FRemove, FEvent>
+where
+    FSince: FnMut(u32, usize) -> Vec<ToastRow>,
+    FSinceRetry: FnMut(u32, usize) -> Vec<ToastRow>,
+    FById: FnMut(u32) -> Option<ToastRow>,
+    FRemove: FnMut(u32, &mut SelfRemovedTracker),
+    FEvent: FnMut(WpnEvent),
+{
+    fn dispatch_rows(&mut self, rows: Vec<ToastRow>) -> usize {
+        dispatch_rows_with(
+            rows,
+            &mut self.last_id,
+            &mut self.seen,
+            self.remove_native_after_read,
+            &mut self.self_removed,
+            &mut self.remove_native,
+            &mut self.on_event,
+        )
+    }
+
+    fn handle_added(&mut self, hint: Option<u32>) {
+        let mut rows = (self.toasts_since_retry)(self.last_id, 32);
+        if rows.is_empty()
+            && let Some(hid) = hint
+            && !self.seen.contains(&hid)
+            && let Some(row) = (self.toast_by_id)(hid)
+        {
+            rows.push(row);
+        }
+        self.dispatch_rows(rows);
+    }
+
+    fn handle_updated(&mut self, hint: Option<u32>) {
+        if let Some(hid) = hint
+            && self.seen.contains(&hid)
+            && let Some(row) = (self.toast_by_id)(hid)
+        {
+            let notif = resolve_toast_row(&row);
+            if self.remove_native_after_read {
+                (self.remove_native)(row.id, &mut self.self_removed);
+            }
+            (self.on_event)(WpnEvent::Updated(notif));
+        }
+        let rows = (self.toasts_since)(self.last_id, 16);
+        self.dispatch_rows(rows);
+    }
+
+    fn handle_deleted(&mut self, id_opt: Option<u32>) {
+        match id_opt {
+            Some(id) => {
+                if !self.self_removed.consume_if_self_removed_at(id, Instant::now()) {
+                    (self.on_event)(WpnEvent::Deleted(Some(id)));
+                }
+            }
+            None => (self.on_event)(WpnEvent::Deleted(None)),
+        }
+    }
+
+    fn handle_reconnect_catch_up(&mut self) {
+        let rows = (self.toasts_since)(self.last_id, 32);
+        self.dispatch_rows(rows);
+    }
+
+    /// Handles `RawEvent::WalActivity`. Returns `false` if `RawEvent::Shutdown` or channel
+    /// disconnect was observed during the grace window.
+    fn handle_wal_activity(&mut self, raw_rx: &mpsc::Receiver<RawEvent>) -> bool {
+        if load_mode(self.mode) != WpnSourceMode::DataSink {
+            let rows = (self.toasts_since)(self.last_id, 32);
+            if !rows.is_empty() {
+                self.dispatch_rows(rows);
+            }
+            return true;
+        }
+
+        // Fast path: ignore benign WAL writes (e.g. our own `RemoveNotification` or SQLite
+        // checkpoints) when no unconsumed toast rows exist yet, avoiding unnecessary waits or
+        // accidental collisions with brand-new toasts arriving near the end of a grace window.
+        let initial_rows = (self.toasts_since)(self.last_id, 32);
+        if initial_rows.is_empty() {
+            return true;
+        }
+        let initial_ids: HashSet<u32> = initial_rows.iter().map(|r| r.id).collect();
+
+        // Give in-flight COM LRPC DataSink callbacks (typically 7–30 ms) a bounded grace window
+        // so burst toasts coinciding with the 200 ms WAL watcher debounce never falsely downgrade
+        // a healthy DataSink into `DirectoryFallback`.
+        let deadline = Instant::now() + self.wal_grace;
+        let mut saw_datasink_delivery = false;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match raw_rx.recv_timeout(remaining) {
+                Ok(RawEvent::Shutdown) => return false,
+                Ok(RawEvent::Added(hint)) => {
+                    saw_datasink_delivery = true;
+                    self.handle_added(hint);
+                    break;
+                }
+                Ok(RawEvent::Updated(hint)) => {
+                    saw_datasink_delivery = true;
+                    self.handle_updated(hint);
+                    break;
+                }
+                Ok(RawEvent::Deleted(id_opt)) => {
+                    self.handle_deleted(id_opt);
+                }
+                Ok(RawEvent::ReconnectCatchUp) => {
+                    self.handle_reconnect_catch_up();
+                }
+                Ok(RawEvent::WalActivity) => {
+                    // Coalesce burst WAL signals within the active grace window.
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+
+        if saw_datasink_delivery {
+            return true;
+        }
+
+        let rows = (self.toasts_since)(self.last_id, 32);
+        if rows.iter().any(|r| initial_ids.contains(&r.id)) {
+            if load_mode(self.mode) == WpnSourceMode::DataSink {
+                store_mode(self.mode, WpnSourceMode::DirectoryFallback);
+                shell_win32::log_warn(format!(
+                    "wpn::datasink WAL watchdog caught {} missed toast(s) after {}ms DataSink grace window (Win11 26200 shared-svchost zombie); switching to DirectoryFallback",
+                    rows.len(),
+                    self.wal_grace.as_millis()
+                ));
+            }
+            self.dispatch_rows(rows);
+        }
+        true
+    }
+
+    fn run(mut self, raw_rx: &mpsc::Receiver<RawEvent>) {
+        while let Ok(raw) = raw_rx.recv() {
+            match raw {
+                RawEvent::Shutdown => break,
+                RawEvent::Added(hint) => self.handle_added(hint),
+                RawEvent::Updated(hint) => self.handle_updated(hint),
+                RawEvent::Deleted(id_opt) => self.handle_deleted(id_opt),
+                RawEvent::WalActivity => {
+                    if !self.handle_wal_activity(raw_rx) {
+                        break;
+                    }
+                }
+                RawEvent::ReconnectCatchUp => self.handle_reconnect_catch_up(),
+            }
+        }
+    }
 }
 
 fn store_mode(mode: &AtomicU8, next: WpnSourceMode) {
@@ -659,94 +836,23 @@ impl DataSinkGuard {
                     let _ = RoInitialize(RO_INIT_MULTITHREADED);
                 }
 
-                let mut last_id = baseline_id;
-                let mut seen: HashSet<u32> = HashSet::new();
-                let mut self_removed =
-                    SelfRemovedTracker::new(SELF_REMOVED_TTL, SELF_REMOVED_MAX_ENTRIES);
-
-                while let Ok(raw) = raw_rx.recv() {
-                    match raw {
-                        RawEvent::Shutdown => break,
-                        RawEvent::Added(hint) => {
-                            let mut rows = wpndb::toasts_since_with_retry(last_id, 32);
-                            if rows.is_empty()
-                                && let Some(hid) = hint
-                                && !seen.contains(&hid)
-                                && let Some(row) = wpndb::toast_by_id(hid)
-                            {
-                                rows.push(row);
-                            }
-                            dispatch_rows(
-                                rows,
-                                &mut last_id,
-                                &mut seen,
-                                remove_native_after_read,
-                                &mut self_removed,
-                                &on_event,
-                            );
-                        }
-                        RawEvent::Updated(hint) => {
-                            if let Some(hid) = hint
-                                && seen.contains(&hid)
-                                && let Some(row) = wpndb::toast_by_id(hid)
-                            {
-                                let notif = resolve_toast_row(&row);
-                                if remove_native_after_read {
-                                    try_remove_native_notification(row.id, &mut self_removed);
-                                }
-                                on_event(WpnEvent::Updated(notif));
-                            }
-                            let rows = wpndb::toasts_since(last_id, 16);
-                            dispatch_rows(
-                                rows,
-                                &mut last_id,
-                                &mut seen,
-                                remove_native_after_read,
-                                &mut self_removed,
-                                &on_event,
-                            );
-                        }
-                        RawEvent::Deleted(Some(id)) => {
-                            if !self_removed.consume_if_self_removed_at(id, Instant::now()) {
-                                on_event(WpnEvent::Deleted(Some(id)));
-                            }
-                        }
-                        RawEvent::Deleted(None) => {
-                            on_event(WpnEvent::Deleted(None));
-                        }
-                        RawEvent::WalActivity => {
-                            let rows = wpndb::toasts_since(last_id, 32);
-                            if !rows.is_empty() {
-                                if load_mode(&mode_dispatch) == WpnSourceMode::DataSink {
-                                    store_mode(&mode_dispatch, WpnSourceMode::DirectoryFallback);
-                                    shell_win32::log_warn(format!(
-                                        "wpn::datasink WAL watchdog caught {} missed toast(s) while DataSink was silent (Win11 26200 shared-svchost zombie); switching to DirectoryFallback",
-                                        rows.len()
-                                    ));
-                                }
-                                dispatch_rows(
-                                    rows,
-                                    &mut last_id,
-                                    &mut seen,
-                                    remove_native_after_read,
-                                    &mut self_removed,
-                                    &on_event,
-                                );
-                            }
-                        }
-                        RawEvent::ReconnectCatchUp => {
-                            let rows = wpndb::toasts_since(last_id, 32);
-                            dispatch_rows(
-                                rows,
-                                &mut last_id,
-                                &mut seen,
-                                remove_native_after_read,
-                                &mut self_removed,
-                                &on_event,
-                            );
-                        }
-                    }
-                }
+                let runner = DispatchRunner {
+                    mode: &mode_dispatch,
+                    last_id: baseline_id,
+                    seen: HashSet::new(),
+                    remove_native_after_read,
+                    self_removed: SelfRemovedTracker::new(
+                        SELF_REMOVED_TTL,
+                        SELF_REMOVED_MAX_ENTRIES,
+                    ),
+                    wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
+                    toasts_since: wpndb::toasts_since,
+                    toasts_since_retry: wpndb::toasts_since_with_retry,
+                    toast_by_id: wpndb::toast_by_id,
+                    remove_native: try_remove_native_notification,
+                    on_event,
+                };
+                runner.run(&raw_rx);
             })
             .map_err(|e| format!("spawn wpn-event-dispatch thread failed: {e}"))?;
 
@@ -888,5 +994,239 @@ mod tests {
         // Expired entries are pruned cleanly.
         tracker.mark_pending_at(400, t0);
         assert!(!tracker.consume_if_self_removed_at(400, t0 + Duration::from_secs(11)));
+    }
+
+    fn make_test_toast_row(id: u32, title: &str, body: &str) -> ToastRow {
+        ToastRow {
+            id,
+            handler_id: 1,
+            aumid: "com.test.wpn".into(),
+            parent_id: None,
+            payload: format!(
+                "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual></toast>"
+            ),
+            tag: format!("tag-{id}"),
+            group: String::new(),
+            arrival_time: 0,
+            display_name: Some("TestApp".into()),
+            handler_icon_uri: None,
+            handler_launch_args: None,
+        }
+    }
+
+    #[test]
+    fn wal_watchdog_grace_window_preserves_datasink_when_added_arrives_within_30ms() {
+        let mode = Arc::new(AtomicU8::new(MODE_DATASINK));
+        let (raw_tx, raw_rx) = mpsc::channel();
+        let db_rows = Arc::new(Mutex::new(vec![make_test_toast_row(101, "live-2", "Burst body")]));
+        let emitted = Arc::new(Mutex::new(Vec::<WpnEvent>::new()));
+
+        let mode_worker = Arc::clone(&mode);
+        let db_since = Arc::clone(&db_rows);
+        let db_retry = Arc::clone(&db_rows);
+        let db_by_id = Arc::clone(&db_rows);
+        let emitted_worker = Arc::clone(&emitted);
+
+        let started = Instant::now();
+        let worker = thread::spawn(move || {
+            let runner = DispatchRunner {
+                mode: &mode_worker,
+                last_id: 100,
+                seen: HashSet::new(),
+                remove_native_after_read: false,
+                self_removed: SelfRemovedTracker::new(SELF_REMOVED_TTL, SELF_REMOVED_MAX_ENTRIES),
+                wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
+                toasts_since: move |since: u32, _: usize| {
+                    db_since
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.id > since)
+                        .cloned()
+                        .collect()
+                },
+                toasts_since_retry: move |since: u32, _: usize| {
+                    db_retry
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.id > since)
+                        .cloned()
+                        .collect()
+                },
+                toast_by_id: move |id: u32| {
+                    db_by_id
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|r| r.id == id)
+                        .cloned()
+                },
+                remove_native: |_: u32, _: &mut SelfRemovedTracker| {},
+                on_event: move |ev: WpnEvent| {
+                    emitted_worker.lock().unwrap().push(ev);
+                },
+            };
+            runner.run(&raw_rx);
+        });
+
+        // WAL debounce expires right before DataSink's in-flight LRPC Added arrives 30 ms later.
+        raw_tx.send(RawEvent::WalActivity).unwrap();
+        thread::sleep(Duration::from_millis(30));
+        raw_tx.send(RawEvent::Added(Some(101))).unwrap();
+        raw_tx.send(RawEvent::Shutdown).unwrap();
+        worker.join().unwrap();
+
+        let elapsed = started.elapsed();
+        assert_eq!(
+            load_mode(&mode),
+            WpnSourceMode::DataSink,
+            "in-flight DataSink Added within grace window must NOT downgrade to DirectoryFallback"
+        );
+        assert!(
+            elapsed < Duration::from_millis(160),
+            "receiving Added should exit the 180ms grace window immediately (elapsed={elapsed:?})"
+        );
+        let events = emitted.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            WpnEvent::Added(n) => {
+                assert_eq!(n.id, 101);
+                assert_eq!(n.title, "live-2");
+                assert_eq!(n.body, "Burst body");
+            }
+            other => panic!("expected WpnEvent::Added(101), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wal_watchdog_switches_to_directory_fallback_after_silent_grace_timeout() {
+        let mode = Arc::new(AtomicU8::new(MODE_DATASINK));
+        let (raw_tx, raw_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::sync_channel::<WpnEvent>(4);
+        let db_rows = Arc::new(Mutex::new(vec![make_test_toast_row(102, "zombie", "Missed by DataSink")]));
+
+        let mode_worker = Arc::clone(&mode);
+        let db_since = Arc::clone(&db_rows);
+        let db_retry = Arc::clone(&db_rows);
+        let db_by_id = Arc::clone(&db_rows);
+
+        let started = Instant::now();
+        let worker = thread::spawn(move || {
+            let mut self_removed =
+                SelfRemovedTracker::new(SELF_REMOVED_TTL, SELF_REMOVED_MAX_ENTRIES);
+            // Simulate a pending self-removed loopback Deleted for prior notification 100.
+            self_removed.mark_pending_at(100, Instant::now());
+            let runner = DispatchRunner {
+                mode: &mode_worker,
+                last_id: 100,
+                seen: HashSet::new(),
+                remove_native_after_read: false,
+                self_removed,
+                wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
+                toasts_since: move |since: u32, _: usize| {
+                    db_since
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.id > since)
+                        .cloned()
+                        .collect()
+                },
+                toasts_since_retry: move |since: u32, _: usize| {
+                    db_retry
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.id > since)
+                        .cloned()
+                        .collect()
+                },
+                toast_by_id: move |id: u32| {
+                    db_by_id
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|r| r.id == id)
+                        .cloned()
+                },
+                remove_native: |_: u32, _: &mut SelfRemovedTracker| {},
+                on_event: move |ev: WpnEvent| {
+                    let _ = ev_tx.send(ev);
+                },
+            };
+            runner.run(&raw_rx);
+        });
+
+        // WAL fires and only a loopback Deleted(100) arrives; DataSink never delivers Added(102).
+        raw_tx.send(RawEvent::WalActivity).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        raw_tx.send(RawEvent::Deleted(Some(100))).unwrap();
+
+        let caught = ev_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("watchdog must catch missed toast after 180ms grace window");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "watchdog must wait the grace window before downgrading (elapsed={elapsed:?})"
+        );
+        assert_eq!(
+            load_mode(&mode),
+            WpnSourceMode::DirectoryFallback,
+            "silent DataSink past grace timeout must switch to DirectoryFallback"
+        );
+        match caught {
+            WpnEvent::Added(n) => {
+                assert_eq!(n.id, 102);
+                assert_eq!(n.title, "zombie");
+            }
+            other => panic!("expected WpnEvent::Added(102), got {other:?}"),
+        }
+
+        raw_tx.send(RawEvent::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn wal_watchdog_ignores_benign_wal_activity_without_waiting_or_downgrading() {
+        let mode = Arc::new(AtomicU8::new(MODE_DATASINK));
+        let (raw_tx, raw_rx) = mpsc::channel();
+        let emitted = Arc::new(Mutex::new(Vec::<WpnEvent>::new()));
+
+        let mode_worker = Arc::clone(&mode);
+        let emitted_worker = Arc::clone(&emitted);
+
+        let started = Instant::now();
+        let worker = thread::spawn(move || {
+            let runner = DispatchRunner {
+                mode: &mode_worker,
+                last_id: 100,
+                seen: HashSet::new(),
+                remove_native_after_read: false,
+                self_removed: SelfRemovedTracker::new(SELF_REMOVED_TTL, SELF_REMOVED_MAX_ENTRIES),
+                wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
+                toasts_since: |_: u32, _: usize| Vec::new(),
+                toasts_since_retry: |_: u32, _: usize| Vec::new(),
+                toast_by_id: |_: u32| None,
+                remove_native: |_: u32, _: &mut SelfRemovedTracker| {},
+                on_event: move |ev: WpnEvent| {
+                    emitted_worker.lock().unwrap().push(ev);
+                },
+            };
+            runner.run(&raw_rx);
+        });
+
+        raw_tx.send(RawEvent::WalActivity).unwrap();
+        raw_tx.send(RawEvent::Shutdown).unwrap();
+        worker.join().unwrap();
+
+        assert_eq!(load_mode(&mode), WpnSourceMode::DataSink);
+        assert!(emitted.lock().unwrap().is_empty());
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "benign WAL activity with 0 pending rows should skip the 180ms grace wait"
+        );
     }
 }

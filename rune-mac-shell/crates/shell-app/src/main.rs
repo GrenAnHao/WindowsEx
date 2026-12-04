@@ -762,32 +762,50 @@ fn main() {
             // Floating top-right desktop Toast Notification Banner window (strictly omitted in
             // headless modes and when both `--no-wpn-takeover` and `--no-tray-tap` are active;
             // 0 cards => 0 fps & GPU released).
-            let (mut toast_banner_app_opt, toast_banner_handle_opt, toast_banner_controller_opt) =
-                if !is_headless && (wpn_takeover_enabled || tray_tap_enabled) {
-                    let toast_banner_spec = AppSpec {
-                        poll: Some(toast_banner_poll),
-                        ..AppSpec::new(
-                            "Rune Toast Banner",
-                            (TOAST_BANNER_WIDTH_DIP, TOAST_BANNER_DEFAULT_HEIGHT_DIP),
-                            ToastBannerState::default,
-                            toast_banner_view,
-                        )
-                    };
-                    let app = App::new(toast_banner_spec).frame_latency(1).init(move || {
-                        let mut st = ToastBannerState::new(ToastBannerCallbacks::default());
-                        st.set_locale(initial_locale);
-                        st.shadow_margin_dip = POPOVER_SHADOW_MARGIN_DIP;
-                        st
-                    });
-                    let handle = app.handle();
-                    let ctrl = Arc::new(Mutex::new(ToastBannerController::new(
-                        handle.clone(),
-                        true,
-                    )));
-                    (Some(app), Some(handle), Some(ctrl))
-                } else {
-                    (None, None, None)
+            let (
+                mut toast_banner_app_opt,
+                toast_banner_handle_opt,
+                toast_banner_controller_opt,
+                toast_banner_callbacks_slot_opt,
+            ) = if !is_headless && (wpn_takeover_enabled || tray_tap_enabled) {
+                let toast_banner_spec = AppSpec {
+                    poll: Some(toast_banner_poll),
+                    ..AppSpec::new(
+                        "Rune Toast Banner",
+                        (
+                            TOAST_BANNER_WIDTH_DIP + POPOVER_SHADOW_MARGIN_DIP * 2.0,
+                            TOAST_BANNER_DEFAULT_HEIGHT_DIP + POPOVER_SHADOW_MARGIN_DIP * 2.0,
+                        ),
+                        ToastBannerState::default,
+                        toast_banner_view,
+                    )
                 };
+                // Populate real `ToastBannerCallbacks` once `runtime` is built (before factory
+                // returns), so `ToastBannerState::new(...)` receives live callbacks on Frame 0
+                // without relying on deferred `update()` drains while windowless.
+                let tb_callbacks_slot: Arc<Mutex<Option<ToastBannerCallbacks>>> =
+                    Arc::new(Mutex::new(None));
+                let tb_callbacks_init = Arc::clone(&tb_callbacks_slot);
+                let app = App::new(toast_banner_spec).frame_latency(1).init(move || {
+                    let callbacks = tb_callbacks_init
+                        .lock()
+                        .ok()
+                        .and_then(|mut slot| slot.take())
+                        .unwrap_or_default();
+                    let mut st = ToastBannerState::new(callbacks);
+                    st.set_locale(initial_locale);
+                    st.shadow_margin_dip = POPOVER_SHADOW_MARGIN_DIP;
+                    st
+                });
+                let handle = app.handle();
+                let ctrl = Arc::new(Mutex::new(ToastBannerController::new(
+                    handle.clone(),
+                    true,
+                )));
+                (Some(app), Some(handle), Some(ctrl), Some(tb_callbacks_slot))
+            } else {
+                (None, None, None, None)
+            };
 
             // Create deferred SpotlightIndexer only outside headless mode: scanning `%ProgramData%`
             // Start Menu `.lnk` shortcuts starts `>= 350ms` AFTER Dock Frame 0 presents!
@@ -852,6 +870,11 @@ fn main() {
                         Arc::clone(&runtime),
                         Arc::clone(tb_ctrl),
                     );
+                    if let Some(slot) = toast_banner_callbacks_slot_opt.as_ref()
+                        && let Ok(mut guard) = slot.lock()
+                    {
+                        *guard = Some(tb_callbacks.clone());
+                    }
                     let cfg_tb = runtime.current_motion_config();
                     let init_dark = runtime.effective_dark_theme();
                     tb_handle.update(move |st, _| {

@@ -196,8 +196,23 @@ impl ToastBannerController {
         if !self.last_hit_rects_dip.is_empty() || !self.last_backdrop_rects_dip.is_empty() {
             self.pending_show = false;
             self.present_live();
-        } else if !self.pending_show {
+        } else if self.pending_show {
+            // `submit_banner` woke this windowless surface before `update()` emitted its first
+            // `on_rects_changed`; pre-size/position the new HWND and keep `pending_show` armed so
+            // the imminent `on_rects_changed` callback presents it without a hide flash.
+            if let Some(placement) = self.last_placement {
+                handle.resize_instant(placement.outer_window_size_dip);
+                handle.set_position((
+                    placement.outer_window_rect_px.left,
+                    placement.outer_window_rect_px.top,
+                ));
+            }
+            self.set_visible_flag(true);
+        } else {
             self.hide_surface();
+            if self.release_on_close {
+                self.banner_handle.hide();
+            }
         }
     }
 
@@ -211,9 +226,11 @@ impl ToastBannerController {
             }
         }
         self.window_handle = None;
-        self.last_placement = None;
-        self.active_monitor = None;
-        self.set_visible_flag(false);
+        if !self.pending_show {
+            self.last_placement = None;
+            self.active_monitor = None;
+            self.set_visible_flag(false);
+        }
     }
 
     /// Frame-locked DirectComposition `HostBackdrop` sync invoked from Rune's `.on_frame_drawn`.
@@ -249,6 +266,9 @@ impl ToastBannerController {
             self.hide_surface();
             return;
         }
+        if self.surface.is_some() {
+            self.pending_show = false;
+        }
         self.present_live();
     }
 
@@ -273,7 +293,12 @@ impl ToastBannerController {
                 self.banner_handle.show();
             } else {
                 self.banner_handle.show();
-                self.present_live();
+                // Avoid calling `present_live()` while rects are still empty (before the
+                // immediately following `on_rects_changed` callback), which would falsely hide.
+                if !self.last_hit_rects_dip.is_empty() || !self.last_backdrop_rects_dip.is_empty() {
+                    self.pending_show = false;
+                    self.present_live();
+                }
             }
         } else {
             self.hide_surface();
@@ -354,8 +379,45 @@ impl ToastBannerController {
             })
     }
 
+    /// Prepares controller-side placement & visibility flags before waking a windowless or live
+    /// banner surface from [`Self::submit_banner`]. Returns the initial outer pixel position to
+    /// pass to `banner_handle.set_position(...)` when no HWND is attached yet.
+    fn prepare_wake_for_submit(&mut self) -> Option<(i32, i32)> {
+        if self.surface.is_none() {
+            let monitor = *self
+                .active_monitor
+                .get_or_insert_with(get_cursor_monitor_info);
+            let placement = compute_toast_banner_placement(
+                (TOAST_BANNER_WIDTH_DIP, TOAST_BANNER_DEFAULT_HEIGHT_DIP),
+                MENUBAR_HEIGHT_DIP,
+                TOAST_BANNER_DEFAULT_MARGIN_RIGHT_DIP,
+                TOAST_BANNER_DEFAULT_TOP_GAP_DIP,
+                TOAST_BANNER_DEFAULT_SHADOW_MARGIN_DIP,
+                monitor,
+            );
+            self.pending_show = true;
+            self.last_placement = Some(placement);
+            self.set_visible_flag(true);
+            Some((
+                placement.outer_window_rect_px.left,
+                placement.outer_window_rect_px.top,
+            ))
+        } else {
+            if self.surface.as_ref().is_some_and(|s| !s.is_visible()) {
+                self.pending_show = true;
+            }
+            self.set_visible_flag(true);
+            None
+        }
+    }
+
     /// Submits an incoming notification payload under `policy` (`3.3` gating) onto the Rune UI
     /// thread without ever blocking the caller.
+    ///
+    /// Mirrors [`super::VolumeHudController::show`]: because the toast banner window uses
+    /// `.windowless().release_gpu_when_closed()`, controller-side `set_position` + `show()` is
+    /// issued immediately after queuing `banner_handle.update(...)` whenever the banner should
+    /// appear so Rune creates the HWND and drains the queued `push_with_policy` update.
     pub fn submit_banner(
         controller: &Arc<Mutex<Self>>,
         runtime: &ShellRuntime,
@@ -364,10 +426,12 @@ impl ToastBannerController {
         tray_balloon: Option<TrayBalloonCallbackTarget>,
     ) {
         let decision = policy.evaluate();
+        let is_empty_body = input.body.trim().is_empty();
         // Fast 0-wakeup skip when suppressed and not an empty-body withdrawal signal.
-        if !decision.should_show_banner() && !input.body.trim().is_empty() {
+        if !decision.should_show_banner() && !is_empty_body {
             return;
         }
+        let should_wake = decision.should_show_banner() && !is_empty_body;
 
         let locale = runtime.locale();
         let dark = runtime.effective_dark_theme();
@@ -376,16 +440,29 @@ impl ToastBannerController {
         let rt_flag = runtime.effective_reduce_transparency();
         let now_unix = current_unix_secs();
 
-        let (banner_handle, anchor_px) = {
+        let (banner_handle, anchor_px, wake_position, should_dispatch_update) = {
             let mut ctrl = controller.lock().unwrap_or_else(|e| e.into_inner());
             ctrl.reduce_transparency = rt_flag;
-            // Anchor fresh banner stacks on whichever monitor currently holds the mouse cursor.
-            if !ctrl.visible_atomic.load(Ordering::Acquire) {
-                ctrl.active_monitor = Some(get_cursor_monitor_info());
-            }
+            let (wake_pos, dispatch) = if should_wake {
+                // Anchor fresh banner stacks on whichever monitor currently holds the mouse cursor.
+                if !ctrl.visible_atomic.load(Ordering::Acquire) {
+                    ctrl.active_monitor = Some(get_cursor_monitor_info());
+                }
+                (ctrl.prepare_wake_for_submit(), true)
+            } else {
+                // Empty-body withdrawal only needs an update when a surface or active stack exists.
+                let active = ctrl.surface.is_some()
+                    || ctrl.pending_show
+                    || ctrl.visible_atomic.load(Ordering::Acquire);
+                (None, active)
+            };
             let anchor = ctrl.balloon_anchor_px();
-            (ctrl.banner_handle.clone(), anchor)
+            (ctrl.banner_handle.clone(), anchor, wake_pos, dispatch)
         };
+
+        if !should_dispatch_update {
+            return;
+        }
 
         banner_handle.update(move |state, _| {
             state.set_locale(locale);
@@ -407,6 +484,13 @@ impl ToastBannerController {
                 let _ = post_balloon_show(target, anchor_px);
             }
         });
+
+        if should_wake {
+            if let Some(pos) = wake_position {
+                banner_handle.set_position(pos);
+            }
+            banner_handle.show();
+        }
     }
 }
 
@@ -776,5 +860,135 @@ mod tests {
             }
             other => panic!("expected Withdraw, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn windowless_submit_banner_wakes_only_when_allowed_and_non_empty() {
+        use shell_ui::{DockState, MenuBarState, PopoverState, SpotlightState, UiLocale};
+        use shell_win32::{MonitorMetrics, PinStore, ShellSettingsStore};
+
+        use crate::state::UiIconStore;
+
+        let pid = std::process::id();
+        let base = std::env::temp_dir().join(format!("rune_shell_toast_banner_wake_test_{pid}"));
+        let pin_path = base.with_extension("pins.json");
+        let settings_path = base.with_extension("settings.json");
+        let _ = std::fs::remove_file(&pin_path);
+        let _ = std::fs::remove_file(&settings_path);
+
+        let layout = crate::layout::compute_shell_layout_from_metrics(MonitorMetrics::from_raw(
+            0, 0, 2560, 1440, 144,
+        ));
+        let mb_app = rune::App::new(rune::AppSpec::new(
+            "Test MenuBar",
+            layout.menubar_size_dip,
+            MenuBarState::default,
+            shell_ui::menubar_view,
+        ));
+        let dock_app = rune::App::new(rune::AppSpec::new(
+            "Test Dock",
+            layout.dock_size_dip,
+            DockState::default,
+            shell_ui::dock_view,
+        ));
+        let pop_app = rune::App::new(rune::AppSpec::new(
+            "Test Popover",
+            (320.0, 240.0),
+            PopoverState::default,
+            shell_ui::popover_view,
+        ));
+        let sp_app = rune::App::new(rune::AppSpec::new(
+            "Test Spotlight",
+            (640.0, 64.0),
+            SpotlightState::default,
+            shell_ui::spotlight_view,
+        ));
+        let tb_app = rune::App::new(rune::AppSpec::new(
+            "Test Toast Banner",
+            (TOAST_BANNER_WIDTH_DIP, TOAST_BANNER_DEFAULT_HEIGHT_DIP),
+            ToastBannerState::default,
+            shell_ui::toast_banner_view,
+        ));
+
+        let runtime = ShellRuntime::new(
+            layout,
+            true,
+            Arc::new(UiIconStore::default()),
+            mb_app.handle(),
+            dock_app.handle(),
+            pop_app.handle(),
+            sp_app.handle(),
+            Vec::new(),
+            PinStore::load_or_seed_at(pin_path.clone(), Vec::new),
+            ShellSettingsStore::load_or_default_at(settings_path.clone()),
+            UiLocale::EnUs,
+            false,
+            None,
+        );
+
+        let controller = Arc::new(Mutex::new(ToastBannerController::new(
+            tb_app.handle(),
+            true,
+        )));
+        let visible_flag = controller.lock().unwrap().visible_flag();
+        assert!(!visible_flag.load(Ordering::Acquire));
+
+        let normal_policy = ToastPresentationPolicy::from_quns(false, false, 5);
+
+        // 1. Empty / whitespace body MUST NOT wake the windowless banner surface.
+        let empty_input = ToastBannerInput::new(1, "com.test.app", "Notes", "Note", "   ");
+        ToastBannerController::submit_banner(&controller, &runtime, empty_input, normal_policy, None);
+        {
+            let ctrl = controller.lock().unwrap();
+            assert!(ctrl.surface.is_none());
+            assert!(!ctrl.pending_show, "empty body must not set pending_show");
+            assert!(ctrl.last_placement.is_none());
+            assert!(!visible_flag.load(Ordering::Acquire));
+        }
+
+        // 2. Policy-suppressed notifications (DND, QUNS 3/4, pre-takeover disabled) MUST NOT wake.
+        for suppressed in [
+            ToastPresentationPolicy::from_quns(true, false, 5),
+            ToastPresentationPolicy::from_quns(false, true, 5),
+            ToastPresentationPolicy::from_quns(false, false, 3),
+            ToastPresentationPolicy::from_quns(false, false, 4),
+        ] {
+            let input = ToastBannerInput::new(2, "com.test.app", "Calendar", "Standup", "Starts in 5m");
+            ToastBannerController::submit_banner(&controller, &runtime, input, suppressed, None);
+            let ctrl = controller.lock().unwrap();
+            assert!(!ctrl.pending_show, "suppressed policy {suppressed:?} must not wake");
+            assert!(ctrl.last_placement.is_none());
+            assert!(!visible_flag.load(Ordering::Acquire));
+        }
+
+        // 3. Allowed policy + non-empty body while windowless MUST immediately arm `pending_show`,
+        //    compute initial top-right placement, and mark `visible_atomic = true` to wake Rune.
+        let live_input = ToastBannerInput::new(3, "com.test.notes", "Notes", "Reminder", "Ship fix");
+        ToastBannerController::submit_banner(&controller, &runtime, live_input, normal_policy, None);
+        {
+            let ctrl = controller.lock().unwrap();
+            assert!(ctrl.surface.is_none());
+            assert!(ctrl.pending_show, "windowless submit_banner must arm pending_show");
+            let placement = ctrl
+                .last_placement
+                .expect("windowless submit_banner must compute initial placement");
+            assert!(
+                placement.outer_window_size_dip.0
+                    >= TOAST_BANNER_WIDTH_DIP + POPOVER_SHADOW_MARGIN_DIP * 2.0 - 1.0
+            );
+            assert!(visible_flag.load(Ordering::Acquire));
+        }
+
+        // 4. Zero-card hide resets `pending_show`, `last_placement`, and `visible_atomic`.
+        {
+            let mut ctrl = controller.lock().unwrap();
+            ctrl.on_visibility_changed(false);
+            assert!(!ctrl.pending_show);
+            assert!(ctrl.last_placement.is_none());
+            assert!(!visible_flag.load(Ordering::Acquire));
+        }
+
+        let _ = std::fs::remove_file(&pin_path);
+        let _ = std::fs::remove_file(&settings_path);
     }
 }
