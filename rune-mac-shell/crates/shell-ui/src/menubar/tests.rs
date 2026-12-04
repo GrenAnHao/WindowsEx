@@ -569,7 +569,13 @@ fn menubar_dnd_moon_icon_is_centered_24x24_crescent() {
         icon_rt.set_transparent(true);
         icon_rt.frame(0.0);
         let target = rune::render::Offscreen::new(&gpu.device, 48, 48);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut icon_rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut icon_rt,
+        );
         let rgba = target.read(&gpu.device);
         let (mut x_min, mut x_max, mut y_min, mut y_max) = (48u32, 0u32, 48u32, 0u32);
         for y in 0..48u32 {

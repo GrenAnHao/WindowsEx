@@ -1265,7 +1265,13 @@ pub fn render_snapshot_to_png(cfg: &StudioCliConfig, out_path: &Path) -> Result<
         if let Some(pre_y) = cfg.scroll_before_dip {
             scroll_stage_runtime(&mut rt, pre_y);
         }
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &target,
+        &mut rt,
+    );
         let nav_key = format!("sb-page-{}", cfg.page.slug());
         click_runtime_key(&mut rt, &nav_key)?;
         rt.frame(1.0 / 60.0);
@@ -1303,7 +1309,13 @@ pub fn render_snapshot_to_png(cfg: &StudioCliConfig, out_path: &Path) -> Result<
     //    Pre-render the settled base page, click the live trigger button, and step `dt = 0.0`
     //    (exact Frame 0 of the newly mounted overlay).
     if let Some(ref trig) = cfg.trigger_overlay {
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &target,
+        &mut rt,
+    );
         match trig.as_str() {
             "menu" => click_runtime_key(&mut rt, "ov-trig-menu")?,
             "popover" => click_runtime_key(&mut rt, "ov-trig-popover")?,
@@ -1353,7 +1365,13 @@ pub fn render_snapshot_to_png(cfg: &StudioCliConfig, out_path: &Path) -> Result<
         rt.frame(0.0);
     }
 
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &target,
+        &mut rt,
+    );
     let rgba = target.read(&gpu.device);
 
     if let Some(parent) = out_path.parent()
@@ -1425,6 +1443,7 @@ fn main() {
     spec.poll = Some(on_poll_state);
 
     if let Err(err) = App::new(spec)
+        .compositor(macos_optical::OpticalCompositor::new())
         .init(move || {
             let mut st = build_initial_state(&cfg);
             st.load_saved_optical_presets_from_disk();

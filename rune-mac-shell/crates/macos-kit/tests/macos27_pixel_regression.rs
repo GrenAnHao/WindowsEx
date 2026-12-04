@@ -139,7 +139,13 @@ fn render_offscreen<S: 'static>(
     let pw = (w_dip * opts.scale).round() as u32;
     let ph = (h_dip * opts.scale).round() as u32;
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(
+        renderer,
+        &gpu.device,
+        &gpu.queue,
+        &target,
+        &mut rt,
+    );
     let px = target.read(&gpu.device);
     RenderedFrame { pw, ph, px }
 }
@@ -1501,6 +1507,11 @@ fn all_21_pointers_and_precompiled_misses_zero() {
         precompiled_misses(&gpu.device).unwrap_or(0),
         0,
         "rune::render::precompiled_misses must be 0 (BLAKE3 precompiled shaders intact)"
+    );
+    assert_eq!(
+        macos_optical::precompiled_misses(&gpu.device).unwrap_or(0),
+        0,
+        "macos_optical::precompiled_misses must be 0 (BLAKE3 precompiled shaders intact)"
     );
 }
 

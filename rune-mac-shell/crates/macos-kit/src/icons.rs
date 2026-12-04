@@ -936,7 +936,13 @@ mod tests {
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
         let target = Offscreen::new(&gpu.device, 56, 56);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         let rgba = target.read(&gpu.device);
 
         // Verify multiple distinct saturated color channels exist (yellow/green/blue/purple/red/orange).
@@ -1021,11 +1027,20 @@ mod tests {
         let sw = (720.0_f32 * 1.5).round() as u32;
         let sh = (380.0_f32 * 1.5).round() as u32;
         let sheet_target = Offscreen::new(&gpu.device, sw, sh);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &sheet_target, &mut sheet_rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &sheet_target,
+            &mut sheet_rt,
+        );
         let sheet_rgba = sheet_target.read(&gpu.device);
         maybe_save_qa_png("pointers_and_glyphs_150.png", sw, sh, &sheet_rgba);
 
         if let Some(misses) = precompiled_misses(&gpu.device) {
+            assert_eq!(misses, 0);
+        }
+        if let Some(misses) = macos_optical::precompiled_misses(&gpu.device) {
             assert_eq!(misses, 0);
         }
     }

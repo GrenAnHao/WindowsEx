@@ -227,7 +227,7 @@ fn dock_pointer_leave_300ms_and_pixel_identity() {
     let ph = (win_h_dip * scale).round() as u32;
     let target = Offscreen::new(&gpu.device, pw, ph);
 
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let initial_px = target.read(&gpu.device);
     save_artifact_png("dock_initial_resting_200.png", pw, ph, &initial_px);
 
@@ -247,7 +247,7 @@ fn dock_pointer_leave_300ms_and_pixel_identity() {
     assert_eq!(rt.state.hovered_index, Some(9));
     assert!(rt.state.is_tooltip_visible());
 
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let hovered_px = target.read(&gpu.device);
     save_artifact_png("dock_hovered_10th_200.png", pw, ph, &hovered_px);
     assert_ne!(
@@ -270,7 +270,7 @@ fn dock_pointer_leave_300ms_and_pixel_identity() {
     assert!(rt.state.last_pointer_x_in_pill().is_none());
     assert_eq!(anim_transitions.lock().unwrap().last().copied(), Some(false));
 
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let after_px = target.read(&gpu.device);
     save_artifact_png("dock_leave_300ms_200.png", pw, ph, &after_px);
 
@@ -380,7 +380,7 @@ fn popover_4k_2x_dual_hairline_bezel_and_alpha_zero_perimeter() {
         let pw = (ww * scale).round() as u32;
         let ph = (wh * scale).round() as u32;
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         assert_outer_1px_alpha_zero(&px, pw, ph, &format!("PopoverMenu@{scale}x"));
 
@@ -427,7 +427,7 @@ fn popover_4k_2x_dual_hairline_bezel_and_alpha_zero_perimeter() {
     let cpw = (cw * 2.0).round() as u32;
     let cph = (ch * 2.0).round() as u32;
     let cc_target = Offscreen::new(&gpu.device, cpw, cph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &cc_target, &mut cc_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &cc_target, &mut cc_rt);
     let cc_px = cc_target.read(&gpu.device);
     save_artifact_png("control_center_shadow_4k_200.png", cpw, cph, &cc_px);
     assert_outer_1px_alpha_zero(&cc_px, cpw, cph, "ControlCenter@2.0x");
@@ -467,7 +467,7 @@ fn popover_4k_2x_dual_hairline_bezel_and_alpha_zero_perimeter() {
     sp_rt.frame(0.0);
     let (spw, sph) = ((sw_dip * 2.0).round() as u32, (sh_dip * 2.0).round() as u32);
     let sp_target = Offscreen::new(&gpu.device, spw, sph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &sp_target, &mut sp_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &sp_target, &mut sp_rt);
     let sp_px = sp_target.read(&gpu.device);
     save_artifact_png("spotlight_bezel_200.png", spw, sph, &sp_px);
     assert_outer_1px_alpha_zero(&sp_px, spw, sph, "Spotlight@2.0x");

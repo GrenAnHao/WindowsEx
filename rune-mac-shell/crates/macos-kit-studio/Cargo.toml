@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 macos-kit = { workspace = true }
+macos-optical = { workspace = true }
 shell-ui = { workspace = true }
 rune = { workspace = true, features = ["tooling"] }
 mimalloc = { workspace = true }

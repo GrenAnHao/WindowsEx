@@ -420,7 +420,13 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
 
     let (spw, sph) = ((sw_dip * scale).round() as u32, (sh_dip * scale).round() as u32);
     let single_target = Offscreen::new(&gpu.device, spw, sph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &single_target, &mut single_rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &single_target,
+        &mut single_rt,
+    );
     let single_px = single_target.read(&gpu.device);
     save_png("toast_banner_dark_single_transparent.png", spw, sph, &single_px);
     assert_outer_perimeter_fully_transparent(&single_px, spw, sph, "dark_single_transparent");
@@ -485,7 +491,13 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
 
     let (dpw, dph) = ((dw_dip * scale).round() as u32, (dh_dip * scale).round() as u32);
     let dark_target = Offscreen::new(&gpu.device, dpw, dph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &dark_target, &mut dark_rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &dark_target,
+        &mut dark_rt,
+    );
     let dark_px = dark_target.read(&gpu.device);
     save_png("toast_banner_dark_stack_hover.png", dpw, dph, &dark_px);
 
@@ -516,7 +528,13 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
 
     let (lpw, lph) = ((lw_dip * scale).round() as u32, (lh_dip * scale).round() as u32);
     let light_target = Offscreen::new(&gpu.device, lpw, lph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &light_target, &mut light_rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &light_target,
+        &mut light_rt,
+    );
     let light_px = light_target.read(&gpu.device);
     save_png("toast_banner_light_stack_hover.png", lpw, lph, &light_px);
 
@@ -545,7 +563,13 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
     rt_dark_rt.frame(2.0 / 60.0);
     let (rtd_pw, rtd_ph) = ((rtd_w * scale).round() as u32, (rtd_h * scale).round() as u32);
     let rtd_target = Offscreen::new(&gpu.device, rtd_pw, rtd_ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &rtd_target, &mut rt_dark_rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &rtd_target,
+        &mut rt_dark_rt,
+    );
     let rtd_px = rtd_target.read(&gpu.device);
 
     let rt_light_state = build_demo_stack_state(false, true, UiLocale::EnUs, true);
@@ -569,7 +593,13 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
     rt_light_rt.frame(2.0 / 60.0);
     let (rtl_pw, rtl_ph) = ((rtl_w * scale).round() as u32, (rtl_h * scale).round() as u32);
     let rtl_target = Offscreen::new(&gpu.device, rtl_pw, rtl_ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &rtl_target, &mut rt_light_rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &rtl_target,
+        &mut rt_light_rt,
+    );
     let rtl_px = rtl_target.read(&gpu.device);
 
     // Stitch Dark + Light Reduce Transparency side-by-side into one crisp comparison sheet.

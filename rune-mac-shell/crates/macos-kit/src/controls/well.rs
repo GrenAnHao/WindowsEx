@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
+use macos_optical::{ConicWheelSpec, MacosOpticalElExt};
 use rune::{
-    Align, Color, ConicWheelSpec, El, Icon, Pixels, Shadow, Side, SurfaceFit, Tx, col, el, icon,
-    row,
+    Align, Color, El, Icon, Pixels, Shadow, Side, SurfaceFit, Tx, col, el, icon, row,
 };
 
 use crate::icons::MacIcon;
@@ -1190,12 +1190,21 @@ mod tests {
             let mut rt = Runtime::new(theme, build_sheet, (w_pt, h_pt), Env::new(theme.dark, scale));
             rt.frame(0.0);
             rt.frame(1.0 / 60.0);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &off, &mut rt);
+            macos_optical::render_runtime_to_offscreen(
+                &mut renderer,
+                &gpu.device,
+                &gpu.queue,
+                &off,
+                &mut rt,
+            );
             let rgba = off.read(&gpu.device);
             assert_eq!(rgba.len(), (pw * ph * 4) as usize);
             maybe_save_qa_png(name, pw, ph, &rgba);
         }
         if let Some(misses) = precompiled_misses(&gpu.device) {
+            assert_eq!(misses, 0);
+        }
+        if let Some(misses) = macos_optical::precompiled_misses(&gpu.device) {
             assert_eq!(misses, 0);
         }
     }

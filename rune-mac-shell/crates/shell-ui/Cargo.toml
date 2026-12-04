@@ -8,6 +8,7 @@ description = "Pure declarative Rune UI for macOS-inspired Liquid Glass MenuBar 
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
 macos-kit = { workspace = true, features = ["serde"] }
+macos-optical = { workspace = true }
 pollster = "1"
 rune = { workspace = true }
 serde = { version = "1", features = ["derive"] }

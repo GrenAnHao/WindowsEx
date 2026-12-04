@@ -1,0 +1,849 @@
+use std::mem::size_of;
+
+use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+use rune::{Color, Env, Runtime, el};
+
+use crate::compositor::shared_cache_for_offscreen;
+use crate::spec::{
+    SlotFrameUniform, conic_wheel_wgsl, liquid_glass_wgsl, progressive_blur_wgsl,
+};
+use crate::{
+    CartoucheSpec, ConicWheelSpec, ConicWheelUniform, FigmaBlendMode, InnerShadowSpec,
+    LiquidGlassSpec, LiquidGlassUniform, MacosOpticalElExt, PhysicalOpticalParams,
+    ProgressiveBlurMode, ProgressiveBlurSpec, ProgressiveBlurUniform, evict_device_cache,
+    precompiled_misses, render_runtime_to_offscreen,
+};
+
+#[test]
+fn uniform_sizes_and_wgsl_layouts_match_rust() {
+    assert_eq!(size_of::<LiquidGlassUniform>(), 320);
+    assert_eq!(size_of::<ProgressiveBlurUniform>(), 64);
+    assert_eq!(size_of::<ConicWheelUniform>(), 32);
+    assert_eq!(size_of::<SlotFrameUniform>(), 112);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rune::wgpu::naga::{
+            TypeInner,
+            back::pipeline_constants::process_overrides,
+            front::wgsl,
+            proc::Layouter,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+
+        let check = |label: &str, src: &str, struct_name: &str, expected_size: usize| {
+            let module = wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{label}: WGSL parse failed:\n{}", e.emit_to_string(src)));
+            let info = Validator::new(ValidationFlags::all(), Capabilities::default())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{label}: WGSL validation failed: {e}"));
+            let mut layouter = Layouter::default();
+            layouter.update(module.to_ctx()).expect("layout");
+            let (h, ty) = module
+                .types
+                .iter()
+                .find(|(_, t)| t.name.as_deref() == Some(struct_name))
+                .unwrap_or_else(|| panic!("{label}: missing struct {struct_name}"));
+            assert_eq!(
+                layouter[h].size as usize, expected_size,
+                "{label} {struct_name} size"
+            );
+            if let TypeInner::Struct { span, .. } = &ty.inner {
+                assert_eq!(*span as usize, expected_size, "{label} {struct_name} span");
+            }
+            for ep in &module.entry_points {
+                let _ = process_overrides(
+                    &module,
+                    &info,
+                    Some((ep.stage, &ep.name)),
+                    &Default::default(),
+                )
+                .unwrap_or_else(|e| panic!("{label} ({}): {e}", ep.name));
+            }
+        };
+
+        let lg = liquid_glass_wgsl();
+        let pb = progressive_blur_wgsl();
+        let cw = conic_wheel_wgsl();
+        check("liquid_glass.wgsl", &lg, "LiquidGlassUniform", 320);
+        check("liquid_glass.wgsl", &lg, "SlotFrameUniform", 112);
+        check("progressive_blur.wgsl", &pb, "ProgressiveBlurUniform", 64);
+        check("progressive_blur.wgsl", &pb, "SlotFrameUniform", 112);
+        check("conic_wheel.wgsl", &cw, "ConicWheelUniform", 32);
+        check("conic_wheel.wgsl", &cw, "SlotFrameUniform", 112);
+    }
+}
+
+fn render_view_opts<S: 'static>(
+    w: u32,
+    h: u32,
+    scale: f32,
+    transparent: bool,
+    state: S,
+    view: fn(&S, &mut rune::Cx<S>) -> rune::El,
+) -> Option<(Vec<u8>, Renderer, Gpu)> {
+    let gpu = Gpu::test_headless()?;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (w as f32 / scale, h as f32 / scale),
+        Env::new(false, scale),
+    );
+    if transparent {
+        rt.set_transparent(true);
+    }
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target = Offscreen::new(&gpu.device, w, h);
+    rt.frame(0.0);
+    render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
+    let rgba = target.read(&gpu.device);
+    Some((rgba, renderer, gpu))
+}
+
+fn render_view<S: 'static>(
+    w: u32,
+    h: u32,
+    scale: f32,
+    state: S,
+    view: fn(&S, &mut rune::Cx<S>) -> rune::El,
+) -> Option<(Vec<u8>, Renderer, Gpu)> {
+    render_view_opts(w, h, scale, false, state, view)
+}
+
+fn px_at(rgba: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * w + x) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+}
+
+#[test]
+fn all_four_builtin_effects_render_with_zero_precompiled_misses() {
+    let Some((rgba, _renderer, gpu)) = render_view(256, 256, 1.0, (), |_, _| {
+        el().w_full()
+            .h_full()
+            .fill(Color::WHITE)
+            .child(
+                MacosOpticalElExt::liquid_glass(
+                    el().absolute(8.0, 8.0).size(80.0, 50.0).radius(14.0),
+                    LiquidGlassSpec {
+                        frost_radius: 16.0,
+                        refraction: 0.70,
+                        depth: 30.0,
+                        cartouche: Some(CartoucheSpec {
+                            edge: 1,
+                            offset: 0.0,
+                            corner_anchored: false,
+                        }),
+                        ..LiquidGlassSpec::default()
+                    },
+                ),
+            )
+            .child(
+                MacosOpticalElExt::progressive_blur(
+                    el().absolute(110.0, 8.0).size(80.0, 40.0),
+                    ProgressiveBlurSpec::default(),
+                ),
+            )
+            .child(
+                MacosOpticalElExt::vibrant_blend(
+                    el().absolute(8.0, 100.0).size(80.0, 50.0).radius(8.0),
+                    Color {
+                        r: 0.0,
+                        g: 0.5,
+                        b: 1.0,
+                        a: 0.5,
+                    },
+                    FigmaBlendMode::LinearBurn,
+                ),
+            )
+            .child(
+                MacosOpticalElExt::conic_wheel(
+                    el().absolute(120.0, 100.0).size(80.0, 80.0),
+                    ConicWheelSpec::default(),
+                ),
+            )
+    }) else {
+        return;
+    };
+    assert_eq!(rgba.len(), 256 * 256 * 4);
+    assert_eq!(precompiled_misses(&gpu.device).unwrap_or(0), 0);
+}
+
+#[test]
+fn magnify_lens_center_has_zero_shadow_muddying_over_white() {
+    let lens = LiquidGlassSpec {
+        corner_smoothing: 0.6,
+        frost_radius: 0.0,
+        refraction: 0.90,
+        depth: 4.0,
+        dispersion: 0.0,
+        splay: 0.20,
+        light_angle_deg: 0.0,
+        light_intensity: 0.0,
+        hollow_shadow: Some((7.0, 6.0)),
+        unified_drop_shadow: None,
+        base_fills: [
+            ([1.0, 1.0, 1.0, 0.09], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+        ],
+        inner_shadows: [
+            Some(InnerShadowSpec {
+                offset_y: 3.0,
+                blur_radius: 0.5,
+                spread: -2.25,
+                color: [40.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0],
+                blend: FigmaBlendMode::LinearDodge,
+            }),
+            Some(InnerShadowSpec {
+                offset_y: -3.0,
+                blur_radius: 0.5,
+                spread: -2.25,
+                color: [40.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0],
+                blend: FigmaBlendMode::LinearDodge,
+            }),
+        ],
+        inside_stroke: Some((0.5, 1.0, FigmaBlendMode::LinearBurn)),
+        cartouche: None,
+        reduce_transparency: false,
+        high_contrast: false,
+        dark_mode: false,
+        lip_bezel: false,
+        physical: None,
+    };
+    let Some((rgba, _renderer, _gpu)) = render_view(200, 160, 2.0, lens, |lens, _| {
+        el().w_full().h_full().fill(Color::WHITE).child(
+            MacosOpticalElExt::liquid_glass(
+                el().absolute(30.0, 24.0).size(40.0, 24.0).radius(12.0),
+                *lens,
+            ),
+        )
+    }) else {
+        return;
+    };
+    let center = px_at(&rgba, 200, 100, 72);
+    for (ch, &val) in center.iter().enumerate().take(3) {
+        let delta = 255u8.abs_diff(val);
+        assert!(
+            delta < 2,
+            "MagnifyLens center pixel {center:?} muddied channel {ch} by {delta} LSB (must be < 2 LSB)"
+        );
+    }
+    let shadow_px = px_at(&rgba, 200, 100, 109);
+    assert!(
+        shadow_px[0] < 252,
+        "expected visible hollow shadow below MagnifyLens, got {shadow_px:?}"
+    );
+}
+
+#[test]
+fn liquid_glass_snell_bevel_shifts_sharp_blue_white_edge() {
+    let lens = LiquidGlassSpec {
+        corner_smoothing: 0.6,
+        frost_radius: 0.0,
+        refraction: 0.90,
+        depth: 4.0,
+        dispersion: 0.0,
+        splay: 0.20,
+        light_angle_deg: 0.0,
+        light_intensity: 0.0,
+        hollow_shadow: None,
+        unified_drop_shadow: None,
+        base_fills: [([0.0; 4], FigmaBlendMode::Normal); 3],
+        inner_shadows: [None, None],
+        inside_stroke: None,
+        cartouche: None,
+        reduce_transparency: false,
+        high_contrast: false,
+        dark_mode: false,
+        lip_bezel: false,
+        physical: None,
+    };
+    let blue = rune::color::hex("#0044ff").unwrap();
+    let Some((rgba, _renderer, _gpu)) = render_view(200, 120, 2.0, (lens, blue), |&(lens, blue), _| {
+        el().w_full()
+            .h_full()
+            .fill(Color::WHITE)
+            .child(el().absolute(0.0, 0.0).size(22.0, 60.0).fill(blue))
+            .child(MacosOpticalElExt::liquid_glass(
+                el().absolute(20.0, 10.0).size(60.0, 40.0).radius(8.0),
+                lens,
+            ))
+    }) else {
+        return;
+    };
+    let outside_blue = px_at(&rgba, 200, 35, 60);
+    assert!(
+        outside_blue[0] < 20 && outside_blue[2] > 230,
+        "expected blue backdrop outside, got {outside_blue:?}"
+    );
+    let mut shifted_white_pixels = 0u32;
+    for x in 40..44 {
+        let p = px_at(&rgba, 200, x, 60);
+        if p[0] > 180 && p[1] > 180 {
+            shifted_white_pixels += 1;
+        }
+    }
+    assert!(
+        shifted_white_pixels >= 2,
+        "expected >= 1.5 px Snell bevel shift pulling white into x=40..44, got {shifted_white_pixels} shifted pixels"
+    );
+}
+
+#[test]
+fn conic_wheel_renders_distinct_rgb_hues_at_0_120_240_degrees() {
+    let Some((rgba, _renderer, _gpu)) = render_view(128, 128, 1.0, (), |_, _| {
+        el().w_full().h_full().fill(Color::BLACK).child(
+            MacosOpticalElExt::conic_wheel(
+                el().absolute(14.0, 14.0).size(100.0, 100.0),
+                ConicWheelSpec {
+                    inner_border_alpha: 0.15,
+                    angle_offset_rad: 0.0,
+                },
+            ),
+        )
+    }) else {
+        return;
+    };
+    let sample_deg = |deg: f32| {
+        let rad = deg.to_radians();
+        let x = (64.0 + 42.0 * rad.cos()).round() as u32;
+        let y = (64.0 + 42.0 * rad.sin()).round() as u32;
+        px_at(&rgba, 128, x, y)
+    };
+    let p0 = sample_deg(0.0);
+    let p120 = sample_deg(120.0);
+    let p240 = sample_deg(240.0);
+    assert!(
+        p0[0] > 220 && p0[0] > p0[1] + 80 && p0[0] > p0[2] + 80,
+        "0° should be red-dominant, got {p0:?}"
+    );
+    assert!(
+        p120[2] > 220 && p120[2] > p120[0] + 60,
+        "120° should be blue-dominant, got {p120:?}"
+    );
+    assert!(
+        p240[1] > 220 && p240[1] > p240[2] + 80,
+        "240° should be green-dominant, got {p240:?}"
+    );
+}
+
+#[test]
+fn reduce_transparency_renders_opaque_matte_with_zero_refraction() {
+    let spec = LiquidGlassSpec {
+        frost_radius: 25.0,
+        refraction: 0.90,
+        depth: 30.0,
+        reduce_transparency: true,
+        high_contrast: true,
+        dark_mode: false,
+        ..LiquidGlassSpec::default()
+    };
+    assert!(!spec.needs_backdrop());
+    assert!(!spec.needs_pyramid());
+    let blue = rune::color::hex("#0044ff").unwrap();
+    let Some((rgba, _renderer, _gpu)) =
+        render_view_opts(128, 128, 1.0, true, (spec, blue), |&(spec, blue), _| {
+            el().w_full()
+                .h_full()
+                .fill(Color::TRANSPARENT)
+                .child(el().absolute(0.0, 0.0).size(64.0, 128.0).fill(blue))
+                .child(MacosOpticalElExt::liquid_glass(
+                    el().absolute(24.0, 24.0).size(80.0, 80.0).radius(12.0),
+                    spec,
+                ))
+        })
+    else {
+        return;
+    };
+    let left = px_at(&rgba, 128, 44, 64);
+    let right = px_at(&rgba, 128, 84, 64);
+    assert!(
+        right[3] >= 242,
+        "Reduce Transparency matte alpha must be >= 242, got {right:?}"
+    );
+    assert!(
+        left[0].abs_diff(right[0]) <= 12 && left[1].abs_diff(right[1]) <= 12,
+        "Reduce Transparency must not refract or bleed backdrop: left={left:?}, right={right:?}"
+    );
+}
+
+#[test]
+fn vibrant_blend_matches_w3c_srgb_formulas_within_one_lsb() {
+    let bg = rune::color::hex("#806040").unwrap();
+    let src = rune::color::hex("#405060").unwrap();
+    let Some((rgba, _renderer, _gpu)) = render_view(160, 40, 1.0, (bg, src), |&(bg, src), _| {
+        el().w_full()
+            .h_full()
+            .fill(bg)
+            .child(MacosOpticalElExt::vibrant_blend(
+                el().absolute(4.0, 4.0).size(32.0, 32.0),
+                src,
+                FigmaBlendMode::LinearDodge,
+            ))
+            .child(MacosOpticalElExt::vibrant_blend(
+                el().absolute(44.0, 4.0).size(32.0, 32.0),
+                src,
+                FigmaBlendMode::LinearBurn,
+            ))
+            .child(MacosOpticalElExt::vibrant_blend(
+                el().absolute(84.0, 4.0).size(32.0, 32.0),
+                src,
+                FigmaBlendMode::Luminosity,
+            ))
+            .child(MacosOpticalElExt::vibrant_blend(
+                el().absolute(124.0, 4.0).size(32.0, 32.0),
+                src,
+                FigmaBlendMode::Saturation,
+            ))
+    }) else {
+        return;
+    };
+    let ld = px_at(&rgba, 160, 20, 20);
+    for (got, exp) in ld[..3].iter().zip([192u8, 176, 160]) {
+        assert!(
+            got.abs_diff(exp) <= 1,
+            "LINEAR_DODGE mismatch: got={ld:?} expected≈(192,176,160)"
+        );
+    }
+    let lb = px_at(&rgba, 160, 60, 20);
+    assert_eq!(&lb[..3], &[0, 0, 0], "LINEAR_BURN mismatch: got={lb:?}");
+    let lum = px_at(&rgba, 160, 100, 20);
+    for (got, exp) in lum[..3].iter().zip([103u8, 71, 39]) {
+        assert!(
+            got.abs_diff(exp) <= 1,
+            "LUMINOSITY mismatch: got={lum:?} expected≈(103,71,39)"
+        );
+    }
+    let sat = px_at(&rgba, 160, 140, 20);
+    for (got, exp) in sat[..3].iter().zip([116u8, 100, 84]) {
+        assert!(
+            got.abs_diff(exp) <= 1,
+            "SATURATION mismatch: got={sat:?} expected≈(116,100,84)"
+        );
+    }
+}
+
+#[test]
+fn cpu_boot_flags_effect_slots_and_degraded_does_not_panic() {
+    use rune::render::cpu_boot::{CpuPainter, NeedsGpu, Scene, Target};
+
+    let mut rt = Runtime::new(
+        (),
+        |_, _| MacosOpticalElExt::liquid_glass(el().size(64.0, 64.0), LiquidGlassSpec::default()),
+        (64.0, 64.0),
+        Env::new(false, 1.0),
+    );
+    rt.frame(0.0);
+    let scene = Scene::new(
+        &rt.instances,
+        &rt.text.atlas,
+        &rt.images,
+        (64, 64),
+        rt.clear_color(),
+    )
+    .compositor(true);
+    assert_eq!(scene.needs_gpu(), Some(NeedsGpu::Effect));
+    let mut buf = vec![0u8; 64 * 64 * 4];
+    let mut painter = CpuPainter::new(1);
+    assert!(
+        painter
+            .paint(&scene.degraded(true), &mut Target::new(&mut buf, 64, 64))
+            .is_ok()
+    );
+}
+
+#[test]
+fn liquid_glass_over_transparent_surface_preserves_translucency_for_dcomp() {
+    let spec = LiquidGlassSpec {
+        frost_radius: 0.0,
+        refraction: 0.0,
+        depth: 0.0,
+        light_intensity: 0.6,
+        base_fills: [
+            ([0.96, 0.96, 0.96, 0.50], FigmaBlendMode::Luminosity),
+            ([0.0; 4], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+        ],
+        ..LiquidGlassSpec::default()
+    };
+    let Some((rgba, _renderer, _gpu)) = render_view_opts(128, 128, 1.0, true, spec, |&spec, _| {
+        el().w_full().h_full().fill(Color::TRANSPARENT).child(
+            MacosOpticalElExt::liquid_glass(
+                el().absolute(24.0, 24.0).size(80.0, 80.0).radius(16.0),
+                spec,
+            ),
+        )
+    }) else {
+        return;
+    };
+    let outside = px_at(&rgba, 128, 4, 4);
+    assert_eq!(
+        outside[3], 0,
+        "expected transparent DComp background outside glass, got {outside:?}"
+    );
+    let center = px_at(&rgba, 128, 64, 64);
+    assert!(
+        center[3] > 100 && center[3] < 160,
+        "LiquidGlass over transparent DComp surface must stay translucent (~128), got {center:?}"
+    );
+}
+
+#[test]
+fn liquid_glass_popover_cartouche_and_ancestor_clip_work() {
+    let spec = LiquidGlassSpec {
+        frost_radius: 0.0,
+        refraction: 0.0,
+        depth: 0.0,
+        light_intensity: 0.0,
+        base_fills: [
+            ([0.1, 0.3, 0.9, 1.0], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+        ],
+        cartouche: Some(CartoucheSpec {
+            edge: 1,
+            offset: 0.0,
+            corner_anchored: false,
+        }),
+        ..LiquidGlassSpec::default()
+    };
+    let Some((rgba, _renderer, _gpu)) = render_view(200, 140, 1.0, spec, |&spec, _| {
+        el().w_full()
+            .h_full()
+            .fill(Color::WHITE)
+            .child(MacosOpticalElExt::liquid_glass(
+                el().absolute(20.0, 20.0).size(80.0, 60.0).radius(16.0),
+                spec,
+            ))
+            .child(
+                el().absolute(110.0, 20.0)
+                    .size(40.0, 60.0)
+                    .clip_soft(0.0)
+                    .child(MacosOpticalElExt::liquid_glass(
+                        el().absolute(0.0, 0.0).size(80.0, 60.0).radius(10.0),
+                        LiquidGlassSpec {
+                            cartouche: None,
+                            ..spec
+                        },
+                    )),
+            )
+    }) else {
+        return;
+    };
+    let arrow = px_at(&rgba, 200, 60, 85);
+    assert!(
+        arrow[2] > 180 && arrow[0] < 80,
+        "expected blue Cartouche protrusion at (60,85), got {arrow:?}"
+    );
+    let inside = px_at(&rgba, 200, 130, 50);
+    let clipped = px_at(&rgba, 200, 170, 50);
+    assert!(
+        inside[2] > 180 && inside[0] < 80,
+        "expected glass inside clip at (130,50), got {inside:?}"
+    );
+    assert_eq!(
+        clipped,
+        [255, 255, 255, 255],
+        "expected ancestor clip to mask glass at (170,50)"
+    );
+}
+
+#[test]
+fn progressive_blur_scroll_edge_and_sidebar_dual_blur_render_and_respect_reduce_transparency() {
+    let blue = rune::color::hex("#0044ff").unwrap();
+    let scroll_spec = ProgressiveBlurSpec {
+        axis_start_frac: [0.5, 0.0],
+        axis_end_frac: [0.5, 1.0],
+        start_sigma: 0.0,
+        end_sigma: 10.0,
+        screen_alpha: 0.35,
+        mode: ProgressiveBlurMode::ScrollEdgeSoft,
+        ..ProgressiveBlurSpec::default()
+    };
+    let sidebar_spec = ProgressiveBlurSpec {
+        start_sigma: 40.0,
+        end_sigma: 60.0,
+        screen_alpha: 0.45,
+        sidebar_lum_tint: Some([0.92, 0.92, 0.94]),
+        sidebar_sat_tint: Some([0.5, 0.5, 0.5]),
+        mode: ProgressiveBlurMode::SidebarDualBlur,
+        ..ProgressiveBlurSpec::default()
+    };
+    let Some((rgba, _renderer, _gpu)) = render_view(
+        200,
+        120,
+        1.0,
+        (blue, scroll_spec, sidebar_spec),
+        |&(blue, scroll_spec, sidebar_spec), _| {
+            el().w_full()
+                .h_full()
+                .fill(Color::WHITE)
+                .child(el().absolute(0.0, 0.0).size(50.0, 120.0).fill(blue))
+                .child(MacosOpticalElExt::progressive_blur(
+                    el().absolute(10.0, 10.0).size(80.0, 100.0),
+                    scroll_spec,
+                ))
+                .child(el().absolute(110.0, 0.0).size(40.0, 120.0).fill(blue))
+                .child(MacosOpticalElExt::progressive_blur(
+                    el().absolute(110.0, 10.0).size(80.0, 100.0).radius(12.0),
+                    sidebar_spec,
+                ))
+        },
+    ) else {
+        return;
+    };
+    let top_diff = px_at(&rgba, 200, 49, 12)[0].abs_diff(px_at(&rgba, 200, 51, 12)[0]);
+    let bot_diff = px_at(&rgba, 200, 49, 104)[0].abs_diff(px_at(&rgba, 200, 51, 104)[0]);
+    assert!(
+        top_diff > bot_diff + 40,
+        "ScrollEdgeSoft should blur progressively: top_diff={top_diff}, bot_diff={bot_diff}"
+    );
+    let sb_diff = px_at(&rgba, 200, 148, 60)[0].abs_diff(px_at(&rgba, 200, 152, 60)[0]);
+    assert!(
+        sb_diff < 40,
+        "SidebarDualBlur should diffuse sharp split, got diff={sb_diff}"
+    );
+
+    let rt_spec = ProgressiveBlurSpec {
+        reduce_transparency: true,
+        ..sidebar_spec
+    };
+    assert!(!rt_spec.needs_backdrop());
+    assert!(!rt_spec.needs_pyramid());
+    let Some((rt_rgba, _rt_renderer, _gpu)) =
+        render_view_opts(120, 120, 1.0, true, rt_spec, |&rt_spec, _| {
+            el().w_full()
+                .h_full()
+                .fill(Color::TRANSPARENT)
+                .child(MacosOpticalElExt::progressive_blur(
+                    el().absolute(20.0, 20.0).size(80.0, 80.0),
+                    rt_spec,
+                ))
+        })
+    else {
+        return;
+    };
+    assert!(px_at(&rt_rgba, 120, 60, 60)[3] >= 242);
+}
+
+#[test]
+fn physical_snell_3d_path_and_jelly_deform_render_accurately() {
+    let air_spec = LiquidGlassSpec {
+        frost_radius: 0.0,
+        physical: Some(PhysicalOpticalParams {
+            profile_mode: 1,
+            bezel_width_pt: 12.0,
+            glass_thickness_pt: 16.0,
+            ior: 1.0,
+            dispersion: 0.0,
+            lip_mix: 0.0,
+            frost_mix: 0.0,
+            tint_alpha: 0.0,
+            squircle_n: 2.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.0,
+            specular_falloff: 5.0,
+            specular_saturation: 1.0,
+            opposite_rim_gain: 0.0,
+            jelly_deform: [1.0, 1.0, 0.0, 0.0],
+        }),
+        ..LiquidGlassSpec::default()
+    };
+    let blue = rune::color::hex("#0044ff").unwrap();
+    let Some((air_rgba, _, gpu)) =
+        render_view(160, 120, 1.0, (air_spec, blue), |&(spec, blue), _| {
+            el().w_full()
+                .h_full()
+                .fill(Color::WHITE)
+                .child(el().absolute(0.0, 0.0).size(80.0, 120.0).fill(blue))
+                .child(MacosOpticalElExt::liquid_glass(
+                    el().absolute(40.0, 30.0).size(80.0, 60.0).radius(18.0),
+                    spec,
+                ))
+        })
+    else {
+        return;
+    };
+    assert_eq!(precompiled_misses(&gpu.device).unwrap_or(0), 0);
+    let left_air = px_at(&air_rgba, 160, 60, 60);
+    let right_air = px_at(&air_rgba, 160, 100, 60);
+    assert!(
+        left_air[2] > 235 && left_air[0] < 15,
+        "IOR=1 left air identity broken: {left_air:?}"
+    );
+    assert!(
+        right_air[0] > 250 && right_air[2] > 250,
+        "IOR=1 right air identity broken: {right_air:?}"
+    );
+
+    let lens_spec = LiquidGlassSpec {
+        frost_radius: 0.0,
+        physical: Some(PhysicalOpticalParams {
+            profile_mode: 1,
+            bezel_width_pt: 12.0,
+            glass_thickness_pt: 18.0,
+            ior: 1.52,
+            dispersion: 0.08,
+            lip_mix: 0.0,
+            frost_mix: 0.0,
+            tint_alpha: 0.02,
+            squircle_n: 2.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.65,
+            specular_falloff: 5.0,
+            specular_saturation: 3.0,
+            opposite_rim_gain: 0.45,
+            jelly_deform: [1.22, 1.0 / 1.22, 0.14, 0.18],
+        }),
+        ..LiquidGlassSpec::default()
+    };
+    let Some((lens_rgba, _, _)) =
+        render_view(200, 120, 2.0, (lens_spec, blue), |&(spec, blue), _| {
+            el().w_full()
+                .h_full()
+                .fill(Color::WHITE)
+                .child(el().absolute(0.0, 0.0).size(22.0, 60.0).fill(blue))
+                .child(MacosOpticalElExt::liquid_glass(
+                    el().absolute(20.0, 10.0).size(60.0, 40.0).radius(8.0),
+                    spec,
+                ))
+        })
+    else {
+        return;
+    };
+    let center_p = px_at(&lens_rgba, 200, 100, 60);
+    assert!(
+        center_p[0] > 245 && center_p[1] > 245 && center_p[2] > 245,
+        "center={center_p:?}"
+    );
+    let stretched_outer = px_at(&lens_rgba, 200, 34, 60);
+    assert_ne!(
+        stretched_outer,
+        [0, 68, 255, 255],
+        "expected jelly-stretched rim/bezel at x=34, got {stretched_outer:?}"
+    );
+}
+
+#[test]
+fn shared_device_cache_reuses_lg_pipeline_across_renderers_and_skips_unused_shaders() {
+    let Some(gpu) = Gpu::test_headless() else {
+        return;
+    };
+    evict_device_cache(&gpu.device);
+    let shared = shared_cache_for_offscreen(&gpu.device);
+    assert!(!shared.lg.is_compiled());
+    assert!(!shared.pb.is_compiled());
+    assert!(!shared.cw.is_compiled());
+
+    let rt_spec = LiquidGlassSpec {
+        frost_radius: 0.0,
+        reduce_transparency: true,
+        dark_mode: false,
+        base_fills: [
+            ([0.96, 0.97, 0.98, 0.99], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+        ],
+        ..LiquidGlassSpec::default()
+    };
+
+    let mut rt_a = Runtime::new(
+        rt_spec,
+        |&spec, _| {
+            el().w_full().h_full().fill(Color::BLACK).child(
+                MacosOpticalElExt::liquid_glass(
+                    el().absolute(10.0, 10.0).size(40.0, 20.0).radius(10.0),
+                    spec,
+                ),
+            )
+        },
+        (60.0, 40.0),
+        Env::new(true, 1.0),
+    );
+    rt_a.frame(0.0);
+
+    let mut renderer_a = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target_a = Offscreen::new(&gpu.device, 60, 40);
+    render_runtime_to_offscreen(&mut renderer_a, &gpu.device, &gpu.queue, &target_a, &mut rt_a);
+    let px_a = target_a.read(&gpu.device);
+
+    assert!(
+        shared.lg.is_compiled(),
+        "lg shader must compile on first LG draw"
+    );
+    assert!(
+        !shared.pb.is_compiled(),
+        "pb shader must remain lazy when unused"
+    );
+    assert!(
+        !shared.cw.is_compiled(),
+        "cw shader must remain lazy when unused"
+    );
+    let mid_a = px_at(&px_a, 60, 30, 20);
+    assert!(
+        mid_a[0] > 200 && mid_a[1] > 200 && mid_a[2] > 200,
+        "unexpected center pixel {mid_a:?}"
+    );
+
+    drop(renderer_a);
+    let mut rt_b = Runtime::new(
+        rt_spec,
+        |&spec, _| {
+            el().w_full().h_full().fill(Color::BLACK).child(
+                MacosOpticalElExt::liquid_glass(
+                    el().absolute(10.0, 10.0).size(40.0, 20.0).radius(10.0),
+                    spec,
+                ),
+            )
+        },
+        (60.0, 40.0),
+        Env::new(true, 1.0),
+    );
+    rt_b.frame(0.0);
+    let mut renderer_b = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target_b = Offscreen::new(&gpu.device, 60, 40);
+    render_runtime_to_offscreen(&mut renderer_b, &gpu.device, &gpu.queue, &target_b, &mut rt_b);
+    let px_b = target_b.read(&gpu.device);
+    assert_eq!(
+        px_a, px_b,
+        "cross-Renderer cached LG pipeline must produce identical pixels"
+    );
+
+    drop(renderer_b);
+    evict_device_cache(&gpu.device);
+}
+
+#[test]
+fn isolated_layer_opacity_liquid_glass_renders_correctly() {
+    let spec = LiquidGlassSpec {
+        frost_radius: 8.0,
+        refraction: 0.0,
+        depth: 0.0,
+        light_intensity: 0.0,
+        base_fills: [
+            ([0.1, 0.4, 0.9, 1.0], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+        ],
+        ..LiquidGlassSpec::default()
+    };
+    let Some((rgba, _, gpu)) = render_view(160, 120, 1.0, spec, |&spec, _| {
+        el().w_full().h_full().fill(Color::WHITE).child(
+            el().absolute(20.0, 15.0)
+                .size(120.0, 90.0)
+                .group_opacity(0.6, 0.6)
+                .child(MacosOpticalElExt::liquid_glass(
+                    el().absolute(20.0, 15.0).size(80.0, 60.0).radius(12.0),
+                    spec,
+                )),
+        )
+    }) else {
+        return;
+    };
+    assert_eq!(precompiled_misses(&gpu.device).unwrap_or(0), 0);
+    let center = px_at(&rgba, 160, 80, 60);
+    assert!(
+        u16::from(center[2]) > u16::from(center[0]) + 40,
+        "expected blue-tinted liquid glass inside isolated opacity layer, got {center:?}"
+    );
+}

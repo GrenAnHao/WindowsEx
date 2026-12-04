@@ -1,6 +1,6 @@
 //! macOS 27 `MacPopover` (`GlassTier::Popover`, `r = 20pt`, `20pt` padding, `8pt` gap,
 //! unified native GPU `BOOLEAN_OPERATION(UNION)` 12-direction Cartouche SDF via
-//! `apply_liquid_glass_with_spec` + `rune::CartoucheSpec`, arrow-tip anchored spring reveal,
+//! `apply_liquid_glass_with_spec` + `macos_optical::CartoucheSpec`, arrow-tip anchored spring reveal,
 //! WWDC25 `container_leads_content_anim`, and `Alpha == 0` outer shadow headroom).
 //!
 //! Official Figma node provenance (`207:14483` / `121:11291`, fixing `T3-P2-04`):
@@ -12,7 +12,8 @@
 //! - 8 corner-anchored asymmetric `39.01/39.02 × 30.5 pt` cartouches wrapping smoothly into the
 //!   `r = 20pt` superellipse corner arc (e.g. `Bottom (Trailing)` `4336:13276` / `121:11316`).
 
-use rune::{Align, Anim, CartoucheSpec, El, Side, Spring, TextStyle, Transition, Vec2, col, row, text};
+use macos_optical::CartoucheSpec;
+use rune::{Align, Anim, El, Side, Spring, TextStyle, Transition, Vec2, col, row, text};
 
 use crate::materials::{
     apply_density_glass, apply_elevation_shadow, apply_popover_density_glass, shadow_wrapper,

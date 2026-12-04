@@ -8,10 +8,12 @@ use std::f32::consts::PI;
 use macos_kit::materials::liquid_glass_spec_for_tier;
 use macos_kit::tokens::glass::DOCK_GLASS_PRESET;
 use macos_kit::{GlassBackdropMode, GlassTier, MacTheme};
+use macos_optical::{
+    CartoucheSpec, FigmaBlendMode, InnerShadowSpec, LiquidGlassSpec, MacosOpticalElExt,
+};
 use rune::{
-    Align, Anim, CartoucheSpec, Color, Cx, El, FigmaBlendMode, Icon, InnerShadowSpec,
-    LiquidGlassSpec, PointerEvent, Shadow, SurfaceFit, TextStyle, Transition, Tx, col, el, icon,
-    row, text,
+    Align, Anim, Color, Cx, El, Icon, PointerEvent, Shadow, SurfaceFit, TextStyle, Transition, Tx,
+    col, el, icon, row, text,
 };
 
 use crate::colors::{

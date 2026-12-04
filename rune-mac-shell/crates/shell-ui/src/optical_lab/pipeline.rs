@@ -479,7 +479,13 @@ fn render_rune_offscreen_rgba(dark: bool, scale: u32, segmented_labels: bool) ->
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &target,
+        &mut rt,
+    );
     let rgba = target.read(&gpu.device);
     if let Ok(mut guard) = cache.lock() {
         while guard.len() >= 2 {

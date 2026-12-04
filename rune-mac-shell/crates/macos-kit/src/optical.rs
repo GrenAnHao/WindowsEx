@@ -268,10 +268,10 @@ impl OpticalTuning {
     }
 
     /// Converts this optical tuning + 2D jelly deformation vector `[sx_eff, sy_eff, shear, tilt_rad]`
-    /// directly into Rune's native GPU [`rune::PhysicalOpticalParams`].
+    /// directly into the GPU [`macos_optical::PhysicalOpticalParams`].
     #[inline]
-    pub fn to_physical_params(self, jelly_deform: [f32; 4]) -> rune::PhysicalOpticalParams {
-        rune::PhysicalOpticalParams {
+    pub fn to_physical_params(self, jelly_deform: [f32; 4]) -> macos_optical::PhysicalOpticalParams {
+        macos_optical::PhysicalOpticalParams {
             profile_mode: self.profile as u32,
             bezel_width_pt: self.bezel_width_px.clamp(2.0, 72.0),
             glass_thickness_pt: self.glass_thickness_px.clamp(0.0, 96.0),

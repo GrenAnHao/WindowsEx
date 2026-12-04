@@ -1160,6 +1160,7 @@ impl SecondaryMenuBarHost {
                     menubar_view,
                 )
             })
+            .compositor(macos_optical::OpticalCompositor::new())
             .frame_latency(1)
             .init(move || init_mb_state)
             .on_window_geometry(|state, geom, _| {

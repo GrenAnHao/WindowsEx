@@ -655,7 +655,13 @@ fn gpu_hard_and_soft_scroll_have_zero_pixels_above_top_edge_and_clean_corners() 
         rt.frame(2.0 / 60.0);
         assert!((rt.state.scroll.current_offset_y() - 440.0).abs() < 0.5);
 
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         let rgba = target.read(&gpu.device);
         let stride = CANVAS_W as usize * 4;
 
@@ -734,12 +740,24 @@ fn gpu_hard_and_soft_scroll_have_zero_pixels_above_top_edge_and_clean_corners() 
     live_rt.update(|_, tx| tx.scroll_to_bottom_instant("pixel-scroll-vp"));
     live_rt.frame(1.0 / 60.0);
     live_rt.frame(2.0 / 60.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &hidpi_target, &mut live_rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &hidpi_target,
+        &mut live_rt,
+    );
 
     // Switch live to Hard ("清晰边缘") while staying scrolled at 440 / 440 pt.
     live_rt.update(|s, _| s.edge_style = ScrollEdgeStyle::Hard);
     live_rt.frame(3.0 / 60.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &hidpi_target, &mut live_rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &hidpi_target,
+        &mut live_rt,
+    );
     let rgba_hi = hidpi_target.read(&gpu.device);
     let stride_hi = pw as usize * 4;
     let top_px = (BOX_Y * scale).floor() as usize;

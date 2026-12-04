@@ -11,11 +11,12 @@
 //! - Honors `reduce_transparency` (`>= 0.95` opaque matte, 0 GPU blur/refraction passes) and
 //!   `high_contrast` (`IC` accent/border contrast boost).
 
-use rune::color::srgb_encode;
-use rune::{
-    CartoucheSpec, Color, El, InnerShadowSpec, LiquidGlassSpec, PhysicalOpticalParams,
-    ProgressiveBlurMode, ProgressiveBlurSpec, Shadow, Spring, Transition, el,
+use macos_optical::{
+    CartoucheSpec, InnerShadowSpec, LiquidGlassSpec, MacosOpticalElExt, PhysicalOpticalParams,
+    ProgressiveBlurMode, ProgressiveBlurSpec,
 };
+use rune::color::srgb_encode;
+use rune::{Color, El, Shadow, Spring, Transition, el};
 
 use crate::optical::{OpticalComponentKind, SurfaceProfile};
 use crate::theme::{ControlState, GlassBackdropMode, MacTheme};
@@ -34,55 +35,55 @@ use crate::tokens::glass::{
 };
 
 // ---------------------------------------------------------------------------
-// Blend Mode Bridge (`macos_kit::FigmaBlendMode` <-> `rune::FigmaBlendMode`)
+// Blend Mode Bridge (`macos_kit::FigmaBlendMode` <-> `macos_optical::FigmaBlendMode`)
 // ---------------------------------------------------------------------------
 
-/// Losslessly converts `macos_kit`'s [`FigmaBlendMode`] token into Rune's GPU [`rune::FigmaBlendMode`].
+/// Losslessly converts `macos_kit`'s [`FigmaBlendMode`] token into Rune's GPU [`macos_optical::FigmaBlendMode`].
 #[inline]
-pub const fn to_rune_blend(mode: FigmaBlendMode) -> rune::FigmaBlendMode {
+pub const fn to_rune_blend(mode: FigmaBlendMode) -> macos_optical::FigmaBlendMode {
     match mode {
-        FigmaBlendMode::Normal => rune::FigmaBlendMode::Normal,
-        FigmaBlendMode::Multiply => rune::FigmaBlendMode::Multiply,
-        FigmaBlendMode::Screen => rune::FigmaBlendMode::Screen,
-        FigmaBlendMode::Overlay => rune::FigmaBlendMode::Overlay,
-        FigmaBlendMode::Darken => rune::FigmaBlendMode::Darken,
-        FigmaBlendMode::Lighten => rune::FigmaBlendMode::Lighten,
-        FigmaBlendMode::ColorDodge => rune::FigmaBlendMode::ColorDodge,
-        FigmaBlendMode::LinearBurn => rune::FigmaBlendMode::LinearBurn,
-        FigmaBlendMode::LinearDodge => rune::FigmaBlendMode::LinearDodge,
-        FigmaBlendMode::Luminosity => rune::FigmaBlendMode::Luminosity,
-        FigmaBlendMode::Saturation => rune::FigmaBlendMode::Saturation,
+        FigmaBlendMode::Normal => macos_optical::FigmaBlendMode::Normal,
+        FigmaBlendMode::Multiply => macos_optical::FigmaBlendMode::Multiply,
+        FigmaBlendMode::Screen => macos_optical::FigmaBlendMode::Screen,
+        FigmaBlendMode::Overlay => macos_optical::FigmaBlendMode::Overlay,
+        FigmaBlendMode::Darken => macos_optical::FigmaBlendMode::Darken,
+        FigmaBlendMode::Lighten => macos_optical::FigmaBlendMode::Lighten,
+        FigmaBlendMode::ColorDodge => macos_optical::FigmaBlendMode::ColorDodge,
+        FigmaBlendMode::LinearBurn => macos_optical::FigmaBlendMode::LinearBurn,
+        FigmaBlendMode::LinearDodge => macos_optical::FigmaBlendMode::LinearDodge,
+        FigmaBlendMode::Luminosity => macos_optical::FigmaBlendMode::Luminosity,
+        FigmaBlendMode::Saturation => macos_optical::FigmaBlendMode::Saturation,
     }
 }
 
-/// Losslessly converts Rune's [`rune::FigmaBlendMode`] back into `macos_kit`'s [`FigmaBlendMode`].
+/// Losslessly converts Rune's [`macos_optical::FigmaBlendMode`] back into `macos_kit`'s [`FigmaBlendMode`].
 #[inline]
-pub const fn from_rune_blend(mode: rune::FigmaBlendMode) -> FigmaBlendMode {
+pub const fn from_rune_blend(mode: macos_optical::FigmaBlendMode) -> FigmaBlendMode {
     match mode {
-        rune::FigmaBlendMode::Normal => FigmaBlendMode::Normal,
-        rune::FigmaBlendMode::Multiply => FigmaBlendMode::Multiply,
-        rune::FigmaBlendMode::Screen => FigmaBlendMode::Screen,
-        rune::FigmaBlendMode::Overlay => FigmaBlendMode::Overlay,
-        rune::FigmaBlendMode::Darken => FigmaBlendMode::Darken,
-        rune::FigmaBlendMode::Lighten => FigmaBlendMode::Lighten,
-        rune::FigmaBlendMode::ColorDodge => FigmaBlendMode::ColorDodge,
-        rune::FigmaBlendMode::LinearBurn => FigmaBlendMode::LinearBurn,
-        rune::FigmaBlendMode::LinearDodge => FigmaBlendMode::LinearDodge,
-        rune::FigmaBlendMode::Luminosity => FigmaBlendMode::Luminosity,
-        rune::FigmaBlendMode::Saturation => FigmaBlendMode::Saturation,
+        macos_optical::FigmaBlendMode::Normal => FigmaBlendMode::Normal,
+        macos_optical::FigmaBlendMode::Multiply => FigmaBlendMode::Multiply,
+        macos_optical::FigmaBlendMode::Screen => FigmaBlendMode::Screen,
+        macos_optical::FigmaBlendMode::Overlay => FigmaBlendMode::Overlay,
+        macos_optical::FigmaBlendMode::Darken => FigmaBlendMode::Darken,
+        macos_optical::FigmaBlendMode::Lighten => FigmaBlendMode::Lighten,
+        macos_optical::FigmaBlendMode::ColorDodge => FigmaBlendMode::ColorDodge,
+        macos_optical::FigmaBlendMode::LinearBurn => FigmaBlendMode::LinearBurn,
+        macos_optical::FigmaBlendMode::LinearDodge => FigmaBlendMode::LinearDodge,
+        macos_optical::FigmaBlendMode::Luminosity => FigmaBlendMode::Luminosity,
+        macos_optical::FigmaBlendMode::Saturation => FigmaBlendMode::Saturation,
     }
 }
 
-impl From<FigmaBlendMode> for rune::FigmaBlendMode {
+impl From<FigmaBlendMode> for macos_optical::FigmaBlendMode {
     #[inline]
     fn from(mode: FigmaBlendMode) -> Self {
         to_rune_blend(mode)
     }
 }
 
-impl From<rune::FigmaBlendMode> for FigmaBlendMode {
+impl From<macos_optical::FigmaBlendMode> for FigmaBlendMode {
     #[inline]
-    fn from(mode: rune::FigmaBlendMode) -> Self {
+    fn from(mode: macos_optical::FigmaBlendMode) -> Self {
         from_rune_blend(mode)
     }
 }
@@ -132,8 +133,8 @@ fn to_rune_inner_shadow(spec: GlassInnerShadowSpec, alpha_scale: f32) -> InnerSh
 fn pack_base_fills(
     layers: &[GlassBlendLayer],
     alpha_scale: f32,
-) -> [([f32; 4], rune::FigmaBlendMode); 3] {
-    let empty = ([0.0; 4], rune::FigmaBlendMode::Normal);
+) -> [([f32; 4], macos_optical::FigmaBlendMode); 3] {
+    let empty = ([0.0; 4], macos_optical::FigmaBlendMode::Normal);
     let mut out = [empty; 3];
     if layers.is_empty() {
         return out;
@@ -159,7 +160,7 @@ fn pack_base_fills(
                     mix_ch(2),
                     (a_out * alpha_scale).clamp(0.0, 1.0),
                 ],
-                rune::FigmaBlendMode::Normal,
+                macos_optical::FigmaBlendMode::Normal,
             );
             dst_idx = 1;
         }
@@ -333,7 +334,7 @@ pub fn liquid_glass_gradient(tier: GlassTier, theme: &MacTheme) -> (Color, Color
     }
 }
 
-/// Builds native [`rune::PhysicalOpticalParams`] for any [`OpticalComponentKind`] resolved live
+/// Builds native [`macos_optical::PhysicalOpticalParams`] for any [`OpticalComponentKind`] resolved live
 /// from `theme`'s registered `OpticalTuningHandle` (or official defaults when unregistered).
 pub fn physical_params_for_component(
     kind: OpticalComponentKind,
@@ -483,7 +484,7 @@ fn physical_params_for_preset(
     }
 }
 
-/// Builds a Frame-0 locked, GPU-ready [`rune::LiquidGlassSpec`] for any tier in the 4-tier
+/// Builds a Frame-0 locked, GPU-ready [`macos_optical::LiquidGlassSpec`] for any tier in the 4-tier
 /// [`OpticalDensityTier`] ladder:
 /// - Tier 1 [`OpticalDensityTier::TransientLens`]: crystal-clear refractive lens (`0..2 px` blur,
 ///   Dark `rgba(255,255,255,0.03)` / Light `rgba(255,255,255,0.05)`, full 3D Snell refraction).
@@ -504,7 +505,7 @@ pub fn liquid_glass_spec_for_density_tier(
     cartouche: Option<CartoucheSpec>,
 ) -> LiquidGlassSpec {
     let dspec = tier.spec(theme.dark);
-    let empty_fill = ([0.0; 4], rune::FigmaBlendMode::Normal);
+    let empty_fill = ([0.0; 4], macos_optical::FigmaBlendMode::Normal);
 
     if theme.reduce_transparency {
         let matte = match (tier, theme.dark) {
@@ -545,9 +546,9 @@ pub fn liquid_glass_spec_for_density_tier(
             light_intensity: 0.0,
             hollow_shadow: None,
             unified_drop_shadow: None,
-            base_fills: [(matte, rune::FigmaBlendMode::Normal), empty_fill, empty_fill],
+            base_fills: [(matte, macos_optical::FigmaBlendMode::Normal), empty_fill, empty_fill],
             inner_shadows: [None, None],
-            inside_stroke: Some((stroke_w, 1.0, rune::FigmaBlendMode::Normal)),
+            inside_stroke: Some((stroke_w, 1.0, macos_optical::FigmaBlendMode::Normal)),
             cartouche,
             reduce_transparency: true,
             high_contrast: theme.high_contrast,
@@ -586,9 +587,9 @@ pub fn liquid_glass_spec_for_density_tier(
                 0.5,
                 stroke_a,
                 if theme.dark {
-                    rune::FigmaBlendMode::LinearDodge
+                    macos_optical::FigmaBlendMode::LinearDodge
                 } else {
-                    rune::FigmaBlendMode::LinearBurn
+                    macos_optical::FigmaBlendMode::LinearBurn
                 },
             )),
             cartouche,
@@ -611,13 +612,13 @@ pub fn liquid_glass_spec_for_density_tier(
     let base_fills = if theme.dark && dspec.vibrancy_saturation > 1.01 {
         let sat_alpha = ((dspec.vibrancy_saturation - 1.0) * 0.50).clamp(0.0, 0.40);
         [
-            ([1.0, 0.0, 0.0, sat_alpha], rune::FigmaBlendMode::Saturation),
-            (dspec.base_tint_srgb, rune::FigmaBlendMode::Normal),
+            ([1.0, 0.0, 0.0, sat_alpha], macos_optical::FigmaBlendMode::Saturation),
+            (dspec.base_tint_srgb, macos_optical::FigmaBlendMode::Normal),
             empty_fill,
         ]
     } else {
         [
-            (dspec.base_tint_srgb, rune::FigmaBlendMode::Normal),
+            (dspec.base_tint_srgb, macos_optical::FigmaBlendMode::Normal),
             empty_fill,
             empty_fill,
         ]
@@ -631,19 +632,19 @@ pub fn liquid_glass_spec_for_density_tier(
         spread: 0.0,
         color: [1.0, 1.0, 1.0, dspec.top_inner_highlight_alpha],
         blend: if theme.dark {
-            rune::FigmaBlendMode::LinearDodge
+            macos_optical::FigmaBlendMode::LinearDodge
         } else {
-            rune::FigmaBlendMode::Normal
+            macos_optical::FigmaBlendMode::Normal
         },
     };
 
     // Closed `0.5 DIP` hairline bezel contour along the exact SDF (boosted under `high_contrast`).
     let inside_stroke = if theme.dark {
         let a = if theme.high_contrast { 0.62 } else { 0.24 };
-        Some((0.5, a, rune::FigmaBlendMode::LinearDodge))
+        Some((0.5, a, macos_optical::FigmaBlendMode::LinearDodge))
     } else {
         let a = if theme.high_contrast { 0.56 } else { 0.16 };
-        Some((0.5, a, rune::FigmaBlendMode::LinearBurn))
+        Some((0.5, a, macos_optical::FigmaBlendMode::LinearBurn))
     };
 
     let light_intensity = if theme.high_contrast { 0.22 } else { 0.14 };
@@ -742,12 +743,12 @@ pub fn apply_popover_density_glass(
     el.continuous_corners().radius(safe_r).liquid_glass(spec)
 }
 
-/// Builds a Frame-0 locked [`rune::LiquidGlassSpec`] for Module 6's 3-state smoked frosted input
+/// Builds a Frame-0 locked [`macos_optical::LiquidGlassSpec`] for Module 6's 3-state smoked frosted input
 /// surfaces (`Rest` / `Hovered` / `Focused`) with `12.0 px` real backdrop blur (`frost_radius = 24.0`),
 /// smoked Dark/Light tint + subtle sheen, and `1.0 DIP` top inner recessed shadow.
 pub fn liquid_glass_spec_for_input(state: InputSurfaceState, theme: &MacTheme) -> LiquidGlassSpec {
     let ispec = input_surface_spec(state, theme.dark, theme.reduce_transparency, theme.high_contrast);
-    let empty_fill = ([0.0; 4], rune::FigmaBlendMode::Normal);
+    let empty_fill = ([0.0; 4], macos_optical::FigmaBlendMode::Normal);
 
     if theme.reduce_transparency {
         return LiquidGlassSpec {
@@ -762,12 +763,12 @@ pub fn liquid_glass_spec_for_input(state: InputSurfaceState, theme: &MacTheme) -
             hollow_shadow: None,
             unified_drop_shadow: None,
             base_fills: [
-                (ispec.fill_srgb, rune::FigmaBlendMode::Normal),
+                (ispec.fill_srgb, macos_optical::FigmaBlendMode::Normal),
                 empty_fill,
                 empty_fill,
             ],
             inner_shadows: [None, None],
-            inside_stroke: Some((ispec.border_width_dip, 0.85, rune::FigmaBlendMode::Normal)),
+            inside_stroke: Some((ispec.border_width_dip, 0.85, macos_optical::FigmaBlendMode::Normal)),
             cartouche: None,
             reduce_transparency: true,
             high_contrast: theme.high_contrast,
@@ -787,15 +788,15 @@ pub fn liquid_glass_spec_for_input(state: InputSurfaceState, theme: &MacTheme) -
         blur_radius: 1.5,
         spread: 0.0,
         color: [0.0, 0.0, 0.0, ispec.top_inner_shadow.a],
-        blend: rune::FigmaBlendMode::Normal,
+        blend: macos_optical::FigmaBlendMode::Normal,
     };
     let border_stroke = Some((
         ispec.border_width_dip,
         ispec.border_color.a,
         if theme.dark {
-            rune::FigmaBlendMode::LinearDodge
+            macos_optical::FigmaBlendMode::LinearDodge
         } else {
-            rune::FigmaBlendMode::LinearBurn
+            macos_optical::FigmaBlendMode::LinearBurn
         },
     ));
 
@@ -811,8 +812,8 @@ pub fn liquid_glass_spec_for_input(state: InputSurfaceState, theme: &MacTheme) -
         hollow_shadow: None,
         unified_drop_shadow: None,
         base_fills: [
-            (ispec.fill_srgb, rune::FigmaBlendMode::Normal),
-            (ispec.sheen_srgb, rune::FigmaBlendMode::Normal),
+            (ispec.fill_srgb, macos_optical::FigmaBlendMode::Normal),
+            (ispec.sheen_srgb, macos_optical::FigmaBlendMode::Normal),
             empty_fill,
         ],
         inner_shadows: [Some(recessed_top), None],
@@ -854,7 +855,7 @@ pub fn apply_input_glass_surface(
 }
 
 /// Converts any official macOS 27 [`LiquidGlassPreset`] row (all 9 rows in
-/// `WGSL_LIQUID_GLASS_SPEC.md` §2) into a GPU-ready [`rune::LiquidGlassSpec`], honoring
+/// `WGSL_LIQUID_GLASS_SPEC.md` §2) into a GPU-ready [`macos_optical::LiquidGlassSpec`], honoring
 /// `theme.dark`, `theme.accent`, `theme.backdrop_mode`, `theme.reduce_transparency`,
 /// `theme.high_contrast`, optional Popover `cartouche`, and transient `presence ∈ [0.0..=1.0]`.
 pub fn liquid_glass_spec_for_preset(
@@ -904,12 +905,12 @@ pub fn liquid_glass_spec_for_preset(
             hollow_shadow: None,
             unified_drop_shadow: None,
             base_fills: [
-                (matte, rune::FigmaBlendMode::Normal),
-                ([0.0; 4], rune::FigmaBlendMode::Normal),
-                ([0.0; 4], rune::FigmaBlendMode::Normal),
+                (matte, macos_optical::FigmaBlendMode::Normal),
+                ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
+                ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
             ],
             inner_shadows: [None, None],
-            inside_stroke: Some((stroke_w, 1.0, rune::FigmaBlendMode::Normal)),
+            inside_stroke: Some((stroke_w, 1.0, macos_optical::FigmaBlendMode::Normal)),
             cartouche,
             reduce_transparency: true,
             high_contrast: theme.high_contrast,
@@ -934,7 +935,7 @@ pub fn liquid_glass_spec_for_preset(
 
     // `SmallTinted` (`483:9264`/`9276`): preserve the underlying glass base in slot 0, then
     // insert `White Backing #FFF@0.94 NORMAL` (slot 1) + active system accent `LINEAR_BURN` (slot 2).
-    let empty_fill = ([0.0; 4], rune::FigmaBlendMode::Normal);
+    let empty_fill = ([0.0; 4], macos_optical::FigmaBlendMode::Normal);
     let base_fills = if let Some((backing_rgb, backing_alpha)) = preset.tint_backing {
         let base0 = pack_base_fills(raw_layers, p)[0];
         let tint_mode = if theme.dark {
@@ -951,7 +952,7 @@ pub fn liquid_glass_spec_for_preset(
             base0,
             (
                 hex_to_srgb4(backing_rgb, backing_alpha * p),
-                rune::FigmaBlendMode::Normal,
+                macos_optical::FigmaBlendMode::Normal,
             ),
             (accent_srgb, to_rune_blend(tint_mode)),
         ]
@@ -960,7 +961,7 @@ pub fn liquid_glass_spec_for_preset(
             GlassTier::Menu | GlassTier::Notification if theme.dark => [
                 (
                     [20.0 / 255.0, 22.0 / 255.0, 28.0 / 255.0, 0.28 * p],
-                    rune::FigmaBlendMode::Normal,
+                    macos_optical::FigmaBlendMode::Normal,
                 ),
                 empty_fill,
                 empty_fill,
@@ -968,7 +969,7 @@ pub fn liquid_glass_spec_for_preset(
             GlassTier::Popover if theme.dark => [
                 (
                     [20.0 / 255.0, 22.0 / 255.0, 28.0 / 255.0, 0.36 * p],
-                    rune::FigmaBlendMode::Normal,
+                    macos_optical::FigmaBlendMode::Normal,
                 ),
                 empty_fill,
                 empty_fill,
@@ -997,26 +998,26 @@ pub fn liquid_glass_spec_for_preset(
         } else {
             (0x26 as f32 / 255.0) / 0.80
         };
-        Some((0.5, (exact_alpha * p).clamp(0.0, 1.0), rune::FigmaBlendMode::LinearDodge))
+        Some((0.5, (exact_alpha * p).clamp(0.0, 1.0), macos_optical::FigmaBlendMode::LinearDodge))
     } else if preset.tier == GlassTier::Popover {
         // Unified closed contour bezel strictly evaluated from `d_popover` (climbs the arrow neck,
         // wraps the 2.5pt rounded tip, and flows seamlessly onto the body edge with zero throat seam).
         if theme.dark {
             let a = if theme.high_contrast { 0.65 } else { 0.24 };
-            Some((0.75, (a * p).clamp(0.0, 1.0), rune::FigmaBlendMode::LinearDodge))
+            Some((0.75, (a * p).clamp(0.0, 1.0), macos_optical::FigmaBlendMode::LinearDodge))
         } else {
             let a = if theme.high_contrast { 0.70 } else { 0.16 };
-            Some((0.75, (a * p).clamp(0.0, 1.0), rune::FigmaBlendMode::LinearBurn))
+            Some((0.75, (a * p).clamp(0.0, 1.0), macos_optical::FigmaBlendMode::LinearBurn))
         }
     } else if preset.tier == GlassTier::MagnifyLens {
         // Colorless crystal lens bezel: whisper-thin luminous dodge in dark mode (zero black inner
         // ring over `#1E1E1E`!) and subtle `#CCC` hairline in light mode.
         if theme.dark {
             let a = if theme.high_contrast { 0.42 } else { 0.14 };
-            Some((0.5, (a * p).clamp(0.0, 1.0), rune::FigmaBlendMode::LinearDodge))
+            Some((0.5, (a * p).clamp(0.0, 1.0), macos_optical::FigmaBlendMode::LinearDodge))
         } else {
             let a = if theme.high_contrast { 0.45 } else { 0.22 };
-            Some((0.5, (a * p).clamp(0.0, 1.0), rune::FigmaBlendMode::LinearBurn))
+            Some((0.5, (a * p).clamp(0.0, 1.0), macos_optical::FigmaBlendMode::LinearBurn))
         }
     } else if preset.tier == GlassTier::SmallInactive {
         let a = if theme.high_contrast {
@@ -1026,7 +1027,7 @@ pub fn liquid_glass_spec_for_preset(
         } else {
             0.22
         };
-        Some((0.5, (a * p).clamp(0.0, 1.0), rune::FigmaBlendMode::LinearBurn))
+        Some((0.5, (a * p).clamp(0.0, 1.0), macos_optical::FigmaBlendMode::LinearBurn))
     } else {
         let a = if theme.high_contrast {
             0.85
@@ -1035,7 +1036,7 @@ pub fn liquid_glass_spec_for_preset(
         } else {
             0.22
         };
-        Some((0.5, (a * p).clamp(0.0, 1.0), rune::FigmaBlendMode::LinearBurn))
+        Some((0.5, (a * p).clamp(0.0, 1.0), macos_optical::FigmaBlendMode::LinearBurn))
     };
 
     // Under `ExternalHostBackdrop` (transparent Win11 DirectComposition window), the OS already
@@ -1098,7 +1099,7 @@ pub fn liquid_glass_spec_for_preset(
     }
 }
 
-/// Builds a GPU-ready [`rune::LiquidGlassSpec`] for any of the 8 [`GlassTier`] variants.
+/// Builds a GPU-ready [`macos_optical::LiquidGlassSpec`] for any of the 8 [`GlassTier`] variants.
 #[inline]
 pub fn liquid_glass_spec_for_tier(
     tier: GlassTier,
@@ -1266,9 +1267,9 @@ pub fn apply_liquid_glass_for_component(
             };
             phys.tint_alpha = 0.0;
             spec.base_fills = [
-                (tint_srgb, rune::FigmaBlendMode::Normal),
-                (sheen_srgb, rune::FigmaBlendMode::Normal),
-                ([0.0; 4], rune::FigmaBlendMode::Normal),
+                (tint_srgb, macos_optical::FigmaBlendMode::Normal),
+                (sheen_srgb, macos_optical::FigmaBlendMode::Normal),
+                ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
             ];
             spec.frost_radius = blur_radius_pt;
             spec.physical = Some(phys);
@@ -1283,15 +1284,15 @@ pub fn apply_liquid_glass_for_component(
             phys.tint_alpha = 0.0;
             spec.base_fills = if theme.dark {
                 [
-                    ([1.0, 0.0, 0.0, 0.25 * p], rune::FigmaBlendMode::Saturation),
-                    (tint_srgb, rune::FigmaBlendMode::Normal),
-                    ([0.0; 4], rune::FigmaBlendMode::Normal),
+                    ([1.0, 0.0, 0.0, 0.25 * p], macos_optical::FigmaBlendMode::Saturation),
+                    (tint_srgb, macos_optical::FigmaBlendMode::Normal),
+                    ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
                 ]
             } else {
                 [
-                    (tint_srgb, rune::FigmaBlendMode::Normal),
-                    ([0.0; 4], rune::FigmaBlendMode::Normal),
-                    ([0.0; 4], rune::FigmaBlendMode::Normal),
+                    (tint_srgb, macos_optical::FigmaBlendMode::Normal),
+                    ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
+                    ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
                 ]
             };
             spec.frost_radius = blur_radius_pt;
@@ -1471,7 +1472,7 @@ pub fn apply_magnify_lens_for_component(
             physical_params_for_component(component, theme, jelly_deform),
             p,
         ));
-        spec.base_fills = [([0.0; 4], rune::FigmaBlendMode::Normal); 3];
+        spec.base_fills = [([0.0; 4], macos_optical::FigmaBlendMode::Normal); 3];
     }
     if !hollow_shadow {
         spec.hollow_shadow = None;
@@ -1539,7 +1540,7 @@ pub fn apply_material(el: El, thickness: MaterialThickness, theme: &MacTheme) ->
         if !theme.dark && thickness == MaterialThickness::UltraThick {
             node = node.vibrant_blend(
                 material_light_ultra_thick_base(),
-                rune::FigmaBlendMode::LinearDodge,
+                macos_optical::FigmaBlendMode::LinearDodge,
             );
         }
     }

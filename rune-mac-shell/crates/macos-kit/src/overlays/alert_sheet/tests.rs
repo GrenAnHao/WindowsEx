@@ -223,7 +223,13 @@ fn batch5_visual_qa_sheets_render_cleanly() {
             let pw = (w * scale).round() as u32;
             let ph = (h * scale).round() as u32;
             let target = Offscreen::new(&gpu.device, pw, ph);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            macos_optical::render_runtime_to_offscreen(
+                &mut renderer,
+                &gpu.device,
+                &gpu.queue,
+                &target,
+                &mut rt,
+            );
             let rgba = target.read(&gpu.device);
             assert!(
                 rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 200),

@@ -1380,7 +1380,7 @@ fn headless_gpu_p2_secondary_mixed_dpi_window_fan_and_apps_launcher_snapshots() 
         let pw = (canvas_w * scale).round() as u32;
         let ph = (canvas_h * scale).round() as u32;
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         assert_outer_1px_transparent(&px, pw, ph, &format!("singleton_dock_{tag}"));
 
@@ -1420,7 +1420,7 @@ fn headless_gpu_p2_secondary_mixed_dpi_window_fan_and_apps_launcher_snapshots() 
         rt.frame(0.0);
 
         let target = Offscreen::new(&gpu.device, 1280, MENUBAR_HEIGHT_DIP as u32);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         target.read(&gpu.device)
     };
 
@@ -1505,7 +1505,7 @@ fn headless_gpu_p2_secondary_mixed_dpi_window_fan_and_apps_launcher_snapshots() 
     let fpw = (f_canvas_w * f_scale).round() as u32;
     let fph = (f_canvas_h * f_scale).round() as u32;
     let fan_target = Offscreen::new(&gpu.device, fpw, fph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &fan_target, &mut fan_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &fan_target, &mut fan_rt);
     let fan_px = fan_target.read(&gpu.device);
     assert_outer_1px_transparent(&fan_px, fpw, fph, "window_fan_200");
     if let Some(ref dir) = visual_dir {
@@ -1619,7 +1619,7 @@ fn headless_gpu_p2_secondary_mixed_dpi_window_fan_and_apps_launcher_snapshots() 
     let apw = (a_canvas_w * a_scale).round() as u32;
     let aph = (a_canvas_h * a_scale).round() as u32;
     let apps_target = Offscreen::new(&gpu.device, apw, aph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &apps_target, &mut apps_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &apps_target, &mut apps_rt);
     let apps_px = apps_target.read(&gpu.device);
     assert_outer_1px_transparent(&apps_px, apw, aph, "apps_launcher_150");
     if let Some(ref dir) = visual_dir {

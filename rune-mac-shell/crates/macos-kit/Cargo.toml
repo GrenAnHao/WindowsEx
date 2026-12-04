@@ -10,6 +10,7 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
+macos-optical = { workspace = true }
 rune = { workspace = true }
 serde = { version = "1", features = ["derive"], optional = true }
 

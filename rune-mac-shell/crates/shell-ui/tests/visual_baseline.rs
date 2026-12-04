@@ -136,7 +136,7 @@ fn run_dock_symmetry_probe(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let px = target.read(&gpu.device);
     save_png(&format!("vb_dock_rest_{pct}.png"), pw, ph, &px);
 
@@ -204,7 +204,7 @@ fn run_dock_fisheye_baseline_and_aspect_probe(gpu: &Gpu, renderer: &mut Renderer
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let px = target.read(&gpu.device);
     save_png(&format!("vb_dock_fisheye_{pct}.png"), pw, ph, &px);
 
@@ -268,7 +268,7 @@ fn run_dock_fisheye_baseline_and_aspect_probe(gpu: &Gpu, renderer: &mut Renderer
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let ns_target = Offscreen::new(&gpu.device, nw, nh);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &ns_target, &mut ns_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &ns_target, &mut ns_rt);
     let npx = ns_target.read(&gpu.device);
     save_png(
         &format!("vb_dock_nonsquare_icons_{pct}.png"),
@@ -363,7 +363,7 @@ fn run_padded_panel_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (ch_dip * scale).round() as u32,
     );
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut menu_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut menu_rt);
     let menu_px = target.read(&gpu.device);
     assert_perimeter_transparent(&menu_px, pw, ph, &format!("PopoverMenu@{scale}x"));
     save_png(&format!("vb_popover_menu_{pct}.png"), pw, ph, &menu_px);
@@ -395,7 +395,7 @@ fn run_padded_panel_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (cc_ch * scale).round() as u32,
     );
     let cc_target = Offscreen::new(&gpu.device, cpw, cph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &cc_target, &mut cc_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &cc_target, &mut cc_rt);
     let cc_px = cc_target.read(&gpu.device);
     assert_perimeter_transparent(&cc_px, cpw, cph, &format!("ControlCenter@{scale}x"));
     save_png(&format!("vb_control_center_{pct}.png"), cpw, cph, &cc_px);
@@ -429,7 +429,7 @@ fn run_padded_panel_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (sch * scale).round() as u32,
     );
     let sp_target = Offscreen::new(&gpu.device, spw, sph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &sp_target, &mut sp_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &sp_target, &mut sp_rt);
     let sp_px = sp_target.read(&gpu.device);
     assert_perimeter_transparent(&sp_px, spw, sph, &format!("Spotlight@{scale}x"));
     save_png(&format!("vb_spotlight_{pct}.png"), spw, sph, &sp_px);
@@ -486,7 +486,7 @@ fn run_menubar_mode_and_tabular_stability_probe(gpu: &Gpu, renderer: &mut Render
         (MENUBAR_HEIGHT_DIP * scale).round() as u32,
     );
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     save_png(
         &format!("vb_menubar_transparent_{pct}.png"),
         pw,
@@ -509,7 +509,7 @@ fn run_menubar_mode_and_tabular_stability_probe(gpu: &Gpu, renderer: &mut Render
         (tray_x_before - tray_x_after).abs() <= 0.5,
         "scale={scale}: tabular numeral change shifted left tray strip: before={tray_x_before}, after={tray_x_after}"
     );
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     save_png(
         &format!("vb_menubar_frosted_{pct}.png"),
         pw,
@@ -522,7 +522,7 @@ fn run_menubar_mode_and_tabular_stability_probe(gpu: &Gpu, renderer: &mut Render
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     save_png(
         &format!("vb_menubar_fullscreen_slide_mid_{pct}.png"),
         pw,
@@ -638,7 +638,7 @@ fn run_dock_autoshrink_and_drag_probes(gpu: &Gpu, renderer: &mut Renderer, scale
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let shrunk_target = Offscreen::new(&gpu.device, spw, sph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &shrunk_target, &mut shrunk_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &shrunk_target, &mut shrunk_rt);
     let shrunk_px = shrunk_target.read(&gpu.device);
     save_png(&format!("vb_dock_shrunk_32apps_{pct}.png"), spw, sph, &shrunk_px);
     assert_perimeter_transparent(
@@ -707,7 +707,7 @@ fn run_dock_autoshrink_and_drag_probes(gpu: &Gpu, renderer: &mut Renderer, scale
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let drag_target = Offscreen::new(&gpu.device, dpw, dph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &drag_target, &mut drag_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &drag_target, &mut drag_rt);
     let reorder_px = drag_target.read(&gpu.device);
     save_png(&format!("vb_dock_drag_reorder_{pct}.png"), dpw, dph, &reorder_px);
     assert_perimeter_transparent(
@@ -739,7 +739,7 @@ fn run_dock_autoshrink_and_drag_probes(gpu: &Gpu, renderer: &mut Renderer, scale
         overlay_center_dip = (ox + 22.0, oy + 22.0);
     });
     drag_rt.frame(1.0 / 60.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &drag_target, &mut drag_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &drag_target, &mut drag_rt);
     let unpin_px = drag_target.read(&gpu.device);
     save_png(&format!("vb_dock_drag_out_unpin_{pct}.png"), dpw, dph, &unpin_px);
     // Probe rendered center pixel of the elevated drag-out cyan icon: must be translucent (~0.45 alpha).
@@ -886,7 +886,7 @@ fn run_dock_p1_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let zone_target = Offscreen::new(&gpu.device, zpw, zph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &zone_target, &mut zone_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &zone_target, &mut zone_rt);
     let zone_px = zone_target.read(&gpu.device);
     save_png(&format!("vb_dock_p1_three_zones_{pct}.png"), zpw, zph, &zone_px);
     assert_perimeter_transparent(
@@ -928,7 +928,7 @@ fn run_dock_p1_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
             (win_h * scale).round() as u32,
         );
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         let tag = size_dip.round() as u32;
         save_png(&format!("vb_dock_p1_size_{tag}_{pct}.png"), pw, ph, &px);
@@ -967,7 +967,7 @@ fn run_dock_p1_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let light_target = Offscreen::new(&gpu.device, lpw, lph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &light_target, &mut light_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &light_target, &mut light_rt);
     let light_px = light_target.read(&gpu.device);
     save_png(&format!("vb_dock_p1_dark_dots_{pct}.png"), lpw, lph, &light_px);
     assert_perimeter_transparent(
@@ -1096,7 +1096,7 @@ fn run_dock_p1_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (sch * scale).round() as u32,
     );
     let stack_target = Offscreen::new(&gpu.device, spw, sph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &stack_target, &mut stack_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &stack_target, &mut stack_rt);
     let stack_px = stack_target.read(&gpu.device);
     assert_perimeter_transparent(
         &stack_px,
@@ -1186,7 +1186,7 @@ fn run_dock_p2_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (fch * scale).round() as u32,
     );
     let fan_target = Offscreen::new(&gpu.device, fpw, fph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &fan_target, &mut fan_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &fan_target, &mut fan_rt);
     let fan_px = fan_target.read(&gpu.device);
     assert_perimeter_transparent(&fan_px, fpw, fph, &format!("PopoverWindowFan@{scale}x"));
     save_png(&format!("vb_popover_window_fan_{pct}.png"), fpw, fph, &fan_px);
@@ -1243,7 +1243,7 @@ fn run_dock_p2_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (ach * scale).round() as u32,
     );
     let apps_target = Offscreen::new(&gpu.device, apw, aph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &apps_target, &mut apps_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &apps_target, &mut apps_rt);
     let apps_px = apps_target.read(&gpu.device);
     assert_perimeter_transparent(&apps_px, apw, aph, &format!("AppsLauncher@{scale}x"));
     save_png(&format!("vb_apps_launcher_{pct}.png"), apw, aph, &apps_px);
@@ -1273,7 +1273,7 @@ fn run_dock_p2_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
     );
     let dock_target = Offscreen::new(&gpu.device, dpw, dph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &dock_target, &mut dock_rt);
+    macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &dock_target, &mut dock_rt);
     let dock_px = dock_target.read(&gpu.device);
     assert_perimeter_transparent(&dock_px, dpw, dph, &format!("DockP2AppsSlot@{scale}x"));
     save_png(&format!("vb_dock_p2_apps_slot_{pct}.png"), dpw, dph, &dock_px);
@@ -1343,7 +1343,7 @@ fn headless_gpu_liquid_glass_and_accessibility_visual_qa() {
             (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32,
         );
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         assert_perimeter_transparent(
             &px,
@@ -1408,7 +1408,7 @@ fn headless_gpu_liquid_glass_and_accessibility_visual_qa() {
         rt.frame(0.0);
         let (pw, ph) = ((cw * scale).round() as u32, (ch * scale).round() as u32);
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         assert_perimeter_transparent(
             &px,
@@ -1474,7 +1474,7 @@ fn headless_gpu_liquid_glass_and_accessibility_visual_qa() {
         }
         let (pw, ph) = ((aw * scale).round() as u32, (ah * scale).round() as u32);
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         assert_perimeter_transparent(
             &px,
@@ -1559,7 +1559,7 @@ fn headless_gpu_liquid_glass_and_accessibility_visual_qa() {
             (MENUBAR_HEIGHT_DIP * scale).round() as u32,
         );
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         (pw, ph, target.read(&gpu.device))
     };
 
@@ -1657,7 +1657,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
             let (tx, ty) = rt.find("cc-toggle-autohide").expect("autohide hit");
 
             if !reduce_transparency {
-                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+                macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
                 let rest_px = target.read(&gpu.device);
                 assert_perimeter_transparent(&rest_px, pw, ph, "PolishCCRestNormal");
                 save_png(&format!("polish_cc_rest_normal_{pct}.png"), pw, ph, &rest_px);
@@ -1668,7 +1668,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
                 for _ in 0..10 {
                     rt.frame(1.0 / 60.0);
                 }
-                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+                macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
                 let press_px = target.read(&gpu.device);
                 assert_perimeter_transparent(&press_px, pw, ph, "PolishCCPressNormal");
                 save_png(
@@ -1688,7 +1688,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
                 for _ in 0..10 {
                     rt.frame(1.0 / 60.0);
                 }
-                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+                macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
                 let red_px = target.read(&gpu.device);
                 assert_perimeter_transparent(&red_px, pw, ph, "PolishCCPressReduced");
                 save_png(
@@ -1758,7 +1758,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
             max_c
         };
 
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let full_px = target.read(&gpu.device);
         let full_peak = max_menu_row_channel(&full_px);
         assert!(full_peak >= 200, "full-open menu should show crisp bright text (peak={full_peak})");
@@ -1773,7 +1773,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
             );
         });
         rt.frame(1.0 / 60.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let mid_px = target.read(&gpu.device);
         save_png(
             &format!("polish_popover_confirm_mid_fadeout_{pct}.png"),
@@ -1835,7 +1835,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
         );
         let target = Offscreen::new(&gpu.device, pw, ph);
 
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         save_png(
             &format!("polish_menubar_polarity_t0_{pct}.png"),
             pw,
@@ -1856,7 +1856,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
             (0.20..=0.80).contains(&mid_blend),
             "mid-transition polarity blend expected in 0.20..=0.80, got {mid_blend}"
         );
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let t50_px = target.read(&gpu.device);
         save_png(
             &format!("polish_menubar_polarity_t50_{pct}.png"),
@@ -1897,7 +1897,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
         }
         assert_eq!(rt.state.effective_light_wallpaper_blend(), 1.0);
         assert!(!rt.state.polarity_animating());
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         save_png(
             &format!("polish_menubar_polarity_t100_{pct}.png"),
             pw,
@@ -1958,7 +1958,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
                 .collect()
         };
 
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let rest_px = target.read(&gpu.device);
         let rest_dots = measure_dot_centroids(&rt, &rest_px);
 
@@ -1968,7 +1968,7 @@ fn headless_gpu_wwdc25_fine_polish_visual_qa() {
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let press_px = target.read(&gpu.device);
         assert_perimeter_transparent(&press_px, pw, ph, "PolishDockPressSwell");
         save_png(
@@ -2077,7 +2077,7 @@ fn headless_gpu_popup_soft_shadow_visual_qa() {
         rt_t.set_transparent(true);
         rt_t.frame(0.0);
         let target_t = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target_t, &mut rt_t);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target_t, &mut rt_t);
         let px_t = target_t.read(&gpu.device);
         assert_soft_decay(&px_t, pw, ph, cw, ch, label);
 
@@ -2096,7 +2096,7 @@ fn headless_gpu_popup_soft_shadow_visual_qa() {
         rt_w.set_transparent(false);
         rt_w.frame(0.0);
         let target_w = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target_w, &mut rt_w);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target_w, &mut rt_w);
         let px_w = target_w.read(&gpu.device);
         save_png(white_png, pw, ph, &px_w);
 
@@ -2123,7 +2123,7 @@ fn headless_gpu_popup_soft_shadow_visual_qa() {
             rt_s.set_transparent(false);
             rt_s.frame(0.0);
             let target_s = Offscreen::new(&gpu.device, pw, ph);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target_s, &mut rt_s);
+            macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target_s, &mut rt_s);
             let px_s = target_s.read(&gpu.device);
             save_png(split_name, pw, ph, &px_s);
         }
@@ -2219,7 +2219,7 @@ fn headless_gpu_popup_soft_shadow_visual_qa() {
     sp_rt_t.set_transparent(true);
     sp_rt_t.frame(0.0);
     let sp_target_t = Offscreen::new(&gpu.device, sp_pw, sp_ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &sp_target_t, &mut sp_rt_t);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &sp_target_t, &mut sp_rt_t);
     let sp_px_t = sp_target_t.read(&gpu.device);
     assert_soft_decay(&sp_px_t, sp_pw, sp_ph, sp_cw, sp_ch, "SoftShadowSpotlight");
 
@@ -2238,7 +2238,7 @@ fn headless_gpu_popup_soft_shadow_visual_qa() {
     sp_rt_w.set_transparent(false);
     sp_rt_w.frame(0.0);
     let sp_target_w = Offscreen::new(&gpu.device, sp_pw, sp_ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &sp_target_w, &mut sp_rt_w);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &sp_target_w, &mut sp_rt_w);
     let sp_px_w = sp_target_w.read(&gpu.device);
     save_png("shadow_spotlight_on_white_150.png", sp_pw, sp_ph, &sp_px_w);
 
@@ -2271,7 +2271,7 @@ fn headless_gpu_popup_soft_shadow_visual_qa() {
     al_rt_t.set_transparent(true);
     al_rt_t.frame(0.0);
     let al_target_t = Offscreen::new(&gpu.device, al_pw, al_ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &al_target_t, &mut al_rt_t);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &al_target_t, &mut al_rt_t);
     let al_px_t = al_target_t.read(&gpu.device);
     assert_soft_decay(&al_px_t, al_pw, al_ph, al_cw, al_ch, "SoftShadowAppsLauncher");
 
@@ -2290,7 +2290,7 @@ fn headless_gpu_popup_soft_shadow_visual_qa() {
     al_rt_w.set_transparent(false);
     al_rt_w.frame(0.0);
     let al_target_w = Offscreen::new(&gpu.device, al_pw, al_ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &al_target_w, &mut al_rt_w);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &al_target_w, &mut al_rt_w);
     let al_px_w = al_target_w.read(&gpu.device);
     save_png("shadow_apps_launcher_on_white_150.png", al_pw, al_ph, &al_px_w);
 }
@@ -2339,7 +2339,7 @@ fn headless_gpu_batch6_macos27_sync_visual_qa() {
     m_rt.set_transparent(false);
     m_rt.frame(0.0);
     let m_target = Offscreen::new(&gpu.device, mpw, mph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &m_target, &mut m_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &m_target, &mut m_rt);
     let m_px = m_target.read(&gpu.device);
     save_png("b6_menu_hover_key_blue_150.png", mpw, mph, &m_px);
     // Verify `#0069F9` saturated blue pixel inside the highlighted "paste" row!
@@ -2392,7 +2392,7 @@ fn headless_gpu_batch6_macos27_sync_visual_qa() {
         cc_rt.frame(step as f64 / 60.0);
     }
     let cc_target = Offscreen::new(&gpu.device, cpw, cph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &cc_target, &mut cc_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &cc_target, &mut cc_rt);
     let cc_px = cc_target.read(&gpu.device);
     save_png("b6_cc_slider_magnify_lens_150.png", cpw, cph, &cc_px);
 
@@ -2420,7 +2420,7 @@ fn headless_gpu_batch6_macos27_sync_visual_qa() {
     d_rt.set_transparent(false);
     d_rt.frame(0.0);
     let d_target = Offscreen::new(&gpu.device, dpw, dph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &d_target, &mut d_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &d_target, &mut d_rt);
     let d_px = d_target.read(&gpu.device);
     save_png("b6_dock_on_dark_wallpaper_150.png", dpw, dph, &d_px);
 
@@ -2450,7 +2450,7 @@ fn headless_gpu_batch6_macos27_sync_visual_qa() {
     sp_rt.set_transparent(false);
     sp_rt.frame(0.0);
     let sp_target = Offscreen::new(&gpu.device, sp_pw, sp_ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &sp_target, &mut sp_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &sp_target, &mut sp_rt);
     let sp_px = sp_target.read(&gpu.device);
     save_png("b6_spotlight_light_caret_clear_150.png", sp_pw, sp_ph, &sp_px);
 }
@@ -2509,7 +2509,7 @@ fn headless_gpu_laptop_fixes_visual_qa() {
             rt.frame(step as f64 / 60.0);
         }
         let target = Offscreen::new(&gpu.device, cpw, cph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         (rt, cpw, cph, px)
     };
@@ -2593,7 +2593,7 @@ fn headless_gpu_laptop_fixes_visual_qa() {
     m_rt.set_transparent(false);
     m_rt.frame(0.0);
     let base_target = Offscreen::new(&gpu.device, mpw, mph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &base_target, &mut m_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &base_target, &mut m_rt);
     let base_px = base_target.read(&gpu.device);
 
     let copy_rect = m_rt.presented("popover-item-copy").expect("copy row").0;
@@ -2615,7 +2615,7 @@ fn headless_gpu_laptop_fixes_visual_qa() {
     assert_eq!(m_rt.state.hovered_menu_index, None);
 
     let leave_target = Offscreen::new(&gpu.device, mpw, mph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &leave_target, &mut m_rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &leave_target, &mut m_rt);
     let after_px = leave_target.read(&gpu.device);
     save_png("menu_hover_after_leave.png", mpw, mph, &after_px);
 
@@ -2674,7 +2674,7 @@ fn headless_gpu_laptop_fixes_visual_qa() {
         mb_rt.set_transparent(false);
         mb_rt.frame(0.0);
         let mb_target = Offscreen::new(&gpu.device, mb_pw, mb_ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &mb_target, &mut mb_rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &mb_target, &mut mb_rt);
         let mb_px = mb_target.read(&gpu.device);
         save_png(filename, mb_pw, mb_ph, &mb_px);
 

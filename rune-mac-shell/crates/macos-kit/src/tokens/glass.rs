@@ -163,7 +163,7 @@ pub struct OpticalDensitySpec {
     pub tier: OpticalDensityTier,
     /// True physical/DIP Gaussian blur standard deviation (`0.0`, `28.0`, `36.0`, `42.0`).
     pub blur_sigma_px: f32,
-    /// Value passed to `rune::LiquidGlassSpec::frost_radius` (`2.0 * blur_sigma_px`, compensating
+    /// Value passed to `macos_optical::LiquidGlassSpec::frost_radius` (`2.0 * blur_sigma_px`, compensating
     /// Rune's `0.5 * spec.frost_radius` pyramid sigma factor).
     pub frost_radius_pt: f32,
     /// Locked Frame-0 frost blend ratio (`0.0` for Tier 1, `1.0` for Tiers 2-4).

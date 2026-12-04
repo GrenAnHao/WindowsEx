@@ -37,7 +37,7 @@ fn blend_mode_round_trip_covers_all_11_modes() {
         FigmaBlendMode::Saturation,
     ];
     for mode in all {
-        let r: rune::FigmaBlendMode = mode.into();
+        let r: macos_optical::FigmaBlendMode = mode.into();
         let back: FigmaBlendMode = r.into();
         assert_eq!(back, mode);
         assert_eq!(r.as_u32(), mode.as_u32());
@@ -72,9 +72,9 @@ fn liquid_glass_specs_match_all_8_tiers_dock_and_reduce_transparency() {
 
     // SmallTinted includes White Backing (#FFF@0.94) + accent LINEAR_BURN.
     let tinted = liquid_glass_spec_for_tier(GlassTier::SmallTinted, &light, None, 1.0);
-    assert_eq!(tinted.base_fills[1].1, rune::FigmaBlendMode::Normal);
+    assert_eq!(tinted.base_fills[1].1, macos_optical::FigmaBlendMode::Normal);
     assert!((tinted.base_fills[1].0[3] - 0.94).abs() < 1e-5);
-    assert_eq!(tinted.base_fills[2].1, rune::FigmaBlendMode::LinearBurn);
+    assert_eq!(tinted.base_fills[2].1, macos_optical::FigmaBlendMode::LinearBurn);
 
     // SmallInactive disables refraction & frost completely.
     let inactive = liquid_glass_spec_for_tier(GlassTier::SmallInactive, &light, None, 1.0);
@@ -92,12 +92,12 @@ fn liquid_glass_specs_match_all_8_tiers_dock_and_reduce_transparency() {
     assert_eq!(lens.hollow_shadow, Some((7.0, 6.0)));
     assert_eq!(
         lens.inside_stroke,
-        Some((0.5, 0.22, rune::FigmaBlendMode::LinearBurn))
+        Some((0.5, 0.22, macos_optical::FigmaBlendMode::LinearBurn))
     );
     let lens_dark = liquid_glass_spec_for_tier(GlassTier::MagnifyLens, &dark, None, 1.0);
     assert_eq!(
         lens_dark.inside_stroke,
-        Some((0.5, 0.14, rune::FigmaBlendMode::LinearDodge))
+        Some((0.5, 0.14, macos_optical::FigmaBlendMode::LinearDodge))
     );
     assert!(lens.inner_shadows[0].is_some() && lens.inner_shadows[1].is_some());
     assert!((lens.inner_shadows[0].unwrap().offset_y + 2.5).abs() < 1e-6);
@@ -325,7 +325,13 @@ fn offscreen_gpu_all_8_tiers_magnify_lens_progressive_blur_and_reduce_transparen
         let pw = (640.0_f32 * 1.5).round() as u32;
         let ph = (260.0_f32 * 1.5).round() as u32;
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         let rgba = target.read(&gpu.device);
         assert_eq!(rgba.len(), (pw * ph * 4) as usize);
         assert!(
@@ -355,7 +361,13 @@ fn offscreen_gpu_all_8_tiers_magnify_lens_progressive_blur_and_reduce_transparen
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
         let target = Offscreen::new(&gpu.device, 120, 90);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         let rgba = target.read(&gpu.device);
         let center_a = rgba[(45 * 120 + 60) * 4 + 3];
         assert!(
@@ -371,6 +383,12 @@ fn offscreen_gpu_all_8_tiers_magnify_lens_progressive_blur_and_reduce_transparen
         assert_eq!(
             misses, 0,
             "all built-in shaders must hit precompiled DXBC/Metal cache with 0 misses"
+        );
+    }
+    if let Some(misses) = macos_optical::precompiled_misses(&gpu.device) {
+        assert_eq!(
+            misses, 0,
+            "all optical shaders must hit precompiled DXBC/Metal cache with 0 misses"
         );
     }
 }
@@ -428,7 +446,13 @@ fn frame0_density_tiers_melt_high_contrast_stripes_with_zero_bleed_and_instant_s
         // Frame 0 ONLY: verify shadow_wrapper has zero fade-in delay and blur+tint are 100% locked.
         rt.frame(0.0);
         let target = Offscreen::new(&gpu.device, 320, 180);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         let rgba = target.read(&gpu.device);
 
         // Sample vertical column right through the center of the overlay card (x = 160, y = 70..110).
@@ -526,7 +550,13 @@ fn single_layer_focus_ring_geometry_colors_and_zero_gap_gpu_pixels() {
         let mut rt = Runtime::new(theme, probe_focus_ring, (160.0, 68.0), Env::new(theme.dark, 1.0));
         rt.frame(0.0);
         let target = Offscreen::new(&gpu.device, 160, 68);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         let rgba = target.read(&gpu.device);
         let px = |x: usize, y: usize| -> [u8; 4] {
             let off = (y * 160 + x) * 4;
@@ -635,7 +665,13 @@ fn liquid_glass_low_presence_0002_vs_0000_within_one_lsb() {
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
         let target = Offscreen::new(&gpu.device, 120, 80);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         target.read(&gpu.device)
     };
 

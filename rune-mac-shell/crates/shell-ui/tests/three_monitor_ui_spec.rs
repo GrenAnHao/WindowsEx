@@ -191,7 +191,7 @@ fn headless_gpu_inactive_secondary_menubar_matches_primary_glass_pixels_and_dims
         rt.set_transparent(true);
         rt.frame(0.0);
         let target = Offscreen::new(&gpu.device, w, h);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         target.read(&gpu.device)
     };
 
@@ -333,7 +333,7 @@ fn dock_internal_hide_translates_downward_and_clips_0px_past_canvas_bottom() {
             );
             if let (Some(g), Some(r)) = (gpu.as_ref(), renderer.as_mut()) {
                 let target = Offscreen::new(&g.device, pw, ph);
-                r.render_runtime_to_offscreen(&g.device, &g.queue, &target, &mut rt);
+                macos_optical::render_runtime_to_offscreen(r, &g.device, &g.queue, &target, &mut rt);
                 let px = target.read(&g.device);
                 // Bottom-most 1px row of fixed canvas must stay Alpha == 0 (0px hard bleed).
                 let max_bottom_alpha = (0..pw as usize)
@@ -364,7 +364,7 @@ fn dock_internal_hide_translates_downward_and_clips_0px_past_canvas_bottom() {
 
     if let (Some(g), Some(r)) = (gpu.as_ref(), renderer.as_mut()) {
         let target = Offscreen::new(&g.device, pw, ph);
-        r.render_runtime_to_offscreen(&g.device, &g.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(r, &g.device, &g.queue, &target, &mut rt);
         let px = target.read(&g.device);
         let max_alpha_anywhere = px
             .as_chunks::<4>()

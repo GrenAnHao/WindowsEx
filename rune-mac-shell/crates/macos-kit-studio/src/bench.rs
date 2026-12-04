@@ -557,7 +557,13 @@ pub fn compute_pixel_diff(
     rt.frame(1.0 / 60.0);
 
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(
+        &mut renderer,
+        &gpu.device,
+        &gpu.queue,
+        &target,
+        &mut rt,
+    );
     let rune_rgba = target.read(&gpu.device);
 
     let pixel_count = (pw as usize) * (ph as usize);

@@ -6,6 +6,7 @@ license.workspace = true
 description = "rune-mac-shell desktop shell binary combining MenuBar, Liquid Glass Dock, DirectComposition HostBackdrop, and Win32 ExplorerGuard"
 
 [dependencies]
+macos-optical = { workspace = true }
 mimalloc = { workspace = true }
 rune = { workspace = true, features = ["tooling"] }
 shell-compositor = { workspace = true }

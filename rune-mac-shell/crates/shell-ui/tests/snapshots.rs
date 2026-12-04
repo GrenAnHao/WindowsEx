@@ -1308,7 +1308,7 @@ fn render_phase3_gpu_snapshots() {
         );
         let bar_target = Offscreen::new(&gpu.device, full_bar_w_px, bar_h_px);
         bar_rt.frame(0.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &bar_target, &mut bar_rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &bar_target, &mut bar_rt);
         let full_bar_px = bar_target.read(&gpu.device);
         let mut bar_px = Vec::with_capacity((pw * bar_h_px * 4) as usize);
         let x_offset = (full_bar_w_px - pw) as usize;
@@ -1346,7 +1346,7 @@ fn render_phase3_gpu_snapshots() {
         );
         let pop_target = Offscreen::new(&gpu.device, pw, body_h_px);
         pop_rt.frame(0.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &pop_target, &mut pop_rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &pop_target, &mut pop_rt);
         let pop_px = pop_target.read(&gpu.device);
 
         let (out_w, out_h, combined) =
@@ -1391,7 +1391,7 @@ fn render_phase3_gpu_snapshots() {
             let mut rt = Runtime::new(pop, wall_pop_view, (w_dip, h_dip), Env::new(true, scale));
             let target = Offscreen::new(&gpu.device, pw, ph);
             rt.frame(0.0);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
             (pw, ph, target.read(&gpu.device))
         };
 
@@ -1473,7 +1473,7 @@ fn render_phase3_gpu_snapshots() {
         };
         let mut rt_dark = Runtime::new(dark_bar, dark_view, (w_dip, h_dip), Env::new(true, scale));
         rt_dark.frame(0.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_dark);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt_dark);
         let top_px = target.read(&gpu.device);
 
         let wall_bar = MenuBarState {
@@ -1500,7 +1500,7 @@ fn render_phase3_gpu_snapshots() {
         };
         let mut rt_wall = Runtime::new(wall_bar, wall_view, (w_dip, h_dip), Env::new(true, scale));
         rt_wall.frame(0.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_wall);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt_wall);
         let bot_px = target.read(&gpu.device);
 
         let (out_w, out_h, combined) =
@@ -1524,7 +1524,7 @@ fn render_phase3_gpu_snapshots() {
         let mut rt_dnd = Runtime::new(dnd_bar, wall_view, (w_dip, h_dip), Env::new(true, scale));
         rt_dnd.frame(0.0);
         assert!(rt_dnd.find("menubar-dnd-moon").is_some());
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_dnd);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt_dnd);
         let dnd_px = target.read(&gpu.device);
         write_png(&out_dir.join("p3_menubar_dnd_en.png"), pw, ph, &dnd_px);
     }
@@ -1571,7 +1571,7 @@ fn render_phase3_gpu_snapshots() {
                 rt.pointer_move(hx, hy);
                 rt.frame(1.0 / 60.0);
             }
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
             (pw, ph, target.read(&gpu.device))
         };
 
@@ -1646,7 +1646,7 @@ fn render_phase3_gpu_snapshots() {
         );
         let empty_target = Offscreen::new(&gpu.device, pw, empty_ph);
         rt_empty.frame(0.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &empty_target, &mut rt_empty);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &empty_target, &mut rt_empty);
         let empty_px = empty_target.read(&gpu.device);
 
         let mut active_sp = SpotlightState::new(SpotlightCallbacks::default());
@@ -1700,7 +1700,7 @@ fn render_phase3_gpu_snapshots() {
         );
         let active_target = Offscreen::new(&gpu.device, pw, active_ph);
         rt_active.frame(0.0);
-        renderer.render_runtime_to_offscreen(
+        macos_optical::render_runtime_to_offscreen(&mut renderer, 
             &gpu.device,
             &gpu.queue,
             &active_target,
@@ -1798,7 +1798,7 @@ fn render_dock_bug3_gpu_snapshots() {
         let mut rt_rest = Runtime::new(build_state(), scene_view, (w_dip, h_dip), Env::new(true, scale));
         rt_rest.poll = Some(dock_poll);
         rt_rest.frame(0.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_rest);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt_rest);
         let rest_px = target.read(&gpu.device);
 
         // Verify GPU-rendered tall 128x256 Recycle Bin did NOT stretch horizontally across the 44 DIP slot!
@@ -1849,7 +1849,7 @@ fn render_dock_bug3_gpu_snapshots() {
                 "running dot {key} shifted off flat baseline during fisheye: rest={rest_dot_y}, hovered={dot_y}"
             );
         }
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_hov);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt_hov);
         let hov_px = target.read(&gpu.device);
 
         let (out_w, out_h, combined) =
@@ -1900,7 +1900,7 @@ fn menubar_fullscreen_slide_is_animated_not_instant() {
     };
 
     // 1. Resting bar occupies full 28 DIP band centered near y ~ 14.
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let (rest_alpha, rest_cy) = measure_alpha_and_centroid(&target.read(&gpu.device));
     assert!(rest_alpha > 1_000_000.0, "resting FrostedBar alpha unexpectedly low: {rest_alpha}");
 
@@ -1909,7 +1909,7 @@ fn menubar_fullscreen_slide_is_animated_not_instant() {
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let (mid_hide_alpha, mid_hide_cy) = measure_alpha_and_centroid(&target.read(&gpu.device));
     assert!(
         mid_hide_alpha > 10_000.0 && mid_hide_alpha < rest_alpha * 0.90,
@@ -1924,7 +1924,7 @@ fn menubar_fullscreen_slide_is_animated_not_instant() {
     for _ in 0..35 {
         rt.frame(1.0 / 60.0);
     }
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let (settled_hide_alpha, _) = measure_alpha_and_centroid(&target.read(&gpu.device));
     assert!(
         settled_hide_alpha < mid_hide_alpha * 0.10,
@@ -1936,7 +1936,7 @@ fn menubar_fullscreen_slide_is_animated_not_instant() {
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let (mid_show_alpha, _) = measure_alpha_and_centroid(&target.read(&gpu.device));
     assert!(
         mid_show_alpha > settled_hide_alpha + 10_000.0 && mid_show_alpha < rest_alpha * 0.95,
@@ -1946,7 +1946,7 @@ fn menubar_fullscreen_slide_is_animated_not_instant() {
     for _ in 0..35 {
         rt.frame(1.0 / 60.0);
     }
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let (settled_show_alpha, settled_show_cy) = measure_alpha_and_centroid(&target.read(&gpu.device));
     assert!(
         settled_show_alpha >= rest_alpha * 0.95 && (settled_show_cy - rest_cy).abs() < 0.5,
@@ -2448,7 +2448,7 @@ fn menubar_tray_midframes_never_pollute_right_cluster_pixels() {
                 s.set_tray_expand_progress(p);
             });
             rt.frame(0.0);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
             let px = target.read(&gpu.device);
             write_png(
                 &out_dir.join(format!("tray_strip_s{scale}_p{p}.png")),
@@ -2544,7 +2544,7 @@ fn menubar_tray_and_chevron_hover_capsule_matches_volume() {
         .0;
 
     // 1. Resting baseline -> zero extra capsule alpha inside hover margins beyond uniform bar scrim.
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let rest_px = target.read(&gpu.device);
     let bar_mid_y = chev_rect[1] + chev_rect[3] * 0.5;
     let bar_scrim_alpha = sample_alpha_2x2(&rest_px, bar_w_dip * 0.5, bar_mid_y);
@@ -2570,7 +2570,7 @@ fn menubar_tray_and_chevron_hover_capsule_matches_volume() {
         for _ in 0..18 {
             rt.frame(1.0 / 60.0);
         }
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let px = target.read(&gpu.device);
         write_png(&out_dir.join(format!("tray_hover_{tag}.png")), pw, ph, &px);
         let alpha = sample_alpha_2x2(&px, r[0] + probe_dx, r[1] + r[3] * 0.5);
@@ -2598,7 +2598,7 @@ fn menubar_tray_and_chevron_hover_capsule_matches_volume() {
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
     let press_px = target.read(&gpu.device);
     write_png(&out_dir.join("tray_press_icon.png"), pw, ph, &press_px);
     let press_alpha = sample_alpha_2x2(&press_px, tray_rect[0] + 2.0, tray_rect[1] + tray_rect[3] * 0.5);
@@ -2664,7 +2664,7 @@ fn p0_p1_visual_qa_snapshots() {
         assert!(rt_top.presented("dock-badge-explorer").is_some());
         assert!(rt_top.presented("dock-badge-cursor").is_some());
         assert!(rt_top.presented("dock-badge-terminal").is_some());
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_top);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt_top);
         let top_px = target.read(&gpu.device);
 
         let mut rt_bot = Runtime::new(
@@ -2678,7 +2678,7 @@ fn p0_p1_visual_qa_snapshots() {
         for _ in 0..8 {
             rt_bot.frame(1.0 / 60.0);
         }
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_bot);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt_bot);
         let bot_px = target.read(&gpu.device);
 
         let (out_w, out_h, combined) =
@@ -2722,7 +2722,7 @@ fn p0_p1_visual_qa_snapshots() {
             assert!(rt.presented("cc-display-card").is_some());
             assert!(rt.presented("cc-brightness-label").is_some());
             let target = Offscreen::new(&gpu.device, pw, ph);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            macos_optical::render_runtime_to_offscreen(renderer, &gpu.device, &gpu.queue, &target, &mut rt);
             (pw, ph, target.read(&gpu.device))
         };
 

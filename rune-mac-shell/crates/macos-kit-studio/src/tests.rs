@@ -662,7 +662,7 @@ fn module5_render_visual_qa_suite_when_env_set() {
         rt.frame(0.5);
         rt.frame(1.0);
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let rgba = target.read(&gpu.device);
         let file = File::create(out_dir.join(name)).expect("create qa png");
         let mut enc = png::Encoder::new(BufWriter::new(file), pw, ph);
@@ -1824,7 +1824,7 @@ fn theme_toggle_offscreen_timeline_capture_and_pixel_stability_qa() {
                 rt.frame(step_ms as f64 / 1000.0);
                 current_ms += step_ms;
             }
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
             let full_rgba = target.read(&gpu.device);
 
             let mut crop_rgba = vec![0u8; (crop_w * crop_h * 4) as usize];

@@ -231,7 +231,9 @@ fn main() {
         // Begin warming the single shared DX12 GPU device + pipelines on a background thread
         // immediately after `set_gpu_memory_policy` and `OleThreadGuard::init`, running in
         // parallel with settings/pin loads, `ExplorerGuard::engage`, and `EventLoop::build`.
-        rune::warm_gpu_default();
+        rune::warm_gpu_with(rune::wgpu::Features::empty(), |d| {
+            macos_optical::prewarm_optical_pipelines(d)
+        });
         rune::fast_exit(emergency_restore_all);
         init_shell_logger_with_level(
             true,
@@ -505,6 +507,7 @@ fn main() {
             let dock_comp_for_frame = Arc::clone(&dock_comp_for_factory);
             let frame0_gate_for_dock = Arc::clone(&frame0_gate_for_factory);
             let mut dock_app = App::new(dock_spec)
+                .compositor(macos_optical::OpticalCompositor::new())
                 .frame_latency(1)
                 .init(move || initial_dock_state)
                 .on_frame_drawn(move |rt| {
@@ -630,6 +633,7 @@ fn main() {
                 )
             };
             let mut menubar_app = App::new(menubar_spec)
+                .compositor(macos_optical::OpticalCompositor::new())
                 .frame_latency(1)
                 .init(move || initial_menubar_state)
                 .on_window_geometry(|state, geom, _| {
@@ -702,7 +706,10 @@ fn main() {
                     popover_view,
                 )
             };
-            let mut popover_app = App::new(popover_spec).frame_latency(1).init(move || {
+            let mut popover_app = App::new(popover_spec)
+                .compositor(macos_optical::OpticalCompositor::new())
+                .frame_latency(1)
+                .init(move || {
                 let mut st = PopoverState::new(PopoverContent::default(), PopoverCallbacks::default());
                 st.set_locale(initial_locale);
                 if !is_headless {
@@ -719,7 +726,10 @@ fn main() {
                 SpotlightState::default,
                 spotlight_view,
             );
-            let mut spotlight_app = App::new(spotlight_spec).frame_latency(1).init(move || {
+            let mut spotlight_app = App::new(spotlight_spec)
+                .compositor(macos_optical::OpticalCompositor::new())
+                .frame_latency(1)
+                .init(move || {
                 let mut st = SpotlightState::new(SpotlightCallbacks::default());
                 st.set_locale(initial_locale);
                 if !is_headless {
@@ -736,8 +746,10 @@ fn main() {
                 AppsLauncherState::default,
                 apps_launcher_view,
             );
-            let mut apps_launcher_app =
-                App::new(apps_launcher_spec).frame_latency(1).init(move || {
+            let mut apps_launcher_app = App::new(apps_launcher_spec)
+                .compositor(macos_optical::OpticalCompositor::new())
+                .frame_latency(1)
+                .init(move || {
                     let mut st = AppsLauncherState::new(AppsLauncherCallbacks::default());
                     st.set_locale(initial_locale);
                     if !is_headless {
@@ -757,7 +769,10 @@ fn main() {
                     popover_view,
                 )
             };
-            let mut volume_hud_app = App::new(volume_hud_spec).frame_latency(1).init(move || {
+            let mut volume_hud_app = App::new(volume_hud_spec)
+                .compositor(macos_optical::OpticalCompositor::new())
+                .frame_latency(1)
+                .init(move || {
                 let mut st = PopoverState::new(
                     PopoverContent::VolumeHud {
                         level: 0,
@@ -810,7 +825,10 @@ fn main() {
                 let tb_callbacks_slot: Arc<Mutex<Option<ToastBannerCallbacks>>> =
                     Arc::new(Mutex::new(None));
                 let tb_callbacks_init = Arc::clone(&tb_callbacks_slot);
-                let app = App::new(toast_banner_spec).frame_latency(1).init(move || {
+                let app = App::new(toast_banner_spec)
+                    .compositor(macos_optical::OpticalCompositor::new())
+                    .frame_latency(1)
+                    .init(move || {
                     let callbacks = tb_callbacks_init
                         .lock()
                         .ok()

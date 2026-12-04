@@ -1,0 +1,16 @@
+[package]
+name = "macos-optical"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "macOS 27 optical materials (LiquidGlass, ProgressiveBlur, ConicWheel) built on Rune's public Compositor API."
+
+[dependencies]
+blake3 = "1"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1"
+rune = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+log = "0.4"
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc"] }

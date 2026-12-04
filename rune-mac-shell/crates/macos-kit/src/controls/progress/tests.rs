@@ -508,12 +508,21 @@ fn offscreen_gpu_track2_glass_controls_visual_qa() {
         );
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &off, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &off,
+            &mut rt,
+        );
         let rgba = off.read(&gpu.device);
         assert_eq!(rgba.len(), (pw * ph * 4) as usize);
         maybe_save_qa_png(name, pw, ph, &rgba);
     }
     if let Some(misses) = precompiled_misses(&gpu.device) {
+        assert_eq!(misses, 0);
+    }
+    if let Some(misses) = macos_optical::precompiled_misses(&gpu.device) {
         assert_eq!(misses, 0);
     }
 }

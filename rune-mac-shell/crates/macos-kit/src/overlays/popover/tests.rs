@@ -193,7 +193,13 @@ fn floating_overlays_emit_unclipped_soft_shadows_in_offscreen_render() {
         let pw = (sz.0 * scale).round() as u32;
         let ph = (sz.1 * scale).round() as u32;
         let target = Offscreen::new(&gpu.device, pw, ph);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
         (pw, ph, target.read(&gpu.device))
     }
 
@@ -422,7 +428,13 @@ fn batch4_visual_qa_sheets_render_cleanly() {
             let pw = (w * scale).round() as u32;
             let ph = (h * scale).round() as u32;
             let target = Offscreen::new(&gpu.device, pw, ph);
-            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            macos_optical::render_runtime_to_offscreen(
+                &mut renderer,
+                &gpu.device,
+                &gpu.queue,
+                &target,
+                &mut rt,
+            );
             let rgba = target.read(&gpu.device);
             assert!(rgba.iter().any(|&b| b != 0), "{name}: empty render");
 

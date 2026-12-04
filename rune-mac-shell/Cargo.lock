@@ -1587,6 +1587,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "macos-kit"
 version = "0.1.0"
 dependencies = [
+ "macos-optical",
  "png 0.18.1",
  "rune",
  "serde",
@@ -1597,10 +1598,23 @@ name = "macos-kit-studio"
 version = "0.1.0"
 dependencies = [
  "macos-kit",
+ "macos-optical",
  "mimalloc",
  "png 0.18.1",
  "rune",
  "shell-ui",
+]
+
+[[package]]
+name = "macos-optical"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytemuck",
+ "log",
+ "pollster",
+ "rune",
+ "windows",
 ]
 
 [[package]]
@@ -3087,6 +3101,7 @@ dependencies = [
 name = "shell-app"
 version = "0.1.0"
 dependencies = [
+ "macos-optical",
  "mimalloc",
  "rune",
  "shell-compositor",
@@ -3116,6 +3131,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "macos-kit",
+ "macos-optical",
  "png 0.18.1",
  "pollster",
  "rune",

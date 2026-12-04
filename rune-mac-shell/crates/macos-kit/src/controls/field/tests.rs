@@ -525,12 +525,21 @@ fn offscreen_gpu_fields_and_search_styles_visual_qa() {
         let mut rt = Runtime::new(theme, build_sheet, (w_pt, h_pt), Env::new(theme.dark, scale));
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &off, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &off,
+            &mut rt,
+        );
         let rgba = off.read(&gpu.device);
         assert_eq!(rgba.len(), (pw * ph * 4) as usize);
         maybe_save_qa_png(name, pw, ph, &rgba);
     }
     if let Some(misses) = precompiled_misses(&gpu.device) {
+        assert_eq!(misses, 0);
+    }
+    if let Some(misses) = macos_optical::precompiled_misses(&gpu.device) {
         assert_eq!(misses, 0);
     }
 }
@@ -651,7 +660,13 @@ fn offscreen_gpu_three_state_backing_and_breathing_caret_pixels() {
         let mut rt = Runtime::new(theme, build_demo, (w_pt, h_pt), Env::new(theme.dark, scale));
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &off, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &off,
+            &mut rt,
+        );
         let rgba = off.read(&gpu.device);
 
         if let Ok(dir) = std::env::var("MACOS_KIT_INPUT_QA_DIR") {
@@ -821,7 +836,13 @@ fn offscreen_gpu_single_line_optical_alignment_and_single_combo_focus_frame() {
         rt.set_font_families(MACOS_KIT_FONT_SANS, MACOS_KIT_FONT_MONO);
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &off, &mut rt);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &off,
+            &mut rt,
+        );
         let rgba = off.read(&gpu.device);
 
         let elems = rt.elements();

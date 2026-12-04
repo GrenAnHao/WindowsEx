@@ -181,7 +181,13 @@ fn render_offscreen<S: 'static>(
     let pw = (w_dip * scale).round() as u32;
     let ph = (h_dip * scale).round() as u32;
     let target = Offscreen::new(&gpu.device, pw, ph);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    macos_optical::render_runtime_to_offscreen(
+        renderer,
+        &gpu.device,
+        &gpu.queue,
+        &target,
+        &mut rt,
+    );
     let px = target.read(&gpu.device);
     RenderedFrame { pw, ph, px }
 }

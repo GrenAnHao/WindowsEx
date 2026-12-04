@@ -12,6 +12,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 # Internal workspace crates.
+macos-optical = { path = "crates/macos-optical" }
 shell-win32 = { path = "crates/shell-win32" }
 shell-compositor = { path = "crates/shell-compositor" }
 shell-ui = { path = "crates/shell-ui" }
