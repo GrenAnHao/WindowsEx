@@ -24,33 +24,6 @@ pub use snapshot_runner::render_snapshot_to_png;
 use app_host::{on_modifiers_changed, on_poll_state};
 use state::{STUDIO_TOPBAR_HEIGHT_DIP, StudioState};
 
-#[cfg(test)]
-use std::fs::File;
-#[cfg(test)]
-use std::io::BufWriter;
-#[cfg(test)]
-use std::path::{Path, PathBuf};
-#[cfg(test)]
-use macos_kit::controls::SegmentedStyle;
-#[cfg(test)]
-use macos_kit::overlays::AlertLayout;
-#[cfg(test)]
-use macos_kit::tokens::glass::ScrollEdgeStyle;
-#[cfg(test)]
-use macos_kit::{ControlSize, MacLanguage};
-#[cfg(test)]
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
-#[cfg(test)]
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
-#[cfg(test)]
-use shell_ui::optical_lab::{
-    LabBackdropKind, LabSpecimenKind, PopoverArrowAlign, PopoverArrowSide,
-};
-#[cfg(test)]
-use snapshot_runner::{click_runtime_key, scroll_stage_runtime, scroll_target_runtime};
-#[cfg(test)]
-use state::{OverlayKind, STUDIO_SIDEBAR_WIDTH_DIP, StudioBackdrop, StudioPageId};
-
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
