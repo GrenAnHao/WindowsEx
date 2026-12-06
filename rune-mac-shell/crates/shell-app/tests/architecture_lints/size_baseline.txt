@@ -52,13 +52,6 @@ src 1141 crates/shell-win32/src/icons/normalize.rs
 src 1615 crates/shell-win32/src/icons/tile_and_cache.rs
 src 2837 crates/shell-win32/src/indexer.rs
 src 2162 crates/shell-win32/src/interaction.rs
-src 2493 crates/shell-win32/src/tray/enumerate.rs
-src 1395 crates/shell-win32/src/tray/layout_store.rs
-src 1683 crates/shell-win32/src/tray/popup_guard.rs
-src 1228 crates/shell-win32/src/tray/proxy.rs
-src 1286 crates/shell-win32/src/tray/tap_client.rs
-src 1389 crates/shell-win32/src/tray/tracker.rs
-src 1558 crates/shell-win32/src/tray/uia.rs
 src 1198 crates/shell-win32/src/tray_popup_detector.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
 inline-test 312 crates/macos-kit/src/icons.rs
@@ -70,7 +63,6 @@ inline-test 278 crates/shell-app/src/popovers/toast_banner.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
 inline-test 201 crates/shell-ui/src/spotlight.rs
-inline-test 265 crates/shell-win32/src/tray/tap_protocol.rs
 inline-test 203 crates/tray-tap-dll/src/subclass.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
 test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
@@ -88,4 +80,4 @@ long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 15 shell-ui
-long-fn-allows 17 shell-win32
+long-fn-allows 11 shell-win32
