@@ -2,22 +2,17 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, RwLock, TryLockError};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LMENU, VK_MENU,
-    VK_RMENU,
+    ReleaseCapture, SetCapture,
 };
 use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
-    RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
+    RAWINPUTDEVICE,
+    RIDEV_INPUTSINK, RegisterRawInputDevices,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, GCL_STYLE, GetClassLongPtrW, GetClientRect, HTCLIENT, HTTRANSPARENT, IsWindow,
-    MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, SPI_GETCLIENTAREAANIMATION, SPI_SETANIMATION,
-    SPI_SETCLIENTAREAANIMATION, SPI_SETUIEFFECTS, SPI_SETWORKAREA,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetClassLongPtrW, SystemParametersInfoW, WM_CANCELMODE,
+    CS_DBLCLKS, GCL_STYLE, GetClassLongPtrW, IsWindow, SetClassLongPtrW, WM_CANCELMODE,
     WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
@@ -27,134 +22,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::{CompositorError, Result};
 
 use super::dock_subclass::decode_utf16_ptr_bounded;
+use super::setting_change::{DisplayChangeKind, SettingChangeEvent};
 use super::geometry::{
-    InteractiveHitRegions, PointerModifiers, RectPx, client_to_screen_px, decode_lparam_screen_xy,
-    is_alt_key_down, is_vk_down_live, modifiers_from_mouse_wparam, screen_to_client_px,
-    validate_and_complete_paint,
+    InteractiveHitRegions, PointerModifiers, RectPx,
+    is_alt_key_down,
 };
 use super::guards::{
-    AtomicOptionalRectPx, MK_LBUTTON_MASK, NEXT_SUBCLASS_ID, PendingDpiReposition, PendingDpiSlot,
-    PendingGeometryChange, RAW_MOUSE_MOVE_ABSOLUTE_FLAG, WM_APP_STATE_UPDATED, WM_INPUT_MSG,
-    WM_MOUSELEAVE_MSG, decode_wm_dpichanged, decode_wm_windowpos, is_applying_dpi_sync,
+    AtomicOptionalRectPx, NEXT_SUBCLASS_ID, PendingDpiReposition, PendingDpiSlot,
+    PendingGeometryChange, WM_APP_STATE_UPDATED, WM_INPUT_MSG,
+    WM_MOUSELEAVE_MSG,
     is_repositioning_hwnd, normalize_client_rect_for_hwnd, post_wm_app_state_updated,
 };
-
-/// Display or DPI environment change observed by [`MenuSurfaceSubclass`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DisplayChangeKind {
-    DpiChanged,
-    DisplayChange,
-    SettingChangeWorkArea,
-}
-
-/// Classification of a `WM_SETTINGCHANGE` broadcast observed by [`MenuSurfaceSubclass`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingChangeKind {
-    /// `SPI_SETCLIENTAREAANIMATION` (`0x1043`): Windows animation / Reduce Motion toggle.
-    ClientAreaAnimation,
-    /// `SPI_SETANIMATION` (`0x0049`): Windows window minimize/maximize animation
-    /// (`ANIMATIONINFO.iMinAnimate`).
-    WindowAnimation,
-    /// `SPI_SETWORKAREA` (`0x002F`): monitor work-area change.
-    WorkArea,
-    /// Any other `SPI_*` action or `0` (string-keyed area broadcast).
-    Other(u32),
-}
-
-/// System-wide setting change payload forwarded from `WM_SETTINGCHANGE`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingChangeEvent {
-    pub action: u32,
-    pub area: Option<String>,
-    pub kind: SettingChangeKind,
-}
-
-impl SettingChangeEvent {
-    /// Classifies a raw `(wParam, area)` `WM_SETTINGCHANGE` broadcast into a [`SettingChangeEvent`].
-    pub fn from_raw(action: u32, area: Option<String>) -> Self {
-        let kind = if action == SPI_SETCLIENTAREAANIMATION.0 {
-            SettingChangeKind::ClientAreaAnimation
-        } else if action == SPI_SETANIMATION.0 {
-            SettingChangeKind::WindowAnimation
-        } else if action == SPI_SETWORKAREA.0 {
-            SettingChangeKind::WorkArea
-        } else {
-            SettingChangeKind::Other(action)
-        };
-        Self { action, area, kind }
-    }
-
-    /// Returns `true` if this `WM_SETTINGCHANGE` may alter Windows window/client-area animation
-    /// preferences (`SPI_SETCLIENTAREAANIMATION` `0x1043`, `SPI_SETANIMATION` `0x0049`,
-    /// `SPI_SETUIEFFECTS` `0x103F`, `"WindowMetrics"`, `"VisualEffects"`, `"Accessibility"`,
-    /// `"Policy"`, or a generic `wParam == 0` broadcast with null/empty `lParam` area).
-    ///
-    /// Upper layers use this predicate to refresh `are_window_animations_disabled()` strictly on
-    /// `WM_SETTINGCHANGE` events with zero polling.
-    pub fn affects_window_animations(&self) -> bool {
-        if matches!(
-            self.kind,
-            SettingChangeKind::ClientAreaAnimation | SettingChangeKind::WindowAnimation
-        ) || self.action == SPI_SETCLIENTAREAANIMATION.0
-            || self.action == SPI_SETANIMATION.0
-            || self.action == SPI_SETUIEFFECTS.0
-        {
-            return true;
-        }
-        // Generic `WM_SETTINGCHANGE(wParam = 0, lParam = NULL / "")` broadcast signals a broad
-        // system-settings refresh where callers should re-query animation parameters.
-        if self.action == 0 && self.area.as_deref().is_none_or(str::is_empty) {
-            return true;
-        }
-        matches!(
-            self.area.as_deref().map(str::to_ascii_lowercase).as_deref(),
-            Some("windowmetrics" | "visualeffects" | "accessibility" | "policy")
-        )
-    }
-
-    /// Returns `true` if this `WM_SETTINGCHANGE` may alter Windows animation / Reduce Motion state.
-    ///
-    /// Backward-compatible predicate delegating to [`Self::affects_window_animations`], so
-    /// existing listeners also receive `SPI_SETANIMATION` (`0x0049`), `"WindowMetrics"`, and
-    /// generic `wParam == 0` broadcasts without polling.
-    pub fn affects_reduce_motion(&self) -> bool {
-        self.affects_window_animations()
-    }
-
-    /// Returns `true` if this `WM_SETTINGCHANGE` may alter Windows Transparency Effects or High
-    /// Contrast (`Reduce Transparency`).
-    pub fn affects_reduce_transparency(&self) -> bool {
-        // `SPI_SETHIGHCONTRAST` (`0x0043`).
-        if self.action == 0x0043 {
-            return true;
-        }
-        matches!(
-            self.area.as_deref().map(str::to_ascii_lowercase).as_deref(),
-            Some(
-                "immersivecolorset"
-                    | "visualeffects"
-                    | "accessibility"
-                    | "policy"
-                    | "personalize"
-            )
-        )
-    }
-}
-
-/// Queries Windows `SPI_GETCLIENTAREAANIMATION` (`true` = animations enabled, `false` = Reduce Motion).
-pub fn is_client_area_animation_enabled() -> bool {
-    let mut enabled: i32 = 1;
-    // SAFETY: `SystemParametersInfoW` writes a `BOOL` (`i32`) into `enabled`.
-    let ok = unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some((&raw mut enabled).cast()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    if ok.is_ok() { enabled != 0 } else { true }
-}
 
 /// Pointer, mouse-wheel, drag-capture, live `VK_MENU` (`Alt`), and `WM_SETTINGCHANGE` events
 /// emitted by [`MenuSurfaceSubclass`].
@@ -211,30 +89,30 @@ type MouseDownHook = Arc<dyn Fn(u32, i32, i32) + Send + Sync>;
 pub type DisplayChangeHook = Arc<dyn Fn(DisplayChangeKind) + Send + Sync>;
 
 pub(super) struct MenuSurfaceState {
-    allow_activate: bool,
-    on_mouse_down: RwLock<Option<MouseDownHook>>,
-    on_display_change: RwLock<Option<DisplayChangeHook>>,
-    on_event: RwLock<Option<MenuSurfaceEventHook>>,
-    capture_on_left_down: AtomicBool,
-    capture_regions: RwLock<Option<InteractiveHitRegions>>,
-    interactive_client_rect: AtomicOptionalRectPx,
-    extra_interactive_client_rects: RwLock<Vec<RectPx>>,
-    menubar_full_client_hit_test: AtomicBool,
-    drag_capturing: AtomicBool,
-    last_alt_down: AtomicBool,
-    tracking_mouse_leave: AtomicBool,
-    state_update_pending: AtomicBool,
-    is_repositioning_hwnd: Arc<AtomicBool>,
-    paint_suppressed: AtomicBool,
-    pending_dpi: Arc<PendingDpiSlot>,
-    raw_mouse_dy_px: Arc<AtomicI32>,
-    raw_mouse_is_absolute: Arc<AtomicBool>,
-    raw_input_registered: AtomicBool,
-    detached: AtomicBool,
+    pub(super) allow_activate: bool,
+    pub(super) on_mouse_down: RwLock<Option<MouseDownHook>>,
+    pub(super) on_display_change: RwLock<Option<DisplayChangeHook>>,
+    pub(super) on_event: RwLock<Option<MenuSurfaceEventHook>>,
+    pub(super) capture_on_left_down: AtomicBool,
+    pub(super) capture_regions: RwLock<Option<InteractiveHitRegions>>,
+    pub(super) interactive_client_rect: AtomicOptionalRectPx,
+    pub(super) extra_interactive_client_rects: RwLock<Vec<RectPx>>,
+    pub(super) menubar_full_client_hit_test: AtomicBool,
+    pub(super) drag_capturing: AtomicBool,
+    pub(super) last_alt_down: AtomicBool,
+    pub(super) tracking_mouse_leave: AtomicBool,
+    pub(super) state_update_pending: AtomicBool,
+    pub(super) is_repositioning_hwnd: Arc<AtomicBool>,
+    pub(super) paint_suppressed: AtomicBool,
+    pub(super) pending_dpi: Arc<PendingDpiSlot>,
+    pub(super) raw_mouse_dy_px: Arc<AtomicI32>,
+    pub(super) raw_mouse_is_absolute: Arc<AtomicBool>,
+    pub(super) raw_input_registered: AtomicBool,
+    pub(super) detached: AtomicBool,
 }
 
 impl MenuSurfaceState {
-    fn emit(&self, event: MenuSurfaceEvent) {
+    pub(super) fn emit(&self, event: MenuSurfaceEvent) {
         let cb = self
             .on_event
             .read()
@@ -245,7 +123,7 @@ impl MenuSurfaceState {
         }
     }
 
-    fn try_emit_display_change(&self, kind: DisplayChangeKind) {
+    pub(super) fn try_emit_display_change(&self, kind: DisplayChangeKind) {
         let cb = match self.on_display_change.try_read() {
             Ok(guard) => guard.clone(),
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().clone(),
@@ -256,7 +134,7 @@ impl MenuSurfaceState {
         }
     }
 
-    fn has_event_hook(&self) -> bool {
+    pub(super) fn has_event_hook(&self) -> bool {
         self.on_event
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -666,7 +544,7 @@ pub(super) fn decode_setting_change_area(lparam: LPARAM) -> Option<String> {
     unsafe { decode_utf16_ptr_bounded(lparam.0 as *const u16, MAX_AREA_CHARS) }
 }
 
-#[allow(clippy::too_many_lines)]
+
 unsafe extern "system" fn menu_surface_subclass_proc(
     hwnd: HWND,
     umsg: u32,
@@ -675,251 +553,18 @@ unsafe extern "system" fn menu_surface_subclass_proc(
     uid_subclass: usize,
     dw_ref_data: usize,
 ) -> LRESULT {
+    use super::menu_surface_handlers as h;
     match umsg {
-        WM_MOUSEACTIVATE => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                if !state.allow_activate {
-                    return LRESULT(MA_NOACTIVATE as isize);
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
-        WM_NCHITTEST => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                if state.paint_suppressed.load(Ordering::Acquire) {
-                    return LRESULT(HTTRANSPARENT as isize);
-                }
-                let (sx, sy) = decode_lparam_screen_xy(lparam.0);
-                let mut pt = POINT { x: sx, y: sy };
-                let mapped = unsafe { ScreenToClient(hwnd, &mut pt).as_bool() };
-                let mut client_rc = RECT::default();
-                let (client_w, client_h) = if unsafe { GetClientRect(hwnd, &mut client_rc).is_ok() }
-                {
-                    (
-                        (client_rc.right - client_rc.left).max(0),
-                        (client_rc.bottom - client_rc.top).max(0),
-                    )
-                } else {
-                    (0, 0)
-                };
-
-                if state.menubar_full_client_hit_test.load(Ordering::Acquire) {
-                    if mapped
-                        && client_w > 0
-                        && client_h > 0
-                        && pt.x >= 0
-                        && pt.x < client_w
-                        && pt.y >= 0
-                        && pt.y < client_h
-                    {
-                        return LRESULT(HTCLIENT as isize);
-                    }
-                    return LRESULT(HTTRANSPARENT as isize);
-                }
-
-                if let Some(rect) = state.interactive_client_rect.load() {
-                    if !mapped {
-                        return LRESULT(HTTRANSPARENT as isize);
-                    }
-                    let has_extra = state
-                        .extra_interactive_client_rects
-                        .try_read()
-                        .is_ok_and(|extra| !extra.is_empty());
-                    // Origin-anchored MenuBar bar rects (`left == 0 && top == 0`, unlike inset
-                    // shadow-margin Popover/Spotlight cards where `left > 0 || top > 0`) union
-                    // with live `GetClientRect` so a temporarily stale or un-synced width/height
-                    // never causes click-through inside `(0 <= cx < client_w && 0 <= cy < client_h)`.
-                    let effective = if !has_extra
-                        && rect.left == 0
-                        && rect.top == 0
-                        && client_w > 0
-                        && client_h > 0
-                    {
-                        RectPx::new(0, 0, rect.right.max(client_w), rect.bottom.max(client_h))
-                    } else {
-                        rect
-                    };
-                    if effective.contains(pt.x, pt.y) {
-                        return LRESULT(HTCLIENT as isize);
-                    }
-                    if let Ok(extra) = state.extra_interactive_client_rects.try_read()
-                        && extra.iter().any(|r| r.contains(pt.x, pt.y))
-                    {
-                        return LRESULT(HTCLIENT as isize);
-                    }
-                    return LRESULT(HTTRANSPARENT as isize);
-                }
-            }
-            LRESULT(HTCLIENT as isize)
-        }
-        WM_MOUSEMOVE => {
-            let mut latest_wparam = wparam;
-            let mut latest_lparam = lparam;
-            let mut peeked = MSG::default();
-            while unsafe {
-                PeekMessageW(&mut peeked, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE)
-                    .as_bool()
-            } {
-                latest_wparam = peeked.wParam;
-                latest_lparam = peeked.lParam;
-            }
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                if !state.tracking_mouse_leave.swap(true, Ordering::AcqRel) {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    if unsafe { TrackMouseEvent(&mut tme) }.is_err() {
-                        state.tracking_mouse_leave.store(false, Ordering::Release);
-                    }
-                }
-                if state.has_event_hook() {
-                    let (cx, cy) = decode_lparam_screen_xy(latest_lparam.0);
-                    let (sx, sy) = client_to_screen_px(hwnd, cx, cy);
-                    let modifiers = modifiers_from_mouse_wparam(latest_wparam.0);
-                    let left_button_down = (latest_wparam.0 & MK_LBUTTON_MASK) != 0;
-                    if !left_button_down && state.drag_capturing.swap(false, Ordering::AcqRel) {
-                        unsafe {
-                            let _ = ReleaseCapture();
-                        }
-                    }
-                    state.emit(MenuSurfaceEvent::MouseMove {
-                        client_x: cx,
-                        client_y: cy,
-                        screen_x: sx,
-                        screen_y: sy,
-                        modifiers,
-                        left_button_down,
-                    });
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, latest_wparam, latest_lparam) }
-        }
-        WM_MOUSELEAVE_MSG => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                state.tracking_mouse_leave.store(false, Ordering::Release);
-                state.emit(MenuSurfaceEvent::MouseLeave);
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
-        WM_APP_STATE_UPDATED => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                state.state_update_pending.store(false, Ordering::Release);
-                state.emit(MenuSurfaceEvent::StateUpdated);
-            }
-            LRESULT(0)
-        }
-        WM_INPUT_MSG => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                if state.raw_input_registered.load(Ordering::Acquire) {
-                    let mut raw = RAWINPUT::default();
-                    let mut size = size_of::<RAWINPUT>() as u32;
-                    let header_size = size_of::<RAWINPUTHEADER>() as u32;
-                    let bytes = unsafe {
-                        GetRawInputData(
-                            HRAWINPUT(lparam.0 as *mut _),
-                            RID_INPUT,
-                            Some((&mut raw as *mut RAWINPUT).cast()),
-                            &mut size,
-                            header_size,
-                        )
-                    };
-                    if bytes != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
-                        // SAFETY: `header.dwType == RIM_TYPEMOUSE` guarantees the `mouse` union field is active.
-                        let mouse = unsafe { raw.data.mouse };
-                        let is_abs = (mouse.usFlags.0 & RAW_MOUSE_MOVE_ABSOLUTE_FLAG) != 0;
-                        state
-                            .raw_mouse_is_absolute
-                            .store(is_abs, Ordering::Release);
-                        if !is_abs && mouse.lLastY > 0 {
-                            state
-                                .raw_mouse_dy_px
-                                .fetch_add(mouse.lLastY, Ordering::Relaxed);
-                        }
-                    }
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
+        WM_MOUSEACTIVATE => h::handle_mouse_activate(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_NCHITTEST => h::handle_nchittest(hwnd, lparam, dw_ref_data),
+        WM_MOUSEMOVE => h::handle_mousemove(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_MOUSELEAVE_MSG => h::handle_mouseleave(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_APP_STATE_UPDATED => h::handle_app_state_updated(dw_ref_data),
+        WM_INPUT_MSG => h::handle_raw_input(hwnd, umsg, wparam, lparam, dw_ref_data),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                let (cx, cy) = decode_lparam_screen_xy(lparam.0);
-                let mouse_cb = state
-                    .on_mouse_down
-                    .read()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone();
-                if let Some(cb) = mouse_cb {
-                    cb(umsg, cx, cy);
-                }
-                if (umsg == WM_LBUTTONDOWN || umsg == WM_LBUTTONDBLCLK)
-                    && state.capture_on_left_down.load(Ordering::Acquire)
-                {
-                    let should_capture = {
-                        let guard = state
-                            .capture_regions
-                            .read()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        match guard.as_ref() {
-                            Some(regions) => regions.contains_point(cx, cy),
-                            None => true,
-                        }
-                    };
-                    if should_capture {
-                        unsafe {
-                            let _ = SetCapture(hwnd);
-                        }
-                        state.drag_capturing.store(true, Ordering::Release);
-                    }
-                }
-                if state.has_event_hook() {
-                    let (sx, sy) = client_to_screen_px(hwnd, cx, cy);
-                    let modifiers = modifiers_from_mouse_wparam(wparam.0);
-                    state.emit(MenuSurfaceEvent::MouseDown {
-                        msg: umsg,
-                        client_x: cx,
-                        client_y: cy,
-                        screen_x: sx,
-                        screen_y: sy,
-                        modifiers,
-                    });
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+            h::handle_button_down(hwnd, umsg, wparam, lparam, dw_ref_data)
         }
-        WM_LBUTTONUP | WM_RBUTTONUP => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                if umsg == WM_LBUTTONUP && state.drag_capturing.swap(false, Ordering::AcqRel) {
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
-                }
-                if state.has_event_hook() {
-                    let (cx, cy) = decode_lparam_screen_xy(lparam.0);
-                    let (sx, sy) = client_to_screen_px(hwnd, cx, cy);
-                    let modifiers = modifiers_from_mouse_wparam(wparam.0);
-                    state.emit(MenuSurfaceEvent::MouseUp {
-                        msg: umsg,
-                        client_x: cx,
-                        client_y: cy,
-                        screen_x: sx,
-                        screen_y: sy,
-                        modifiers,
-                    });
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
+        WM_LBUTTONUP | WM_RBUTTONUP => h::handle_button_up(hwnd, umsg, wparam, lparam, dw_ref_data),
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             if umsg == WM_CAPTURECHANGED && lparam.0 == hwnd.0 as isize {
                 return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
@@ -932,155 +577,17 @@ unsafe extern "system" fn menu_surface_subclass_proc(
             }
             unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
         }
-        WM_MOUSEWHEEL => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                if state.has_event_hook() {
-                    let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                    let (sx, sy) = decode_lparam_screen_xy(lparam.0);
-                    let (cx, cy) = screen_to_client_px(hwnd, sx, sy);
-                    let modifiers = modifiers_from_mouse_wparam(wparam.0 & 0xFFFF);
-                    state.emit(MenuSurfaceEvent::MouseWheel {
-                        delta,
-                        client_x: cx,
-                        client_y: cy,
-                        screen_x: sx,
-                        screen_y: sy,
-                        modifiers,
-                    });
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
+        WM_MOUSEWHEEL => h::handle_mousewheel(hwnd, umsg, wparam, lparam, dw_ref_data),
         WM_SYSKEYDOWN | WM_SYSKEYUP | WM_KEYDOWN | WM_KEYUP => {
-            if dw_ref_data != 0 {
-                let vk = wparam.0 as u16;
-                if vk == VK_MENU.0 || vk == VK_LMENU.0 || vk == VK_RMENU.0 {
-                    let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                    let alt_down = if umsg == WM_KEYDOWN || umsg == WM_SYSKEYDOWN {
-                        true
-                    } else if vk == VK_LMENU.0 {
-                        is_vk_down_live(VK_RMENU)
-                    } else if vk == VK_RMENU.0 {
-                        is_vk_down_live(VK_LMENU)
-                    } else {
-                        false
-                    };
-                    let prev = state.last_alt_down.swap(alt_down, Ordering::AcqRel);
-                    if prev != alt_down {
-                        state.emit(MenuSurfaceEvent::AltKeyChanged { alt_down });
-                    }
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+            h::handle_key(hwnd, umsg, wparam, lparam, dw_ref_data)
         }
-        WM_SETTINGCHANGE => {
-            let r = unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                if state.has_event_hook() {
-                    let action = wparam.0 as u32;
-                    let area = decode_setting_change_area(lparam);
-                    state.emit(MenuSurfaceEvent::SettingChange(
-                        SettingChangeEvent::from_raw(action, area),
-                    ));
-                }
-            }
-            r
-        }
-        WM_PAINT => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                let repositioning = is_repositioning_hwnd(hwnd.0 as isize)
-                    || state.is_repositioning_hwnd.load(Ordering::Acquire);
-                if repositioning || state.paint_suppressed.load(Ordering::Acquire) {
-                    validate_and_complete_paint(hwnd);
-                    return LRESULT(0);
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
-        WM_WINDOWPOSCHANGED => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                let repositioning = is_repositioning_hwnd(hwnd.0 as isize)
-                    || state.is_repositioning_hwnd.load(Ordering::Acquire);
-                if repositioning {
-                    if !is_applying_dpi_sync(hwnd.0 as isize) {
-                        let geom = decode_wm_windowpos(lparam);
-                        state.pending_dpi.record_geometry_change(geom.pos_px, geom.size_px);
-                        let _ =
-                            post_wm_app_state_updated(hwnd.0 as isize, &state.state_update_pending);
-                    }
-                    return LRESULT(0);
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
-        WM_SIZE => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                let repositioning = is_repositioning_hwnd(hwnd.0 as isize)
-                    || state.is_repositioning_hwnd.load(Ordering::Acquire);
-                if repositioning {
-                    if !is_applying_dpi_sync(hwnd.0 as isize) {
-                        let w = (lparam.0 & 0xFFFF) as u16 as i32;
-                        let h = ((lparam.0 >> 16) & 0xFFFF) as u16 as i32;
-                        state.pending_dpi.record_geometry_change(None, Some((w, h)));
-                        let _ =
-                            post_wm_app_state_updated(hwnd.0 as isize, &state.state_update_pending);
-                    }
-                    return LRESULT(0);
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
-        WM_MOVE => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                let repositioning = is_repositioning_hwnd(hwnd.0 as isize)
-                    || state.is_repositioning_hwnd.load(Ordering::Acquire);
-                if repositioning {
-                    if !is_applying_dpi_sync(hwnd.0 as isize) {
-                        let (x, y) = decode_lparam_screen_xy(lparam.0);
-                        state.pending_dpi.record_geometry_change(Some((x, y)), None);
-                        let _ =
-                            post_wm_app_state_updated(hwnd.0 as isize, &state.state_update_pending);
-                    }
-                    return LRESULT(0);
-                }
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
-        WM_DPICHANGED => {
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                let pending = decode_wm_dpichanged(wparam, lparam);
-                let repositioning = is_repositioning_hwnd(hwnd.0 as isize)
-                    || state.is_repositioning_hwnd.load(Ordering::Acquire);
-                if repositioning {
-                    state.pending_dpi.record_dpi_change(pending);
-                    let _ = post_wm_app_state_updated(hwnd.0 as isize, &state.state_update_pending);
-                    return LRESULT(0);
-                }
-                if is_applying_dpi_sync(hwnd.0 as isize) {
-                    return unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
-                }
-                state.pending_dpi.record_dpi_change(pending);
-                let r = unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
-                state.try_emit_display_change(DisplayChangeKind::DpiChanged);
-                return r;
-            }
-            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
-        }
-        WM_DISPLAYCHANGE => {
-            let r = unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) };
-            if dw_ref_data != 0 {
-                let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-                state.try_emit_display_change(DisplayChangeKind::DisplayChange);
-            }
-            r
-        }
+        WM_SETTINGCHANGE => h::handle_setting_change(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_PAINT => h::handle_paint(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_WINDOWPOSCHANGED => h::handle_windowposchanged(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_SIZE => h::handle_size(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_MOVE => h::handle_move(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_DPICHANGED => h::handle_dpichanged(hwnd, umsg, wparam, lparam, dw_ref_data),
+        WM_DISPLAYCHANGE => h::handle_displaychange(hwnd, umsg, wparam, lparam, dw_ref_data),
         WM_NCDESTROY => {
             unsafe {
                 let _ = RemoveWindowSubclass(hwnd, Some(menu_surface_subclass_proc), uid_subclass);
