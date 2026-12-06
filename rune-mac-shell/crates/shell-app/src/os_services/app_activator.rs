@@ -1023,6 +1023,8 @@ pub trait AppActivationBackend {
     fn is_window(&self, hwnd: isize) -> bool;
     fn is_window_visible(&self, hwnd: isize) -> bool;
     fn is_window_iconic(&self, hwnd: isize) -> bool;
+    /// `true` when the shell itself hid `hwnd` (`Alt+Click` / `Hide Others`), not its own app.
+    fn is_hidden_by_shell(&self, hwnd: isize) -> bool;
     fn get_window_placement(&self, hwnd: isize) -> WindowPlacementInfo;
     fn force_grant_foreground(&mut self, hwnd: isize, pid: u32) -> bool;
     fn post_syscommand_restore(&mut self, hwnd: isize) -> bool;
@@ -1135,31 +1137,23 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
     // Step 1B: Precisely restore cached `last_known_main_hwnd`. Wait 65 ms and strictly require
     // `IsWindowVisible && !IsIconic` (if UIPI silently dropped the call, penetrate cleanly into
     // Step 1C's Explorer ToolbarWindow32 relay instead of returning early or spawning).
+    //
+    // A cached window the app hid itself (close-to-tray `SW_HIDE`) is deferred until after Step 1C
+    // while its tray icon can wake it: an external `ShowWindowAsync` maps the HWND without the
+    // app's own show path, so Qt (WeChat 4.x) keeps it logically hidden, never repaints it, and the
+    // window freezes on its last frame while still taking clicks.
+    let tray_can_wake = matching_tray.is_some() && !non_window_tray_utility;
     let mut has_valid_cached_hwnd = false;
+    let mut deferred_cached_main = None;
     if let Some(rec) = cached_main
         && backend.is_window(rec.hwnd)
     {
         has_valid_cached_hwnd = true;
-        let wp = backend.get_window_placement(rec.hwnd);
-        let _ = backend.force_grant_foreground(rec.hwnd, rec.pid);
-
-        if backend.is_window_iconic(rec.hwnd) {
-            let _ = backend.post_syscommand_restore(rec.hwnd);
-            let _ = backend.set_foreground_window(rec.hwnd);
-        } else if !backend.is_window_visible(rec.hwnd) {
-            let cmd = if wp.show_cmd_maximized || wp.restore_to_maximized {
-                ShowWindowCmd::ShowMaximized
-            } else {
-                ShowWindowCmd::ShowNormal
-            };
-            let _ = backend.show_window_async(rec.hwnd, cmd);
-            let _ = backend.set_foreground_window(rec.hwnd);
-        } else {
-            let _ = backend.set_foreground_window(rec.hwnd);
-        }
-
-        backend.sleep(CACHED_HWND_UIPI_WAIT);
-        if backend.is_window_visible(rec.hwnd) && !backend.is_window_iconic(rec.hwnd) {
+        let hidden_by_app =
+            !backend.is_window_visible(rec.hwnd) && !backend.is_hidden_by_shell(rec.hwnd);
+        if tray_can_wake && hidden_by_app {
+            deferred_cached_main = Some(rec);
+        } else if wake_cached_main_window(backend, rec) {
             return ActivationOutcome::WokenViaCachedHwnd { hwnd: rec.hwnd };
         }
     }
@@ -1195,6 +1189,14 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
                 return ActivationOutcome::WokenViaTrayDoubleClick { hwnd };
             }
         }
+    }
+
+    // Step 1B (deferred): the tray icon did not bring the self-hidden cached window back, so show
+    // it directly as the last resort before the Step 1D heuristic.
+    if let Some(rec) = deferred_cached_main
+        && wake_cached_main_window(backend, rec)
+    {
+        return ActivationOutcome::WokenViaCachedHwnd { hwnd: rec.hwnd };
     }
 
     // Step 1D: Strict whitelist heuristic over hidden root top-level windows.
@@ -1250,6 +1252,34 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
     ActivationOutcome::WakeDispatchedNoSpawn
 }
 
+/// Step 1B body: restores (iconic), shows (hidden), or focuses cached `rec`, then reports whether
+/// it is visible and non-minimized after [`CACHED_HWND_UIPI_WAIT`].
+fn wake_cached_main_window<B: AppActivationBackend + ?Sized>(
+    backend: &mut B,
+    rec: MainWindowRecord,
+) -> bool {
+    let wp = backend.get_window_placement(rec.hwnd);
+    let _ = backend.force_grant_foreground(rec.hwnd, rec.pid);
+
+    if backend.is_window_iconic(rec.hwnd) {
+        let _ = backend.post_syscommand_restore(rec.hwnd);
+        let _ = backend.set_foreground_window(rec.hwnd);
+    } else if !backend.is_window_visible(rec.hwnd) {
+        let cmd = if wp.show_cmd_maximized || wp.restore_to_maximized {
+            ShowWindowCmd::ShowMaximized
+        } else {
+            ShowWindowCmd::ShowNormal
+        };
+        let _ = backend.show_window_async(rec.hwnd, cmd);
+        let _ = backend.set_foreground_window(rec.hwnd);
+    } else {
+        let _ = backend.set_foreground_window(rec.hwnd);
+    }
+
+    backend.sleep(CACHED_HWND_UIPI_WAIT);
+    backend.is_window_visible(rec.hwnd) && !backend.is_window_iconic(rec.hwnd)
+}
+
 // ---------------------------------------------------------------------------
 // Production Win32 Backend
 // ---------------------------------------------------------------------------
@@ -1270,6 +1300,10 @@ impl AppActivationBackend for Win32AppActivationBackend<'_> {
 
     fn is_window_iconic(&self, hwnd: isize) -> bool {
         hwnd != 0 && unsafe { IsIconic(HWND(hwnd as *mut c_void)) }.as_bool()
+    }
+
+    fn is_hidden_by_shell(&self, hwnd: isize) -> bool {
+        shell_win32::is_hwnd_app_hidden(hwnd)
     }
 
     fn get_window_placement(&self, hwnd: isize) -> WindowPlacementInfo {
@@ -2169,6 +2203,7 @@ mod tests {
         slept_ms: Vec<u64>,
         show_window_on_tray_left_hwnd: Option<isize>,
         show_window_on_tray_double_hwnd: Option<isize>,
+        shell_hidden_hwnds: HashSet<isize>,
     }
 
     impl MockActivationBackend {
@@ -2188,6 +2223,10 @@ mod tests {
 
         fn is_window_iconic(&self, hwnd: isize) -> bool {
             self.windows.get(&hwnd).is_some_and(|w| w.iconic)
+        }
+
+        fn is_hidden_by_shell(&self, hwnd: isize) -> bool {
+            self.shell_hidden_hwnds.contains(&hwnd)
         }
 
         fn get_window_placement(&self, hwnd: isize) -> WindowPlacementInfo {
@@ -3075,8 +3114,9 @@ mod tests {
         );
 
         assert_eq!(outcome, ActivationOutcome::WokenViaTrayDoubleClick { hwnd: 0x5555 });
-        assert_eq!(backend.show_window_async_calls.len(), 1);
-        assert!(backend.slept_ms.contains(&65));
+        // The self-hidden cached HWND is never shown externally while the tray icon can wake it.
+        assert!(backend.show_window_async_calls.is_empty());
+        assert_eq!(backend.slept_ms, vec![110, 140]);
         assert_eq!(backend.tray_double_clicks, 1);
         assert_eq!(backend.spawn_new_process_calls, 0);
 
@@ -3180,5 +3220,130 @@ mod tests {
             ..Default::default()
         };
         assert!(!entry_matches_live_tray_icon(&chrome_profile, &[visible_tray]));
+    }
+
+    /// WeChat 4.x (`Qt51514QWindowIcon`) main window that the app hid itself (close-to-tray).
+    fn self_hidden_qt_main_window(hwnd: isize, pid: u32) -> MockWindow {
+        MockWindow {
+            hwnd,
+            pid,
+            visible: false,
+            iconic: false,
+            placement: WindowPlacementInfo {
+                normal_width: 996,
+                normal_height: 714,
+                ..Default::default()
+            },
+            class_name: "Qt51514QWindowIcon".to_string(),
+            is_root: true,
+            has_owner: false,
+            is_tasklist_deleted: false,
+            ex_style: 0,
+            style: WS_CAPTION.0 | WS_THICKFRAME.0,
+            title_len: 2,
+        }
+    }
+
+    #[test]
+    fn patch_5_self_hidden_cached_main_wakes_via_tray_before_any_external_show() {
+        // An external `ShowWindowAsync` on a window the app hid itself maps the HWND without the
+        // app's own show path: Qt keeps `QWidget::isVisible() == false`, never repaints, and the
+        // window freezes on its last frame while still taking clicks (WeChat 4.x close-to-tray).
+        let target = wechat_target();
+        let tray = TrayWakeTarget {
+            id: "wechat-tray".to_string(),
+            runtime_key: (103, 0),
+            exe_name: "Weixin.exe".to_string(),
+            is_blinking: false,
+            raw_entry: TrayIconEntry::default(),
+        };
+        let mut guard = PendingLaunchGuard::default();
+        let mut hijacked = HashSet::new();
+
+        // (a) Tray left click lets WeChat show its own window: zero external show/restore calls.
+        let mut backend = MockActivationBackend {
+            show_window_on_tray_left_hwnd: Some(0x7001),
+            ..Default::default()
+        };
+        backend.insert_window(self_hidden_qt_main_window(0x7001, 6100));
+        let outcome = execute_activate_or_launch(
+            &target,
+            false,
+            Instant::now(),
+            Some(MainWindowRecord {
+                hwnd: 0x7001,
+                pid: 6100,
+            }),
+            &[6100],
+            Some(&tray),
+            &mut guard,
+            &mut hijacked,
+            &mut backend,
+        );
+        assert_eq!(outcome, ActivationOutcome::WokenViaTrayClick { hwnd: 0x7001 });
+        assert_eq!(backend.tray_left_clicks, 1);
+        assert!(backend.show_window_async_calls.is_empty());
+        assert!(backend.syscommand_restore_calls.is_empty());
+        assert_eq!(backend.spawn_new_process_calls, 0);
+
+        // (b) App ignores both tray clicks: the cached window is shown directly only afterwards.
+        let mut backend_ignored = MockActivationBackend::default();
+        backend_ignored.insert_window(self_hidden_qt_main_window(0x7002, 6101));
+        let outcome_ignored = execute_activate_or_launch(
+            &target,
+            false,
+            Instant::now(),
+            Some(MainWindowRecord {
+                hwnd: 0x7002,
+                pid: 6101,
+            }),
+            &[6101],
+            Some(&tray),
+            &mut guard,
+            &mut hijacked,
+            &mut backend_ignored,
+        );
+        assert_eq!(
+            outcome_ignored,
+            ActivationOutcome::WokenViaCachedHwnd { hwnd: 0x7002 }
+        );
+        assert_eq!(backend_ignored.tray_left_clicks, 1);
+        assert_eq!(backend_ignored.tray_double_clicks, 1);
+        assert_eq!(
+            backend_ignored.show_window_async_calls,
+            vec![(0x7002, ShowWindowCmd::ShowNormal)]
+        );
+        assert_eq!(backend_ignored.slept_ms, vec![110, 140, 65]);
+        assert_eq!(backend_ignored.spawn_new_process_calls, 0);
+
+        // (c) Window hidden by the shell itself (`Alt+Click` / `Hide Others`): the app still thinks
+        // it is visible, so showing it directly is the exact inverse and no tray click is sent.
+        let mut backend_shell_hidden = MockActivationBackend::default();
+        backend_shell_hidden.insert_window(self_hidden_qt_main_window(0x7003, 6102));
+        backend_shell_hidden.shell_hidden_hwnds.insert(0x7003);
+        let outcome_shell_hidden = execute_activate_or_launch(
+            &target,
+            false,
+            Instant::now(),
+            Some(MainWindowRecord {
+                hwnd: 0x7003,
+                pid: 6102,
+            }),
+            &[6102],
+            Some(&tray),
+            &mut guard,
+            &mut hijacked,
+            &mut backend_shell_hidden,
+        );
+        assert_eq!(
+            outcome_shell_hidden,
+            ActivationOutcome::WokenViaCachedHwnd { hwnd: 0x7003 }
+        );
+        assert_eq!(backend_shell_hidden.tray_left_clicks, 0);
+        assert_eq!(backend_shell_hidden.tray_double_clicks, 0);
+        assert_eq!(
+            backend_shell_hidden.show_window_async_calls,
+            vec![(0x7003, ShowWindowCmd::ShowNormal)]
+        );
     }
 }
