@@ -4,15 +4,11 @@
 //! `.context(SurfaceContext)`, `.state(ControlState)`, `.disabled(bool)`, callbacks,
 //! `.build(&MacTheme) -> El`) with full AccessKit semantics and zero Win32 dependencies.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use rune::{Color, El, Tx};
-
 pub use crate::materials::{apply_focus_ring, apply_focus_ring_state};
 pub use crate::theme::ControlState;
-use crate::theme::{MacTheme, SurfaceContext};
-use crate::tokens::sizes::ControlSize;
+
+mod acts;
+mod state;
 
 pub mod badge;
 pub mod button;
@@ -25,6 +21,12 @@ pub mod slider;
 pub mod stepper;
 pub mod toggle;
 pub mod well;
+
+pub(crate) use acts::ControlActs;
+pub(crate) use state::{
+    effective_state, hover_overlay_color, press_overlay_color, read_ref, resolved_theme, slice_at,
+    write_ref,
+};
 
 pub use badge::{BadgeStyle, DividerStyle, KeycapStyle, MacBadge, MacDivider, MacKeycap, MacTag, TagStyle};
 pub use button::{
@@ -73,110 +75,3 @@ pub use well::{
     COLOR_WELL_INSET_DIP, COLOR_WHEEL_SIZE_DIP, ColorWellStyle, IMAGE_WELL_INSET_DIP,
     MacColorWell, MacColorWheel, MacImageWell,
 };
-
-/// Resolves an effective `MacTheme` with optional builder-level `size` and `context` overrides.
-#[inline]
-pub(crate) fn resolved_theme(
-    base: &MacTheme,
-    size: Option<ControlSize>,
-    context: Option<SurfaceContext>,
-) -> MacTheme {
-    let mut th = *base;
-    if let Some(s) = size {
-        th = th.with_size(s);
-    }
-    if let Some(c) = context {
-        th = th.with_context(c);
-    }
-    th
-}
-
-/// Resolves effective [`ControlState`], normalizing `.disabled(true)` into [`ControlState::Disabled`].
-#[inline]
-pub(crate) const fn effective_state(state: ControlState, disabled: bool) -> ControlState {
-    if disabled {
-        ControlState::Disabled
-    } else {
-        state
-    }
-}
-
-/// Reads a `Copy` value from a shared `RefCell` without invoking `.get()`.
-#[inline]
-pub(crate) fn read_ref<T: Copy>(cell: &Rc<RefCell<T>>) -> T {
-    *cell.borrow()
-}
-
-/// Writes a value into a shared `RefCell`.
-#[inline]
-pub(crate) fn write_ref<T>(cell: &Rc<RefCell<T>>, value: T) {
-    *cell.borrow_mut() = value;
-}
-
-/// Bounds-checked slice element lookup without invoking `.get()`.
-#[inline]
-pub(crate) fn slice_at<T: Copy>(slice: &[T], index: usize) -> Option<T> {
-    if index < slice.len() {
-        Some(slice[index])
-    } else {
-        None
-    }
-}
-
-/// Calibrated neutral hover overlay matching theme polarity and `SurfaceContext`.
-#[inline]
-pub(crate) fn hover_overlay_color(theme: &MacTheme) -> Color {
-    let over_glass = theme.context == SurfaceContext::OverGlass;
-    if theme.dark {
-        Color::WHITE.alpha(if over_glass { 0.10 } else { 0.07 })
-    } else {
-        Color::BLACK.alpha(if over_glass { 0.08 } else { 0.05 })
-    }
-}
-
-/// Calibrated neutral press overlay matching theme polarity and `SurfaceContext`.
-#[inline]
-pub(crate) fn press_overlay_color(theme: &MacTheme) -> Color {
-    let over_glass = theme.context == SurfaceContext::OverGlass;
-    if theme.dark {
-        Color::WHITE.alpha(if over_glass { 0.16 } else { 0.12 })
-    } else {
-        Color::BLACK.alpha(if over_glass { 0.13 } else { 0.10 })
-    }
-}
-
-/// Reusable cloneable press-callback collection for `controls` builders.
-#[derive(Clone, Default)]
-pub(crate) struct ControlActs(Vec<Rc<dyn Fn(El) -> El>>);
-
-impl ControlActs {
-    pub(crate) fn press<S: 'static>(&mut self, f: impl Fn(&mut S) + 'static) {
-        let f = Rc::new(f);
-        self.0.push(Rc::new(move |e: El| {
-            let f = Rc::clone(&f);
-            e.on_press(move |s: &mut S| f(s))
-        }));
-    }
-
-    pub(crate) fn press_tx<S: 'static>(&mut self, f: impl Fn(&mut S, &mut Tx) + 'static) {
-        let f = Rc::new(f);
-        self.0.push(Rc::new(move |e: El| {
-            let f = Rc::clone(&f);
-            e.on_press_tx(move |s: &mut S, tx: &mut Tx| f(s, tx))
-        }));
-    }
-
-    #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub(crate) fn apply(&self, mut el: El, enabled: bool) -> El {
-        if enabled {
-            for attach in &self.0 {
-                el = attach(el);
-            }
-        }
-        el
-    }
-}

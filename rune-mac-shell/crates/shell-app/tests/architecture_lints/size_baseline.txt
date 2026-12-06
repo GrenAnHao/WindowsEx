@@ -9,13 +9,6 @@ src 1235 crates/macos-kit/src/chrome/sidebar.rs
 src 2555 crates/macos-kit/src/chrome/window.rs
 src 2346 crates/macos-kit/src/containers/list_table.rs
 src 1959 crates/macos-kit/src/containers/scroll.rs
-src 182 crates/macos-kit/src/controls/mod.rs
-src 1285 crates/macos-kit/src/controls/button.rs
-src 2708 crates/macos-kit/src/controls/field.rs
-src 1039 crates/macos-kit/src/controls/popup.rs
-src 1812 crates/macos-kit/src/controls/segmented.rs
-src 2049 crates/macos-kit/src/controls/slider.rs
-src 2159 crates/macos-kit/src/controls/toggle.rs
 src 1289 crates/macos-kit/src/interaction.rs
 src 2212 crates/macos-kit/src/materials.rs
 src 1734 crates/macos-kit/src/overlay_host.rs
@@ -77,7 +70,6 @@ src 1325 crates/shell-win32/src/tray/types.rs
 src 1558 crates/shell-win32/src/tray/uia.rs
 src 1198 crates/shell-win32/src/tray_popup_detector.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
-inline-test 288 crates/macos-kit/src/controls/well.rs
 inline-test 312 crates/macos-kit/src/icons.rs
 inline-test 270 crates/macos-kit/src/interaction.rs
 inline-test 223 crates/macos-kit/src/overlays/menu.rs
@@ -102,7 +94,7 @@ test 2015 crates/shell-win32/tests/tray_closed_loop.rs
 name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
 name 0 crates/shell-win32/src/tray/tests/part_3.rs
-long-fn-allows 31 macos-kit
+long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 20 shell-app
