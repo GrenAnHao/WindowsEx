@@ -42,7 +42,6 @@ src 1127 crates/shell-app/src/os_services/live_window_capture.rs
 src 1157 crates/shell-app/src/os_services/notifications.rs
 src 1176 crates/shell-app/src/os_services/system_status.rs
 src 1767 crates/shell-app/src/os_services/wifi.rs
-src 245 crates/shell-app/src/os_services/wpn/mod.rs
 src 1548 crates/shell-app/src/popovers/callbacks.rs
 src 2383 crates/shell-app/src/popovers/controller.rs
 src 1046 crates/shell-app/src/popovers/menu.rs
