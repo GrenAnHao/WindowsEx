@@ -17,8 +17,6 @@ src 1092 crates/macos-kit/src/overlays/menu.rs
 src 1174 crates/macos-kit/src/overlays/shell_preview.rs
 src 1461 crates/macos-kit/src/tokens/colors.rs
 src 1343 crates/macos-kit/src/tokens/glass.rs
-src 2012 crates/macos-optical/src/compositor.rs
-src 1605 crates/macos-optical/src/spec.rs
 src 2046 crates/shell-app/src/app/dock_compositor.rs
 src 2186 crates/shell-app/src/app/event_loop.rs
 src 1456 crates/shell-app/src/app/menubar_compositor.rs
@@ -96,7 +94,6 @@ name 0 crates/shell-win32/src/tray/tests/part_2.rs
 name 0 crates/shell-win32/src/tray/tests/part_3.rs
 long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
-long-fn-allows 2 macos-optical
 long-fn-allows 20 shell-app
 long-fn-allows 27 shell-ui
 long-fn-allows 21 shell-win32
