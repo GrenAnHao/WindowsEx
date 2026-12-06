@@ -1,5 +1,26 @@
 use super::*;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::ABN_POSCHANGED;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, IsWindow, MSG, RegisterClassExW, SPI_SETWORKAREA, WM_CLOSE,
+    WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::w;
+
+use crate::{Result, ShellWin32Error};
+
 #[test]
 fn compute_top_appbar_rect_scales_with_dpi() {
     let r_100 = compute_top_appbar_rect(0, 0, 1920, 28, 96);

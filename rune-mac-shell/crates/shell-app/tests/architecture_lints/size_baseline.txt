@@ -38,7 +38,6 @@ src 1993 crates/shell-ui/src/state/dock.rs
 src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
 src 1895 crates/shell-ui/src/toast_banner.rs
-src 2975 crates/shell-win32/src/appbar.rs
 src 1311 crates/shell-win32/src/genie_fsm.rs
 src 1245 crates/shell-win32/src/genie_guards.rs
 src 1569 crates/shell-win32/src/genie_hook.rs
@@ -84,4 +83,4 @@ long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 15 shell-ui
-long-fn-allows 15 shell-win32
+long-fn-allows 13 shell-win32
