@@ -77,13 +77,7 @@ test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
 test 2722 crates/shell-ui/tests/visual_baseline.rs
-test 2135 crates/shell-win32/src/tray/tests/part_1.rs
-test 2564 crates/shell-win32/src/tray/tests/part_2.rs
-test 2363 crates/shell-win32/src/tray/tests/part_3.rs
 test 2015 crates/shell-win32/tests/tray_closed_loop.rs
-name 0 crates/shell-win32/src/tray/tests/part_1.rs
-name 0 crates/shell-win32/src/tray/tests/part_2.rs
-name 0 crates/shell-win32/src/tray/tests/part_3.rs
 long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
