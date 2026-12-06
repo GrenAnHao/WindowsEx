@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 
 use shell_ui::{CONCENTRIC_CORNER_SPECS, CONCENTRICITY_MAX_ERROR_DIP};
 
+mod size_budget;
+
 fn workspace_crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
