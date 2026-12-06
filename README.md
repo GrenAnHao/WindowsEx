@@ -9,17 +9,43 @@ A macOS 27 Liquid Glass desktop shell overlay for Windows 11 (22H2–25H2), buil
 
 ## Features
 
-- **Liquid Glass MenuBar & Dock**: Top 28 DIP MenuBar with AppBar work-area reservation, system tray integration, and floating Bottom Dock with Gaussian icon magnification, spring animations, Smart Auto-Hide, fullscreen dodge, and drag-and-drop pinning/reordering.
-- **Control Center & Popovers**: Sequoia-style Bento Control Center (volume, display brightness, Wi-Fi, Bluetooth, media playback controls via GSMTC, Do Not Disturb, CPU/memory metrics, and quick toggles) alongside frosted-glass menus, Window Fan, and Downloads Stack.
-- **Spotlight & Apps Launcher**: Global `Alt + Space` Spotlight launcher with live app/window filtering and inline calculator evaluation, plus a full-grid Apps Launcher.
-- **WPN Notification Takeover & Toast Banners**: Low-overhead Windows Push Notification (`WPN`) event sink and `wpndatabase.db` incremental reader with Liquid Glass floating banners and Notification Center integration.
+- **100% Apple Design Spec Fidelity**: Built strictly to [APPLE_LIQUID_GLASS_SPEC.md](docs/APPLE_LIQUID_GLASS_SPEC.md) and [MACOS_DESIGN_BASELINE.md](docs/MACOS_DESIGN_BASELINE.md) — `Clear` / `Regular` / `Spotlight` material tiers, `-135°` top specular rims, concentric squircles, Frame-0 pre-compositing, and single-pass blur (zero glass-on-glass muddiness).
+- **Pure Rust & GPU Hardware Acceleration**: Pure declarative `shell-ui` (`#![forbid(unsafe_code)]`), interruptible critically-damped physical springs at 60fps, DirectComposition `HostBackdrop` compositing, and `wgpu` (DirectX 12) `WGSL` + precompiled `DXBC` optical shaders.
+- **Liquid Glass MenuBar & Dock**: Top 28 DIP MenuBar with AppBar work-area reservation, live system tray & workspace/window menus, and floating Bottom Dock with Gaussian icon magnification, Genie minimize/restore animations, live window preview stack, Smart Auto-Hide, fullscreen dodge, and drag-and-drop pinning/reordering.
+- **Control Center & Popovers**: Sequoia-style Bento Control Center (volume, display brightness, Wi-Fi, Wired/TUN adapter status drawer, Bluetooth, GSMTC media playback, Do Not Disturb, CPU/memory metrics, `zh-CN | EN` switcher) alongside frosted-glass menus, Window Fan, and Downloads Stack.
+- **Spotlight & Apps Launcher**: Global `Alt + Space` Spotlight launcher with live app/window filtering and inline calculator evaluation, plus a full-grid Apps Launcher (Launchpad).
+- **WPN Notification Takeover & Toast Banners**: Low-overhead Windows Push Notification (`WPN`) event sink and `wpndatabase.db` incremental reader with Liquid Glass floating banners and grouped Notification Center integration.
 - **Multi-Monitor & Per-Monitor DPI v2**: Independent MenuBar hosts, dynamic Dock monitor migration, mixed-DPI scaling, and negative-coordinate secondary display support.
 - **Accessibility & Localization**: Supports Windows `Reduce Transparency` and `Reduce Motion` preferences, light/dark themes, and seamless Chinese (`zh-CN`) / English (`en-US`) switching.
 - **Non-Destructive `ExplorerGuard`**: Safely hides and restores the native taskbar without ever killing `explorer.exe` or touching `Winlogon` registry entries.
 
 ## Showcase
 
-All screenshots below are rendered directly by the project's headless `wgpu` pipeline (`shell-app` and `macos-kit-studio`).
+### Live Windows 11 Desktop (`2K` Real-Machine Captures)
+
+Real-machine screenshots and recordings captured directly on Windows 11 (`2560×1440` display):
+
+![WindowsEx Live 2K Desktop](docs/assets/live/desktop-2k-clean-overview.png)
+*Live Windows 11 desktop running `WindowsEx`: adaptive transparent top MenuBar with live tray integration, hidden native taskbar/icons via `ExplorerGuard`, and floating Liquid Glass Dock.*
+
+| Genie Window Minimize & Restore | Dock Gaussian Sweep · Launchpad · Spotlight (`Alt+Space`) |
+| :---: | :---: |
+| ![Live Genie Minimize](docs/assets/live/live-genie-minimize.gif) | ![Live Launchpad and Spotlight](docs/assets/live/live-dock-launchpad-spotlight.gif) |
+| **Genie / Magic-Lamp Animation** — Smooth hardware-accelerated window funnel minimize and restore directly into the Dock. | **Gaussian Dock → Launchpad → Spotlight** — Responsive spring magnification, frosted Apps Launcher pagination, and instant global search. |
+
+| Dock Window Preview Stack & Gaussian Tooltip | MenuBar Workspace Dropdown |
+| :---: | :---: |
+| ![Dock Window Preview Stack](docs/assets/live/dock-window-preview-stack.png)<br>![Dock Gaussian Tooltip](docs/assets/live/dock-gaussian-hover-tooltip.png) | ![MenuBar Workspace Dropdown](docs/assets/live/menubar-workspace-dropdown.png) |
+| Multi-window thumbnail preview stack with minimized badges and Gaussian hover magnification pill. | Native-feeling top MenuBar `Workspace` menu (`Alt+Space` Spotlight, Dock auto-hide, instant `English` switch, Task Manager). |
+
+| Live Control Center & Wired / TUN Drawer | WPN Grouped Notification Center & Toast |
+| :---: | :---: |
+| <img src="docs/assets/live/control-center-full-panel.png" width="48%" alt="Live Control Center" /> <img src="docs/assets/live/control-center-ethernet-tun-drawer.png" width="48%" alt="Live Ethernet TUN Drawer" /> | <img src="docs/assets/live/notification-center-grouped.png" width="52%" alt="Live Notification Center" /><br><img src="docs/assets/live/notification-toast-banner.png" width="68%" alt="Live Notification Toast" /> |
+| Live hardware brightness/volume sliders, `zh-CN \| EN` toggle, CPU/RAM meters, and Wired NIC / `TUN` proxy status drawer. | Real-time Windows Push Notification (`WPN`) takeover with grouped app cards and floating Liquid Glass toast banners. |
+
+### Headless `wgpu` Renders (`shell-app` & `macos-kit-studio`)
+
+The screenshots below are rendered deterministically by the project's headless `wgpu` pipeline (`shell-app` and `macos-kit-studio`).
 
 ### Desktop Shell (`shell-app`)
 
