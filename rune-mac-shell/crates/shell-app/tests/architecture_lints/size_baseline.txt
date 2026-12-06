@@ -102,7 +102,6 @@ src 1118 crates/shell-win32/src/window_tracker/actions.rs
 src 2136 crates/shell-win32/src/window_tracker/enumerate.rs
 src 1995 crates/shell-win32/src/window_tracker/events.rs
 src 1112 crates/shell-win32/src/window_tracker/fullscreen.rs
-src 1003 crates/shell-win32/src/window_tracker/geometry.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
 inline-test 288 crates/macos-kit/src/controls/well.rs
 inline-test 312 crates/macos-kit/src/icons.rs
