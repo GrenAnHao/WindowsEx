@@ -128,7 +128,6 @@ test 2337 crates/macos-kit/tests/visual_qa.rs
 test 1762 crates/shell-app/src/state/tests.rs
 test 2176 crates/shell-app/tests/architecture_lints/main.rs
 test 1630 crates/shell-app/tests/dock_p2_integration.rs
-test 1923 crates/shell-compositor/tests/compositor_fixes.rs
 test 2231 crates/shell-ui/src/popover/tests.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
 test 2722 crates/shell-ui/tests/visual_baseline.rs
