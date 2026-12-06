@@ -1787,6 +1787,7 @@ impl Drop for HookThreadCtxGuard {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_dismiss_hook_thread(
     shared: Arc<OutsideHookShared>,
     initial_tracker: PopoverDismissTracker,

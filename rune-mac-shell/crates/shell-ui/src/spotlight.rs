@@ -411,6 +411,7 @@ pub fn compute_spotlight_height_dip(state: &SpotlightState) -> f32 {
 }
 
 /// Declarative Rune view for the `680 DIP` macOS-style Spotlight Search overlay.
+#[allow(clippy::too_many_lines)]
 pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
     let dark = s.dark;
     let scale = cx.env().scale.max(0.5);

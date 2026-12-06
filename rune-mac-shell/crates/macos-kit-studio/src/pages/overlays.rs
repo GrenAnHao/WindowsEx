@@ -55,6 +55,7 @@ pub fn save_location_options(lang: MacLanguage) -> [&'static str; 4] {
 /// backed by its own isolated [`macos_kit::overlay_host::SaveDialogInstanceState`], global
 /// [`macos_kit::overlay_host::FocusManager`], real editable [`MacTextField`]s, and real baseline-
 /// aligned [`MacPopUpButton`]s emitting dropdown menus into Window-Level `TopmostFloatingLayer`.
+#[allow(clippy::too_many_lines)]
 pub fn build_interactive_save_dialog(
     state: &StudioState,
     is_modal: bool,
@@ -292,6 +293,7 @@ pub fn build_interactive_save_dialog(
 /// - `140ms` hover dwell + click cascading level-2 submenu on `Export Snapshot… ▸` (3 leaf items)
 ///   with `180ms` Safe Triangle grace; clicking parent `▸` NEVER closes the main menu.
 /// - `60ms` leaf confirmation blink; inline instance stays mounted and interactive forever.
+#[allow(clippy::too_many_lines)]
 pub fn build_menu_for_instance(state: &StudioState, is_popup: bool) -> MacMenu {
     let theme = &state.theme;
     let alt_on = state.menu_alt_active();
@@ -700,6 +702,7 @@ pub fn push_transient_lanes(state: &StudioState, host: &mut DualPlaneOverlayHost
 
 /// Renders the Overlays & Dialogs workbench page and emits any open inline `Pop-Up Button` menus
 /// straight into Window-Level Plane B (`topmost_layer`).
+#[allow(clippy::too_many_lines)]
 pub fn build(state: &StudioState, topmost_layer: &mut Vec<El>) -> El {
     let theme = &state.theme;
     let palette = theme.palette();

@@ -58,6 +58,7 @@ fn push_control_center_if_changed(runtime: &ShellRuntime, next_cc: ControlCenter
 
 /// Builds the full [`PopoverCallbacks`] wired to all MenuBar menus, Dock context menus,
 /// Recycle Bin actions, Control Center controls, and one-click `中文 | EN` language switching.
+#[allow(clippy::too_many_lines)]
 pub fn build_popover_callbacks(
     runtime: Arc<ShellRuntime>,
     popovers: Arc<Mutex<PopoverController>>,
@@ -793,6 +794,7 @@ pub fn animate_window_placement(
     });
 }
 
+#[allow(clippy::too_many_lines)]
 fn dispatch_menu_action(
     action_id: &str,
     trigger_monitor: Option<MonitorMetrics>,
@@ -1295,6 +1297,7 @@ fn dispatch_menu_action(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn dispatch_dock_context_action(action_id: &str, runtime: &Arc<ShellRuntime>) {
     if let Some(hwnd_str) = action_id.strip_prefix("dock:focus:") {
         if let Ok(hwnd) = hwnd_str.parse::<isize>() {

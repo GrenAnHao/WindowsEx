@@ -884,6 +884,7 @@ impl Default for StudioState {
 
 impl StudioState {
     /// Constructs a rich initial workbench state ready for immediate interaction or `--snap`.
+    #[allow(clippy::too_many_lines)]
     pub fn new() -> Self {
         let optical_bank = OpticalTuningHandle::new();
         let theme = MacTheme::dark()
@@ -2082,6 +2083,7 @@ impl StudioState {
     }
 
     /// Advances all custom `AnalyticSpring1D` physics and confirmation flashes with time scaling.
+    #[allow(clippy::too_many_lines)]
     pub fn poll(&mut self, now_secs: f64, tx: &mut Tx) -> bool {
         let prev = self.last_poll_secs.replace(now_secs);
         let raw_dt = match prev {

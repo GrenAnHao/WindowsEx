@@ -355,6 +355,7 @@ impl OsServicesHub {
     ///
     /// Returns immediately without blocking the UI thread: all COM/WinRT registrations execute on
     /// the OS MTA thread pool.
+    #[allow(clippy::too_many_lines)]
     pub fn start_with_callback(on_event: Arc<dyn Fn(OsServiceEvent) + Send + Sync>) -> Self {
         let initial_personalize = registry::read_personalize_snapshot();
         let initial_night_light = night_light::read_night_light_enabled();

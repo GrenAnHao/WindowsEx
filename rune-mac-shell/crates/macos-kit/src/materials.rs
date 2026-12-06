@@ -499,6 +499,7 @@ fn physical_params_for_preset(
 /// For Tiers 2–4, this intentionally targets Rune's standard glass branch (`physical: None`) so
 /// internal `blur_mix` and `base_fills` stay 100% locked even during whole-layer Frame-0 entrance
 /// opacity/scale transitions (`0.82 -> 1.0`), eliminating unblurred clear-glass flashes.
+#[allow(clippy::too_many_lines)]
 pub fn liquid_glass_spec_for_density_tier(
     tier: OpticalDensityTier,
     theme: &MacTheme,
@@ -863,6 +864,7 @@ pub fn apply_input_glass_surface(
 /// `WGSL_LIQUID_GLASS_SPEC.md` §2) into a GPU-ready [`macos_optical::LiquidGlassSpec`], honoring
 /// `theme.dark`, `theme.accent`, `theme.backdrop_mode`, `theme.reduce_transparency`,
 /// `theme.high_contrast`, optional Popover `cartouche`, and transient `presence ∈ [0.0..=1.0]`.
+#[allow(clippy::too_many_lines)]
 pub fn liquid_glass_spec_for_preset(
     preset: &LiquidGlassPreset,
     theme: &MacTheme,

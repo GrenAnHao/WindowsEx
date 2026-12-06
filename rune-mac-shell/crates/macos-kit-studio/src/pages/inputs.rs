@@ -38,6 +38,7 @@ const PULLDOWN_ITEMS: [&str; 4] = ["New Preset", "Duplicate", "Export JSON", "Re
 /// Renders a high-contrast diagonal color backdrop behind the 3-State Liquid Glass Input showcase
 /// so `Rest` (`0.58` smoked glass), `Hovered` (`0.66`), and `Focused` (`0.88` Dark / `0.96` Light)
 /// contrast differences are immediately verifiable interactively and in `--snap` screenshots.
+#[allow(clippy::too_many_lines)]
 fn build_three_state_input_showcase(state: &StudioState) -> El {
     let theme = &state.theme;
     let label_c = if theme.dark {
@@ -250,6 +251,7 @@ fn build_three_state_input_showcase(state: &StudioState) -> El {
 }
 
 /// Renders the Inputs & Steppers workbench page (`overlay_layer` receives live popup menus).
+#[allow(clippy::too_many_lines)]
 pub fn build(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
     let theme = &state.theme;
     let palette = theme.palette();

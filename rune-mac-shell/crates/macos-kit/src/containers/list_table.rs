@@ -2035,6 +2035,7 @@ impl MacOutlineView {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let active_focused = resolve_list_focus(
             self.window_active,

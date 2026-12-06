@@ -1115,6 +1115,7 @@ impl DockState {
     /// - Retains removed items in-place as `leaving = true` tombstones until `presence < 0.02`
     ///   (or prunes immediately under `Reduce Motion`).
     /// - Preserves in-flight pinned drag preview ordering if an active drag is currently underway.
+    #[allow(clippy::too_many_lines)]
     pub fn set_items(&mut self, mut incoming: Vec<DockItemState>) {
         // A running/recent icon previewed inside the pinned zone mid-drag stays pinned in the
         // preview until release, even though the tracker still reports it as unpinned.

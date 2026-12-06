@@ -1050,6 +1050,7 @@ pub trait AppActivationBackend {
 
 /// Executes the Module 2 & 3 activation/wake/launch decision flow against `backend`.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
     target: &AppTargetSpec,
     force_new_instance: bool,

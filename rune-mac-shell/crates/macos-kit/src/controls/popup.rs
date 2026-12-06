@@ -481,6 +481,7 @@ impl MacPopUpButton {
         self.build_with_layer(theme, &mut dummy)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build_with_layer(self, theme: &MacTheme, layer: &mut Vec<El>) -> El {
         let eff_theme = resolved_theme(theme, self.size, self.context);
         let eff_state = effective_state(self.state, self.disabled);
@@ -853,6 +854,7 @@ impl MacPullDownButton {
         self.build_with_layer(theme, &mut dummy)
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build_with_layer(self, theme: &MacTheme, layer: &mut Vec<El>) -> El {
         let eff_theme = resolved_theme(theme, self.size, self.context);
         let eff_state = effective_state(self.state, self.disabled);

@@ -146,6 +146,7 @@ pub(super) fn submenu_body(
     )
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_menu_list(
     title: Option<&str>,
     items: &[PopoverMenuItem],

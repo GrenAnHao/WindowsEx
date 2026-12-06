@@ -1300,6 +1300,7 @@ fn emit_scroll_axis_to(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn build_scrollbar_track(
     key: String,
     target_viewport: String,
@@ -1726,6 +1727,7 @@ impl MacScrollArea {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let scroll_key = self.key.clone();
         let area_key = format!("{}-area", self.key);

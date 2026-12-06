@@ -194,6 +194,7 @@ fn render_notification_icon_badge(
         )
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn notification_center_body(
     nc: &NotificationCenterState,
     notification_icons: &HashMap<String, Pixels>,

@@ -13,6 +13,7 @@ use crate::stage::{
 use crate::state::{StudioPageId, StudioState};
 
 /// Renders the Sliders & Dials page.
+#[allow(clippy::too_many_lines)]
 pub fn build(state: &StudioState) -> El {
     let theme = &state.theme;
     let palette = theme.palette();

@@ -996,6 +996,7 @@ fn run_tap_client_loop(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn run_single_tap_session(
     host_pid: u32,
     dll_path: &Path,

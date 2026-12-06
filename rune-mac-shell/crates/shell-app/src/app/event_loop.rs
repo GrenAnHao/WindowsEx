@@ -68,6 +68,7 @@ use super::menubar_compositor::{MenuBarCompositorState, SecondaryMenuBarHost};
 /// Starts the event-driven [`crate::os_services::OsServicesHub`] (0 Hz idle polling for Audio,
 /// Output Devices, Power, Network + Wi-Fi ACM, Bluetooth/Wi-Fi Radios, GSMTC Media, Night Light,
 /// Energy Saver, Hotspot, Personalize, and UWP discovery).
+#[allow(clippy::too_many_lines)]
 pub(crate) fn start_os_services_hub(
     runtime: Arc<ShellRuntime>,
     volume_hud: Arc<Mutex<VolumeHudController>>,
@@ -796,6 +797,7 @@ pub(crate) fn dispatch_dock_wake_from_home_indicator_to_target(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn spawn_autohide_and_fullscreen_poller(
     stop_flag: Arc<AtomicBool>,
     runtime: Arc<ShellRuntime>,

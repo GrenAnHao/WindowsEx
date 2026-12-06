@@ -498,6 +498,7 @@ impl UiIconStore {
     /// Drains all completed background icons from [`AsyncDockIconLoader`] and hot-swaps their
     /// shared `rune::Pixels` textures in place (`0` layout churn, `< 1 ms`). Returns `true` if any
     /// texture changed and Dock should redraw.
+    #[allow(clippy::too_many_lines)]
     pub fn drain_async_dock_icons(&self) -> bool {
         let Some(loader) = self.async_loader() else {
             return false;
@@ -829,6 +830,7 @@ impl UiIconStore {
     }
 
     /// Catalog-aware variant of [`Self::build_dock_items_with_options`].
+    #[allow(clippy::too_many_lines)]
     pub fn build_dock_items_with_options_and_catalog(
         &self,
         entries: &[DockAppEntry],

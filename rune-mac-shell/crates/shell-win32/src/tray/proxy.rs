@@ -678,6 +678,7 @@ unsafe fn fixup_explorer_tray_reply(
     (explorer_res, delivered)
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) unsafe extern "system" fn tray_proxy_wnd_proc(
     hwnd: HWND,
     msg: u32,

@@ -1097,6 +1097,7 @@ impl GpuGenieOverlay {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     unsafe fn build(hwnd: HWND) -> Result<Self> {
         let mut dev_opt: Option<ID3D11Device> = None;
         let mut ctx_opt: Option<ID3D11DeviceContext> = None;

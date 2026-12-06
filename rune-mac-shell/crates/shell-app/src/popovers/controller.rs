@@ -587,6 +587,7 @@ impl PopoverController {
     ///
     /// Note: Intentionally does NOT install `FocusDismissSubclass` (`WM_ACTIVATE(WA_INACTIVE)` /
     /// `WM_KILLFOCUS` must NEVER auto-dismiss a non-activating popover).
+    #[allow(clippy::too_many_lines)]
     pub fn attach_hwnd(
         &mut self,
         handle: &WindowHandle,
@@ -1721,6 +1722,7 @@ impl PopoverController {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     fn show_content_with_state(
         &mut self,
         state: Option<&mut shell_ui::PopoverState>,
@@ -1912,6 +1914,7 @@ impl PopoverController {
         self.present_on_live_hwnd(pending, runtime, self_arc);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn present_on_live_hwnd(
         &mut self,
         pending: PendingPopoverShow,

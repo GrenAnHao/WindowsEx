@@ -75,6 +75,7 @@ pub(super) fn finish_volume_slider_drag(
 
 
 /// Builds the live [`ControlCenterState`] from shared runtime snapshots.
+#[allow(clippy::too_many_lines)]
 pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState {
     let sys = runtime
         .last_system_status

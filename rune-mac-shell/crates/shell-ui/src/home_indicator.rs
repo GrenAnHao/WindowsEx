@@ -364,6 +364,7 @@ impl HomeIndicatorState {
     }
 
     /// Advances the Home Indicator timeline deterministically by `dt_secs` seconds.
+    #[allow(clippy::too_many_lines)]
     pub fn step_secs(&mut self, dt_secs: f32) -> HomeIndicatorTickResult {
         let dt = if dt_secs.is_finite() {
             dt_secs.max(0.0)

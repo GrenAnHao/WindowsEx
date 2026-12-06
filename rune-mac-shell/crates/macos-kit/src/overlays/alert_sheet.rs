@@ -461,6 +461,7 @@ impl MacAlert {
     }
 
     /// Builds the declarative Rune `El` tree for this alert (with optional `palette.alert_overlay`).
+    #[allow(clippy::too_many_lines)]
     pub fn build(mut self, theme: &MacTheme) -> El {
         let palette = theme.palette();
         let use_stacked = self.layout == AlertLayout::Stacked || self.actions.len() > 2;
@@ -1392,6 +1393,7 @@ impl MacSaveDialog {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let palette = theme.palette();
         let hairline = theme.hairline_dip();

@@ -251,6 +251,7 @@ impl MacNotificationBanner {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let palette = theme.palette();
         let layers = notification_stack_layers(self.presentation);
@@ -679,6 +680,7 @@ impl MacMiniHud {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let palette = theme.palette();
         let child_key = |suffix: &str| match &self.key_prefix {

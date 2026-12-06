@@ -452,6 +452,7 @@ pub fn menubar_effective_foreground_colors(s: &MenuBarState) -> (Color, Color, C
 }
 
 /// Declarative Rune view for the full-width `28 DIP` interactive macOS-style MenuBar.
+#[allow(clippy::too_many_lines)]
 pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
     let dark = s.dark;
     let reduce_transparency = s.reduce_transparency;
@@ -1279,6 +1280,7 @@ fn tray_empty_drop_zone(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn system_tray_strip(
     s: &MenuBarState,
     collapsible_items: &[&TrayIconViewItem],

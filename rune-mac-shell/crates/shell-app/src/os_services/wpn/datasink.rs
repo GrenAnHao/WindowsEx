@@ -660,6 +660,7 @@ impl DataSinkGuard {
     ///    `WNF_WPN_USER_PLATFORM_READY`.
     /// 3. Spawns the lightweight overlapped `WpnDirWatcher` (`ReadDirectoryChangesW` + 200 ms
     ///    debounce) as both COM-failure fallback and Win11 26200 WAL silent-zombie watchdog.
+    #[allow(clippy::too_many_lines)]
     pub fn start(
         remove_native_after_read: bool,
         on_event: impl Fn(WpnEvent) + Send + Sync + 'static,

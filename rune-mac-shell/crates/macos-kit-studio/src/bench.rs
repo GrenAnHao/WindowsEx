@@ -706,6 +706,7 @@ fn framed_board(label: &str, size: (f32, f32), dark: bool, content: El) -> El {
         )
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_metrics_side_card(
     kind: BenchKind,
     theme: &MacTheme,
@@ -890,6 +891,7 @@ fn build_metrics_side_card(
 }
 
 /// Renders the primary 1:1 Figma Slice vs Rune Live Alignment Bench for `kind`.
+#[allow(clippy::too_many_lines)]
 pub fn build_alignment_bench(kind: BenchKind, state: &StudioState) -> El {
     let theme = &state.theme;
     let palette = theme.palette();
@@ -1294,6 +1296,7 @@ fn diagonal_refraction_pixels(dark: bool) -> &'static Pixels {
 /// Interactive 2-pass `wgpu` Liquid Glass Refraction & Behavior Sandbox directly beneath each
 /// Phase A 1:1 bench: caption labels sit strictly ABOVE the 45° diagonal-stripe + horizontal-ruler
 /// optical track box (`stripe_top = label_bottom + 10px`, zero text-stripe collision).
+#[allow(clippy::too_many_lines)]
 pub fn build_refraction_sandbox(kind: BenchKind, state: &StudioState) -> El {
     let theme = &state.theme;
     let palette = theme.palette();

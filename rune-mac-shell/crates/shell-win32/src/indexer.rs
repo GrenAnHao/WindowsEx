@@ -91,6 +91,7 @@ impl AppCategory {
 /// Classifies an application deterministically from its optional Start Menu shortcut path
 /// subfolder segments, display title, and target executable path into one of the 7 concrete
 /// [`AppCategory`] variants (never returns [`AppCategory::All`]).
+#[allow(clippy::too_many_lines)]
 pub fn classify_app_category(
     shortcut_path: Option<&Path>,
     title: &str,

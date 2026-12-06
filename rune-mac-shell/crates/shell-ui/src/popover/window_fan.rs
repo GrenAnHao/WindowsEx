@@ -112,6 +112,7 @@ pub fn compute_window_fan_card_width_dip(card_count: usize) -> f32 {
     fitted.clamp(WINDOW_FAN_CARD_MIN_WIDTH_DIP, WINDOW_FAN_CARD_WIDTH_DIP)
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn window_fan_body(
     app_id: &str,
     app_name: &str,

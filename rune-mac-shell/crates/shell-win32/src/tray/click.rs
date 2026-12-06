@@ -1438,6 +1438,7 @@ fn has_observable_tray_click_reaction(
 ///   `ToolbarWindow32` button ([`relay_tray_click_via_explorer_toolbar`]);
 /// - the native app owns 100% of its menu / flyout lifetime: nothing is ever launched and no
 ///   shell-drawn substitute menu exists.
+#[allow(clippy::too_many_lines)]
 pub fn forward_tray_click_with_anchor(
     item: &TrayIconEntry,
     kind: TrayClickKind,

@@ -1143,6 +1143,7 @@ unsafe fn handle_workarea_guard_event(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 unsafe extern "system" fn appbar_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -2498,6 +2499,7 @@ pub struct SetupMonitorWorkAreasReport {
 ///    floating/half-snapped windows whose visible top intrudes above `mon.top + menubar_px`),
 ///    guarded by `HashSet<(isize, u64)>` (`<= 1` per `(hwnd, topology_epoch)`) strictly outside
 ///    `menubar_appbar_registry`.
+#[allow(clippy::too_many_lines)]
 pub fn setup_monitor_workareas_once(
     topology_epoch: u64,
     menubar_hwnds_by_monitor: &[(isize, isize)],

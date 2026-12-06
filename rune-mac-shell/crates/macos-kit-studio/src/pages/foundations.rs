@@ -21,6 +21,7 @@ use crate::stage::{page_header, stage_card};
 use crate::state::{StudioPageId, StudioState};
 
 /// Renders the Foundations reference page.
+#[allow(clippy::too_many_lines)]
 pub fn build(state: &StudioState) -> El {
     let theme = &state.theme;
     let palette = theme.palette();

@@ -1564,6 +1564,7 @@ struct ToastCardRenderCtx {
     shadow_margin_dip: f32,
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_toast_card(slot: &ToastBannerSlot, rctx: &ToastCardRenderCtx) -> El {
     let dark = rctx.dark;
     let scale = rctx.scale;

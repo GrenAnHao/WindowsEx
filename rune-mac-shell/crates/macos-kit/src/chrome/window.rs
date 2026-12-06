@@ -359,6 +359,7 @@ impl MacTrafficLights {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let (frame_w, frame_h) = self.size.frame_dip();
         let dot = self.size.dot_diameter_dip();
@@ -1877,6 +1878,7 @@ impl MacWindowChrome {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let has_sidebar = self.sidebar.is_some();
         let show_title = self.show_title_override.unwrap_or(

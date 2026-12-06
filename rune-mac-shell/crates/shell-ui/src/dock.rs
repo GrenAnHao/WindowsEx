@@ -1409,6 +1409,7 @@ fn dock_divider_el(
 /// `dock-tooltip-label`) bypass Flex/Taffy layout completely via `.absolute(0.0, 0.0)` + `Live`
 /// bindings under `.pixel_snap(false)` for zero staircasing, zero view rebuilds on hover, and
 /// exact continuous analytical integral geometry.
+#[allow(clippy::too_many_lines)]
 pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
     let dark = s.dark;
     let layout = s.compute_slot_layout();

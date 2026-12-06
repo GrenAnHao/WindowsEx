@@ -1017,6 +1017,7 @@ pub(super) fn needs_liveness_rescan(snapshot: &RwLock<DockSnapshot>) -> bool {
     live_fg != guard.foreground.hwnd
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_tracker_thread(
     snapshot: Arc<RwLock<DockSnapshot>>,
     on_change: Option<ChangeCallback>,
@@ -1636,6 +1637,7 @@ fn recompute_snapshot(state: &TrackerWindowState, notify: bool) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) unsafe extern "system" fn tracker_wnd_proc(
     hwnd: HWND,
     msg: u32,

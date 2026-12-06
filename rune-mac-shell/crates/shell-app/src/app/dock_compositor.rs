@@ -253,6 +253,7 @@ pub(crate) fn enqueue_dock_reposition(
 /// Executes at most one queued Dock reposition OR deferred clean-turn DPI/surface resync on the
 /// UI thread at top-level `WM_APP_STATE_UPDATED` (`DispatchMessageW`) with ZERO Rune borrows and
 /// ZERO `Mutex` / `RwLock` / `RefCell` locks held across `SetWindowPos` or `sync_window_dpi_scale`.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn flush_pending_dock_reposition_unlocked(runtime: &Arc<ShellRuntime>) {
     let comp_arc = DOCK_COMPOSITOR_SLOT
         .get_or_init(|| Mutex::new(None))
@@ -1131,6 +1132,7 @@ impl DockCompositorState {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn attach_hwnd(
         &mut self,
         handle: &WindowHandle,
@@ -1636,6 +1638,7 @@ impl DockCompositorState {
 /// Shared macOS Dock app-icon click executor used by both the primary Dock and floating
 /// multi-monitor secondary Docks (routes virtual `rune:apps` to the monitor-aware Apps Launcher,
 /// dismisses any open Window Fan, and dispatches Genie minimize/restore or `decide_dock_click`).
+#[allow(clippy::too_many_lines)]
 pub(crate) fn execute_dock_app_click(
     app_id: &str,
     trigger_monitor: Option<MonitorMetrics>,

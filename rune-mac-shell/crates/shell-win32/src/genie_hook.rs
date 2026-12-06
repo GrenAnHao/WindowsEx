@@ -538,6 +538,7 @@ fn capture_screen_rect_bgra(
 /// When `PrintWindow` fails or returns an all-black frame (e.g. elevated UIPI apps such as
 /// `argus-admin.exe` or DX12/GPUI DirectComposition windows) and `hwnd` is frontmost/unoccluded,
 /// transparently falls back to live DWM desktop screen-DC capture (`GetDC(None)`).
+#[allow(clippy::too_many_lines)]
 pub fn capture_window_bgra(hwnd_raw: isize) -> Option<WindowBgraSnapshot> {
     if hwnd_raw == 0 {
         return None;

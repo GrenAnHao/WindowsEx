@@ -1085,6 +1085,7 @@ impl OpticalPass {
         queue.write_buffer(buf, 0, &bytes);
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn prepare_sites(
         &mut self,
         device: &wgpu::Device,
@@ -1551,6 +1552,7 @@ impl OpticalPass {
         self.cache.retain_live_icons();
     }
 
+    #[allow(clippy::too_many_lines)]
     fn draw_site(
         &mut self,
         device: &wgpu::Device,

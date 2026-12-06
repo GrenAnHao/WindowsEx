@@ -30,6 +30,7 @@ use crate::stage::{inner_bento_panel, page_header, stage_card};
 use crate::state::{StudioPageId, StudioState};
 
 /// Renders the Chrome & Containers workbench page.
+#[allow(clippy::too_many_lines)]
 pub fn build(state: &StudioState) -> El {
     let theme = &state.theme;
     let palette = theme.palette();

@@ -190,6 +190,7 @@ fn build_popover_card_chrome(
 ///
 /// Uses standard circular corners (`n = 2`) matching DirectComposition's `update_circular_rounded_region`
 /// plus a DPI-aware Dual-Hairline Bezel and an outer transparent shadow margin when `shadow_margin_dip > 0.0`.
+#[allow(clippy::too_many_lines)]
 pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
     let dark = s.dark;
     let scale = cx.env().scale.max(0.5);
@@ -559,6 +560,7 @@ fn tooltip_body(label: &str, dark: bool) -> El {
         )
 }
 
+#[allow(clippy::too_many_lines)]
 fn downloads_stack_body(
     folder_title: &str,
     folder_path: &str,

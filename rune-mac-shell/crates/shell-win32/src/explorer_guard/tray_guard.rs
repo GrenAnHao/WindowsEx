@@ -612,6 +612,7 @@ impl TaskbarKeepHiddenGuard {
         Self::start_impl(skip_own_process, run_startup_settle_timers, false, true)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn start_impl(
         skip_own_process: bool,
         run_startup_settle_timers: bool,

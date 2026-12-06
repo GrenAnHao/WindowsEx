@@ -1032,6 +1032,7 @@ pub(super) fn exceeds_drag_threshold(dx: i32, dy: i32, scale: f32) -> bool {
 
 /// Win32 `SUBCLASSPROC` callback handling `WM_NCHITTEST`, Dock pointer/long-press tracking,
 /// `WM_DROPFILES`, and `WM_NCDESTROY`.
+#[allow(clippy::too_many_lines)]
 unsafe extern "system" fn subclass_proc(
     hwnd: HWND,
     umsg: u32,

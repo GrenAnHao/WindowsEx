@@ -283,6 +283,7 @@ impl MacMenuBarPreview {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let bar_h = self.height_mode.height_dip();
         let is_notch45 = self.height_mode == MenuBarHeightMode::Notch45;
@@ -975,6 +976,7 @@ impl MacDockPreview {
             })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn build_internal(&self, theme: &MacTheme) -> El {
         let transforms = self.state.transforms(theme.reduce_motion);
         let resting_w = self.state.resting_pill_width();

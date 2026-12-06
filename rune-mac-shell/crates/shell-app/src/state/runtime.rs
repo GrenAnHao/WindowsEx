@@ -361,6 +361,7 @@ pub struct ShellRuntime {
 
 impl ShellRuntime {
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     pub fn new(
         layout: ShellWindowLayout,
         is_headless: bool,

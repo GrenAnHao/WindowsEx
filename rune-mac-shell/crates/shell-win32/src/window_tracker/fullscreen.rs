@@ -447,6 +447,7 @@ pub fn is_native_popup_menu_open() -> bool {
 /// Live Win32 per-`HMONITOR` window ecology classifier combining all 6 Win32 gates
 /// (`IsWindowVisible && !IsIconic`, `DWMWA_CLOAKED == 0`, desktop/wallpaper Z-order exclusion,
 /// transparent/overlay exclusion, `DWMWA_EXTENDED_FRAME_BOUNDS ±1px`, `SHQueryUserNotificationState`).
+#[allow(clippy::too_many_lines)]
 pub fn query_monitor_window_modes(ignore_hwnds: &[isize]) -> BTreeMap<isize, MonitorWindowMode> {
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     struct OwnedProbe {

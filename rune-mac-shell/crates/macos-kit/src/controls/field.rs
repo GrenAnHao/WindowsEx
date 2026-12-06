@@ -1260,6 +1260,7 @@ impl MacTextField {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let eff_theme = resolved_theme(theme, self.size, Some(SurfaceContext::ContentArea));
         let eff_state = effective_state(self.state, self.disabled);
@@ -2025,6 +2026,7 @@ impl MacSearchField {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let is_toolbar = self.style == SearchFieldStyle::ToolbarPill;
         let is_sidebar = self.style == SearchFieldStyle::Sidebar;
@@ -2460,6 +2462,7 @@ impl MacComboBox {
     }
 
     /// Builds the ComboBox trigger element and pushes its open popup menu into `layer`.
+    #[allow(clippy::too_many_lines)]
     pub fn build_with_layer(self, theme: &MacTheme, layer: &mut Vec<El>) -> El {
         let eff_theme = resolved_theme(theme, self.size, Some(SurfaceContext::ContentArea));
         let eff_state = effective_state(self.state, self.disabled);

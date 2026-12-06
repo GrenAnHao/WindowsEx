@@ -1751,6 +1751,7 @@ impl GenieSessionController for GenieSessionControllerImpl<'_> {
 /// over `u in [0.0, 1.0]`, re-uses the bound texture across any number of mid-flight reversals,
 /// and emits Win32 `SC_MINIMIZE` / `SC_RESTORE` only at generation-tagged commit points.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn run_genie_session(
     cmd: GenieSessionCommand,
     now_tick: Instant,
@@ -2146,6 +2147,7 @@ impl GenieActorGuard {
     /// Spawns `"rune-genie-actor"` bound to a shared lock-free `animations_disabled` flag so
     /// disabling animations dynamically bypasses all overlays, captures, and `WS_EX_LAYERED`
     /// cloaks instantaneously without polling.
+    #[allow(clippy::too_many_lines)]
     pub fn start_with_animations_disabled(
         animations_disabled: Arc<AtomicBool>,
     ) -> Result<(Self, GenieActorClient), std::io::Error> {

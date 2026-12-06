@@ -380,6 +380,7 @@ pub enum LabParamId {
 
 impl ComponentTuningSpec {
     /// Returns the official Apple macOS 27 strongly typed preset for `(kind, control_size)`.
+    #[allow(clippy::too_many_lines)]
     pub fn official_preset(kind: OpticalComponentKind, control_size: ControlSize) -> Self {
         let size_scale: f32 = match control_size {
             ControlSize::Mini => 0.78,

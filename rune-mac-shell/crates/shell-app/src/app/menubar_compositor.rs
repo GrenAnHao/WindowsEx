@@ -429,6 +429,7 @@ impl MenuBarCompositorState {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn attach_hwnd(
         &mut self,
         handle: &WindowHandle,
@@ -1087,6 +1088,7 @@ impl SecondaryMenuBarHost {
     /// Reconciles independent non-primary `MenuBar` windows strictly on Rune's STA UI thread
     /// against `enumerate_all_monitor_metrics()`. Always refreshes `ShellRuntime`'s `MonitorTopology`.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn reconcile_on_ui_thread(
         &mut self,
         shell_rt: &Arc<ShellRuntime>,

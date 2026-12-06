@@ -185,6 +185,7 @@ pub(crate) struct HomeIndicatorHost {
 
 impl HomeIndicatorHost {
     /// Reconciles mounted Home Indicator windows against live [`MonitorTopology`] on Rune's UI thread.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn reconcile_on_ui_thread(&mut self, runtime: &Arc<ShellRuntime>) {
         let displays: Vec<DisplayDescriptor> = enumerate_all_monitor_metrics();
         if displays.is_empty() {
@@ -360,6 +361,7 @@ impl HomeIndicatorHost {
 
     /// Synchronizes per-monitor visibility, immersive suppression, flags, and `28 ms` fast-fling
     /// seam rechecks; returns `true` when any indicator is mid-morph or mid-recheck (`10 ms` tick).
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn sync_visibility_and_rechecks_unlocked(
         host: &Arc<Mutex<Self>>,
         runtime: &Arc<ShellRuntime>,

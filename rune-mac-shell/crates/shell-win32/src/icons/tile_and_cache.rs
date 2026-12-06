@@ -380,6 +380,7 @@ pub(super) fn sample_dominant_hue_deg(
 ///      `26%` bottom tint; neutral `#FFFFFF -> #E6E7EC` fallback for achromatic glyphs), composites
 ///      the cropped glyph centered at `76%` scale preserving aspect ratio, and adds the `1.5px`
 ///      top-lit specular rim.
+#[allow(clippy::too_many_lines)]
 pub fn apply_squircle_tile(src: &IconRgba, out_px: u32) -> IconRgba {
     let size = out_px.max(16);
     let expected = (src.width as usize)
@@ -639,6 +640,7 @@ pub fn apply_squircle_tile(src: &IconRgba, out_px: u32) -> IconRgba {
 /// squircle plate with `3 px` outward edge bleed and no CPU corner hard-clipping or baked rim/
 /// shadow, allowing `squircle_icon.wgsl` + linear premultiplied mipmaps to perform analytic
 /// `n = 4.0` superellipse masking and `0.8 px` specular rim rendering at every magnification.
+#[allow(clippy::too_many_lines)]
 pub fn apply_squircle_tile_bleed(src: &IconRgba, out_px: u32) -> IconRgba {
     let size = out_px.max(16);
     let expected = (src.width as usize)

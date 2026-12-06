@@ -18,6 +18,7 @@ use super::layout::{LAB_RACK_WIDTH_DIP, LAB_TIME_SCALES, neutral_pill_colors};
 // 4. Right Fixed 320 DIP Independently Scrollable Tuning Rack
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
     let theme = &state.theme;
     let ui_theme = theme

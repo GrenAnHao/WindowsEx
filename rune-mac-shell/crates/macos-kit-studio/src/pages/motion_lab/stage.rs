@@ -73,6 +73,7 @@ fn build_stage_status_badge(state: &StudioState, theme: &MacTheme) -> El {
         .color(pal.label_tertiary)
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_real_stage_widget(state: &StudioState) -> El {
     let theme = &state.theme;
     let stage_ui_theme = theme
@@ -769,6 +770,7 @@ fn build_real_stage_widget(state: &StudioState) -> El {
         .child(widget)
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_upper_stage_split(
     state: &StudioState,
     render_out: Option<&shell_ui::optical_lab::LabRenderOutput>,
@@ -1064,6 +1066,7 @@ pub(super) fn build_upper_stage_split(
 /// overscroll & Free Lens roam handler wired directly to `lab-1x-stage-canvas` (used in
 /// `FreeLens` and shader debug channels; schedules `tx.wake_after(Duration::ZERO)` so animations
 /// run smoothly at display refresh rate even after pointer input stops).
+#[allow(clippy::too_many_lines)]
 fn handle_stage_drag(s: &mut StudioState, d: &mut Drag, tx: &mut Tx) {
     let to_stage_dip = |px: f32| -> f32 { (px / LAB_STAGE_DISPLAY_DIP) * LAB_STAGE_DIP as f32 };
     let sx = to_stage_dip(d.x);
@@ -1260,6 +1263,7 @@ fn handle_stage_drag(s: &mut StudioState, d: &mut Drag, tx: &mut Tx) {
 // 3. Lower Split: 2D Cross-Section 17-Ray Snell + Shader 5-View & Oscilloscope
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_lower_analyzer_split(state: &StudioState) -> El {
     let theme = &state.theme;
     let pal = theme.palette();

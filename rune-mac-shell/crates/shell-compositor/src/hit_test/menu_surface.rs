@@ -666,6 +666,7 @@ pub(super) fn decode_setting_change_area(lparam: LPARAM) -> Option<String> {
     unsafe { decode_utf16_ptr_bounded(lparam.0 as *const u16, MAX_AREA_CHARS) }
 }
 
+#[allow(clippy::too_many_lines)]
 unsafe extern "system" fn menu_surface_subclass_proc(
     hwnd: HWND,
     umsg: u32,

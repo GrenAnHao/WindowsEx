@@ -1585,6 +1585,7 @@ pub(super) struct NisDedupeContext {
 ///   once its executable has a verified row or a live proxy record.
 ///
 /// `explorer.exe` rows are reduced elsewhere to the allowlisted user-facing GUIDs.
+#[allow(clippy::too_many_lines)]
 pub(super) fn classify_nis_rows(
     items: &[NisItemMeta],
     ctx: &NisDedupeContext,
@@ -1814,6 +1815,7 @@ pub(super) struct NisScanOutput {
     pub(super) show_all_tray_icons: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn enumerate_notify_icon_settings_cached(
     png_cache: &mut HashMap<u64, IconRgba>,
     path_icon_cache: &mut HashMap<String, Option<IconRgba>>,

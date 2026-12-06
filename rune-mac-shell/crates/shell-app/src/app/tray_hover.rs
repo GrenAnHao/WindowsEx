@@ -299,6 +299,7 @@ pub(crate) fn handle_tray_hover_winevent_signal(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn build_live_menubar_callbacks(
     is_primary: bool,
     monitor_ctx_provider: Arc<dyn Fn() -> PopoverMonitorContext + Send + Sync>,

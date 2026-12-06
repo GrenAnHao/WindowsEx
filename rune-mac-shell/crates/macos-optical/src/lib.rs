@@ -3,6 +3,7 @@
 //! and `Renderer::draw_with_backdrop` APIs.
 
 #![allow(clippy::too_many_arguments)]
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 mod compositor;
 mod dxbc;

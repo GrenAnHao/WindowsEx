@@ -3,6 +3,7 @@
 //! headless layout & GPU snapshot tests run anywhere.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 pub mod apps_launcher;
 pub mod colors;

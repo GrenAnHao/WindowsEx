@@ -2,6 +2,7 @@
 //! live taskbar window tracking, persistent Dock pins & Recycle Bin, live System Tray
 //! streaming & click forwarding, interactive system/window/audio/WinRT media controls,
 //! Spotlight indexer & calculator, and High-DPI 256px icon extraction for `rune-mac-shell`.
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 pub mod appbar;
 pub mod badges;

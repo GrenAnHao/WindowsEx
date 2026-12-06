@@ -859,6 +859,7 @@ fn resolve_bordered_on(
 /// `role` × `dark` × `high_contrast` × `accent` × `context` (`ContentArea / OverGlass`) ×
 /// `state` (`Rest / Hover / Pressed / Focus / Disabled`) × `on` × `window_active`.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub fn resolve_control_bg(
     role: ControlBgRole,
     dark: bool,

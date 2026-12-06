@@ -160,6 +160,7 @@ pub(super) fn neutral_pill_colors(selected: bool, theme: &MacTheme) -> (Color, C
 // 1. Center Top Toolbar (64 DIP): 10 Specimens + Hint + Backdrop PopUpButton + Auto Flick
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_lines)]
 fn build_center_topbar(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
     let theme = &state.theme;
     let ui_theme = theme

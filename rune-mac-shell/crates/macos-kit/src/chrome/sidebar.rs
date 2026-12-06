@@ -556,6 +556,7 @@ impl MacSidebarItem {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let palette = theme.palette();
         let h = self.density.row_height_dip();
@@ -1006,6 +1007,7 @@ impl MacSidebar {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let hairline = theme.hairline_dip();
 

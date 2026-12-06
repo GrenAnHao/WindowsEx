@@ -35,6 +35,7 @@ pub fn stage_heading_colors(backdrop: StudioBackdrop, theme: &MacTheme) -> (Colo
 }
 
 /// Renders one of the 4 switchable procedural stage backdrops (zero raw PNG files).
+#[allow(clippy::too_many_lines)]
 pub fn build_backdrop(backdrop: StudioBackdrop, theme_dark: bool) -> El {
     match backdrop {
         StudioBackdrop::VividTahoeWallpaper => {

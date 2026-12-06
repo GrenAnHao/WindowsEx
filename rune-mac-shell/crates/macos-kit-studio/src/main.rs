@@ -3,6 +3,7 @@
 //! Pure Rune + `macos-kit` workbench (`#![forbid(unsafe_code)]`, zero Win32 deps, zero PNG assets).
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 mod bench;
 mod inspector;
@@ -197,6 +198,7 @@ fn next_arg_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String
 }
 
 /// Parses `macos-kit-studio` CLI arguments, forwarding unknown Rune tooling flags in `rune_args`.
+#[allow(clippy::too_many_lines)]
 pub fn parse_cli_args(args: &[String]) -> Result<StudioCliConfig, String> {
     let mut cfg = StudioCliConfig::default();
     let mut i = 0usize;
@@ -906,6 +908,7 @@ fn build_left_sidebar(state: &StudioState) -> El {
     sb.build(&ui_theme)
 }
 
+#[allow(clippy::too_many_lines)]
 fn populate_modal_overlays(state: &StudioState, host: &mut DualPlaneOverlayHost) {
     let theme = &state.theme;
     match state.active_overlay {

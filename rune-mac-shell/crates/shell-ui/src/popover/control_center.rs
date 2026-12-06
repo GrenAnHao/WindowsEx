@@ -149,6 +149,7 @@ pub(super) fn build_cc_slider_thumb(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn control_center_body(
     s: &PopoverState,
     cc: &ControlCenterState,
@@ -1736,6 +1737,7 @@ pub(super) fn control_center_body(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn build_cc_floating_sheet(
     s: &PopoverState,
     cc: &ControlCenterState,

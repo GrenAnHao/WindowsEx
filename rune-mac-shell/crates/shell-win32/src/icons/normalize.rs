@@ -646,6 +646,7 @@ fn silhouette_row_steps(rgba: &[u8], n: usize) -> usize {
 ///    inside `256x256` (exact 1:1 copy when already `224px` tall/wide, band-limited Lanczos3
 ///    otherwise), and applies 4x4 supersampled superellipse corner clipping without adding any
 ///    redundant white border.
+#[allow(clippy::too_many_lines)]
 pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> IconRgba {
     let expected = (width as usize)
         .checked_mul(height as usize)

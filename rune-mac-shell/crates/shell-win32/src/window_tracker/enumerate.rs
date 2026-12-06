@@ -1091,6 +1091,7 @@ impl DockOrderTracker {
     /// Merges pinned shortcuts, persisted Recent Apps (`recents`, placed before newly opened
     /// unpinned windows so launching a recent app reuses its exact slot in place), and live running
     /// windows while holding pinned slot order `0..pinned.len()` 100% invariant.
+    #[allow(clippy::too_many_lines)]
     pub fn merge_with_recents(
         &mut self,
         pinned: &[PinnedShortcut],

@@ -1254,6 +1254,7 @@ impl MenuBarGestureFsm {
         self.state = MenuBarGestureState::Closed;
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn handle(&mut self, event: MenuBarGestureEvent) -> MenuBarGestureAction {
         match event {
             MenuBarGestureEvent::ClickOutside | MenuBarGestureEvent::Escape => {
@@ -1701,6 +1702,7 @@ impl MenuSessionFsm {
     }
 
     /// Advances the 4-state session FSM deterministically with zero time/hold thresholds.
+    #[allow(clippy::too_many_lines)]
     pub fn handle(&mut self, event: MenuSessionEvent) -> MenuSessionAction {
         match event {
             MenuSessionEvent::BeginDrag { target } => {

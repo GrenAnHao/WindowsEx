@@ -498,6 +498,7 @@ impl DockMigrationController {
 
     /// Advances the migration state machine at `input.now_ms` with explicit covered vertical seam
     /// recall thresholds (`seam_cfg`).
+    #[allow(clippy::too_many_lines)]
     pub fn tick_with_seam_config(
         &mut self,
         topology: &MonitorTopology,

@@ -384,6 +384,7 @@ impl TrayState {
 
     /// Merges an authoritative `Shell_NotifyIconW` event received from `tray_tap.dll` into
     /// [`TrayState`], returning `(optional_updated_snapshot, optional_balloon_event)`.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn apply_tap_event(
         &mut self,
         ev: &TapNotifyIcon,
@@ -1077,6 +1078,7 @@ impl TrayState {
                 .contains(&format!("hwnd:{hwnd:#x}:uid:{uid}"))
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn upsert_from_proxy(
         &mut self,
         ev: &ParsedShellTrayEvent,
@@ -2254,6 +2256,7 @@ impl TrayState {
         true
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn rebuild_and_commit(
         &mut self,
         toolbar_only_mode: bool,

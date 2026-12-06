@@ -18,6 +18,7 @@ use crate::state::{CompareMode, STUDIO_TOPBAR_HEIGHT_DIP, StudioBackdrop, Studio
 pub const INSPECTOR_WIDTH_DIP: f32 = 286.0;
 
 /// Renders the live Inspector panel bound to [`StudioState`].
+#[allow(clippy::too_many_lines)]
 pub fn build_inspector(state: &StudioState) -> El {
     // Keep inspector widgets legibly framed at `Small` inside `ContentArea` so 5-size or
     // OverGlass experiments on the stage never clip inspector controls.

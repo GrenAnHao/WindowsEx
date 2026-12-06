@@ -27,6 +27,7 @@ use super::model::{
 /// Standalone MenuBar Network Switcher popover body (`306 × 418 DIP`) anchored directly beneath
 /// the top MenuBar network status icon. Reuses the exact Wi-Fi / Wired content builders and
 /// interactions from the Control Center network floating sheets without any duplication.
+#[allow(clippy::too_many_lines)]
 pub(super) fn network_menu_body(
     s: &PopoverState,
     net: &NetworkMenuState,
@@ -318,6 +319,7 @@ pub(super) fn network_menu_body(
         .child(settings_footer)
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_wired_sheet_content(
     s: &PopoverState,
     cc: &ControlCenterState,
@@ -619,6 +621,7 @@ pub(super) fn build_wired_sheet_content(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_wifi_sheet_content(
     s: &PopoverState,
     cc: &ControlCenterState,
@@ -1050,6 +1053,7 @@ pub(super) fn build_wifi_sheet_content(
     list
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_bluetooth_sheet_content(
     cc: &ControlCenterState,
     dark: bool,
@@ -1336,6 +1340,7 @@ pub(super) fn build_bluetooth_sheet_content(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_sound_sheet_content(
     s: &PopoverState,
     cc: &ControlCenterState,

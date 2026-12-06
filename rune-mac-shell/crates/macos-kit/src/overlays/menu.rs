@@ -483,6 +483,7 @@ impl MacMenuItem {
         self.build_with_gutter(theme, option_alt_held, flash, has_check_gutter, None, false)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn build_with_gutter(
         self,
         theme: &MacTheme,

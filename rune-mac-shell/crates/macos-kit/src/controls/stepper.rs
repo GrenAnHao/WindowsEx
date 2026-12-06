@@ -487,6 +487,7 @@ impl MacStepper {
         self
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let eff_theme = resolved_theme(theme, self.size, self.context);
         let eff_state = effective_state(self.state, self.disabled);

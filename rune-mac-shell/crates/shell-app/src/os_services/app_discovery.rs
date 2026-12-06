@@ -580,6 +580,7 @@ fn args_conflict(a: Option<&str>, b: Option<&str>) -> bool {
 /// **Precedence:** Desktop shortcuts (`is_desktop_source == true`) always preserve their custom
 /// title and custom `icon_path`, while still receiving the canonical `aumid`, `install_dir`, and
 /// high-resolution UWP `logo_rgba`.
+#[allow(clippy::too_many_lines)]
 pub fn deduplicate_app_catalog(
     shortcuts: Vec<CatalogCandidate>,
     uwp_apps: Vec<AppLaunchEntry>,

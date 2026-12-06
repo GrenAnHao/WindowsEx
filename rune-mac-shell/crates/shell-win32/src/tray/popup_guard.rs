@@ -970,6 +970,7 @@ fn spawn_tray_popup_input_hooks() -> Option<u32> {
 /// `WH_KEYBOARD_LL` strictly once a transient popup appears and unhooking immediately once it
 /// closes).
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(super) fn arm_tray_popup_session_guard(
     session_gen: u64,
     owner_hwnd: isize,

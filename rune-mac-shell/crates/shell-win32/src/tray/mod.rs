@@ -60,6 +60,7 @@
 
 
 mod click;
+#[allow(clippy::too_many_lines)]
 mod core;
 mod enumerate;
 mod layout_store;

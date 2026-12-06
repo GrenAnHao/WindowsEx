@@ -14,6 +14,7 @@
 //!    About This PC, dismissed automatically by `OutsideClickDismissGuard`.
 //! 4. `"spotlight"` — Focus-acquiring (`no_activate = false`) `620 DIP` Spotlight launcher toggled
 //!    via `--launcher-hotkey` (default `Alt+Space`), dismissed automatically by `FocusDismissSubclass`.
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 mod app;
 mod apps_launcher;
@@ -151,6 +152,7 @@ fn on_primary_shell_window_quit<S>(_state: &mut S, _tx: &mut rune::Tx) {
 }
 
 
+#[allow(clippy::too_many_lines)]
 fn main() {
     let dpi_v2_ok = shell_win32::dpi::enable_process_per_monitor_dpi_v2();
     startup_metrics::mark_process_start();

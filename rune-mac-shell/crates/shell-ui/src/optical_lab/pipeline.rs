@@ -163,6 +163,7 @@ pub struct SpecimenGeometryDip {
 }
 
 /// Computes exact stage-local DIP geometry for Pass 2 lens/glass & Pass 1 rest knob.
+#[allow(clippy::too_many_lines)]
 pub fn resolve_specimen_geometry(req: &LabRenderRequest) -> SpecimenGeometryDip {
     let cx = LAB_STAGE_DIP as f32 * 0.5;
     let cy = LAB_STAGE_DIP as f32 * 0.5;
@@ -560,6 +561,7 @@ fn draw_pill_rgba(
 
 /// Renders Pass 1A (`stage_backdrop_sharp_tex`): optical test backdrop + specimen non-glass base
 /// layers ONLY (never paints the active glass lens/knob in Pass 1!).
+#[allow(clippy::too_many_lines)]
 pub fn build_pass1_backdrop_rgba(req: &LabRenderRequest) -> Vec<u8> {
     let s = req.scale.max(1);
     let w = LAB_STAGE_DIP * s;
@@ -921,6 +923,7 @@ struct StageGpuTargets {
 }
 
 impl StageGpuTargets {
+    #[allow(clippy::too_many_lines)]
     fn new(ctx: &OpticalGpuContext, sw: u32, sh: u32) -> Self {
         let scene_upload_tex = ctx.create_rgba_tex("stage_scene_upload_tex", sw, sh, true);
         let scene_upload_view =
@@ -1320,6 +1323,7 @@ impl OpticalGpuContext {
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_request(
         &mut self,
         req: &LabRenderRequest,

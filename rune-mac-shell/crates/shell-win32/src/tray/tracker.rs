@@ -866,6 +866,7 @@ fn drain_pending_tap_events(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn run_tray_tracker_thread(
     snapshot: Arc<RwLock<Vec<TrayIconEntry>>>,
     screen_rects: Arc<RwLock<TrayScreenRectMap>>,

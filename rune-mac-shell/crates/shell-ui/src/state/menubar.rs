@@ -1446,6 +1446,7 @@ impl Default for MenuBarState {
 /// Frame poll hook for `MenuBarState` — steps `SPRING_TRAY_EXPAND` (`T = 0.18s, zeta = 0.94`),
 /// `SPRING_TRAY_REORDER` (`T = 0.14s, zeta = 0.95`), polarity/focus springs, and evaluates
 /// `TrayTooltipFsm` hover dwell / adjacent-switch debounce timers.
+#[allow(clippy::too_many_lines)]
 pub fn menubar_poll(s: &mut MenuBarState, now: f64, tx: &mut rune::Tx) -> bool {
     let dt = s
         .last_tray_poll_now

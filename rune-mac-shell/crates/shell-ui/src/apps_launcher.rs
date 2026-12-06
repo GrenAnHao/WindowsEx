@@ -1058,6 +1058,7 @@ fn launcher_tile_icon(item: &AppsLauncherItem, size_dip: f32, key_prefix: &str) 
 }
 
 /// Declarative Rune view for the macOS 26-style frosted-glass floating Apps Launcher window.
+#[allow(clippy::too_many_lines)]
 pub fn apps_launcher_view(s: &AppsLauncherState, cx: &mut Cx<AppsLauncherState>) -> El {
     let dark = s.dark;
     let scale = cx.env().scale.max(0.5);

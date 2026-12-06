@@ -157,6 +157,7 @@ impl DockState {
     ///   past the pinned zone returns it to its original running/recent slot.
     ///
     /// Returns `true` when drag mode is `Active` (consuming normal hover/fisheye/long-press).
+    #[allow(clippy::too_many_lines)]
     pub fn on_pointer_move_drag(&mut self, window_x_dip: f32, window_y_dip: f32) -> bool {
         let mut entered_active = false;
         if let DockDragPhase::Pending {
@@ -1310,6 +1311,7 @@ impl DockState {
     /// coordinates and latches all `Live` handles (`pill_rect`, dividers, per-slot `icon_pos`,
     /// `scale`, `dot_rect`, `dot_opacity`, `icon_opacity`, and same-frame `0ms` hard-snapped
     /// `LiveText` tooltip) with zero `.round()` quantization and zero view rebuilds.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn refresh_live_transforms(&mut self) -> bool {
         self.sync_slot_count();
         let app_count = self.items.len();
