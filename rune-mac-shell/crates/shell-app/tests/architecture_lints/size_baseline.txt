@@ -53,7 +53,6 @@ src 2082 crates/shell-app/src/state/icons.rs
 src 1091 crates/shell-app/src/state/monitors.rs
 src 1258 crates/shell-app/src/state/overlays.rs
 src 2016 crates/shell-app/src/state/runtime.rs
-src 2464 crates/shell-compositor/src/popover.rs
 src 1731 crates/shell-ui/src/apps_launcher.rs
 src 2206 crates/shell-ui/src/dock.rs
 src 1181 crates/shell-ui/src/i18n.rs
@@ -139,6 +138,5 @@ long-fn-allows 31 macos-kit
 long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
-long-fn-allows 1 shell-compositor
 long-fn-allows 27 shell-ui
 long-fn-allows 25 shell-win32
