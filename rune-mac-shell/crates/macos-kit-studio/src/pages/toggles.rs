@@ -16,10 +16,8 @@ use crate::stage::{
 use crate::state::{StudioPageId, StudioState};
 
 /// Renders the Toggles page.
-#[allow(clippy::too_many_lines)]
 pub fn build(state: &StudioState) -> El {
     let theme = &state.theme;
-    let palette = theme.palette();
 
     let chk_label = match state.checkbox_state {
         CheckState::Unchecked => theme.tr("Unchecked", "未选"),
@@ -43,9 +41,23 @@ pub fn build(state: &StudioState) -> El {
     .build(&header_badge_theme(state.backdrop, theme));
 
     let header = page_header(StudioPageId::Toggles, theme, state.backdrop, Some(readout));
+    let alignment_bench = build_alignment_bench(BenchKind::Switches, state);
+    let refraction_lab = build_refraction_sandbox(BenchKind::Switches, state);
 
-    // Band 1: Live Interactive Demo
-    let live_band = stage_card(
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(header)
+        .child(alignment_bench)
+        .child(refraction_lab)
+        .child(build_live_band(state))
+        .child(build_scale_band(state))
+        .child(build_matrix_band(state))
+}
+
+fn build_live_band(state: &StudioState) -> El {
+    let theme = &state.theme;
+    stage_card(
         theme.tr("Live Interactive Demo", "实时交互演示"),
         Some(theme.tr(
             "MacSwitch enforces strictly Off/On (no Mixed) and expands into a crystal-clear MagnifyLens capsule on press.",
@@ -64,7 +76,10 @@ pub fn build(state: &StudioState) -> El {
                         MacSwitch::new(state.switch_wifi)
                             .key("live-sw-wifi")
                             .label("Wi-Fi")
-                            .description(theme.tr("Click & hold to inspect MagnifyLens", "长按观察液态放大透镜"))
+                            .description(theme.tr(
+                                "Click & hold to inspect MagnifyLens",
+                                "长按观察液态放大透镜",
+                            ))
                             .window_active(state.window_active)
                             .on_toggle(|s: &mut StudioState| {
                                 s.switch_wifi = !s.switch_wifi;
@@ -91,7 +106,10 @@ pub fn build(state: &StudioState) -> El {
                         MacCheckbox::new(state.checkbox_state)
                             .key("live-chk-primary")
                             .label(theme.tr("Enable Liquid Glass", "启用液态玻璃"))
-                            .description(theme.tr("Supports Unchecked / Checked / Mixed", "支持未选 / 选中 / 混合三态"))
+                            .description(theme.tr(
+                                "Supports Unchecked / Checked / Mixed",
+                                "支持未选 / 选中 / 混合三态",
+                            ))
                             .window_active(state.window_active)
                             .on_toggle(|s: &mut StudioState| {
                                 s.checkbox_state = s.checkbox_state.toggled();
@@ -130,10 +148,13 @@ pub fn build(state: &StudioState) -> El {
                 })
                 .build(theme),
             ),
-    );
+    )
+}
 
-    // Band 2: 5-Size Scale Strip
-    let scale_band = stage_card(
+fn build_scale_band(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let palette = theme.palette();
+    stage_card(
         theme.tr("5-Size Scale Strip", "五档 ControlSize 尺寸梯度"),
         Some(theme.tr(
             "Official Switch track 36×16 .. 80×36, Checkbox 12 .. 18, Radio 12 .. 18.",
@@ -183,11 +204,16 @@ pub fn build(state: &StudioState) -> El {
                     .color(palette.label_tertiary),
                 )
         }),
-    );
+    )
+}
 
-    // Band 3: Forced State Matrix (Highlighting MagnifyLens Pressed state!)
-    let matrix_band = stage_card(
-        theme.tr("Forced State Matrix (Pressed = MagnifyLens)", "强制状态矩阵（Pressed 展示 MagnifyLens 液态膨胀）"),
+fn build_matrix_band(state: &StudioState) -> El {
+    let theme = &state.theme;
+    stage_card(
+        theme.tr(
+            "Forced State Matrix (Pressed = MagnifyLens)",
+            "强制状态矩阵（Pressed 展示 MagnifyLens 液态膨胀）",
+        ),
         None,
         theme,
         col()
@@ -200,18 +226,15 @@ pub fn build(state: &StudioState) -> El {
                 ),
                 theme,
                 |st| {
-                    row()
-                        .h(38.0)
-                        .center_y()
-                        .child(
-                            MacSwitch::new(true)
-                                .label("Switch On")
-                                .hide_label()
-                                .state(st)
-                                .lens_active(st == ControlState::Pressed)
-                                .window_active(state.window_active)
-                                .build(theme),
-                        )
+                    row().h(38.0).center_y().child(
+                        MacSwitch::new(true)
+                            .label("Switch On")
+                            .hide_label()
+                            .state(st)
+                            .lens_active(st == ControlState::Pressed)
+                            .window_active(state.window_active)
+                            .build(theme),
+                    )
                 },
             ))
             .child(build_forced_state_row(
@@ -221,18 +244,15 @@ pub fn build(state: &StudioState) -> El {
                 ),
                 theme,
                 |st| {
-                    row()
-                        .h(38.0)
-                        .center_y()
-                        .child(
-                            MacSwitch::new(false)
-                                .label("Switch Off")
-                                .hide_label()
-                                .state(st)
-                                .lens_active(st == ControlState::Pressed)
-                                .window_active(state.window_active)
-                                .build(theme),
-                        )
+                    row().h(38.0).center_y().child(
+                        MacSwitch::new(false)
+                            .label("Switch Off")
+                            .hide_label()
+                            .state(st)
+                            .lens_active(st == ControlState::Pressed)
+                            .window_active(state.window_active)
+                            .build(theme),
+                    )
                 },
             ))
             .child(build_forced_state_row(
@@ -275,18 +295,5 @@ pub fn build(state: &StudioState) -> El {
                         )
                 },
             )),
-    );
-
-    let alignment_bench = build_alignment_bench(BenchKind::Switches, state);
-    let refraction_lab = build_refraction_sandbox(BenchKind::Switches, state);
-
-    col()
-        .w_full()
-        .gap(16.0)
-        .child(header)
-        .child(alignment_bench)
-        .child(refraction_lab)
-        .child(live_band)
-        .child(scale_band)
-        .child(matrix_band)
+    )
 }
