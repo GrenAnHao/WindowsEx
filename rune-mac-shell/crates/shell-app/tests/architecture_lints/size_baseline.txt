@@ -30,7 +30,6 @@ src 1046 crates/shell-app/src/popovers/menu.rs
 src 2219 crates/shell-app/src/spotlight.rs
 src 1126 crates/shell-ui/src/optical_lab/physics.rs
 src 2127 crates/shell-ui/src/optical_lab/pipeline.rs
-src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
 inline-test 312 crates/macos-kit/src/icons.rs
@@ -49,4 +48,4 @@ test 2722 crates/shell-ui/tests/visual_baseline.rs
 long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
-long-fn-allows 7 shell-ui
+long-fn-allows 5 shell-ui
