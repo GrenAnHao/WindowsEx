@@ -1,5 +1,9 @@
+use std::sync::{Arc, Mutex};
+
+use macos_kit::overlay_host::OverlayLifecyclePhase;
+
 use super::*;
-use std::sync::Mutex;
+use crate::tokens::POPOVER_SHADOW_MARGIN_DIP;
 
 #[test]
 fn presentation_policy_gates_dnd_user_disabled_and_quns_3_4() {
