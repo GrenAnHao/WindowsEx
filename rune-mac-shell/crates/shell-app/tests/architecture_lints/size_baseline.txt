@@ -38,7 +38,6 @@ inline-test 278 crates/shell-app/src/popovers/toast_banner.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
-test 2337 crates/macos-kit/tests/visual_qa.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
 test 2722 crates/shell-ui/tests/visual_baseline.rs
 long-fn-allows 11 macos-kit
