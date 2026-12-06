@@ -34,7 +34,6 @@ src 1993 crates/shell-ui/src/state/dock.rs
 src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
-inline-test 312 crates/macos-kit/src/icons.rs
 inline-test 270 crates/macos-kit/src/interaction.rs
 inline-test 223 crates/macos-kit/src/overlays/menu.rs
 inline-test 232 crates/shell-app/src/apps_launcher.rs
