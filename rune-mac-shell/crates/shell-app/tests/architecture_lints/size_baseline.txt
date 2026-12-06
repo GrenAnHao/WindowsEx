@@ -38,7 +38,6 @@ src 1409 crates/shell-app/src/apps_launcher.rs
 src 2450 crates/shell-app/src/genie_actor/mod.rs
 src 2625 crates/shell-app/src/main.rs
 src 2164 crates/shell-app/src/os_services/app_activator.rs
-src 1176 crates/shell-app/src/os_services/system_status.rs
 src 1767 crates/shell-app/src/os_services/wifi.rs
 src 1548 crates/shell-app/src/popovers/callbacks.rs
 src 2383 crates/shell-app/src/popovers/controller.rs
