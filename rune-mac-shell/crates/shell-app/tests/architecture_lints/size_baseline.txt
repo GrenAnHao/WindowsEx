@@ -17,7 +17,6 @@ src 2383 crates/shell-app/src/popovers/controller.rs
 src 1046 crates/shell-app/src/popovers/menu.rs
 src 2219 crates/shell-app/src/spotlight.rs
 inline-test 232 crates/shell-app/src/apps_launcher.rs
-inline-test 299 crates/shell-app/src/cli.rs
 inline-test 278 crates/shell-app/src/popovers/toast_banner.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
