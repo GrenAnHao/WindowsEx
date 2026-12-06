@@ -56,7 +56,6 @@ src 2016 crates/shell-app/src/state/runtime.rs
 src 1945 crates/shell-compositor/src/backdrop.rs
 src 2332 crates/shell-compositor/src/genie.rs
 src 2464 crates/shell-compositor/src/popover.rs
-src 1199 crates/shell-compositor/src/window_style.rs
 src 1731 crates/shell-ui/src/apps_launcher.rs
 src 2206 crates/shell-ui/src/dock.rs
 src 1181 crates/shell-ui/src/i18n.rs
