@@ -50,7 +50,6 @@ src 1046 crates/shell-app/src/popovers/menu.rs
 src 2219 crates/shell-app/src/spotlight.rs
 src 2585 crates/shell-app/src/state/dock.rs
 src 2082 crates/shell-app/src/state/icons.rs
-src 1258 crates/shell-app/src/state/overlays.rs
 src 2016 crates/shell-app/src/state/runtime.rs
 src 1945 crates/shell-compositor/src/backdrop.rs
 src 2332 crates/shell-compositor/src/genie.rs
