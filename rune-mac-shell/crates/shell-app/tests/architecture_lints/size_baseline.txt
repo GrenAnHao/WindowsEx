@@ -87,7 +87,6 @@ src 1615 crates/shell-win32/src/icons/tile_and_cache.rs
 src 2837 crates/shell-win32/src/indexer.rs
 src 2162 crates/shell-win32/src/interaction.rs
 src 356 crates/shell-win32/src/tray/mod.rs
-src 2476 crates/shell-win32/src/tray/click.rs
 src 2493 crates/shell-win32/src/tray/enumerate.rs
 src 1395 crates/shell-win32/src/tray/layout_store.rs
 src 1683 crates/shell-win32/src/tray/popup_guard.rs
@@ -147,4 +146,4 @@ long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
 long-fn-allows 4 shell-compositor
 long-fn-allows 27 shell-ui
-long-fn-allows 25 shell-win32
+long-fn-allows 24 shell-win32
