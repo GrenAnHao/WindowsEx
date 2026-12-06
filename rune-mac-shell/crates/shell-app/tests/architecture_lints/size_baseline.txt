@@ -108,11 +108,7 @@ inline-test 223 crates/macos-kit/src/overlays/menu.rs
 inline-test 232 crates/shell-app/src/apps_launcher.rs
 inline-test 299 crates/shell-app/src/cli.rs
 inline-test 1186 crates/shell-app/src/os_services/app_activator.rs
-inline-test 215 crates/shell-app/src/os_services/app_discovery.rs
 inline-test 208 crates/shell-app/src/os_services/wifi.rs
-inline-test 325 crates/shell-app/src/os_services/wpn/datasink.rs
-inline-test 245 crates/shell-app/src/os_services/wpn/suppress.rs
-inline-test 268 crates/shell-app/src/os_services/wpn/wpndb.rs
 inline-test 278 crates/shell-app/src/popovers/toast_banner.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
