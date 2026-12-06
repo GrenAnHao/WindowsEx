@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HSHELL_WINDOWACTIVATED, IsWindow, IsWindowVisible, KillTimer, MSG, PostMessageW,
     PostQuitMessage, RegisterClassExW, ShowWindow, TranslateMessage, WM_CLOSE, WM_PAINT, WM_USER,
     WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP,
 };
 use windows::core::w;
 
@@ -2156,4 +2156,81 @@ fn tracker_merges_rapid_minimize_and_foreground_winevents_into_single_callback()
     );
     assert_eq!(geo_hits.load(Ordering::Acquire), before + 1);
     drop(tracker);
+}
+
+#[test]
+fn patch_1_aumid_merge_and_managed_shell_ghost_window_filters() {
+    // 1. Explicit `PKEY_AppUserModel_ID` merges running window from a different sub-exe path
+    // back into its pinned `.lnk` Dock slot without duplicating icons.
+    let pinned = vec![PinnedShortcut {
+        app_id: "Com.Squirrel.Discord.Discord".into(),
+        title: "Discord".into(),
+        exe_path: Some(PathBuf::from(r"C:\Users\dev\AppData\Local\Discord\Update.exe")),
+        launch_path: PathBuf::from(r"C:\Pins\Discord.lnk"),
+        profile_directory: None,
+    }];
+    let running_with_aumid = RunningWindowInfo {
+        hwnd: 5001,
+        app_id: r"c:\users\dev\appdata\local\discord\app-1.0.91\discord.exe".into(),
+        window_aumid: Some("com.squirrel.Discord.Discord".into()),
+        process_aumid: None,
+        title: "Discord".into(),
+        app_name: "Discord".into(),
+        exe_path: Some(PathBuf::from(
+            r"C:\Users\dev\AppData\Local\Discord\app-1.0.91\Discord.exe",
+        )),
+        profile_directory: None,
+        is_minimized: false,
+    };
+    let mut tracker = DockOrderTracker::new();
+    let merged = tracker.merge(&pinned, &[running_with_aumid], 5001, &HashSet::new());
+    assert_eq!(merged.len(), 1);
+    assert!(merged[0].is_pinned && merged[0].is_running);
+    assert_eq!(merged[0].app_id, "com.squirrel.discord.discord");
+    assert_eq!(merged[0].hwnds, vec![5001]);
+
+    // 2. ManagedShell ghost-window filters: `ITaskList_Deleted` & empty UWP hosts without
+    // `WS_EX_WINDOWEDGE` must never enter the live Dock window list.
+    let base = WindowFilterInput {
+        is_visible: true,
+        has_owner: false,
+        ex_style: 0,
+        cloaked: 0,
+        is_own_process: false,
+        class_name: "Chrome_WidgetWin_1",
+    };
+    assert!(is_taskbar_eligible_window_with_props(&base, false));
+    assert!(!is_taskbar_eligible_window_with_props(&base, true));
+
+    assert!(is_empty_immersive_shell_host("ApplicationFrameWindow", 0));
+    assert!(!is_taskbar_eligible_window_with_props(
+        &WindowFilterInput {
+            class_name: "ApplicationFrameWindow",
+            ex_style: 0,
+            ..base
+        },
+        false
+    ));
+    assert!(is_empty_immersive_shell_host("Windows.UI.Core.CoreWindow", 0));
+    assert!(!is_taskbar_eligible_window_with_props(
+        &WindowFilterInput {
+            class_name: "Windows.UI.Core.CoreWindow",
+            ex_style: 0,
+            ..base
+        },
+        false
+    ));
+
+    assert!(!is_empty_immersive_shell_host(
+        "ApplicationFrameWindow",
+        WS_EX_WINDOWEDGE.0
+    ));
+    assert!(is_taskbar_eligible_window_with_props(
+        &WindowFilterInput {
+            class_name: "ApplicationFrameWindow",
+            ex_style: WS_EX_WINDOWEDGE.0,
+            ..base
+        },
+        false
+    ));
 }

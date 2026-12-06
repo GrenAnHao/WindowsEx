@@ -1982,6 +1982,7 @@ fn tray_proxy_wnd_proc_survives_reentrant_destroy_and_callback_panic_without_uaf
         icon_target_px: 32,
         pending: Arc::new(Mutex::new(Vec::new())),
         tracker_tid: 0,
+        tap_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     unsafe {
         store_tray_proxy_data(hwnd, data);

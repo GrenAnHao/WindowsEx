@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use shell_win32::WindowBgraSnapshot;
+use shell_win32::{WindowBgraSnapshot, query_resting_normal_rect_px};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -1094,6 +1094,7 @@ pub fn capture_single_bgra_frame_with_device(
                             pid,
                             is_maximized,
                             seq: now_seq,
+                            normal_rect_px: query_resting_normal_rect_px(hwnd),
                         };
 
                         if has_visible {

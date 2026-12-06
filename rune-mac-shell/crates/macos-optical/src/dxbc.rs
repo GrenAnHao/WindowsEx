@@ -13,8 +13,9 @@ use rune::wgpu;
 
 #[cfg(target_os = "windows")]
 use crate::dxbc_hash::{
-    BACKDROP_BLUR_DXBC_WGSL_BLAKE3, CONIC_WHEEL_DXBC_WGSL_BLAKE3, LIQUID_GLASS_DXBC_WGSL_BLAKE3,
-    PROGRESSIVE_BLUR_DXBC_WGSL_BLAKE3,
+    ANALYTIC_DOT_DXBC_WGSL_BLAKE3, BACKDROP_BLUR_DXBC_WGSL_BLAKE3, CONIC_WHEEL_DXBC_WGSL_BLAKE3,
+    LIQUID_GLASS_DXBC_WGSL_BLAKE3, PROGRESSIVE_BLUR_DXBC_WGSL_BLAKE3,
+    SQUIRCLE_ICON_DXBC_WGSL_BLAKE3,
 };
 
 #[cfg(target_os = "windows")]
@@ -37,6 +38,16 @@ const PROGRESSIVE_BLUR: [&[u8]; 2] = [
 const CONIC_WHEEL: [&[u8]; 2] = [
     include_bytes!("../shaders/dxbc/conic_wheel.vs.dxbc"),
     include_bytes!("../shaders/dxbc/conic_wheel.fs.dxbc"),
+];
+#[cfg(target_os = "windows")]
+const SQUIRCLE_ICON: [&[u8]; 2] = [
+    include_bytes!("../shaders/dxbc/squircle_icon.vs.dxbc"),
+    include_bytes!("../shaders/dxbc/squircle_icon.fs.dxbc"),
+];
+#[cfg(target_os = "windows")]
+const ANALYTIC_DOT: [&[u8]; 2] = [
+    include_bytes!("../shaders/dxbc/analytic_dot.vs.dxbc"),
+    include_bytes!("../shaders/dxbc/analytic_dot.fs.dxbc"),
 ];
 
 /// Stable identity of a live `wgpu::Device` across separate `wgpu::Instance`s without retaining a
@@ -351,6 +362,38 @@ pub(crate) fn conic_wheel(device: &wgpu::Device, wgsl: &str) -> Option<Shaders> 
         &blobs,
         "conic wheel",
         CONIC_WHEEL_DXBC_WGSL_BLAKE3,
+        wgsl,
+        |m| Shaders {
+            vertex: m[0].clone(),
+            fragment: m[1].clone(),
+        },
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn squircle_icon(device: &wgpu::Device, wgsl: &str) -> Option<Shaders> {
+    let blobs = [(SQUIRCLE_ICON[0], "vs"), (SQUIRCLE_ICON[1], "fs")];
+    load_modules(
+        device,
+        &blobs,
+        "squircle icon",
+        SQUIRCLE_ICON_DXBC_WGSL_BLAKE3,
+        wgsl,
+        |m| Shaders {
+            vertex: m[0].clone(),
+            fragment: m[1].clone(),
+        },
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn analytic_dot(device: &wgpu::Device, wgsl: &str) -> Option<Shaders> {
+    let blobs = [(ANALYTIC_DOT[0], "vs"), (ANALYTIC_DOT[1], "fs")];
+    load_modules(
+        device,
+        &blobs,
+        "analytic dot",
+        ANALYTIC_DOT_DXBC_WGSL_BLAKE3,
         wgsl,
         |m| Shaders {
             vertex: m[0].clone(),

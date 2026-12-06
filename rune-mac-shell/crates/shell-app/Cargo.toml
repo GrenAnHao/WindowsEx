@@ -3,6 +3,7 @@ name = "shell-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "rune-mac-shell desktop shell binary combining MenuBar, Liquid Glass Dock, DirectComposition HostBackdrop, and Win32 ExplorerGuard"
 
 [dependencies]
@@ -58,6 +59,7 @@ windows = { workspace = true, features = [
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Rpc",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

@@ -360,3 +360,214 @@ fn win11_dock_suite3_dual_channel_edge_gate_sub_overlay_hold_and_menubar_delay()
     assert!(!fs_m.has_delayed_show());
     assert!(fs_m.is_os_hidden());
 }
+
+#[test]
+fn three_monitor_home_indicator_geometry_is_centered_and_never_crosses_bottom_edge() {
+    use crate::dpi::{MonitorMetrics, unpack_signed_lparam_xy};
+
+    let left = DisplayDescriptor {
+        hmonitor: 0x101,
+        is_primary: false,
+        metrics: MonitorMetrics::from_raw(-1920, 0, 0, 1080, 96),
+    };
+    let right_primary = DisplayDescriptor {
+        hmonitor: 0x102,
+        is_primary: true,
+        metrics: MonitorMetrics::from_raw(0, 0, 2560, 1440, 144), // 150% DPI
+    };
+    let bottom = DisplayDescriptor {
+        hmonitor: 0x103,
+        is_primary: false,
+        metrics: MonitorMetrics::from_raw(0, 1440, 1920, 2520, 96),
+    };
+    let topo = MonitorTopology::from_descriptors(vec![left, right_primary, bottom]);
+
+    let g_left = compute_home_indicator_geometry(&left, &topo);
+    let g_right = compute_home_indicator_geometry(&right_primary, &topo);
+    let g_bottom = compute_home_indicator_geometry(&bottom, &topo);
+
+    // 1. Strict bottom hard wall: `bottom <= mon.rc_monitor.bottom`, zero bleed into lower screen!
+    assert_eq!(g_left.window_rect_px.bottom, 1080);
+    assert_eq!(g_left.pill_hit_screen_rect_px.bottom, 1080);
+    assert_eq!(g_right.window_rect_px.bottom, 1440);
+    assert_eq!(g_right.pill_hit_screen_rect_px.bottom, 1440);
+    assert_eq!(g_bottom.window_rect_px.bottom, 2520);
+    assert_eq!(g_bottom.pill_hit_screen_rect_px.bottom, 2520);
+
+    // 2. Exact physical dimensions: 168x16 DIP hit zone inside 180x20 DIP window, 134x5 visual @ 7 DIP gap.
+    assert_eq!(g_left.pill_hit_screen_rect_px.width(), 168);
+    assert_eq!(g_left.pill_hit_screen_rect_px.height(), 16);
+    assert_eq!(g_left.window_rect_px.width(), 180);
+    assert_eq!(g_left.window_rect_px.height(), 20);
+    assert_eq!(g_left.visual_capsule_screen_rect_px.width(), 134);
+    assert_eq!(g_left.visual_capsule_screen_rect_px.height(), 5);
+    assert_eq!(1080 - g_left.visual_capsule_screen_rect_px.bottom, 7);
+
+    // 150% DPI right primary -> 252x24 px hit rect inside 270x30 px window, centered at x=1280.
+    assert_eq!(g_right.pill_hit_screen_rect_px.width(), 252);
+    assert_eq!(g_right.pill_hit_screen_rect_px.height(), 24);
+    assert_eq!(g_right.pill_hit_screen_rect_px.left, 1280 - 126);
+    assert_eq!(g_right.pill_hit_screen_rect_px.right, 1280 + 126);
+    assert_eq!(g_right.pill_hit_client_rect_px, (9, 6, 261, 30));
+
+    // Negative X accuracy on left secondary (`center_x = -960`), and signed 16-bit lparam decode.
+    assert_eq!(g_left.pill_hit_screen_rect_px.left, -960 - 84);
+    assert_eq!(g_left.pill_hit_screen_rect_px.right, -960 + 84);
+    let packed_neg = (((-960_i16 as u16) as usize) | ((1072_i16 as u16 as usize) << 16)) as isize;
+    let decoded = unpack_signed_lparam_xy(packed_neg);
+    assert_eq!(decoded, (-960, 1072));
+    assert!(g_left.pill_hit_screen_rect_px.contains_point(decoded.0, decoded.1));
+
+    // Covered seam detection: only right_primary sits above bottom secondary.
+    assert!(!g_left.has_covered_bottom_seam);
+    assert!(g_right.has_covered_bottom_seam);
+    assert!(!g_bottom.has_covered_bottom_seam);
+}
+
+#[test]
+fn home_indicator_pure_mousemove_wake_seam_passthrough_filter_drag_and_hysteresis() {
+    let mut wake = HomeIndicatorWakeMachine::new();
+
+    // 1. RDP pure WM_MOUSEMOVE coordinate trigger (vy = 200 DIP/s, 0 WM_INPUT) -> instant WakeNow!
+    let rdp_ok = wake.on_mouse_move(HomeIndicatorMoveInput {
+        now_ms: 100,
+        cursor_px: (1280, 1432),
+        monitor_bottom_px: 1440,
+        dpi_scale: 1.5,
+        covered_bottom_seam: true,
+        left_button_down: false,
+        immersive_hidden: false,
+        vertical_speed_override_dip_per_sec: Some(200.0),
+    });
+    assert_eq!(rdp_ok, HomeIndicatorWakeDecision::WakeNow);
+
+    // 2. Covered seam high-speed downward fling (vy = 1600 DIP/s at t=0, crosses to y=1455 at t=16) -> no misfire!
+    wake.reset();
+    let fling_enter = wake.on_mouse_move(HomeIndicatorMoveInput {
+        now_ms: 1000,
+        cursor_px: (1280, 1432),
+        monitor_bottom_px: 1440,
+        dpi_scale: 1.5,
+        covered_bottom_seam: true,
+        left_button_down: false,
+        immersive_hidden: false,
+        vertical_speed_override_dip_per_sec: Some(1600.0),
+    });
+    assert_eq!(
+        fling_enter,
+        HomeIndicatorWakeDecision::PendingRecheck { deadline_ms: 1028 }
+    );
+    let crossed_below = wake.evaluate_recheck(1016, Some((1280, 1455)), 1440, false, false);
+    assert_eq!(crossed_below, HomeIndicatorWakeDecision::CancelledPassThrough);
+
+    // 3. Fast arrival on covered seam that stays inside upper monitor after 28ms -> wakes Dock!
+    wake.reset();
+    let _ = wake.on_mouse_move(HomeIndicatorMoveInput {
+        now_ms: 2000,
+        cursor_px: (1280, 1432),
+        monitor_bottom_px: 1440,
+        dpi_scale: 1.5,
+        covered_bottom_seam: true,
+        left_button_down: false,
+        immersive_hidden: false,
+        vertical_speed_override_dip_per_sec: Some(1600.0),
+    });
+    assert_eq!(
+        wake.evaluate_recheck(2027, Some((1280, 1434)), 1440, false, false),
+        HomeIndicatorWakeDecision::PendingRecheck { deadline_ms: 2028 }
+    );
+    assert_eq!(
+        wake.evaluate_recheck(2028, Some((1280, 1434)), 1440, false, false),
+        HomeIndicatorWakeDecision::WakeNow
+    );
+
+    // 4. External left-button drag suppression (VK_LBUTTON held) -> never wakes Dock!
+    wake.reset();
+    let drag_suppressed = wake.on_mouse_move(HomeIndicatorMoveInput {
+        now_ms: 3000,
+        cursor_px: (1280, 1432),
+        monitor_bottom_px: 1440,
+        dpi_scale: 1.5,
+        covered_bottom_seam: false,
+        left_button_down: true,
+        immersive_hidden: false,
+        vertical_speed_override_dip_per_sec: Some(50.0),
+    });
+    assert_eq!(drag_suppressed, HomeIndicatorWakeDecision::SuppressedLeftDrag);
+
+    // 5. Anti-ping-pong Dock hysteresis: 14 DIP buffer + continuous 320 ms leave delay.
+    let keep_open = compute_expanded_dock_keep_open_rect_px_with_margin(
+        (800, 1200),
+        1440,
+        (100.0, 90.0, 500.0, 64.0),
+        (100.0, 600.0),
+        1.5,
+        HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP,
+    );
+    assert_eq!(keep_open.bottom, 1440, "keep-open box must never cross bottom seam");
+    assert!(keep_open.contains_point(800 + 135, 1300)); // inside 14 DIP left buffer (`(100-14)*1.5=129`)
+
+    let mut auto = DockAutoHideMachine::new();
+    auto.force_peek_open();
+    let leave_stay = auto.update_with_delays(
+        DockAutoHideInput {
+            now_ms: 1000,
+            user_auto_hide: true,
+            should_dodge_windows: false,
+            cursor_at_bottom_edge: false,
+            cursor_in_expanded_dock: false,
+            dock_popover_open: false,
+        },
+        0,
+        HOME_INDICATOR_DOCK_HIDE_DELAY_MS,
+    );
+    assert!(!leave_stay.should_hide);
+    let before_320 = auto.update_with_delays(
+        DockAutoHideInput {
+            now_ms: 1319,
+            user_auto_hide: true,
+            should_dodge_windows: false,
+            cursor_at_bottom_edge: false,
+            cursor_in_expanded_dock: false,
+            dock_popover_open: false,
+        },
+        0,
+        HOME_INDICATOR_DOCK_HIDE_DELAY_MS,
+    );
+    assert!(!before_320.should_hide, "must hold Dock open before 320ms");
+    let at_320 = auto.update_with_delays(
+        DockAutoHideInput {
+            now_ms: 1320,
+            user_auto_hide: true,
+            should_dodge_windows: false,
+            cursor_at_bottom_edge: false,
+            cursor_in_expanded_dock: false,
+            dock_popover_open: false,
+        },
+        0,
+        HOME_INDICATOR_DOCK_HIDE_DELAY_MS,
+    );
+    assert!(at_320.should_hide, "must retract Dock cleanly once continuous 320ms reached");
+
+    // 6. Immersive game / cursor-hidden detection predicates.
+    assert!(!crate::evaluate_immersive_hide(crate::ImmersiveHideInput {
+        is_d3d_fullscreen: false,
+        cursor_showing: true,
+        cursor_clipped_to_game: false,
+    }));
+    assert!(crate::evaluate_immersive_hide(crate::ImmersiveHideInput {
+        is_d3d_fullscreen: false,
+        cursor_showing: false,
+        cursor_clipped_to_game: false,
+    }));
+    assert!(crate::evaluate_immersive_hide(crate::ImmersiveHideInput {
+        is_d3d_fullscreen: true,
+        cursor_showing: true,
+        cursor_clipped_to_game: false,
+    }));
+    assert!(crate::is_clip_rect_confined_to_window(
+        ScreenRectPx::new(0, 0, 1920, 1080),
+        ScreenRectPx::new(-1920, 0, 2560, 1440),
+        Some(ScreenRectPx::new(0, 0, 1920, 1080)),
+    ));
+}

@@ -2,8 +2,8 @@ use macos_kit::materials::apply_magnify_lens;
 use macos_kit::theme::{GlassBackdropMode, MacTheme};
 use macos_kit::tokens::sizes::CAPSULE_RADIUS_DIP;
 use rune::{
-    Color, Drag, El, Icon, Phase, ScrollFade, ScrollSpec, Shadow, Spring, TextStyle, Tx,
-    WheelEvent, col, el, icon, row, spacer, text,
+    Anim, Color, Drag, El, Icon, Phase, ScrollFade, ScrollSpec, Shadow, Spring, TextStyle,
+    Transition, Tx, WheelEvent, col, el, icon, memo, row, spacer, text,
 };
 
 use crate::colors::{
@@ -17,21 +17,22 @@ use crate::colors::{
 use crate::i18n::UiLocale;
 use crate::motion::{
     CC_CIRCLE_PRESS_SCALE, GLASS_PRESS_CARD_SCALE, GLASS_PRESS_PILL_SCALE, GLASS_PRESS_ROW_SCALE,
-    SPRING_CC_CIRCLE_PRESS, ShellMotionProfile, glass_press_motion_pair,
+    SPRING_CC_CIRCLE_PRESS, SPRING_CC_SLIDER_THUMB, SPRING_CC_TOGGLE_FILL, ShellMotionProfile,
+    cc_press_motion_pair,
 };
 use crate::tokens::{
     CC_BENTO_COL_W_DIP, CC_BENTO_ROW1_HEIGHT_DIP, CC_BENTO_ROW2_HEIGHT_DIP,
     CC_CONNECTIVITY_CIRCLE_SIZE_DIP, CC_CONNECTIVITY_PAD_DIP, CC_CONNECTIVITY_ROW_GAP_DIP,
     CC_CONNECTIVITY_ROW_HEIGHT_DIP, CC_CONNECTIVITY_ROW_RADIUS_DIP,
-    CC_FLOATING_SHEET_BACKDROP_SCALE, CC_FLOATING_SHEET_GRABBER_H_DIP,
+    CC_FLOATING_SHEET_GRABBER_H_DIP,
     CC_FLOATING_SHEET_GRABBER_W_DIP, CC_FLOATING_SHEET_HEADER_CIRCLE_DIP,
     CC_FLOATING_SHEET_RADIUS_DIP, CC_FLOATING_SHEET_SCRIM_ALPHA, CC_FLOATING_SHEET_WIDTH_DIP,
     CC_FOOTER_HEIGHT_DIP, CC_FULL_CARD_HEIGHT_DIP, CC_GAP_DIP, CC_LANG_PAD_DIP,
     CC_LANG_SEGMENT_RADIUS_DIP, CC_LOCALE_PILL_W_DIP, CC_MEDALLION_SIZE_DIP, CC_MODULE_RADIUS_DIP,
     CC_PAD_DIP, CC_PULL_DOWN_OPEN_THRESHOLD_DIP, CC_SHEET_PUSH_UP_CLOSE_THRESHOLD_DIP,
-    CC_TELEMETRY_PILL_W_DIP,
-    CC_TOGGLE_CARD_HEIGHT_DIP, CC_TOGGLE_GAP_DIP, CC_TOGGLE_PAD_X_DIP,
+    CC_TELEMETRY_PILL_W_DIP, CC_TOGGLE_CARD_HEIGHT_DIP, CC_TOGGLE_GAP_DIP, CC_TOGGLE_PAD_X_DIP,
     CC_TOGGLE_SUBTITLE_FONT_SIZE_DIP, CC_TOGGLE_TITLE_FONT_SIZE_DIP, CONTROL_CENTER_WIDTH_DIP,
+    POPOVER_CORNER_RADIUS_DIP,
 };
 
 use super::control_center_sheets::{
@@ -54,6 +55,11 @@ use super::model::{
     format_bluetooth_subtitle, format_wifi_subtitle, format_wired_subtitle,
 };
 
+#[inline]
+fn f32_bits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_cc_slider_thumb(
     key: &'static str,
@@ -69,7 +75,7 @@ pub(super) fn build_cc_slider_thumb(
     let thumb_motion = if reduce_motion {
         Spring::NONE
     } else {
-        Spring::new(0.16, 0.0)
+        SPRING_CC_SLIDER_THUMB
     };
     if is_dragging {
         let w = CC_SLIDER_LENS_W_DIP;
@@ -167,7 +173,7 @@ pub(super) fn control_center_body(
     let medallion_blue = cc_medallion_blue();
     let medallion_off = cc_medallion_inactive(dark);
     let reduce_motion = motion_profile.reduce_motion;
-    let (press_down_anim, press_up_anim) = glass_press_motion_pair(motion_profile);
+    let (press_down_anim, press_up_anim) = cc_press_motion_pair(motion_profile);
     let pill_press = cc_pill_press_energize_fill(dark, reduce_transparency);
 
     // =========================================================================
@@ -180,7 +186,7 @@ pub(super) fn control_center_body(
                                   circle_key: &'static str,
                                   outer_key: &'static str,
                                   title: &'static str,
-                                  subtitle: String,
+                                  subtitle: &str,
                                   active: bool,
                                   circle_dimmed: bool,
                                   glyph: &'static Icon|
@@ -297,6 +303,7 @@ pub(super) fn control_center_body(
                     .gap(1.5)
                     .child(
                         text(title)
+                            .motion(Spring::NONE)
                             .font(TextStyle::new(12.2, 620.0))
                             .color(primary)
                             .truncate(),
@@ -304,6 +311,7 @@ pub(super) fn control_center_body(
                     .child(
                         text(subtitle)
                             .key(format!("{row_key}-subtitle"))
+                            .motion(Spring::NONE)
                             .font(TextStyle::new(10.2, 470.0))
                             .color(muted)
                             .truncate(),
@@ -314,6 +322,7 @@ pub(super) fn control_center_body(
                 icon(&CC_CHEVRON_DOWN_ICON, 11.0)
                     .key(format!("{row_key}-chevron"))
                     .motion(Spring::NONE)
+                    .transition(Transition::none())
                     .color(muted.alpha(0.75 + 0.20 * pull_frac)),
             );
         }
@@ -354,13 +363,14 @@ pub(super) fn control_center_body(
             } else {
                 Spring::new(0.12, 0.0)
             })
-            .on_layout(move |state: &mut PopoverState, rect: [f32; 4]| {
+            .on_layout_tx(move |state: &mut PopoverState, rect: [f32; 4], tx: &mut Tx| {
                 if rect[2] > 0.5 && rect[3] > 0.5 {
                     let m = state.shadow_margin_dip.max(0.0);
                     state
                         .cc_row_rects_dip
                         .insert(kind, [rect[0] - m, rect[1] - m, rect[2], rect[3]]);
                 }
+                tx.live_only();
             })
             .hit()
             .on_hover_change(move |state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
@@ -386,74 +396,138 @@ pub(super) fn control_center_body(
 
     let wired_active =
         cc.ethernet_connected || cc.ethernet_adapters.iter().any(|a| a.connected);
-    let wired_row = build_connectivity_row(
-        ControlCenterSheetKind::Wired,
-        "cc-row-wired",
-        "cc-circle-wired",
-        "cc-outer-wired",
-        strings.cc_wired_network,
-        format_wired_subtitle(cc),
-        wired_active,
-        !cc.ethernet_admin_enabled && !wired_active,
-        &ETHERNET_RJ45_ICON,
-    );
+    let wired_dimmed = !cc.ethernet_admin_enabled && !wired_active;
+    let wired_sub = format_wired_subtitle(cc);
 
     let wifi_active = cc.wifi_adapter_present && (cc.wifi_connected || cc.wifi_radio_on);
-    let wifi_icon = wifi_signal_icon_for_bars(
-        cc.wifi_adapter_present,
-        cc.wifi_radio_on,
-        cc.wifi_connected,
-        cc.wifi_signal_bars,
-    );
-    let wifi_row = build_connectivity_row(
-        ControlCenterSheetKind::Wifi,
-        "cc-row-wifi",
-        "cc-circle-wifi",
-        "cc-outer-wifi",
-        strings.cc_wireless_network,
-        format_wifi_subtitle(cc),
-        wifi_active,
-        !cc.wifi_adapter_present,
-        wifi_icon,
-    );
+    let wifi_dimmed = !cc.wifi_adapter_present;
+    let wifi_sub = format_wifi_subtitle(cc);
 
     let bluetooth_active = cc.bluetooth_available && cc.bluetooth_enabled;
-    let bluetooth_row = build_connectivity_row(
-        ControlCenterSheetKind::Bluetooth,
-        "cc-row-bluetooth",
-        "cc-circle-bluetooth",
-        "cc-outer-bluetooth",
-        strings.cc_bluetooth,
-        format_bluetooth_subtitle(cc),
-        bluetooth_active,
-        !cc.bluetooth_available,
-        &BLUETOOTH_ICON,
+    let bluetooth_dimmed = !cc.bluetooth_available;
+    let bluetooth_sub = format_bluetooth_subtitle(cc);
+
+    let is_conn_kind = |k: ControlCenterSheetKind| {
+        matches!(
+            k,
+            ControlCenterSheetKind::Wired
+                | ControlCenterSheetKind::Wifi
+                | ControlCenterSheetKind::Bluetooth
+        )
+    };
+    let conn_hovered_circle = s.cc_hovered_circle.filter(|&k| is_conn_kind(k));
+    let conn_hovered_outer = s.cc_hovered_outer.filter(|&k| is_conn_kind(k));
+    let conn_pressed_circle = s.cc_pressed_circle.filter(|&k| is_conn_kind(k));
+    let conn_pull_preview = s
+        .cc_pull_preview
+        .filter(|(k, _)| is_conn_kind(*k))
+        .map(|(k, dy)| (k, f32_bits(dy)));
+
+    let tile_ver = (
+        dark,
+        reduce_transparency,
+        reduce_motion,
+        cc.locale,
+        lock_other_controls,
+        sheet_open,
     );
 
-    let connectivity_card = apply_bento_card_border(
-        col()
-            .key("cc-connectivity-card")
-            .w(CC_BENTO_COL_W_DIP)
-            .h(CC_BENTO_ROW1_HEIGHT_DIP)
-            .px(CC_CONNECTIVITY_PAD_DIP)
-            .py(CC_CONNECTIVITY_PAD_DIP)
-            .gap(CC_CONNECTIVITY_ROW_GAP_DIP)
-            .radius(CC_MODULE_RADIUS_DIP)
-            .continuous_corners()
-            .fill(card_bg),
-        dark,
-        false,
-        reduce_transparency,
-    )
-    .child(wired_row)
-    .child(wifi_row)
-    .child(bluetooth_row);
+    let connectivity_card = memo(
+        "cc-connectivity-card",
+        (
+            tile_ver,
+            (wired_active, wired_dimmed, wired_sub.as_str()),
+            (
+                wifi_active,
+                wifi_dimmed,
+                cc.wifi_adapter_present,
+                cc.wifi_radio_on,
+                cc.wifi_connected,
+                cc.wifi_signal_bars,
+                wifi_sub.as_str(),
+            ),
+            (bluetooth_active, bluetooth_dimmed, bluetooth_sub.as_str()),
+            (
+                conn_hovered_circle,
+                conn_hovered_outer,
+                conn_pressed_circle,
+                conn_pull_preview,
+            ),
+        ),
+        || {
+            let wired_row = build_connectivity_row(
+                ControlCenterSheetKind::Wired,
+                "cc-row-wired",
+                "cc-circle-wired",
+                "cc-outer-wired",
+                strings.cc_wired_network,
+                wired_sub.as_str(),
+                wired_active,
+                wired_dimmed,
+                &ETHERNET_RJ45_ICON,
+            );
+
+            let wifi_icon = wifi_signal_icon_for_bars(
+                cc.wifi_adapter_present,
+                cc.wifi_radio_on,
+                cc.wifi_connected,
+                cc.wifi_signal_bars,
+            );
+            let wifi_row = build_connectivity_row(
+                ControlCenterSheetKind::Wifi,
+                "cc-row-wifi",
+                "cc-circle-wifi",
+                "cc-outer-wifi",
+                strings.cc_wireless_network,
+                wifi_sub.as_str(),
+                wifi_active,
+                wifi_dimmed,
+                wifi_icon,
+            );
+
+            let bluetooth_row = build_connectivity_row(
+                ControlCenterSheetKind::Bluetooth,
+                "cc-row-bluetooth",
+                "cc-circle-bluetooth",
+                "cc-outer-bluetooth",
+                strings.cc_bluetooth,
+                bluetooth_sub.as_str(),
+                bluetooth_active,
+                bluetooth_dimmed,
+                &BLUETOOTH_ICON,
+            );
+
+            apply_bento_card_border(
+                col()
+                    .key("cc-connectivity-card")
+                    .w(CC_BENTO_COL_W_DIP)
+                    .h(CC_BENTO_ROW1_HEIGHT_DIP)
+                    .px(CC_CONNECTIVITY_PAD_DIP)
+                    .py(CC_CONNECTIVITY_PAD_DIP)
+                    .gap(CC_CONNECTIVITY_ROW_GAP_DIP)
+                    .radius(CC_MODULE_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(card_bg),
+                dark,
+                false,
+                reduce_transparency,
+            )
+            .child(wired_row)
+            .child(wifi_row)
+            .child(bluetooth_row)
+        },
+    );
 
     let bento_toggle_card = |key: &'static str,
                              title: &'static str,
                              subtitle: &'static str,
                              active: bool,
                              glyph: &'static Icon| {
+        let toggle_spring = if reduce_motion {
+            Spring::NONE
+        } else {
+            SPRING_CC_TOGGLE_FILL
+        };
         let mut r = apply_bento_card_border(
             row()
                 .key(key)
@@ -466,7 +540,8 @@ pub(super) fn control_center_body(
                 .center_y()
                 .radius(CC_MODULE_RADIUS_DIP)
                 .continuous_corners()
-                .fill(if active { card_active_bg } else { card_bg }),
+                .fill(if active { card_active_bg } else { card_bg })
+                .motion(toggle_spring),
             dark,
             active,
             reduce_transparency,
@@ -503,7 +578,8 @@ pub(super) fn control_center_body(
                 .center()
                 .radius(CC_MEDALLION_SIZE_DIP * 0.5)
                 .fill(if active { medallion_blue } else { medallion_off })
-                .child(icon(glyph, 14.0).color(if active || dark {
+                .motion(toggle_spring)
+                .child(icon(glyph, 14.0).motion(Spring::NONE).color(if active || dark {
                     Color::WHITE.alpha(0.96)
                 } else {
                     primary
@@ -515,12 +591,14 @@ pub(super) fn control_center_body(
                 .shrink()
                 .child(
                     text(title)
+                        .motion(Spring::NONE)
                         .font(TextStyle::new(CC_TOGGLE_TITLE_FONT_SIZE_DIP, 620.0))
                         .color(primary)
                         .truncate(),
                 )
                 .child(
                     text(subtitle)
+                        .motion(Spring::NONE)
                         .font(TextStyle::new(CC_TOGGLE_SUBTITLE_FONT_SIZE_DIP, 480.0))
                         .color(if active { secondary } else { muted })
                         .truncate(),
@@ -528,73 +606,83 @@ pub(super) fn control_center_body(
         )
     };
 
-    let autohide_btn = bento_toggle_card(
-        "cc-toggle-autohide",
-        strings.cc_autohide,
-        if cc.dock_auto_hide {
-            strings.cc_on
-        } else {
-            strings.cc_off
-        },
-        cc.dock_auto_hide,
-        &DOCK_TOGGLE_ICON,
-    )
-    .on_press(|state: &mut PopoverState| {
-        if state.active_slider_drag || state.active_floating_sheet.is_some() {
-            return;
-        }
-        if let PopoverContent::ControlCenter(inner) = &mut state.content {
-            inner.dock_auto_hide = !inner.dock_auto_hide;
-        }
-        if let Some(cb) = &state.callbacks.on_toggle_autohide {
-            cb();
-        }
+    let autohide_btn = memo("cc-toggle-autohide", (tile_ver, cc.dock_auto_hide), || {
+        bento_toggle_card(
+            "cc-toggle-autohide",
+            strings.cc_autohide,
+            if cc.dock_auto_hide {
+                strings.cc_on
+            } else {
+                strings.cc_off
+            },
+            cc.dock_auto_hide,
+            &DOCK_TOGGLE_ICON,
+        )
+        .on_press(|state: &mut PopoverState| {
+            if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                return;
+            }
+            if let PopoverContent::ControlCenter(inner) = &mut state.content {
+                inner.dock_auto_hide = !inner.dock_auto_hide;
+            }
+            if let Some(cb) = &state.callbacks.on_toggle_autohide {
+                cb();
+            }
+        })
     });
 
-    let desktop_icons_btn = bento_toggle_card(
+    let desktop_icons_btn = memo(
         "cc-toggle-desktop-icons",
-        strings.cc_desktop_icons,
-        if cc.desktop_icons_visible {
-            strings.cc_visible
-        } else {
-            strings.cc_hidden
+        (tile_ver, cc.desktop_icons_visible),
+        || {
+            bento_toggle_card(
+                "cc-toggle-desktop-icons",
+                strings.cc_desktop_icons,
+                if cc.desktop_icons_visible {
+                    strings.cc_visible
+                } else {
+                    strings.cc_hidden
+                },
+                cc.desktop_icons_visible,
+                &DESKTOP_TOGGLE_ICON,
+            )
+            .on_press(|state: &mut PopoverState| {
+                if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                    return;
+                }
+                if let PopoverContent::ControlCenter(inner) = &mut state.content {
+                    inner.desktop_icons_visible = !inner.desktop_icons_visible;
+                }
+                if let Some(cb) = &state.callbacks.on_toggle_desktop_icons {
+                    cb();
+                }
+            })
         },
-        cc.desktop_icons_visible,
-        &DESKTOP_TOGGLE_ICON,
-    )
-    .on_press(|state: &mut PopoverState| {
-        if state.active_slider_drag || state.active_floating_sheet.is_some() {
-            return;
-        }
-        if let PopoverContent::ControlCenter(inner) = &mut state.content {
-            inner.desktop_icons_visible = !inner.desktop_icons_visible;
-        }
-        if let Some(cb) = &state.callbacks.on_toggle_desktop_icons {
-            cb();
-        }
-    });
+    );
 
-    let dnd_btn = bento_toggle_card(
-        "cc-toggle-dnd",
-        strings.cc_do_not_disturb,
-        if cc.do_not_disturb {
-            strings.cc_on
-        } else {
-            strings.cc_off
-        },
-        cc.do_not_disturb,
-        &DND_MOON_ICON,
-    )
-    .on_press(|state: &mut PopoverState| {
-        if state.active_slider_drag || state.active_floating_sheet.is_some() {
-            return;
-        }
-        if let PopoverContent::ControlCenter(inner) = &mut state.content {
-            inner.do_not_disturb = !inner.do_not_disturb;
-        }
-        if let Some(cb) = &state.callbacks.on_toggle_do_not_disturb {
-            cb();
-        }
+    let dnd_btn = memo("cc-toggle-dnd", (tile_ver, cc.do_not_disturb), || {
+        bento_toggle_card(
+            "cc-toggle-dnd",
+            strings.cc_do_not_disturb,
+            if cc.do_not_disturb {
+                strings.cc_on
+            } else {
+                strings.cc_off
+            },
+            cc.do_not_disturb,
+            &DND_MOON_ICON,
+        )
+        .on_press(|state: &mut PopoverState| {
+            if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                return;
+            }
+            if let PopoverContent::ControlCenter(inner) = &mut state.content {
+                inner.do_not_disturb = !inner.do_not_disturb;
+            }
+            if let Some(cb) = &state.callbacks.on_toggle_do_not_disturb {
+                cb();
+            }
+        })
     });
 
     let right_toggles_col = col()
@@ -618,53 +706,57 @@ pub(super) fn control_center_body(
     // Row 2 — Strictly Symmetric 2-Column Row (`54 DIP`):
     // Left `[ 减弱动态效果 ]` + Right `[ 节能模式 ]`
     // =========================================================================
-    let reduce_motion_btn = bento_toggle_card(
-        "cc-toggle-reduce-motion",
-        strings.cc_reduce_motion,
-        if cc.reduce_motion {
-            strings.cc_on
-        } else {
-            strings.cc_off
-        },
-        cc.reduce_motion,
-        &REDUCE_MOTION_ICON,
-    )
-    .on_press(|state: &mut PopoverState| {
-        if state.active_slider_drag || state.active_floating_sheet.is_some() {
-            return;
-        }
-        if let PopoverContent::ControlCenter(inner) = &mut state.content {
-            inner.reduce_motion = !inner.reduce_motion;
-            state.reduce_motion = inner.reduce_motion;
-        }
-        if let Some(cb) = &state.callbacks.on_toggle_reduce_motion {
-            cb();
-        }
+    let reduce_motion_btn = memo("cc-toggle-reduce-motion", (tile_ver, cc.reduce_motion), || {
+        bento_toggle_card(
+            "cc-toggle-reduce-motion",
+            strings.cc_reduce_motion,
+            if cc.reduce_motion {
+                strings.cc_on
+            } else {
+                strings.cc_off
+            },
+            cc.reduce_motion,
+            &REDUCE_MOTION_ICON,
+        )
+        .on_press(|state: &mut PopoverState| {
+            if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                return;
+            }
+            if let PopoverContent::ControlCenter(inner) = &mut state.content {
+                inner.reduce_motion = !inner.reduce_motion;
+                state.reduce_motion = inner.reduce_motion;
+            }
+            if let Some(cb) = &state.callbacks.on_toggle_reduce_motion {
+                cb();
+            }
+        })
     });
 
     let energy_saver_on = cc.energy_saver_enabled.unwrap_or(false);
-    let energy_saver_btn = bento_toggle_card(
-        "cc-toggle-energy-saver",
-        strings.cc_energy_saver,
-        if energy_saver_on {
-            strings.cc_on
-        } else {
-            strings.cc_off
-        },
-        energy_saver_on,
-        &CC_ENERGY_SAVER_ICON,
-    )
-    .on_press(|state: &mut PopoverState| {
-        if state.active_slider_drag || state.active_floating_sheet.is_some() {
-            return;
-        }
-        if let PopoverContent::ControlCenter(inner) = &mut state.content {
-            let next = !inner.energy_saver_enabled.unwrap_or(false);
-            inner.energy_saver_enabled = Some(next);
-        }
-        if let Some(cb) = &state.callbacks.on_toggle_energy_saver {
-            cb();
-        }
+    let energy_saver_btn = memo("cc-toggle-energy-saver", (tile_ver, energy_saver_on), || {
+        bento_toggle_card(
+            "cc-toggle-energy-saver",
+            strings.cc_energy_saver,
+            if energy_saver_on {
+                strings.cc_on
+            } else {
+                strings.cc_off
+            },
+            energy_saver_on,
+            &CC_ENERGY_SAVER_ICON,
+        )
+        .on_press(|state: &mut PopoverState| {
+            if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                return;
+            }
+            if let PopoverContent::ControlCenter(inner) = &mut state.content {
+                let next = !inner.energy_saver_enabled.unwrap_or(false);
+                inner.energy_saver_enabled = Some(next);
+            }
+            if let Some(cb) = &state.callbacks.on_toggle_energy_saver {
+                cb();
+            }
+        })
     });
 
     let bento_row2 = row()
@@ -677,27 +769,29 @@ pub(super) fn control_center_body(
 
     // Optional Night Shift tile row ONLY when Night Shift is explicitly populated.
     let night_light_row: Option<El> = cc.night_light_enabled.map(|nl_on| {
-        let full_w = CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0;
-        bento_toggle_card(
-            "cc-toggle-night-light",
-            strings.cc_night_light,
-            if nl_on { strings.cc_on } else { strings.cc_off },
-            nl_on,
-            &CC_NIGHT_SHIFT_ICON,
-        )
-        .w(full_w)
-        .on_press(|state: &mut PopoverState| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            if let PopoverContent::ControlCenter(inner) = &mut state.content
-                && let Some(cur) = inner.night_light_enabled
-            {
-                inner.night_light_enabled = Some(!cur);
-            }
-            if let Some(cb) = &state.callbacks.on_toggle_night_light {
-                cb();
-            }
+        memo("cc-toggle-night-light", (tile_ver, nl_on), || {
+            let full_w = CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0;
+            bento_toggle_card(
+                "cc-toggle-night-light",
+                strings.cc_night_light,
+                if nl_on { strings.cc_on } else { strings.cc_off },
+                nl_on,
+                &CC_NIGHT_SHIFT_ICON,
+            )
+            .w(full_w)
+            .on_press(|state: &mut PopoverState| {
+                if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                    return;
+                }
+                if let PopoverContent::ControlCenter(inner) = &mut state.content
+                    && let Some(cur) = inner.night_light_enabled
+                {
+                    inner.night_light_enabled = Some(!cur);
+                }
+                if let Some(cb) = &state.callbacks.on_toggle_night_light {
+                    cb();
+                }
+            })
         })
     });
 
@@ -739,459 +833,481 @@ pub(super) fn control_center_body(
         .unwrap_or(0.0);
     let sound_pull_frac = (sound_pull_dy / CC_PULL_DOWN_OPEN_THRESHOLD_DIP).clamp(0.0, 1.0);
 
-    let mut mute_disc = el()
-        .key("cc-mute-btn")
-        .role("button")
-        .label(if cc.is_muted {
-            strings.cc_unmute
-        } else {
-            strings.cc_mute
-        })
-        .size(26.0, 24.0)
-        .radius(12.0)
-        .fill(if cc.is_muted {
-            destructive_red().alpha(if mute_hovered { 0.28 } else { 0.18 })
-        } else if mute_hovered {
-            hover_bg
-        } else {
-            Color::TRANSPARENT
-        });
-    if !lock_other_controls && !sheet_open {
-        mute_disc = mute_disc
-            .press(pill_press)
-            .press_scale(if reduce_motion {
-                1.0
-            } else {
-                GLASS_PRESS_PILL_SCALE
-            })
-            .press_motion(press_down_anim, press_up_anim);
-    }
-    let mute_disc = mute_disc
-        .hit()
-        .on_hover_change(|state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
-            if hovered {
-                if state.cc_hovered_circle != Some(ControlCenterSheetKind::Sound) {
-                    state.cc_hovered_circle = Some(ControlCenterSheetKind::Sound);
-                    tx.instant();
-                }
-            } else if state.cc_hovered_circle == Some(ControlCenterSheetKind::Sound) {
-                state.cc_hovered_circle = None;
-                tx.instant();
-            }
-        })
-        .on_drag(|state: &mut PopoverState, d: &mut Drag, tx: &mut Tx| {
-            state.handle_cc_row_drag(
-                ControlCenterSheetKind::Sound,
-                ControlCenterHitZone::CircleToggleZone,
-                d,
-                tx,
-            );
-        });
-    let mute_btn = el()
-        .key("cc-mute-btn-wrap")
-        .size(26.0, 24.0)
-        .child(mute_disc)
-        .child(
-            el().key("cc-mute-btn-icon")
-                .absolute(0.0, 0.0)
+    let sound_card = memo(
+        "cc-sound-card",
+        (
+            tile_ver,
+            vol,
+            cc.is_muted,
+            volume_dragging,
+            mute_hovered,
+            sound_header_hovered,
+            f32_bits(sound_pull_dy),
+        ),
+        || {
+            let mut mute_disc = el()
+                .key("cc-mute-btn")
+                .role("button")
+                .label(if cc.is_muted {
+                    strings.cc_unmute
+                } else {
+                    strings.cc_mute
+                })
                 .size(26.0, 24.0)
-                .center()
-                .inert()
-                .child(
-                    icon(
-                        if cc.is_muted || vol == 0 {
-                            &SPEAKER_MUTED_ICON
-                        } else {
-                            &SPEAKER_ICON
-                        },
-                        14.5,
-                    )
-                    .motion(Spring::NONE)
-                    .color(if cc.is_muted {
-                        destructive_red()
-                    } else {
-                        secondary
-                    }),
-                ),
-        );
-
-    let slider_fill_color = if cc.is_muted {
-        Color::WHITE.alpha(0.32)
-    } else if dark {
-        Color::WHITE.alpha(0.92)
-    } else {
-        medallion_blue
-    };
-    let thumb_color = if cc.is_muted && dark {
-        Color::WHITE.alpha(0.84)
-    } else {
-        Color::WHITE
-    };
-
-    let volume_slider = el()
-        .key("cc-volume-slider")
-        .role("slider")
-        .label(strings.cc_sound)
-        .size(slider_track_w, slider_track_h)
-        .on_layout(|state: &mut PopoverState, rect: [f32; 4]| {
-            if rect[2] > 0.5 && rect[3] > 0.5 {
-                let m = state.shadow_margin_dip.max(0.0);
-                state.volume_slider_card_rect_dip =
-                    Some((rect[0] - m, rect[1] - m, rect[2], rect[3]));
-            }
-        })
-        .hit()
-        .on_drag(move |state: &mut PopoverState, d: &mut Drag, _tx: &mut Tx| {
-            if state.active_floating_sheet.is_some() {
-                return;
-            }
-            if d.phase == Phase::Up {
-                state.active_slider_drag = false;
-                state.active_slider_target = None;
-                if d.cancelled() {
-                    return;
-                }
-            } else {
-                state.active_slider_drag = true;
-                state.active_slider_target = Some(ControlCenterSliderKind::Volume);
-            }
-            let min_center = thumb_inset + pointer_thumb_size * 0.5;
-            let span = (d.w - pointer_thumb_size - thumb_inset * 2.0).max(1.0);
-            let frac = ((d.x - min_center) / span).clamp(0.0, 1.0);
-            state.apply_volume_from_fraction(frac);
-        })
-        .on_wheel(|state: &mut PopoverState, ev: WheelEvent, _tx: &mut Tx| {
-            if state.active_floating_sheet.is_some() || ev.dy.abs() < 0.01 {
-                return false;
-            }
-            let delta: i16 = if ev.dy > 0.0 { 4 } else { -4 };
-            let cur = match &state.content {
-                PopoverContent::ControlCenter(inner) => i16::from(inner.volume_percent),
-                _ => return false,
-            };
-            let next = (cur + delta).clamp(0, 100) as f32 / 100.0;
-            state.apply_volume_from_fraction(next);
-            true
-        })
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(slider_track_w, slider_track_h)
                 .radius(12.0)
-                .clip_rounded(12.0)
+                .fill(if cc.is_muted {
+                    destructive_red().alpha(if mute_hovered { 0.28 } else { 0.18 })
+                } else if mute_hovered {
+                    hover_bg
+                } else {
+                    Color::TRANSPARENT
+                });
+            if !lock_other_controls && !sheet_open {
+                mute_disc = mute_disc
+                    .press(pill_press)
+                    .press_scale(if reduce_motion {
+                        1.0
+                    } else {
+                        GLASS_PRESS_PILL_SCALE
+                    })
+                    .press_motion(press_down_anim, press_up_anim);
+            }
+            let mute_disc = mute_disc
+                .hit()
+                .on_hover_change(|state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
+                    if hovered {
+                        if state.cc_hovered_circle != Some(ControlCenterSheetKind::Sound) {
+                            state.cc_hovered_circle = Some(ControlCenterSheetKind::Sound);
+                            tx.instant();
+                        }
+                    } else if state.cc_hovered_circle == Some(ControlCenterSheetKind::Sound) {
+                        state.cc_hovered_circle = None;
+                        tx.instant();
+                    }
+                })
+                .on_drag(|state: &mut PopoverState, d: &mut Drag, tx: &mut Tx| {
+                    state.handle_cc_row_drag(
+                        ControlCenterSheetKind::Sound,
+                        ControlCenterHitZone::CircleToggleZone,
+                        d,
+                        tx,
+                    );
+                });
+            let mute_btn = el()
+                .key("cc-mute-btn-wrap")
+                .size(26.0, 24.0)
+                .child(mute_disc)
+                .child(
+                    el().key("cc-mute-btn-icon")
+                        .absolute(0.0, 0.0)
+                        .size(26.0, 24.0)
+                        .center()
+                        .inert()
+                        .child(
+                            icon(
+                                if cc.is_muted || vol == 0 {
+                                    &SPEAKER_MUTED_ICON
+                                } else {
+                                    &SPEAKER_ICON
+                                },
+                                14.5,
+                            )
+                            .motion(Spring::NONE)
+                            .color(if cc.is_muted {
+                                destructive_red()
+                            } else {
+                                secondary
+                            }),
+                        ),
+                );
+
+            let slider_fill_color = if cc.is_muted {
+                Color::WHITE.alpha(0.32)
+            } else if dark {
+                Color::WHITE.alpha(0.92)
+            } else {
+                medallion_blue
+            };
+            let thumb_color = if cc.is_muted && dark {
+                Color::WHITE.alpha(0.84)
+            } else {
+                Color::WHITE
+            };
+
+            let volume_slider = el()
+                .key("cc-volume-slider")
+                .role("slider")
+                .label(strings.cc_sound)
+                .size(slider_track_w, slider_track_h)
+                .on_layout_tx(|state: &mut PopoverState, rect: [f32; 4], tx: &mut Tx| {
+                    if rect[2] > 0.5 && rect[3] > 0.5 {
+                        let m = state.shadow_margin_dip.max(0.0);
+                        state.volume_slider_card_rect_dip =
+                            Some((rect[0] - m, rect[1] - m, rect[2], rect[3]));
+                    }
+                    tx.live_only();
+                })
+                .hit()
+                .on_drag(move |state: &mut PopoverState, d: &mut Drag, _tx: &mut Tx| {
+                    if state.active_floating_sheet.is_some() {
+                        return;
+                    }
+                    if d.phase == Phase::Up {
+                        state.active_slider_drag = false;
+                        state.active_slider_target = None;
+                        if d.cancelled() {
+                            return;
+                        }
+                    } else {
+                        state.active_slider_drag = true;
+                        state.active_slider_target = Some(ControlCenterSliderKind::Volume);
+                    }
+                    let min_center = thumb_inset + pointer_thumb_size * 0.5;
+                    let span = (d.w - pointer_thumb_size - thumb_inset * 2.0).max(1.0);
+                    let frac = ((d.x - min_center) / span).clamp(0.0, 1.0);
+                    state.apply_volume_from_fraction(frac);
+                })
+                .on_wheel(|state: &mut PopoverState, ev: WheelEvent, _tx: &mut Tx| {
+                    if state.active_floating_sheet.is_some() || ev.dy.abs() < 0.01 {
+                        return false;
+                    }
+                    let delta: i16 = if ev.dy > 0.0 { 4 } else { -4 };
+                    let cur = match &state.content {
+                        PopoverContent::ControlCenter(inner) => i16::from(inner.volume_percent),
+                        _ => return false,
+                    };
+                    let next = (cur + delta).clamp(0, 100) as f32 / 100.0;
+                    state.apply_volume_from_fraction(next);
+                    true
+                })
                 .child(
                     el().absolute(0.0, 0.0)
                         .size(slider_track_w, slider_track_h)
                         .radius(12.0)
-                        .fill(cc_slider_trough(dark))
-                        .border(1.0, Color::WHITE.alpha(0.09)),
+                        .child(
+                            el().absolute(0.0, 0.0)
+                                .size(slider_track_w, slider_track_h)
+                                .radius(12.0)
+                                .fill(cc_slider_trough(dark))
+                                .border(1.0, Color::WHITE.alpha(0.09)),
+                        )
+                        .children((vol > 0).then(|| {
+                            el().key("cc-volume-fill")
+                                .absolute(thumb_inset, thumb_inset)
+                                .size(fill_pill_w, pointer_thumb_size)
+                                .radius(pointer_thumb_size * 0.5)
+                                .fill(slider_fill_color)
+                                .motion(Spring::NONE)
+                        })),
                 )
-                .children((vol > 0).then(|| {
-                    el().key("cc-volume-fill")
-                        .absolute(thumb_inset, thumb_inset)
-                        .size(fill_pill_w, pointer_thumb_size)
-                        .radius(pointer_thumb_size * 0.5)
-                        .fill(slider_fill_color)
-                })),
-        )
-        .child(build_cc_slider_thumb(
-            "cc-volume-thumb",
-            thumb_center_x,
-            slider_track_w,
-            slider_track_h,
-            volume_dragging,
-            thumb_color,
-            dark,
-            reduce_transparency,
-            reduce_motion,
-        ));
+                .child(build_cc_slider_thumb(
+                    "cc-volume-thumb",
+                    thumb_center_x,
+                    slider_track_w,
+                    slider_track_h,
+                    volume_dragging,
+                    thumb_color,
+                    dark,
+                    reduce_transparency,
+                    reduce_motion,
+                ));
 
-    // Clicking the right `›` audio output button opens the Sound iOS floating sheet.
-    let mut sound_outputs_disc = el()
-        .key("cc-sound-outputs-toggle")
-        .role("button")
-        .label(strings.cc_output_devices)
-        .size(sound_chevron_w, 24.0)
-        .radius(12.0)
-        .fill(Color::TRANSPARENT);
-    if !lock_other_controls && !sheet_open {
-        sound_outputs_disc = sound_outputs_disc
-            .hover(hover_bg)
-            .press(pill_press)
-            .press_scale(if reduce_motion {
-                1.0
-            } else {
-                GLASS_PRESS_PILL_SCALE
-            })
-            .press_motion(press_down_anim, press_up_anim);
-    }
-    let sound_outputs_disc =
-        sound_outputs_disc
-            .hit()
-            .on_press_tx(|state: &mut PopoverState, tx: &mut Tx| {
-                if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                    return;
-                }
-                state.open_cc_floating_sheet(ControlCenterSheetKind::Sound, Some(tx));
-                if let Some(cb) = &state.callbacks.on_toggle_sound_outputs {
-                    cb();
-                }
-            });
-    let sound_outputs_btn = el()
-        .key("cc-sound-outputs-toggle-wrap")
-        .size(sound_chevron_w, 24.0)
-        .child(sound_outputs_disc)
-        .child(
-            el().key("cc-sound-outputs-toggle-icon")
-                .absolute(0.0, 0.0)
+            // Clicking the right `›` audio output button opens the Sound iOS floating sheet.
+            let mut sound_outputs_disc = el()
+                .key("cc-sound-outputs-toggle")
+                .role("button")
+                .label(strings.cc_output_devices)
                 .size(sound_chevron_w, 24.0)
-                .center()
-                .inert()
-                .child(
-                    icon(&CC_CHEVRON_RIGHT_ICON, 14.0)
-                        .motion(Spring::NONE)
-                        .color(secondary),
-                ),
-        );
-
-    let sound_header_row = row()
-        .key("cc-sound-header")
-        .w_full()
-        .h(20.0)
-        .px(4.0)
-        .gap(5.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if sound_header_hovered || sound_pull_frac > 0.02 {
-            hover_bg
-        } else {
-            Color::TRANSPARENT
-        })
-        .hit()
-        .on_hover_change(|state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
-            if hovered {
-                if state.cc_hovered_outer != Some(ControlCenterSheetKind::Sound) {
-                    state.cc_hovered_outer = Some(ControlCenterSheetKind::Sound);
-                    tx.instant();
-                }
-            } else if state.cc_hovered_outer == Some(ControlCenterSheetKind::Sound) {
-                state.cc_hovered_outer = None;
-                tx.instant();
+                .radius(12.0)
+                .fill(Color::TRANSPARENT);
+            if !lock_other_controls && !sheet_open {
+                sound_outputs_disc = sound_outputs_disc
+                    .hover(hover_bg)
+                    .press(pill_press)
+                    .press_scale(if reduce_motion {
+                        1.0
+                    } else {
+                        GLASS_PRESS_PILL_SCALE
+                    })
+                    .press_motion(press_down_anim, press_up_anim);
             }
-        })
-        .on_drag(|state: &mut PopoverState, d: &mut Drag, tx: &mut Tx| {
-            state.handle_cc_row_drag(
-                ControlCenterSheetKind::Sound,
-                ControlCenterHitZone::OuterExpandZone,
-                d,
-                tx,
-            );
-        })
-        .on_wheel(|state: &mut PopoverState, ev: WheelEvent, tx: &mut Tx| {
-            state.handle_cc_row_wheel(ControlCenterSheetKind::Sound, ev, tx)
-        })
-        .child(
-            text(strings.cc_sound)
-                .font(TextStyle::new(12.0, 620.0))
-                .color(primary),
-        )
-        .children((sound_header_hovered || sound_pull_frac > 0.05).then(|| {
-            icon(&CC_CHEVRON_DOWN_ICON, 11.0)
-                .motion(Spring::NONE)
-                .color(muted.alpha(0.8))
-        }))
-        .child(spacer())
-        .child(
-            text(if cc.is_muted {
-                strings.cc_muted.to_string()
-            } else {
-                format!("{vol}%")
-            })
-            .key("cc-volume-label")
-            .font(TextStyle::new(11.5, 560.0).features("'tnum' 1"))
-            .color(if cc.is_muted { muted } else { secondary }),
-        );
+            let sound_outputs_disc =
+                sound_outputs_disc
+                    .hit()
+                    .on_press_tx(|state: &mut PopoverState, tx: &mut Tx| {
+                        if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                            return;
+                        }
+                        state.open_cc_floating_sheet(ControlCenterSheetKind::Sound, Some(tx));
+                        if let Some(cb) = &state.callbacks.on_toggle_sound_outputs {
+                            cb();
+                        }
+                    });
+            let sound_outputs_btn = el()
+                .key("cc-sound-outputs-toggle-wrap")
+                .size(sound_chevron_w, 24.0)
+                .child(sound_outputs_disc)
+                .child(
+                    el().key("cc-sound-outputs-toggle-icon")
+                        .absolute(0.0, 0.0)
+                        .size(sound_chevron_w, 24.0)
+                        .center()
+                        .inert()
+                        .child(
+                            icon(&CC_CHEVRON_RIGHT_ICON, 14.0)
+                                .motion(Spring::NONE)
+                                .color(secondary),
+                        ),
+                );
 
-    let sound_card = apply_bento_card_border(
-        col()
-            .key("cc-sound-card")
-            .w_full()
-            .h(CC_FULL_CARD_HEIGHT_DIP)
-            .px(10.0)
-            .py(9.0)
-            .gap(6.0)
-            .radius(CC_MODULE_RADIUS_DIP)
-            .continuous_corners()
-            .fill(card_bg)
-            .scale(if reduce_motion {
-                1.0
-            } else {
-                1.0 + 0.02 * sound_pull_frac
-            }),
-        dark,
-        false,
-        reduce_transparency,
-    )
-    .on_layout(|state: &mut PopoverState, rect: [f32; 4]| {
-        if rect[2] > 0.5 && rect[3] > 0.5 {
-            let m = state.shadow_margin_dip.max(0.0);
-            state.cc_row_rects_dip.insert(
-                ControlCenterSheetKind::Sound,
-                [rect[0] - m, rect[1] - m, rect[2], rect[3]],
-            );
-        }
-    })
-    .child(sound_header_row)
-    .child(
-        row()
-            .w_full()
-            .h(24.0)
-            .px(2.0)
-            .center_y()
-            .child(mute_btn)
-            .child(el().w(8.0))
-            .child(volume_slider)
-            .child(el().w(sound_chevron_gap))
-            .child(sound_outputs_btn),
+            let sound_header_row = row()
+                .key("cc-sound-header")
+                .w_full()
+                .h(20.0)
+                .px(4.0)
+                .gap(5.0)
+                .center_y()
+                .radius(6.0)
+                .fill(if sound_header_hovered || sound_pull_frac > 0.02 {
+                    hover_bg
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hit()
+                .on_hover_change(|state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
+                    if hovered {
+                        if state.cc_hovered_outer != Some(ControlCenterSheetKind::Sound) {
+                            state.cc_hovered_outer = Some(ControlCenterSheetKind::Sound);
+                            tx.instant();
+                        }
+                    } else if state.cc_hovered_outer == Some(ControlCenterSheetKind::Sound) {
+                        state.cc_hovered_outer = None;
+                        tx.instant();
+                    }
+                })
+                .on_drag(|state: &mut PopoverState, d: &mut Drag, tx: &mut Tx| {
+                    state.handle_cc_row_drag(
+                        ControlCenterSheetKind::Sound,
+                        ControlCenterHitZone::OuterExpandZone,
+                        d,
+                        tx,
+                    );
+                })
+                .on_wheel(|state: &mut PopoverState, ev: WheelEvent, tx: &mut Tx| {
+                    state.handle_cc_row_wheel(ControlCenterSheetKind::Sound, ev, tx)
+                })
+                .child(
+                    text(strings.cc_sound)
+                        .font(TextStyle::new(12.0, 620.0))
+                        .color(primary),
+                )
+                .children((sound_header_hovered || sound_pull_frac > 0.05).then(|| {
+                    icon(&CC_CHEVRON_DOWN_ICON, 11.0)
+                        .motion(Spring::NONE)
+                        .color(muted.alpha(0.8))
+                }))
+                .child(spacer())
+                .child(
+                    text(if cc.is_muted {
+                        strings.cc_muted.to_string()
+                    } else {
+                        format!("{vol}%")
+                    })
+                    .key("cc-volume-label")
+                    .font(TextStyle::new(11.5, 560.0).features("'tnum' 1"))
+                    .color(if cc.is_muted { muted } else { secondary }),
+                );
+
+            apply_bento_card_border(
+                col()
+                    .key("cc-sound-card")
+                    .w_full()
+                    .h(CC_FULL_CARD_HEIGHT_DIP)
+                    .px(10.0)
+                    .py(9.0)
+                    .gap(6.0)
+                    .radius(CC_MODULE_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(card_bg)
+                    .scale(if reduce_motion {
+                        1.0
+                    } else {
+                        1.0 + 0.02 * sound_pull_frac
+                    }),
+                dark,
+                false,
+                reduce_transparency,
+            )
+            .on_layout_tx(|state: &mut PopoverState, rect: [f32; 4], tx: &mut Tx| {
+                if rect[2] > 0.5 && rect[3] > 0.5 {
+                    let m = state.shadow_margin_dip.max(0.0);
+                    state.cc_row_rects_dip.insert(
+                        ControlCenterSheetKind::Sound,
+                        [rect[0] - m, rect[1] - m, rect[2], rect[3]],
+                    );
+                }
+                tx.live_only();
+            })
+            .child(sound_header_row)
+            .child(
+                row()
+                    .w_full()
+                    .h(24.0)
+                    .px(2.0)
+                    .center_y()
+                    .child(mute_btn)
+                    .child(el().w(8.0))
+                    .child(volume_slider)
+                    .child(el().w(sound_chevron_gap))
+                    .child(sound_outputs_btn),
+            )
+        },
     );
 
     // Optional built-in LCD / External DDC-CI Display Brightness capsule card (`300 x 68 DIP`).
     let display_card: Option<El> = cc.brightness_percent.map(|raw_bright| {
         let bright = raw_bright.min(100);
-        let b_center_x = thumb_inset
-            + CC_SLIDER_THUMB_REST_W_DIP * 0.5
-            + full_visual_travel_w * (f32::from(bright) / 100.0);
         let brightness_dragging =
             lock_other_controls && active_slider_target == Some(ControlCenterSliderKind::Brightness);
-        let b_fill_w = if brightness_dragging && !reduce_transparency {
-            (b_center_x - thumb_inset).clamp(2.0, full_slider_track_w - 4.0)
-        } else {
-            (b_center_x - thumb_inset + CC_SLIDER_THUMB_REST_W_DIP * 0.5)
-                .clamp(CC_SLIDER_THUMB_REST_W_DIP, full_slider_track_w - 4.0)
-        };
-        let b_fill_color = if dark {
-            Color::WHITE.alpha(0.92)
-        } else {
-            medallion_blue
-        };
-
-        let display_badge = el()
-            .size(26.0, 24.0)
-            .center()
-            .child(icon(&SUN_ICON, 14.5).color(secondary));
-
-        let brightness_slider = el()
-            .key("cc-brightness-slider")
-            .role("slider")
-            .label(strings.cc_display)
-            .size(full_slider_track_w, slider_track_h)
-            .hit()
-            .on_drag(move |state: &mut PopoverState, d: &mut Drag, _tx: &mut Tx| {
-                if state.active_floating_sheet.is_some() {
-                    return;
-                }
-                if d.phase == Phase::Up {
-                    state.active_slider_drag = false;
-                    state.active_slider_target = None;
-                    if d.cancelled() {
-                        return;
-                    }
+        memo(
+            "cc-display-card",
+            (tile_ver, bright, brightness_dragging),
+            || {
+                let b_center_x = thumb_inset
+                    + CC_SLIDER_THUMB_REST_W_DIP * 0.5
+                    + full_visual_travel_w * (f32::from(bright) / 100.0);
+                let b_fill_w = if brightness_dragging && !reduce_transparency {
+                    (b_center_x - thumb_inset).clamp(2.0, full_slider_track_w - 4.0)
                 } else {
-                    state.active_slider_drag = true;
-                    state.active_slider_target = Some(ControlCenterSliderKind::Brightness);
-                }
-                let min_center = thumb_inset + pointer_thumb_size * 0.5;
-                let span = (d.w - pointer_thumb_size - thumb_inset * 2.0).max(1.0);
-                let frac = ((d.x - min_center) / span).clamp(0.0, 1.0);
-                state.apply_brightness_from_fraction(frac);
-            })
-            .on_wheel(|state: &mut PopoverState, ev: WheelEvent, _tx: &mut Tx| {
-                if state.active_floating_sheet.is_some() || ev.dy.abs() < 0.01 {
-                    return false;
-                }
-                let delta: i16 = if ev.dy > 0.0 { 4 } else { -4 };
-                let cur = match &state.content {
-                    PopoverContent::ControlCenter(inner) => {
-                        inner.brightness_percent.map(i16::from).unwrap_or(50)
-                    }
-                    _ => return false,
+                    (b_center_x - thumb_inset + CC_SLIDER_THUMB_REST_W_DIP * 0.5)
+                        .clamp(CC_SLIDER_THUMB_REST_W_DIP, full_slider_track_w - 4.0)
                 };
-                let next = (cur + delta).clamp(0, 100) as f32 / 100.0;
-                state.apply_brightness_from_fraction(next);
-                true
-            })
-            .child(
-                el().absolute(0.0, 0.0)
+                let b_fill_color = if dark {
+                    Color::WHITE.alpha(0.92)
+                } else {
+                    medallion_blue
+                };
+
+                let display_badge = el()
+                    .size(26.0, 24.0)
+                    .center()
+                    .child(icon(&SUN_ICON, 14.5).color(secondary));
+
+                let brightness_slider = el()
+                    .key("cc-brightness-slider")
+                    .role("slider")
+                    .label(strings.cc_display)
                     .size(full_slider_track_w, slider_track_h)
-                    .radius(12.0)
-                    .clip_rounded(12.0)
+                    .hit()
+                    .on_drag(move |state: &mut PopoverState, d: &mut Drag, _tx: &mut Tx| {
+                        if state.active_floating_sheet.is_some() {
+                            return;
+                        }
+                        if d.phase == Phase::Up {
+                            state.active_slider_drag = false;
+                            state.active_slider_target = None;
+                            if d.cancelled() {
+                                return;
+                            }
+                        } else {
+                            state.active_slider_drag = true;
+                            state.active_slider_target = Some(ControlCenterSliderKind::Brightness);
+                        }
+                        let min_center = thumb_inset + pointer_thumb_size * 0.5;
+                        let span = (d.w - pointer_thumb_size - thumb_inset * 2.0).max(1.0);
+                        let frac = ((d.x - min_center) / span).clamp(0.0, 1.0);
+                        state.apply_brightness_from_fraction(frac);
+                    })
+                    .on_wheel(|state: &mut PopoverState, ev: WheelEvent, _tx: &mut Tx| {
+                        if state.active_floating_sheet.is_some() || ev.dy.abs() < 0.01 {
+                            return false;
+                        }
+                        let delta: i16 = if ev.dy > 0.0 { 4 } else { -4 };
+                        let cur = match &state.content {
+                            PopoverContent::ControlCenter(inner) => {
+                                inner.brightness_percent.map(i16::from).unwrap_or(50)
+                            }
+                            _ => return false,
+                        };
+                        let next = (cur + delta).clamp(0, 100) as f32 / 100.0;
+                        state.apply_brightness_from_fraction(next);
+                        true
+                    })
                     .child(
                         el().absolute(0.0, 0.0)
                             .size(full_slider_track_w, slider_track_h)
                             .radius(12.0)
-                            .fill(cc_slider_trough(dark))
-                            .border(1.0, Color::WHITE.alpha(0.09)),
+                            .child(
+                                el().absolute(0.0, 0.0)
+                                    .size(full_slider_track_w, slider_track_h)
+                                    .radius(12.0)
+                                    .fill(cc_slider_trough(dark))
+                                    .border(1.0, Color::WHITE.alpha(0.09)),
+                            )
+                            .children((bright > 0).then(|| {
+                                el().key("cc-brightness-fill")
+                                    .absolute(thumb_inset, thumb_inset)
+                                    .size(b_fill_w, pointer_thumb_size)
+                                    .radius(pointer_thumb_size * 0.5)
+                                    .fill(b_fill_color)
+                                    .motion(Spring::NONE)
+                            })),
                     )
-                    .children((bright > 0).then(|| {
-                        el().key("cc-brightness-fill")
-                            .absolute(thumb_inset, thumb_inset)
-                            .size(b_fill_w, pointer_thumb_size)
-                            .radius(pointer_thumb_size * 0.5)
-                            .fill(b_fill_color)
-                    })),
-            )
-            .child(build_cc_slider_thumb(
-                "cc-brightness-thumb",
-                b_center_x,
-                full_slider_track_w,
-                slider_track_h,
-                brightness_dragging,
-                Color::WHITE,
-                dark,
-                reduce_transparency,
-                reduce_motion,
-            ));
+                    .child(build_cc_slider_thumb(
+                        "cc-brightness-thumb",
+                        b_center_x,
+                        full_slider_track_w,
+                        slider_track_h,
+                        brightness_dragging,
+                        Color::WHITE,
+                        dark,
+                        reduce_transparency,
+                        reduce_motion,
+                    ));
 
-        apply_bento_card_border(
-            col()
-                .key("cc-display-card")
-                .w_full()
-                .h(CC_FULL_CARD_HEIGHT_DIP)
-                .px(12.0)
-                .py(10.0)
-                .gap(7.0)
-                .radius(CC_MODULE_RADIUS_DIP)
-                .continuous_corners()
-                .fill(card_bg),
-            dark,
-            false,
-            reduce_transparency,
-        )
-        .child(
-            row()
-                .w_full()
-                .h(17.0)
-                .center_y()
-                .child(
-                    text(strings.cc_display)
-                        .font(TextStyle::new(12.0, 620.0))
-                        .color(primary),
+                apply_bento_card_border(
+                    col()
+                        .key("cc-display-card")
+                        .w_full()
+                        .h(CC_FULL_CARD_HEIGHT_DIP)
+                        .px(12.0)
+                        .py(10.0)
+                        .gap(7.0)
+                        .radius(CC_MODULE_RADIUS_DIP)
+                        .continuous_corners()
+                        .fill(card_bg),
+                    dark,
+                    false,
+                    reduce_transparency,
                 )
-                .child(spacer())
                 .child(
-                    text(format!("{bright}%"))
-                        .key("cc-brightness-label")
-                        .font(TextStyle::new(11.5, 560.0).features("'tnum' 1"))
-                        .color(secondary),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .h(24.0)
-                .gap(8.0)
-                .center_y()
-                .child(display_badge)
-                .child(brightness_slider),
+                    row()
+                        .w_full()
+                        .h(17.0)
+                        .center_y()
+                        .child(
+                            text(strings.cc_display)
+                                .font(TextStyle::new(12.0, 620.0))
+                                .color(primary),
+                        )
+                        .child(spacer())
+                        .child(
+                            text(format!("{bright}%"))
+                                .key("cc-brightness-label")
+                                .font(TextStyle::new(11.5, 560.0).features("'tnum' 1"))
+                                .color(secondary),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .h(24.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(display_badge)
+                        .child(brightness_slider),
+                )
+            },
         )
     });
 
@@ -1209,346 +1325,360 @@ pub(super) fn control_center_body(
         .filter(|a| !a.trim().is_empty())
         .unwrap_or(strings.cc_media_subtitle);
 
-    let (music_top, music_bot) = cc_music_gradient();
-    let art_tile = el()
-        .size(40.0, 40.0)
-        .center()
-        .radius(10.0)
-        .continuous_corners()
-        .gradient(music_top, music_bot)
-        .border(1.0, Color::WHITE.alpha(0.20))
-        .child(icon(&MUSIC_NOTE_ICON, 18.0).color(Color::WHITE.alpha(0.96)));
+    let media_card = memo(
+        "cc-media-card",
+        (
+            tile_ver,
+            media_title,
+            media_artist,
+            cc.media_is_playing,
+            cc.media_can_prev,
+            cc.media_can_next,
+        ),
+        || {
+            let (music_top, music_bot) = cc_music_gradient();
+            let art_tile = el()
+                .size(40.0, 40.0)
+                .center()
+                .radius(10.0)
+                .continuous_corners()
+                .gradient(music_top, music_bot)
+                .border(1.0, Color::WHITE.alpha(0.20))
+                .child(icon(&MUSIC_NOTE_ICON, 18.0).color(Color::WHITE.alpha(0.96)));
 
-    let transport_hover = if dark {
-        Color::WHITE.alpha(0.15)
-    } else {
-        srgb_rgba(0, 0, 0, 0.10)
-    };
-    let media_btn = |key: &'static str,
-                     label: &'static str,
-                     glyph: &'static Icon,
-                     enabled: bool,
-                     on_press: fn(&mut PopoverState)| {
-        let mut disc = el()
-            .key(key)
-            .role("button")
-            .label(label)
-            .size(28.0, 28.0)
-            .radius(14.0)
-            .fill(Color::TRANSPARENT);
-        if enabled && !lock_other_controls && !sheet_open {
-            disc = disc
-                .hover(transport_hover)
-                .press(pill_press)
-                .press_scale(if reduce_motion {
-                    1.0
-                } else {
-                    GLASS_PRESS_PILL_SCALE
-                })
-                .press_motion(press_down_anim, press_up_anim);
-        }
-        let disc = disc.hit().on_press(on_press);
-        el().key(format!("{key}-wrap"))
-            .size(28.0, 28.0)
-            .child(disc)
-            .child(
-                el().key(format!("{key}-icon"))
-                    .absolute(0.0, 0.0)
+            let transport_hover = if dark {
+                Color::WHITE.alpha(0.15)
+            } else {
+                srgb_rgba(0, 0, 0, 0.10)
+            };
+            let media_btn = |key: &'static str,
+                             label: &'static str,
+                             glyph: &'static Icon,
+                             enabled: bool,
+                             on_press: fn(&mut PopoverState)| {
+                let mut disc = el()
+                    .key(key)
+                    .role("button")
+                    .label(label)
                     .size(28.0, 28.0)
-                    .center()
-                    .inert()
-                    .child(icon(glyph, 13.5).motion(Spring::NONE).color(if enabled {
-                        primary
-                    } else {
-                        muted.alpha(0.45)
-                    })),
-            )
-    };
+                    .radius(14.0)
+                    .fill(Color::TRANSPARENT);
+                if enabled && !lock_other_controls && !sheet_open {
+                    disc = disc
+                        .hover(transport_hover)
+                        .press(pill_press)
+                        .press_scale(if reduce_motion {
+                            1.0
+                        } else {
+                            GLASS_PRESS_PILL_SCALE
+                        })
+                        .press_motion(press_down_anim, press_up_anim);
+                }
+                let disc = disc.hit().on_press(on_press);
+                el().key(format!("{key}-wrap"))
+                    .size(28.0, 28.0)
+                    .child(disc)
+                    .child(
+                        el().key(format!("{key}-icon"))
+                            .absolute(0.0, 0.0)
+                            .size(28.0, 28.0)
+                            .center()
+                            .inert()
+                            .child(icon(glyph, 13.5).motion(Spring::NONE).color(if enabled {
+                                primary
+                            } else {
+                                muted.alpha(0.45)
+                            })),
+                    )
+            };
 
-    let prev_btn = media_btn(
-        "cc-media-prev",
-        strings.cc_prev_track,
-        &MEDIA_PREV_ICON,
-        cc.media_can_prev,
-        |state: &mut PopoverState| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            if !matches!(
-                &state.content,
-                PopoverContent::ControlCenter(inner) if inner.media_can_prev
-            ) {
-                return;
-            }
-            if let Some(cb) = &state.callbacks.on_media_prev {
-                cb();
-            }
-        },
-    );
-    let play_pause_btn = media_btn(
-        "cc-media-play-pause",
-        if cc.media_is_playing {
-            strings.cc_pause
-        } else {
-            strings.cc_play
-        },
-        if cc.media_is_playing {
-            &MEDIA_PAUSE_ICON
-        } else {
-            &MEDIA_PLAY_ICON
-        },
-        true,
-        |state: &mut PopoverState| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            if let PopoverContent::ControlCenter(inner) = &mut state.content {
-                inner.media_is_playing = !inner.media_is_playing;
-            }
-            if let Some(cb) = &state.callbacks.on_media_play_pause {
-                cb();
-            }
-        },
-    );
-    let next_btn = media_btn(
-        "cc-media-next",
-        strings.cc_next_track,
-        &MEDIA_NEXT_ICON,
-        cc.media_can_next,
-        |state: &mut PopoverState| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            if !matches!(
-                &state.content,
-                PopoverContent::ControlCenter(inner) if inner.media_can_next
-            ) {
-                return;
-            }
-            if let Some(cb) = &state.callbacks.on_media_next {
-                cb();
-            }
-        },
-    );
+            let prev_btn = media_btn(
+                "cc-media-prev",
+                strings.cc_prev_track,
+                &MEDIA_PREV_ICON,
+                cc.media_can_prev,
+                |state: &mut PopoverState| {
+                    if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                        return;
+                    }
+                    if !matches!(
+                        &state.content,
+                        PopoverContent::ControlCenter(inner) if inner.media_can_prev
+                    ) {
+                        return;
+                    }
+                    if let Some(cb) = &state.callbacks.on_media_prev {
+                        cb();
+                    }
+                },
+            );
+            let play_pause_btn = media_btn(
+                "cc-media-play-pause",
+                if cc.media_is_playing {
+                    strings.cc_pause
+                } else {
+                    strings.cc_play
+                },
+                if cc.media_is_playing {
+                    &MEDIA_PAUSE_ICON
+                } else {
+                    &MEDIA_PLAY_ICON
+                },
+                true,
+                |state: &mut PopoverState| {
+                    if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                        return;
+                    }
+                    if let PopoverContent::ControlCenter(inner) = &mut state.content {
+                        inner.media_is_playing = !inner.media_is_playing;
+                    }
+                    if let Some(cb) = &state.callbacks.on_media_play_pause {
+                        cb();
+                    }
+                },
+            );
+            let next_btn = media_btn(
+                "cc-media-next",
+                strings.cc_next_track,
+                &MEDIA_NEXT_ICON,
+                cc.media_can_next,
+                |state: &mut PopoverState| {
+                    if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                        return;
+                    }
+                    if !matches!(
+                        &state.content,
+                        PopoverContent::ControlCenter(inner) if inner.media_can_next
+                    ) {
+                        return;
+                    }
+                    if let Some(cb) = &state.callbacks.on_media_next {
+                        cb();
+                    }
+                },
+            );
 
-    let media_card = apply_bento_card_border(
-        row()
-            .key("cc-media-card")
-            .w_full()
-            .h(CC_FULL_CARD_HEIGHT_DIP)
-            .px(12.0)
-            .gap(10.0)
-            .center_y()
-            .radius(CC_MODULE_RADIUS_DIP)
-            .continuous_corners()
-            .fill(card_bg),
-        dark,
-        false,
-        reduce_transparency,
-    )
-    .child(art_tile)
-    .child(
-        col()
-            .grow(1.0)
-            .shrink()
-            .gap(2.0)
+            apply_bento_card_border(
+                row()
+                    .key("cc-media-card")
+                    .w_full()
+                    .h(CC_FULL_CARD_HEIGHT_DIP)
+                    .px(12.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(CC_MODULE_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(card_bg),
+                dark,
+                false,
+                reduce_transparency,
+            )
+            .child(art_tile)
             .child(
-                text(media_title)
-                    .key("cc-media-title")
-                    .font(TextStyle::new(12.5, 620.0))
-                    .color(primary)
-                    .truncate(),
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(2.0)
+                    .child(
+                        text(media_title)
+                            .key("cc-media-title")
+                            .font(TextStyle::new(12.5, 620.0))
+                            .color(primary)
+                            .truncate(),
+                    )
+                    .child(
+                        text(media_artist)
+                            .key("cc-media-artist")
+                            .font(TextStyle::new(10.5, 460.0))
+                            .color(muted)
+                            .truncate(),
+                    ),
             )
             .child(
-                text(media_artist)
-                    .key("cc-media-artist")
-                    .font(TextStyle::new(10.5, 460.0))
-                    .color(muted)
-                    .truncate(),
-            ),
-    )
-    .child(
-        row()
-            .gap(2.0)
-            .center_y()
-            .child(prev_btn)
-            .child(play_pause_btn)
-            .child(next_btn),
+                row()
+                    .gap(2.0)
+                    .center_y()
+                    .child(prev_btn)
+                    .child(play_pause_btn)
+                    .child(next_btn),
+            )
+        },
     );
 
     // =========================================================================
     // Row 5 — Compact Telemetry (`196 × 42`) + Language Segmented Pill (`96 × 42`)
     // =========================================================================
-    let mini_bar_w = (CC_TELEMETRY_PILL_W_DIP - 20.0 - 19.0) * 0.5;
-    let telemetry_metric =
-        |key: &'static str, label: &'static str, pct: u8, bar_color: Color| -> El {
-            let clamped = pct.min(100);
-            let fill_w = (mini_bar_w * (f32::from(clamped) / 100.0)).clamp(3.0, mini_bar_w);
-            col()
-                .key(key)
-                .w(mini_bar_w)
-                .gap(4.5)
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
+    let footer_row = memo(
+        "cc-footer-row",
+        (tile_ver, cc.cpu_percent, cc.memory_percent),
+        || {
+            let mini_bar_w = (CC_TELEMETRY_PILL_W_DIP - 20.0 - 19.0) * 0.5;
+            let telemetry_metric =
+                |key: &'static str, label: &'static str, pct: u8, bar_color: Color| -> El {
+                    let clamped = pct.min(100);
+                    let fill_w = (mini_bar_w * (f32::from(clamped) / 100.0)).clamp(3.0, mini_bar_w);
+                    col()
+                        .key(key)
+                        .w(mini_bar_w)
+                        .gap(4.5)
                         .child(
-                            text(label)
-                                .font(TextStyle::new(10.5, 580.0))
-                                .color(muted),
+                            row()
+                                .w_full()
+                                .center_y()
+                                .child(
+                                    text(label)
+                                        .font(TextStyle::new(10.5, 580.0))
+                                        .color(muted),
+                                )
+                                .child(spacer())
+                                .child(
+                                    text(format!("{clamped}%"))
+                                        .font(TextStyle::new(11.0, 640.0).features("'tnum' 1"))
+                                        .color(primary),
+                                ),
                         )
-                        .child(spacer())
                         .child(
-                            text(format!("{clamped}%"))
-                                .font(TextStyle::new(11.0, 640.0).features("'tnum' 1"))
-                                .color(primary),
-                        ),
-                )
-                .child(
-                    el().w(mini_bar_w)
-                        .h(4.0)
-                        .radius(2.0)
-                        .fill(if dark {
-                            Color::WHITE.alpha(0.12)
-                        } else {
-                            srgb_rgba(0, 0, 0, 0.10)
-                        })
-                        .child(el().size(fill_w, 4.0).radius(2.0).fill(bar_color)),
-                )
-        };
+                            el().w(mini_bar_w)
+                                .h(4.0)
+                                .radius(2.0)
+                                .fill(if dark {
+                                    Color::WHITE.alpha(0.12)
+                                } else {
+                                    srgb_rgba(0, 0, 0, 0.10)
+                                })
+                                .child(el().size(fill_w, 4.0).radius(2.0).fill(bar_color)),
+                        )
+                };
 
-    let telemetry_pill = apply_bento_card_border(
-        row()
-            .key("cc-telemetry-row")
-            .w(CC_TELEMETRY_PILL_W_DIP)
-            .h(CC_FOOTER_HEIGHT_DIP)
-            .px(10.0)
-            .gap(9.0)
-            .center_y()
-            .radius(CC_MODULE_RADIUS_DIP)
-            .continuous_corners()
-            .fill(card_bg),
-        dark,
-        false,
-        reduce_transparency,
-    )
-    .child(telemetry_metric(
-        "cc-cpu-badge",
-        strings.cc_cpu,
-        cc.cpu_percent,
-        cc_telemetry_green(),
-    ))
-    .child(
-        el().size(1.0, 20.0)
-            .fill(Color::WHITE.alpha(if dark { 0.10 } else { 0.16 })),
-    )
-    .child(telemetry_metric(
-        "cc-mem-badge",
-        strings.cc_mem,
-        cc.memory_percent,
-        medallion_blue,
-    ));
+            let telemetry_pill = apply_bento_card_border(
+                row()
+                    .key("cc-telemetry-row")
+                    .w(CC_TELEMETRY_PILL_W_DIP)
+                    .h(CC_FOOTER_HEIGHT_DIP)
+                    .px(10.0)
+                    .gap(9.0)
+                    .center_y()
+                    .radius(CC_MODULE_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(card_bg),
+                dark,
+                false,
+                reduce_transparency,
+            )
+            .child(telemetry_metric(
+                "cc-cpu-badge",
+                strings.cc_cpu,
+                cc.cpu_percent,
+                cc_telemetry_green(),
+            ))
+            .child(
+                el().size(1.0, 20.0)
+                    .fill(Color::WHITE.alpha(if dark { 0.10 } else { 0.16 })),
+            )
+            .child(telemetry_metric(
+                "cc-mem-badge",
+                strings.cc_mem,
+                cc.memory_percent,
+                medallion_blue,
+            ));
 
-    let seg_active_bg = if dark {
-        Color::WHITE.alpha(0.22)
-    } else {
-        srgb_rgba(0, 0, 0, 0.12)
-    };
-    let seg_hover_bg = if dark {
-        Color::WHITE.alpha(0.10)
-    } else {
-        srgb_rgba(0, 0, 0, 0.06)
-    };
-
-    let locale_segment = |key: &'static str, label: &'static str, target: UiLocale| {
-        let active = cc.locale == target;
-        let mut r = row()
-            .key(key)
-            .role("button")
-            .label(label)
-            .grow(1.0)
-            .h_full()
-            .center()
-            .radius(CC_LANG_SEGMENT_RADIUS_DIP)
-            .continuous_corners()
-            .fill(if active {
-                seg_active_bg
+            let seg_active_bg = if dark {
+                Color::WHITE.alpha(0.22)
             } else {
-                Color::TRANSPARENT
-            });
-        if !lock_other_controls && !sheet_open {
-            r = r
-                .hover(if active { seg_active_bg } else { seg_hover_bg })
-                .press(pill_press)
-                .press_scale(if reduce_motion {
-                    1.0
-                } else {
-                    GLASS_PRESS_ROW_SCALE
+                srgb_rgba(0, 0, 0, 0.12)
+            };
+            let seg_hover_bg = if dark {
+                Color::WHITE.alpha(0.10)
+            } else {
+                srgb_rgba(0, 0, 0, 0.06)
+            };
+
+            let locale_segment = |key: &'static str, label: &'static str, target: UiLocale| {
+                let active = cc.locale == target;
+                let mut r = row()
+                    .key(key)
+                    .role("button")
+                    .label(label)
+                    .grow(1.0)
+                    .h_full()
+                    .center()
+                    .radius(CC_LANG_SEGMENT_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(if active {
+                        seg_active_bg
+                    } else {
+                        Color::TRANSPARENT
+                    });
+                if !lock_other_controls && !sheet_open {
+                    r = r
+                        .hover(if active { seg_active_bg } else { seg_hover_bg })
+                        .press(pill_press)
+                        .press_scale(if reduce_motion {
+                            1.0
+                        } else {
+                            GLASS_PRESS_ROW_SCALE
+                        })
+                        .press_motion(press_down_anim, press_up_anim);
+                }
+                r.on_press(move |state: &mut PopoverState| {
+                    if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                        return;
+                    }
+                    let changed = state.locale != target
+                        || matches!(
+                            &state.content,
+                            PopoverContent::ControlCenter(inner) if inner.locale != target
+                        );
+                    state.set_locale(target);
+                    if changed && let Some(cb) = &state.callbacks.on_set_locale {
+                        cb(target);
+                    }
                 })
-                .press_motion(press_down_anim, press_up_anim);
-        }
-        r.on_press(move |state: &mut PopoverState| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            let changed = state.locale != target
-                || matches!(
-                    &state.content,
-                    PopoverContent::ControlCenter(inner) if inner.locale != target
-                );
-            state.set_locale(target);
-            if changed && let Some(cb) = &state.callbacks.on_set_locale {
-                cb(target);
-            }
-        })
-        .child(
-            text(label)
-                .font(TextStyle::new(11.5, if active { 650.0 } else { 520.0 }))
-                .color(if active { primary } else { muted }),
-        )
-    };
+                .child(
+                    text(label)
+                        .font(TextStyle::new(11.5, if active { 650.0 } else { 520.0 }))
+                        .color(if active { primary } else { muted }),
+                )
+            };
 
-    let language_pill = apply_bento_card_border(
-        row()
-            .key("cc-locale-switch")
-            .w(CC_LOCALE_PILL_W_DIP)
-            .h(CC_FOOTER_HEIGHT_DIP)
-            .padding(CC_LANG_PAD_DIP)
-            .gap(2.0)
-            .center_y()
-            .radius(CC_MODULE_RADIUS_DIP)
-            .continuous_corners()
-            .fill(card_bg),
-        dark,
-        false,
-        reduce_transparency,
-    )
-    .child(locale_segment("cc-lang-zh", "中文", UiLocale::ZhCn))
-    .child(locale_segment("cc-lang-en", "EN", UiLocale::EnUs));
+            let language_pill = apply_bento_card_border(
+                row()
+                    .key("cc-locale-switch")
+                    .w(CC_LOCALE_PILL_W_DIP)
+                    .h(CC_FOOTER_HEIGHT_DIP)
+                    .padding(CC_LANG_PAD_DIP)
+                    .gap(2.0)
+                    .center_y()
+                    .radius(CC_MODULE_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(card_bg),
+                dark,
+                false,
+                reduce_transparency,
+            )
+            .child(locale_segment("cc-lang-zh", "中文", UiLocale::ZhCn))
+            .child(locale_segment("cc-lang-en", "EN", UiLocale::EnUs));
 
-    let footer_row = row()
-        .key("cc-footer-row")
-        .w_full()
-        .h(CC_FOOTER_HEIGHT_DIP)
-        .gap(CC_GAP_DIP)
-        .center_y()
-        .child(telemetry_pill)
-        .child(language_pill);
+            row()
+                .key("cc-footer-row")
+                .w_full()
+                .h(CC_FOOTER_HEIGHT_DIP)
+                .gap(CC_GAP_DIP)
+                .center_y()
+                .child(telemetry_pill)
+                .child(language_pill)
+        },
+    );
 
-    // Layer 0 — Bento grid smoothly scales to 0.96 behind the dimmed depth scrim when a sheet opens.
-    let bg_scale = if reduce_motion {
-        1.0
-    } else {
-        1.0 - (1.0 - CC_FLOATING_SHEET_BACKDROP_SCALE) * sheet_progress.clamp(0.0, 1.0)
-    };
+    // Layer 0 — Bento grid stays crisp at `1.0` scale behind the dimmed depth scrim so
+    // `popover_poll` never triggers Rune's `STATIC_SCALE_SETTLE` / `pixel_snap` 166 Hz loop.
     let mut bento_grid = col()
         .key("popover-control-center")
         .w_full()
         .h_full()
         .padding(CC_PAD_DIP)
         .gap(CC_GAP_DIP)
-        .origin(0.5, 0.5)
-        .scale(bg_scale)
+        .motion(Spring::NONE)
         .child(bento_row1)
         .child(bento_row2)
         .children(night_light_row)
@@ -1564,6 +1694,7 @@ pub(super) fn control_center_body(
         .key("popover-control-center-host")
         .w_full()
         .h_full()
+        .instant_entrances()
         .child(bento_grid);
 
     if sheet_visible
@@ -1576,7 +1707,11 @@ pub(super) fn control_center_body(
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
+            .radius(POPOVER_CORNER_RADIUS_DIP)
+            .continuous_corners()
             .fill(Color::BLACK.alpha(CC_FLOATING_SHEET_SCRIM_ALPHA * p_clamped))
+            .motion(Spring::NONE)
+            .transition(Transition::none())
             .hit()
             .on_background_press_tx(|state: &mut PopoverState, tx: &mut Tx| {
                 state.close_cc_floating_sheet(Some(tx));
@@ -1628,23 +1763,21 @@ fn build_cc_floating_sheet(
     let target_x = ((CONTROL_CENTER_WIDTH_DIP - sheet_w) * 0.5).max(4.0);
     let target_y = ((card_h - sheet_h) * 0.5).max(12.0);
 
-    let [ox, oy, ow, oh] = s.sheet_origin_rect_dip;
-    let origin_cx = ox + ow * 0.5;
+    let [_ox, oy, _ow, oh] = s.sheet_origin_rect_dip;
     let origin_cy = oy + oh * 0.5;
-    let target_cx = target_x + sheet_w * 0.5;
     let target_cy = target_y + sheet_h * 0.5;
 
     let p = sheet_progress;
     let p_clamped = p.clamp(0.0, 1.0);
     let push_up_offset = s.sheet_push_up_dy.min(0.0) * 0.65;
-    let (cur_x, cur_y, sheet_scale, sheet_opacity) = if reduce_motion {
-        (target_x, target_y + push_up_offset, 1.0, p_clamped)
+    let max_slide = (target_y - 4.0).clamp(6.0, 18.0);
+    let travel_y = (origin_cy - target_cy).clamp(-max_slide, max_slide);
+    let (sheet_dy, sheet_opacity) = if reduce_motion {
+        (push_up_offset, p_clamped)
     } else {
-        let x = target_x + (origin_cx - target_cx) * (1.0 - p_clamped);
-        let y = target_y + (origin_cy - target_cy) * (1.0 - p_clamped) + push_up_offset;
-        let sc = (0.62 + 0.38 * p).clamp(0.58, 1.015);
-        let op = (p_clamped / 0.32).clamp(0.0, 1.0);
-        (x, y, sc, op)
+        let dy = travel_y * (1.0 - p) + push_up_offset;
+        let op = (p_clamped / 0.40).clamp(0.0, 1.0);
+        (dy, op)
     };
 
     // Tier-3 Liquid Glass floating sheet fill (`blur = 36px`, dark `0.88..0.90` / light `0.91..0.93`;
@@ -1656,9 +1789,9 @@ fn build_cc_floating_sheet(
             (srgb_rgba(248, 249, 253, 0.99), srgb_rgba(240, 242, 248, 0.99))
         }
     } else if dark {
-        (srgb_rgba(40, 43, 55, 0.88), srgb_rgba(27, 29, 39, 0.91))
+        (srgb_rgba(38, 41, 53, 0.91), srgb_rgba(26, 28, 38, 0.94))
     } else {
-        (srgb_rgba(250, 251, 255, 0.91), srgb_rgba(242, 244, 250, 0.93))
+        (srgb_rgba(250, 251, 255, 0.93), srgb_rgba(242, 244, 250, 0.95))
     };
 
     let item_card_bg = if dark {
@@ -1890,6 +2023,7 @@ fn build_cc_floating_sheet(
         header_row = header_row.child(
             row()
                 .key("cc-wired-tun-badge")
+                .transition(Transition::none())
                 .h(20.0)
                 .px(7.0)
                 .gap(4.5)
@@ -1914,6 +2048,7 @@ fn build_cc_floating_sheet(
         header_row = header_row.child(
             text(strings.cc_scanning)
                 .key("cc-sheet-scanning-badge")
+                .transition(Transition::none())
                 .font(TextStyle::new(10.5, 520.0))
                 .color(muted),
         );
@@ -1967,14 +2102,16 @@ fn build_cc_floating_sheet(
         }
     };
 
-    let scroll_body = col()
+    let mut scroll_body = col()
         .key("cc-sheet-scroll-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::feather(18.0))
-        .child(content_list);
+        .scroll(ScrollSpec::default());
+    if s.sheet_anim.settled {
+        scroll_body = scroll_body.scroll_fade(ScrollFade::feather(18.0));
+    }
+    let scroll_body = scroll_body.child(content_list);
 
     // 5. Bottom Settings Footer Row (ONLY location in Control Center permitted to open `ms-settings:`).
     let footer_label = match kind {
@@ -2036,25 +2173,29 @@ fn build_cc_floating_sheet(
         .pb(10.0)
         .gap(8.0)
         .radius(CC_FLOATING_SHEET_RADIUS_DIP)
-        .clip_rounded(CC_FLOATING_SHEET_RADIUS_DIP)
         .child(top_drag_zone)
         .child(el().w_full().h(1.0).fill(sep_color))
         .child(scroll_body)
         .child(settings_footer);
 
-    let mut sheet_base = col()
+    let sheet_opacity_clamped = if sheet_opacity >= 0.99 {
+        1.0
+    } else {
+        sheet_opacity
+    };
+    let sheet_base = col()
         .key("cc-floating-sheet")
-        .absolute(cur_x, cur_y)
+        .absolute(target_x, target_y)
         .size(sheet_w, sheet_h)
         .radius(CC_FLOATING_SHEET_RADIUS_DIP)
         .continuous_corners()
         .gradient(sheet_top, sheet_bot)
-        .origin(0.5, 0.5)
-        .scale(sheet_scale)
-        .opacity(sheet_opacity);
-    if !reduce_transparency {
-        sheet_base = sheet_base.backdrop_blur(36.0);
-    }
+        .offset(0.0, sheet_dy)
+        .offset_motion(Anim::INSTANT)
+        .opacity(sheet_opacity_clamped)
+        .motion(Spring::NONE)
+        .instant_entrances()
+        .transition(Transition::none());
 
     apply_popover_dual_hairline_bezel_with_accessibility(
         apply_floating_elevation_shadow(sheet_base, FloatingElevation::Panel, dark),

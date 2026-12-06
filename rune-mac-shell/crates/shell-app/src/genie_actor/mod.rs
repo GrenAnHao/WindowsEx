@@ -23,9 +23,10 @@ use shell_win32::{
     GenieTarget, GenieWin32Command, GenieSnapshotCache, LayeredRestoreToken, MinAnimateSuppressor,
     Win32WindowActionOps, WindowActionOps, WindowBgraSnapshot, capture_window_bgra,
     focus_specific_hwnd, global_genie_registry, is_live_window, is_valid_window_snapshot_with,
-    is_window_minimized, minimize_foreground_app_windows,
-    minimize_window, order_minimize_hwnds_secondary_first, restore_minimized_window_atomic,
-    restore_or_reopen_hwnd, try_cloak_via_layered_alpha, window_snapshot_body_is_dead,
+    is_window_minimized, minimize_foreground_app_windows, minimize_window,
+    order_minimize_hwnds_secondary_first, query_window_normal_rect_px,
+    restore_minimized_window_atomic, restore_or_reopen_hwnd, try_cloak_via_layered_alpha,
+    window_snapshot_body_is_dead,
 };
 #[cfg(test)]
 use shell_compositor::HANDOFF_HOLD_DWM_ACRYLIC_COVER_MS;
@@ -820,6 +821,54 @@ fn snapshot_to_genie_rect(snapshot: &WindowBgraSnapshot) -> GenieRect {
         y: f64::from(snapshot.y_px),
         w: f64::from(snapshot.w_px.max(1)),
         h: f64::from(snapshot.h_px.max(1)),
+    }
+}
+
+/// Moves a cached snapshot rect by however much the window's normal placement changed since
+/// the capture (`at_capture` -> `now`), so a sheet built from an older capture still meets the
+/// window where Windows restores it instead of jumping there after the handoff.
+fn reanchor_to_placement(
+    win: GenieRect,
+    at_capture: Option<(i32, i32, i32, i32)>,
+    now: Option<(i32, i32, i32, i32)>,
+) -> GenieRect {
+    let (Some(then), Some(now)) = (at_capture, now) else {
+        return win;
+    };
+    let delta = |a: i32, b: i32| f64::from(b) - f64::from(a);
+    GenieRect {
+        x: win.x + delta(then.0, now.0),
+        y: win.y + delta(then.1, now.1),
+        w: (win.w + delta(then.2, now.2)).max(1.0),
+        h: (win.h + delta(then.3, now.3)).max(1.0),
+    }
+}
+
+/// Throttle verdict for a queued RAM pre-capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreCaptureGate {
+    CaptureNow,
+    Skip,
+    /// A move/resize landed inside the throttle window: capture once it closes, so the cache
+    /// always ends on the window's final geometry instead of silently keeping the old one.
+    DeferUntil(Instant),
+}
+
+fn pre_capture_gate(force: bool, last_at: Option<Instant>, now: Instant) -> PreCaptureGate {
+    let throttle = if force {
+        PRE_CAPTURE_MOVE_THROTTLE
+    } else {
+        PRE_CAPTURE_THROTTLE
+    };
+    match last_at {
+        Some(at) if now.saturating_duration_since(at) < throttle => {
+            if force {
+                PreCaptureGate::DeferUntil(at + throttle)
+            } else {
+                PreCaptureGate::Skip
+            }
+        }
+        _ => PreCaptureGate::CaptureNow,
     }
 }
 
@@ -1879,7 +1928,11 @@ fn run_genie_session(
         return;
     };
 
-    let win_rect = snapshot_to_genie_rect(&snapshot);
+    let win_rect = reanchor_to_placement(
+        snapshot_to_genie_rect(&snapshot),
+        snapshot.normal_rect_px,
+        query_window_normal_rect_px(hwnd),
+    );
     let look = GenieLook::for_window(win_rect, snapshot.is_maximized);
     // Path A (cloakable): the real window sits at LWA_ALPHA = 1 for the whole session, so
     // mid-flight reversals issue zero SC commands. Path B (UpdateLayeredWindow / UIPI / OS hook):
@@ -2198,15 +2251,14 @@ impl GenieActorGuard {
                             {
                                 continue;
                             }
-                            let throttle = if force {
-                                PRE_CAPTURE_MOVE_THROTTLE
-                            } else {
-                                PRE_CAPTURE_THROTTLE
-                            };
-                            if let Some((_, last_at)) = pre_capture_at.get_key_value(&hwnd)
-                                && now_tick.saturating_duration_since(*last_at) < throttle
-                            {
-                                continue;
+                            let last_at = pre_capture_at.get_key_value(&hwnd).map(|(_, at)| *at);
+                            match pre_capture_gate(force, last_at, now_tick) {
+                                PreCaptureGate::CaptureNow => {}
+                                PreCaptureGate::Skip => continue,
+                                PreCaptureGate::DeferUntil(due) => {
+                                    delayed_pre_captures.entry(hwnd).or_insert(due);
+                                    continue;
+                                }
                             }
                             if pre_capture_at.len() >= PRE_CAPTURE_PRUNE_LIMIT {
                                 pre_capture_at.retain(|_, ts| {

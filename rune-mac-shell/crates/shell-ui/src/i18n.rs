@@ -343,11 +343,32 @@ pub struct I18nStrings {
     pub menu_system_info: &'static str,
     pub menu_system_settings: &'static str,
     pub menu_task_manager: &'static str,
+    pub menu_file_explorer: &'static str,
+    pub menu_terminal: &'static str,
+    pub menu_terminal_admin: &'static str,
+    pub menu_system_tools: &'static str,
+    pub menu_installed_apps: &'static str,
+    pub menu_power_options: &'static str,
+    pub menu_system_about: &'static str,
+    pub menu_network_connections: &'static str,
+    pub menu_network_adapters: &'static str,
+    pub menu_device_manager: &'static str,
+    pub menu_disk_management: &'static str,
+    pub menu_event_viewer: &'static str,
+    pub menu_computer_management: &'static str,
+    pub menu_search: &'static str,
+    pub menu_windows_search: &'static str,
+    pub menu_run: &'static str,
+    pub menu_show_desktop: &'static str,
     pub menu_dock_autohide: &'static str,
     pub menu_lock_screen: &'static str,
     pub menu_lock_screen_direct: &'static str,
+    pub menu_power_or_sign_out: &'static str,
     pub menu_sleep: &'static str,
     pub menu_sleep_direct: &'static str,
+    pub menu_restart: &'static str,
+    pub menu_shutdown: &'static str,
+    pub menu_sign_out: &'static str,
     pub menu_quit_shell: &'static str,
 
     pub menu_tile_left: &'static str,
@@ -364,6 +385,7 @@ pub struct I18nStrings {
     pub menu_show_desktop_icons: &'static str,
 
     pub menu_open_windows_header: &'static str,
+    pub menu_show_main_window: &'static str,
     pub menu_new_window: &'static str,
     pub menu_hide: &'static str,
     pub menu_show: &'static str,
@@ -549,14 +571,35 @@ pub static ZH_CN_STRINGS: I18nStrings = I18nStrings {
 
     menu_about_pc: "关于本机",
     menu_system_info: "系统信息…",
-    menu_system_settings: "系统设置...",
+    menu_system_settings: "系统设置…",
     menu_task_manager: "任务管理器",
+    menu_file_explorer: "文件资源管理器",
+    menu_terminal: "终端",
+    menu_terminal_admin: "终端 (管理员)",
+    menu_system_tools: "系统工具",
+    menu_installed_apps: "安装的应用",
+    menu_power_options: "电源选项",
+    menu_system_about: "系统",
+    menu_network_connections: "网络连接",
+    menu_network_adapters: "网络适配器…",
+    menu_device_manager: "设备管理器",
+    menu_disk_management: "磁盘管理",
+    menu_event_viewer: "事件查看器",
+    menu_computer_management: "计算机管理",
+    menu_search: "搜索…",
+    menu_windows_search: "Windows 搜索",
+    menu_run: "运行…",
+    menu_show_desktop: "显示桌面",
     menu_dock_autohide: "自动隐藏程序坞",
     menu_lock_screen: "锁定屏幕",
     menu_lock_screen_direct: "锁定屏幕",
+    menu_power_or_sign_out: "关机或注销",
     menu_sleep: "睡眠",
     menu_sleep_direct: "睡眠",
-    menu_quit_shell: "退出 Rune Shell 并恢复资源管理器",
+    menu_restart: "重启",
+    menu_shutdown: "关机",
+    menu_sign_out: "退出登录",
+    menu_quit_shell: "退出 Rune Shell",
 
     menu_tile_left: "移至左侧分屏",
     menu_tile_right: "移至右侧分屏",
@@ -572,7 +615,8 @@ pub static ZH_CN_STRINGS: I18nStrings = I18nStrings {
     menu_show_desktop_icons: "显示桌面图标",
 
     menu_open_windows_header: "已打开的窗口",
-    menu_new_window: "新建窗口",
+    menu_show_main_window: "显示主窗口",
+    menu_new_window: "打开新窗口",
     menu_hide: "隐藏",
     menu_show: "显示",
     menu_hide_others: "隐藏其他",
@@ -756,14 +800,35 @@ pub static EN_US_STRINGS: I18nStrings = I18nStrings {
 
     menu_about_pc: "About This PC",
     menu_system_info: "System Information…",
-    menu_system_settings: "System Settings...",
+    menu_system_settings: "System Settings…",
     menu_task_manager: "Task Manager",
+    menu_file_explorer: "File Explorer",
+    menu_terminal: "Terminal",
+    menu_terminal_admin: "Terminal (Admin)",
+    menu_system_tools: "System Tools",
+    menu_installed_apps: "Installed Apps",
+    menu_power_options: "Power Options",
+    menu_system_about: "System",
+    menu_network_connections: "Network Connections",
+    menu_network_adapters: "Network Adapters…",
+    menu_device_manager: "Device Manager",
+    menu_disk_management: "Disk Management",
+    menu_event_viewer: "Event Viewer",
+    menu_computer_management: "Computer Management",
+    menu_search: "Search…",
+    menu_windows_search: "Windows Search",
+    menu_run: "Run…",
+    menu_show_desktop: "Show Desktop",
     menu_dock_autohide: "Dock Auto-Hide",
     menu_lock_screen: "Lock Screen",
     menu_lock_screen_direct: "Lock Screen",
+    menu_power_or_sign_out: "Shut Down or Sign Out",
     menu_sleep: "Sleep",
     menu_sleep_direct: "Sleep",
-    menu_quit_shell: "Quit Rune Shell & Restore Explorer",
+    menu_restart: "Restart",
+    menu_shutdown: "Shut Down",
+    menu_sign_out: "Sign Out",
+    menu_quit_shell: "Quit Rune Shell",
 
     menu_tile_left: "Tile Left Half",
     menu_tile_right: "Tile Right Half",
@@ -779,6 +844,7 @@ pub static EN_US_STRINGS: I18nStrings = I18nStrings {
     menu_show_desktop_icons: "Show Desktop Icons",
 
     menu_open_windows_header: "Open Windows",
+    menu_show_main_window: "Show Main Window",
     menu_new_window: "New Window",
     menu_hide: "Hide",
     menu_show: "Show",
@@ -849,30 +915,80 @@ pub fn format_localized_clock(
     }
 }
 
-/// Builds localized Apple/Shell dropdown menu items using `shell-app`'s canonical action IDs,
-/// with embedded `Option/Alt` alternate labels (`System Information…`, direct Lock/Sleep).
-pub fn build_apple_menu_items(locale: UiLocale, dock_auto_hide: bool) -> Vec<PopoverMenuItem> {
+/// Builds localized Apple/Shell dropdown menu items covering every Windows `Win+X` Quick Link
+/// capability alongside Rune Shell controls, with `search_hotkey` displayed beside `Search…`.
+pub fn build_apple_menu_items_with_search_hotkey(
+    locale: UiLocale,
+    dock_auto_hide: bool,
+    search_hotkey: &str,
+) -> Vec<PopoverMenuItem> {
     let s = locale.strings();
+    let system_tools = vec![
+        PopoverMenuItem::action("apple:installed_apps", s.menu_installed_apps),
+        PopoverMenuItem::action("apple:power_options", s.menu_power_options),
+        PopoverMenuItem::action("apple:system_about", s.menu_system_about),
+        PopoverMenuItem::action("apple:network_connections", s.menu_network_connections)
+            .alt("apple:network_adapters", s.menu_network_adapters),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("apple:device_manager", s.menu_device_manager),
+        PopoverMenuItem::action("apple:disk_management", s.menu_disk_management),
+        PopoverMenuItem::action("apple:event_viewer", s.menu_event_viewer),
+        PopoverMenuItem::action("apple:computer_management", s.menu_computer_management),
+    ];
+    let power_submenu = vec![
+        PopoverMenuItem::action("apple:sleep", s.menu_sleep)
+            .alt("apple:sleep_direct", s.menu_sleep_direct),
+        PopoverMenuItem::action("apple:restart", s.menu_restart)
+            .alt("apple:restart_direct", s.menu_restart),
+        PopoverMenuItem::action("apple:shutdown", s.menu_shutdown)
+            .alt("apple:shutdown_direct", s.menu_shutdown),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("apple:sign_out", s.menu_sign_out)
+            .alt("apple:sign_out_direct", s.menu_sign_out),
+    ];
+    let mut search_item = PopoverMenuItem::action("apple:search", s.menu_search)
+        .alt("apple:win_search", s.menu_windows_search);
+    if !search_hotkey.trim().is_empty() {
+        search_item = search_item.shortcut(search_hotkey);
+    }
     vec![
         PopoverMenuItem::action("apple:about", s.menu_about_pc)
             .alt("apple:system_info", s.menu_system_info),
         PopoverMenuItem::Separator,
-        PopoverMenuItem::action("apple:settings", s.menu_system_settings),
+        PopoverMenuItem::action("apple:settings", s.menu_system_settings).shortcut("Win+I"),
         PopoverMenuItem::action("apple:taskmgr", s.menu_task_manager)
             .shortcut("Ctrl+Shift+Esc"),
+        PopoverMenuItem::action("apple:explorer", s.menu_file_explorer).shortcut("Win+E"),
+        PopoverMenuItem::action("apple:terminal", s.menu_terminal),
+        PopoverMenuItem::action("apple:terminal_admin", s.menu_terminal_admin),
+        PopoverMenuItem::submenu("apple:sub:system_tools", s.menu_system_tools, system_tools),
+        PopoverMenuItem::Separator,
+        search_item,
+        PopoverMenuItem::action("apple:run", s.menu_run).shortcut("Win+R"),
+        PopoverMenuItem::action("apple:desktop", s.menu_show_desktop).shortcut("Win+D"),
         PopoverMenuItem::Separator,
         PopoverMenuItem::action("apple:autohide", s.menu_dock_autohide).checked(dock_auto_hide),
         PopoverMenuItem::Separator,
         PopoverMenuItem::action("apple:lock", s.menu_lock_screen)
             .shortcut("Win+L")
             .alt("apple:lock_direct", s.menu_lock_screen_direct),
-        PopoverMenuItem::action("apple:sleep", s.menu_sleep)
-            .alt("apple:sleep_direct", s.menu_sleep_direct),
+        PopoverMenuItem::submenu(
+            "apple:sub:power",
+            s.menu_power_or_sign_out,
+            power_submenu,
+        ),
         PopoverMenuItem::Separator,
         PopoverMenuItem::action("apple:quit", s.menu_quit_shell)
             .shortcut("Ctrl+Alt+Shift+Q")
             .destructive(true),
     ]
+}
+
+/// Builds localized Apple/Shell dropdown menu items using `shell-app`'s canonical action IDs,
+/// with embedded `Option/Alt` alternate labels (`System Information…`, direct Lock/Sleep) and
+/// cascading `System Tools` / `Shut Down or Sign Out` Win+X submenus.
+pub fn build_apple_menu_items(locale: UiLocale, dock_auto_hide: bool) -> Vec<PopoverMenuItem> {
+    build_apple_menu_items_with_search_hotkey(locale, dock_auto_hide, "Alt+Space")
 }
 
 /// Builds localized `Window` dropdown menu items using `shell-app`'s canonical action IDs,

@@ -29,7 +29,9 @@ use shell_win32::{
     capture_window_bgra, decide_dock_click, execute_dock_click, open_files_with_target,
     recycle_files, restore_or_reopen_hwnd,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LWIN, VK_RWIN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_ESCAPE, VK_LWIN, VK_RWIN, VK_SHIFT,
+};
 
 use crate::genie_actor::minimize_hwnd_group_direct;
 use crate::layout::{ShellWindowLayout, validate_surface_size_px};
@@ -101,6 +103,7 @@ pub(crate) static DOCK_COMPOSITOR_SLOT: OnceLock<Mutex<Option<Arc<Mutex<DockComp
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PendingDockPostAction {
     AnimatePresent { duration_ms: u32, fade_ms: u32 },
+    WakeFromHomeIndicator,
     SnapHidden { remain_hidden: bool },
 }
 
@@ -178,6 +181,26 @@ pub(crate) fn reassert_non_fullscreen_menubars_topmost(runtime: &ShellRuntime) {
     for (mb_hmon, mb_hwnd) in runtime.all_menubar_hwnds_with_monitors() {
         if !runtime.is_monitor_fullscreen(mb_hmon) {
             let _ = ensure_menubar_overlay_topmost_interactive(mb_hwnd);
+        }
+    }
+}
+
+/// Re-asserts `HWND_TOPMOST` (without activating) on every currently visible per-monitor
+/// `HomeIndicator` overlay via `ensure_shell_overlay_topmost`'s idempotent `needs_topmost_raise`
+/// precheck.
+pub(crate) fn reassert_visible_home_indicators_topmost(runtime: &ShellRuntime) {
+    for (_hmon, hi_hwnd) in runtime.all_home_indicator_hwnds_with_monitors() {
+        if hi_hwnd == 0 {
+            continue;
+        }
+        let visible = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+                windows::Win32::Foundation::HWND(hi_hwnd as _),
+            )
+            .as_bool()
+        };
+        if visible {
+            let _ = shell_compositor::ensure_shell_overlay_topmost(hi_hwnd);
         }
     }
 }
@@ -288,7 +311,8 @@ pub(crate) fn flush_pending_dock_reposition_unlocked(runtime: &Arc<ShellRuntime>
                     &req.layout.dock_scale_metrics(),
                 );
                 match post {
-                    PendingDockPostAction::AnimatePresent { .. } => {
+                    PendingDockPostAction::AnimatePresent { .. }
+                    | PendingDockPostAction::WakeFromHomeIndicator => {
                         dc.set_fullscreen_hidden(false, false, resting_fallback);
                         dc.set_auto_hidden(false);
                     }
@@ -317,6 +341,9 @@ pub(crate) fn flush_pending_dock_reposition_unlocked(runtime: &Arc<ShellRuntime>
                     fade_ms,
                 }) => {
                     state.start_migration_present(duration_ms, fade_ms);
+                }
+                Some(PendingDockPostAction::WakeFromHomeIndicator) => {
+                    state.wake_from_home_indicator();
                 }
                 Some(PendingDockPostAction::SnapHidden { remain_hidden }) => {
                     state.snap_auto_hidden(remain_hidden);
@@ -748,7 +775,6 @@ pub(crate) struct DockCompositorState {
     pub(crate) latest_bounds: Option<DockBoundsDip>,
     pub(crate) latest_hit_rect: Option<DockBoundsDip>,
     pub(crate) last_hit_rect_px: Option<RectPx>,
-    pub(crate) warned_squircle_fallback: bool,
 }
 
 impl DockCompositorState {
@@ -771,7 +797,6 @@ impl DockCompositorState {
             latest_bounds: None,
             latest_hit_rect: None,
             last_hit_rect_px: None,
-            warned_squircle_fallback: false,
         }
     }
 
@@ -785,6 +810,18 @@ impl DockCompositorState {
             self.auto_hidden || self.fullscreen_hidden,
             Ordering::Release,
         );
+    }
+
+    pub(crate) fn sync_presented_hide_progress(&self, hide_progress: f32) {
+        if let Some(rt) = self.runtime.as_ref().and_then(Weak::upgrade) {
+            let prev = rt.dock_hide_progress();
+            rt.set_dock_hide_progress(hide_progress);
+            if prev < shell_ui::HOME_INDICATOR_DOCK_RETRACT_EMERGE_PROGRESS
+                && hide_progress >= shell_ui::HOME_INDICATOR_DOCK_RETRACT_EMERGE_PROGRESS
+            {
+                rt.notify_autohide_poller();
+            }
+        }
     }
 
     pub(crate) fn set_auto_hidden(&mut self, hidden: bool) {
@@ -938,7 +975,7 @@ impl DockCompositorState {
                     );
                 }
                 if let Some(region) = dock_backdrop_region(bounds, window_h_dip, scale) {
-                    let _ = backdrop.update_region(region, scale);
+                    let _ = backdrop.update_circular_rounded_region(region, scale);
                 } else {
                     let _ = backdrop.hide();
                 }
@@ -974,15 +1011,9 @@ impl DockCompositorState {
             if self.reduce_transparency {
                 let _ = backdrop.hide();
             } else if let Some(region) = dock_backdrop_region(bounds, window_h_dip, scale) {
-                if let Err(err) = backdrop.update_region(region, scale) {
-                    eprintln!("[shell-app] Dock HostBackdrop update_region failed: {err}");
-                } else if bounds.radius > 0.0
-                    && !backdrop.uses_squircle_clip()
-                    && !self.warned_squircle_fallback
-                {
-                    self.warned_squircle_fallback = true;
+                if let Err(err) = backdrop.update_circular_rounded_region(region, scale) {
                     eprintln!(
-                        "[shell-app] warning: Dock HostBackdrop fell back from continuous n=4.0 squircle clip"
+                        "[shell-app] Dock HostBackdrop update_circular_rounded_region failed: {err}"
                     );
                 }
             } else {
@@ -1639,6 +1670,51 @@ pub(crate) fn execute_dock_app_click(
     if !shell_win32::global_genie_click_bounce_filter_accept(app_id, Instant::now()) {
         return;
     }
+    let mods_raw = current_pointer_modifiers();
+    let win_down = unsafe {
+        GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0 || GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0
+    };
+    let shift_down =
+        mods_raw.shift || unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 };
+    let modifiers = DockModifiers {
+        alt: mods_raw.alt,
+        ctrl: mods_raw.ctrl,
+        win: win_down,
+        shift: shift_down,
+    };
+    // Shift + Left Click explicitly requests a fresh instance (multi-instance escape hatch),
+    // skipping Genie minimize/restore and Single-Instance Reuse wake checks.
+    if modifiers.shift && !modifiers.ctrl && !modifiers.win && !modifiers.alt {
+        let entry_opt = rt_click.find_dock_entry_by_app_id(app_id);
+        let (title, exe_path, launch_path, is_running) = match entry_opt {
+            Some(ref e) => (
+                e.title.clone(),
+                e.exe_path.clone(),
+                e.launch_path.clone(),
+                e.is_running,
+            ),
+            None => (app_id.to_string(), None, None, false),
+        };
+        let target = crate::os_services::AppTargetSpec {
+            app_id: app_id.to_string(),
+            title,
+            exe_path,
+            launch_path,
+            ..Default::default()
+        };
+        if !is_running && !rt_click.effective_reduce_motion() {
+            let bounce_id = app_id.to_string();
+            rt_click.mark_app_launch_bouncing(&bounce_id, true);
+            dock_handle.update(move |state, _| {
+                if let Some(live_idx) = state.find_live_app_index(&bounce_id) {
+                    state.trigger_launch_bounce(live_idx);
+                }
+            });
+            wake_surface();
+        }
+        crate::os_services::launch_new_instance_async("Dock-ShiftClick", target);
+        return;
+    }
     // Genie FSM FIRST: a live session for any window of this app is reversed in place without
     // consulting the lagging IsIconic / GetForegroundWindow (which already flipped the instant the
     // previous SC_RESTORE was posted). Only an Idle HWND falls through to the Win32 PointerDown
@@ -1666,16 +1742,6 @@ pub(crate) fn execute_dock_app_click(
             }
         }
     }
-    let mods_raw = current_pointer_modifiers();
-    let win_down = unsafe {
-        GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0 || GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0
-    };
-    let modifiers = DockModifiers {
-        alt: mods_raw.alt,
-        ctrl: mods_raw.ctrl,
-        win: win_down,
-        shift: mods_raw.shift,
-    };
     let Some((_slot_idx, input)) = rt_click.build_dock_click_input_with_press_snapshot(
         app_id,
         modifiers,
@@ -1684,26 +1750,47 @@ pub(crate) fn execute_dock_app_click(
         return;
     };
     let action = decide_dock_click(&input);
-    let should_bounce = matches!(
+    if matches!(
         action,
-        DockClickAction::LaunchApp {
-            should_bounce: true,
-            ..
-        } | DockClickAction::ReopenEmptyRunningApp {
-            should_bounce: true,
-            ..
-        }
-    );
-    if should_bounce && !input.is_foreground_app {
-        let bounce_app_id = input.app_id.clone();
-        rt_click.mark_app_launch_bouncing(&bounce_app_id, true);
-        let id_local = bounce_app_id.clone();
-        dock_handle.update(move |state, _| {
-            if let Some(live_idx) = state.find_live_app_index(&id_local) {
-                state.trigger_launch_bounce(live_idx);
-            }
+        DockClickAction::LaunchApp { .. } | DockClickAction::ReopenEmptyRunningApp { .. }
+    ) {
+        let entry_opt = rt_click.find_dock_entry_by_app_id(&input.app_id);
+        let title = entry_opt
+            .as_ref()
+            .map(|e| e.title.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| input.app_id.clone());
+        let target = crate::os_services::AppTargetSpec {
+            app_id: input.app_id.clone(),
+            title,
+            exe_path: input.exe_path.clone(),
+            launch_path: input.launch_path.clone(),
+            ..Default::default()
+        };
+        let on_cold_launch = (input.launch_anim_enabled && !input.is_foreground_app).then(|| {
+            let rt_cold = Arc::clone(rt_click);
+            let dh_cold = dock_handle.clone();
+            let id_cold = input.app_id.clone();
+            let cb: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+                rt_cold.mark_app_launch_bouncing(&id_cold, true);
+                let id_ui = id_cold.clone();
+                dh_cold.update(move |state, _| {
+                    if let Some(live_idx) = state.find_live_app_index(&id_ui) {
+                        state.trigger_launch_bounce(live_idx);
+                    }
+                });
+                rt_cold.wake_dock_surface();
+            });
+            cb
         });
-        wake_surface();
+        crate::os_services::activate_or_launch_from_runtime(
+            "Dock",
+            Arc::clone(rt_click),
+            target,
+            false,
+            on_cold_launch,
+        );
+        return;
     }
     let mut pre_hide_hwnds: Vec<isize> = Vec::new();
     let animations_disabled = rt_click.are_window_animations_disabled();
@@ -1823,21 +1910,6 @@ pub(crate) fn execute_dock_app_click(
             _ => {}
         }
     }
-    if matches!(action, DockClickAction::LaunchApp { .. })
-        && let Some(aumid) =
-            crate::state::resolve_uwp_aumid(None, relaunch_path.as_deref())
-    {
-        let aumid_log = aumid.clone();
-        crate::os_services::activate_application_async(
-            aumid,
-            Some(Box::new(move |res| {
-                if let Err(err) = res {
-                    eprintln!("[shell-app] Dock activate_application('{aumid_log}') failed: {err}");
-                }
-            })),
-        );
-        return;
-    }
     let non_genie_restore_hwnd = match action {
         DockClickAction::RestoreMostRecentlyMinimized { hwnd } => Some(hwnd),
         _ => None,
@@ -1867,6 +1939,59 @@ pub(crate) fn execute_dock_app_click(
     });
 }
 
+/// Handles a middle-button (scroll-wheel) press on a Dock icon: enforces the `300 ms` debounce
+/// guard and spawns a fresh application instance without hiding or toggling existing windows.
+pub(crate) fn execute_dock_app_middle_click(
+    app_id: &str,
+    rt_click: &Arc<ShellRuntime>,
+    pop_for_dock_click: &Arc<Mutex<PopoverController>>,
+    dock_handle: &rune::AppHandle<DockState>,
+    wake_surface: &dyn Fn(),
+) {
+    rt_click.dismiss_window_fan_visit();
+    cancel_previous_tray_menu_owner();
+    if rt_click.is_dock_drag_active() || is_virtual_apps_launcher_id(app_id) {
+        return;
+    }
+    if let Ok(mut ctrl) = pop_for_dock_click.lock() {
+        ctrl.close(rt_click);
+    }
+
+    let entry_opt = rt_click.find_dock_entry_by_app_id(app_id);
+    let (title, exe_path, launch_path, is_running, is_bg_resident) = match entry_opt {
+        Some(ref e) => (
+            e.title.clone(),
+            e.exe_path.clone(),
+            e.launch_path.clone(),
+            e.is_running,
+            rt_click.is_entry_background_tray_resident(e),
+        ),
+        None => (app_id.to_string(), None, None, false, false),
+    };
+    let target = crate::os_services::AppTargetSpec::from_dock_fields(
+        app_id.to_string(),
+        title,
+        exe_path,
+        launch_path,
+        None,
+    );
+    let keys = crate::os_services::target_lookup_keys(&target);
+    if !rt_click.accept_middle_click_for_app(&keys, Instant::now()) {
+        return;
+    }
+    if !is_running && !is_bg_resident && !rt_click.effective_reduce_motion() {
+        let bounce_id = app_id.to_string();
+        rt_click.mark_app_launch_bouncing(&bounce_id, true);
+        dock_handle.update(move |state, _| {
+            if let Some(live_idx) = state.find_live_app_index(&bounce_id) {
+                state.trigger_launch_bounce(live_idx);
+            }
+        });
+        wake_surface();
+    }
+    crate::os_services::launch_new_instance_async("Dock-MiddleClick", target);
+}
+
 /// Computes the `0.5` physical-pixel inset [`BackdropRegion`] for a Dock pill clipped strictly
 /// within `[0.0 .. window_h_dip]` so neither DirectComposition `HostBackdrop` nor Rune's DX12
 /// swapchain can EVER protrude `1 px` below `mon.rc_monitor.bottom` during retraction.
@@ -1881,7 +2006,7 @@ pub(crate) fn dock_backdrop_region(
     } else {
         1.0
     };
-    let inset_dip = 0.5 / scale;
+    let inset_dip = 1.0 / scale;
     let max_y = if window_h_dip.is_finite() && window_h_dip > 0.0 {
         window_h_dip
     } else {

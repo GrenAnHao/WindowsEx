@@ -162,6 +162,7 @@ impl PopoverEdge {
             edge: self.cartouche_edge_index(),
             offset,
             corner_anchored: dynamic_end_snap,
+            compact_tooltip: false,
         }
     }
 

@@ -338,6 +338,14 @@ pub fn is_any_mouse_button_down() -> bool {
     }
 }
 
+/// Returns `true` when the primary left mouse button (`VK_LBUTTON`) is physically held down
+/// (`(GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0`).
+#[inline]
+pub fn is_left_mouse_button_down() -> bool {
+    // SAFETY: `GetAsyncKeyState` is a read-only async key state query.
+    unsafe { ((GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16) & 0x8000) != 0 }
+}
+
 /// Samples current modifier & mouse-button state synchronously.
 #[inline]
 pub fn current_pointer_modifiers() -> PointerModifiers {

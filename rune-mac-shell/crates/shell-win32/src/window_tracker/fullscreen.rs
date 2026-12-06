@@ -12,10 +12,12 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_THICKFRAME,
+    CURSOR_SHOWING, CURSORINFO, EnumWindows, FindWindowExW, FindWindowW, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GetClipCursor, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -987,4 +989,123 @@ pub fn is_foreground_maximized_on_primary(ignore_hwnds: &[isize]) -> bool {
     let hmon_primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     let hmon_fg = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
     !hmon_primary.is_invalid() && hmon_fg == hmon_primary
+}
+
+/// Snapshot of OS signals determining whether exclusive gaming / cursor-hidden movie playback
+/// requires the bottom Home Indicator to fade out completely (`opacity = 0.0`, no hit rect).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImmersiveHideInput {
+    pub is_d3d_fullscreen: bool,
+    pub cursor_showing: bool,
+    pub cursor_clipped_to_game: bool,
+}
+
+impl Default for ImmersiveHideInput {
+    fn default() -> Self {
+        Self {
+            is_d3d_fullscreen: false,
+            cursor_showing: true,
+            cursor_clipped_to_game: false,
+        }
+    }
+}
+
+/// Pure predicate returning `true` when any immersive condition holds:
+/// 1. `QUNS_RUNNING_D3D_FULL_SCREEN`;
+/// 2. hardware cursor hidden (`(ci.flags & CURSOR_SHOWING) == 0`);
+/// 3. cursor confined to an active game window (`GetClipCursor` < virtual desktop).
+#[inline]
+pub const fn evaluate_immersive_hide(input: ImmersiveHideInput) -> bool {
+    input.is_d3d_fullscreen || !input.cursor_showing || input.cursor_clipped_to_game
+}
+
+/// Pure helper deciding whether `clip_rect` confines cursor movement strictly within a subset of
+/// `virtual_desktop` (and aligns with `foreground_rect` when available).
+#[inline]
+pub fn is_clip_rect_confined_to_window(
+    clip_rect: super::geometry::ScreenRectPx,
+    virtual_desktop: super::geometry::ScreenRectPx,
+    foreground_rect: Option<super::geometry::ScreenRectPx>,
+) -> bool {
+    let vw = virtual_desktop.width();
+    let vh = virtual_desktop.height();
+    let cw = clip_rect.width();
+    let ch = clip_rect.height();
+    if vw <= 0 || vh <= 0 || cw <= 0 || ch <= 0 {
+        return false;
+    }
+    let strictly_smaller = cw < vw.saturating_sub(2) || ch < vh.saturating_sub(2);
+    if !strictly_smaller {
+        return false;
+    }
+    match foreground_rect {
+        Some(fg) if fg.width() > 0 && fg.height() > 0 => {
+            const TOL: i32 = 4;
+            clip_rect.left >= fg.left.saturating_sub(TOL)
+                && clip_rect.top >= fg.top.saturating_sub(TOL)
+                && clip_rect.right <= fg.right.saturating_add(TOL)
+                && clip_rect.bottom <= fg.bottom.saturating_add(TOL)
+        }
+        _ => true,
+    }
+}
+
+/// Samples OS immersive state (`SHQueryUserNotificationState`, `GetCursorInfo`, `GetClipCursor`).
+pub fn query_immersive_hide_snapshot(own_hwnds: &[isize]) -> ImmersiveHideInput {
+    let is_d3d_fullscreen = unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|quns| quns == QUNS_RUNNING_D3D_FULL_SCREEN);
+
+    let mut ci = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    let cursor_showing = if unsafe { GetCursorInfo(&mut ci) }.is_ok() {
+        (ci.flags.0 & CURSOR_SHOWING.0) != 0
+    } else {
+        true
+    };
+
+    let mut cursor_clipped_to_game = false;
+    let mut clip = RECT::default();
+    if unsafe { GetClipCursor(&mut clip) }.is_ok() {
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        let virt = super::geometry::ScreenRectPx::new(
+            vx,
+            vy,
+            vx.saturating_add(vw),
+            vy.saturating_add(vh),
+        );
+        let clip_px = super::geometry::ScreenRectPx::new(
+            clip.left,
+            clip.top,
+            clip.right,
+            clip.bottom,
+        );
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_rect = if !fg.is_invalid()
+            && !own_hwnds.contains(&(fg.0 as isize))
+            && unsafe { IsWindowVisible(fg) }.as_bool()
+        {
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(fg, &mut rc) }.is_ok() {
+                Some(super::geometry::ScreenRectPx::new(
+                    rc.left, rc.top, rc.right, rc.bottom,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        cursor_clipped_to_game = is_clip_rect_confined_to_window(clip_px, virt, fg_rect);
+    }
+
+    ImmersiveHideInput {
+        is_d3d_fullscreen,
+        cursor_showing,
+        cursor_clipped_to_game,
+    }
 }

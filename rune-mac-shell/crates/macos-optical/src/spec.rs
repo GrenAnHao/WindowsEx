@@ -19,6 +19,10 @@ pub const MARK_PROGRESSIVE_BLUR: u32 = 0xFF27_0002;
 pub const MARK_VIBRANT_BLEND: u32 = 0xFF27_0003;
 /// Reserved `El::effect` mark for [`MacosOpticalElExt::conic_wheel`].
 pub const MARK_CONIC_WHEEL: u32 = 0xFF27_0004;
+/// Reserved `El::effect` mark for [`MacosOpticalElExt::squircle_icon`].
+pub const MARK_SQUIRCLE_ICON: u32 = 0xFF27_0005;
+/// Reserved `El::effect` mark for [`MacosOpticalElExt::analytic_dot`].
+pub const MARK_ANALYTIC_DOT: u32 = 0xFF27_0006;
 
 const SPEC_POOL_CAPACITY: usize = 4096;
 
@@ -28,7 +32,7 @@ pub(crate) const BACKDROP_BLUR_WGSL: &str = include_str!("../shaders/backdrop_bl
 /// Returns `true` when `mark` is one of this crate's reserved macOS 27 effect marks.
 #[inline]
 pub const fn is_optical_effect_mark(mark: u32) -> bool {
-    mark >= MARK_LIQUID_GLASS && mark <= MARK_CONIC_WHEEL
+    mark >= MARK_LIQUID_GLASS && mark <= MARK_ANALYTIC_DOT
 }
 
 #[inline]
@@ -44,6 +48,16 @@ pub(crate) fn progressive_blur_wgsl() -> String {
 #[inline]
 pub(crate) fn conic_wheel_wgsl() -> String {
     format!("{CLIP_WGSL}\n{}", include_str!("../shaders/conic_wheel.wgsl"))
+}
+
+#[inline]
+pub(crate) fn squircle_icon_wgsl() -> String {
+    format!("{CLIP_WGSL}\n{}", include_str!("../shaders/squircle_icon.wgsl"))
+}
+
+#[inline]
+pub(crate) fn analytic_dot_wgsl() -> String {
+    format!("{CLIP_WGSL}\n{}", include_str!("../shaders/analytic_dot.wgsl"))
 }
 
 #[inline]
@@ -172,6 +186,9 @@ pub struct CartoucheSpec {
     pub offset: f32,
     /// `true` for the 8 corner-anchored asymmetric variants (`39.01/39.02 × 30.5 pt`).
     pub corner_anchored: bool,
+    /// `true` for compact conjoined Dock tooltip triangles (`arrow_h = 6.0 pt`, `45°` flanks,
+    /// `tip_r = 1.5 pt`, `neck_k = 2.0 pt`, exact Euclidean `sdRoundBox` body).
+    pub compact_tooltip: bool,
 }
 
 impl PartialEq for CartoucheSpec {
@@ -179,6 +196,7 @@ impl PartialEq for CartoucheSpec {
         self.edge == other.edge
             && f32_eq(self.offset, other.offset)
             && self.corner_anchored == other.corner_anchored
+            && self.compact_tooltip == other.compact_tooltip
     }
 }
 
@@ -189,6 +207,7 @@ impl Hash for CartoucheSpec {
         self.edge.hash(state);
         hash_f32(self.offset, state);
         self.corner_anchored.hash(state);
+        self.compact_tooltip.hash(state);
     }
 }
 
@@ -321,6 +340,9 @@ pub struct LiquidGlassSpec {
     pub lip_bezel: bool,
     /// Optional exact 3D Snell optical + 2D jelly deformation pipeline parameters.
     pub physical: Option<PhysicalOpticalParams>,
+    /// Renders `inside_stroke` as a smooth top-lit directional specular rim gradient (used by Dock
+    /// capsule clear-coat rim without stacking extra Rune border quads).
+    pub directional_specular_rim: bool,
 }
 
 impl Default for LiquidGlassSpec {
@@ -345,6 +367,7 @@ impl Default for LiquidGlassSpec {
             dark_mode: false,
             lip_bezel: false,
             physical: None,
+            directional_specular_rim: false,
         }
     }
 }
@@ -436,6 +459,9 @@ impl LiquidGlassSpec {
             if c.corner_anchored {
                 flags |= 64;
             }
+            if c.compact_tooltip {
+                flags |= 2048;
+            }
         }
         if self.dark_mode {
             flags |= 32;
@@ -448,6 +474,9 @@ impl LiquidGlassSpec {
         }
         if self.physical.is_some() {
             flags |= 512;
+        }
+        if self.directional_specular_rim {
+            flags |= 1024;
         }
 
         let (shadow_off_y, shadow_blur) = if let Some(ds) = self.unified_drop_shadow {
@@ -607,6 +636,7 @@ impl PartialEq for LiquidGlassSpec {
             && self.dark_mode == other.dark_mode
             && self.lip_bezel == other.lip_bezel
             && self.physical == other.physical
+            && self.directional_specular_rim == other.directional_specular_rim
     }
 }
 
@@ -649,7 +679,229 @@ impl Hash for LiquidGlassSpec {
         self.dark_mode.hash(state);
         self.lip_bezel.hash(state);
         self.physical.hash(state);
+        self.directional_specular_rim.hash(state);
     }
+}
+
+/// GPU mipmapped `n = 4.0` superellipse icon specification attached via
+/// [`MacosOpticalElExt::squircle_icon`].
+#[derive(Clone, Debug)]
+pub struct SquircleIconSpec {
+    /// Handle carrying linear-premultiplied `256 -> ... -> 1` mipmaps.
+    pub icon: crate::mip_icon::MipmapIconHandle,
+    /// When `true`, clips outer contour analytically with `n = 4.0` superellipse and optionally
+    /// applies an `inner_rim_px` highlight hairline where icon pixels are opaque.
+    pub apply_squircle_mask: bool,
+    /// Normalized superellipse half-extent fraction relative to quad half-size (`224/256 = 0.875`).
+    pub half_extent_frac: f32,
+    /// Inner specular hairline thickness in physical pixels (disabled at `0.0`).
+    pub inner_rim_px: f32,
+    /// Inner specular hairline alpha (disabled at `0.0`).
+    pub inner_rim_alpha: f32,
+    /// Explicit mip LOD bias (`-0.25`: Lanczos mips already keep icons sharp; deeper negative bias undersamples and aliases diagonal art edges).
+    pub lod_bias: f32,
+}
+
+impl SquircleIconSpec {
+    /// Creates a new specification targeting `icon` with canonical `224/256` (`0.875`) macOS tile
+    /// bounds, `lod_bias = -0.25`, and inner specular rim disabled by default.
+    pub fn new(icon: crate::mip_icon::MipmapIconHandle) -> Self {
+        Self {
+            icon,
+            apply_squircle_mask: true,
+            half_extent_frac: 224.0 / 256.0,
+            inner_rim_px: 0.0,
+            inner_rim_alpha: 0.0,
+            lod_bias: -0.25,
+        }
+    }
+
+    /// Configures whether the analytic `n = 4.0` superellipse mask is applied.
+    pub fn with_squircle_mask(mut self, apply: bool) -> Self {
+        self.apply_squircle_mask = apply;
+        self
+    }
+
+    /// Packs this specification into its 32-byte GPU [`SquircleIconUniform`].
+    #[inline]
+    pub fn to_uniform(&self, scale: f32, presence: f32, srgb_blend: bool) -> SquircleIconUniform {
+        SquircleIconUniform {
+            params: [
+                self.half_extent_frac.clamp(0.5, 1.0),
+                self.inner_rim_px.max(0.0),
+                self.inner_rim_alpha.clamp(0.0, 1.0),
+                presence.clamp(0.0, 1.0),
+            ],
+            style: [
+                if srgb_blend { 1.0 } else { 0.0 },
+                if self.apply_squircle_mask { 1.0 } else { 0.0 },
+                scale.max(0.5),
+                self.lod_bias,
+            ],
+        }
+    }
+}
+
+impl PartialEq for SquircleIconSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.icon == other.icon
+            && self.apply_squircle_mask == other.apply_squircle_mask
+            && f32_eq(self.half_extent_frac, other.half_extent_frac)
+            && f32_eq(self.inner_rim_px, other.inner_rim_px)
+            && f32_eq(self.inner_rim_alpha, other.inner_rim_alpha)
+            && f32_eq(self.lod_bias, other.lod_bias)
+    }
+}
+
+impl Eq for SquircleIconSpec {}
+
+impl Hash for SquircleIconSpec {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.icon.hash(state);
+        self.apply_squircle_mask.hash(state);
+        hash_f32(self.half_extent_frac, state);
+        hash_f32(self.inner_rim_px, state);
+        hash_f32(self.inner_rim_alpha, state);
+        hash_f32(self.lod_bias, state);
+    }
+}
+
+/// GPU analytic radial dot specification attached via [`MacosOpticalElExt::analytic_dot`].
+#[derive(Clone, Copy, Debug)]
+pub struct AnalyticDotSpec {
+    /// Straight sRGB RGBA fill (`[r, g, b, a]` in `0.0..=1.0`).
+    pub rgba: [f32; 4],
+}
+
+impl AnalyticDotSpec {
+    /// Constructs an [`AnalyticDotSpec`] from a linear [`rune::Color`], encoding RGB back to
+    /// straight sRGB so `analytic_dot.wgsl` matches Rune's swapchain blending path.
+    pub fn from_color(color: rune::Color) -> Self {
+        Self {
+            rgba: [
+                crate::mip_icon::linear_to_srgb(color.r),
+                crate::mip_icon::linear_to_srgb(color.g),
+                crate::mip_icon::linear_to_srgb(color.b),
+                color.a.clamp(0.0, 1.0),
+            ],
+        }
+    }
+
+    /// Packs this specification into its 32-byte GPU [`AnalyticDotUniform`].
+    #[inline]
+    pub fn to_uniform(&self, scale: f32, presence: f32, srgb_blend: bool) -> AnalyticDotUniform {
+        AnalyticDotUniform {
+            rgba: self.rgba,
+            style: [
+                if srgb_blend { 1.0 } else { 0.0 },
+                scale.max(0.5),
+                presence.clamp(0.0, 1.0),
+                0.0,
+            ],
+        }
+    }
+}
+
+impl PartialEq for AnalyticDotSpec {
+    fn eq(&self, other: &Self) -> bool {
+        arr_eq(&self.rgba, &other.rgba)
+    }
+}
+
+impl Eq for AnalyticDotSpec {}
+
+impl Hash for AnalyticDotSpec {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_arr(&self.rgba, state);
+    }
+}
+
+/// `squircle_icon.wgsl` uniform block (32 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct SquircleIconUniform {
+    pub params: [f32; 4],
+    pub style: [f32; 4],
+}
+
+const _: () = {
+    assert!(size_of::<SquircleIconUniform>() == 32);
+    assert!(size_of::<SquircleIconUniform>().is_multiple_of(16));
+    assert!(offset_of!(SquircleIconUniform, params) == 0);
+    assert!(offset_of!(SquircleIconUniform, style) == 16);
+};
+
+/// `analytic_dot.wgsl` uniform block (32 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct AnalyticDotUniform {
+    pub rgba: [f32; 4],
+    pub style: [f32; 4],
+}
+
+const _: () = {
+    assert!(size_of::<AnalyticDotUniform>() == 32);
+    assert!(size_of::<AnalyticDotUniform>().is_multiple_of(16));
+    assert!(offset_of!(AnalyticDotUniform, rgba) == 0);
+    assert!(offset_of!(AnalyticDotUniform, style) == 16);
+};
+
+/// Exact CPU mirror of `sd_compact_tooltip` in `liquid_glass.wgsl` (physical pixel coordinates
+/// relative to bubble body center) for SDF continuity tests and hit/geometry validation.
+pub fn eval_conjoined_tooltip_sdf(
+    rel_px: [f32; 2],
+    half_px: [f32; 2],
+    corner_r_px: f32,
+    edge: u8,
+    arrow_offset_px: f32,
+    scale: f32,
+) -> f32 {
+    let s = scale.max(0.5);
+    let r = corner_r_px.abs().min(half_px[0].min(half_px[1]));
+    let qx = rel_px[0].abs() - half_px[0] + r;
+    let qy = rel_px[1].abs() - half_px[1] + r;
+    let d_body = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+
+    let q = match edge.min(3) {
+        0 => [rel_px[0] - arrow_offset_px, -(rel_px[1] + half_px[1])],
+        1 => [rel_px[0] - arrow_offset_px, rel_px[1] - half_px[1]],
+        2 => [rel_px[1] - arrow_offset_px, -(rel_px[0] + half_px[0])],
+        _ => [rel_px[1] - arrow_offset_px, rel_px[0] - half_px[0]],
+    };
+    let arrow_h = 6.0 * s;
+    let tip_r = 1.5 * s;
+    let neck_k = 2.0 * s;
+    let h_c = (arrow_h - tip_r).max(1.0);
+    let sink = 4.0 * s;
+    let tri_h = h_c + sink;
+    let dim = [tri_h, tri_h];
+
+    let t = [q[0].abs(), h_c - q[1]];
+    let dot_q = (dim[0] * dim[0] + dim[1] * dim[1]).max(1e-6);
+    let dot_tq = t[0] * dim[0] + t[1] * dim[1];
+    let k1 = (dot_tq / dot_q).clamp(0.0, 1.0);
+    let ax = t[0] - dim[0] * k1;
+    let ay = t[1] - dim[1] * k1;
+    let k2 = (t[0] / dim[0].max(1e-6)).clamp(0.0, 1.0);
+    let bx = t[0] - dim[0] * k2;
+    let by = t[1] - dim[1];
+    let d1x = ax * ax + ay * ay;
+    let d1y = -(t[0] * dim[1] - t[1] * dim[0]);
+    let d2x = bx * bx + by * by;
+    let d2y = -(t[1] - dim[1]);
+    let dx = d1x.min(d2x);
+    let dy = d1y.min(d2y);
+    let sgn = if dy > 0.0 {
+        1.0
+    } else if dy < 0.0 {
+        -1.0
+    } else {
+        0.0
+    };
+    let d_tri = -dx.max(0.0).sqrt() * sgn - tip_r;
+
+    let h = (neck_k - (d_body - d_tri).abs()).max(0.0) / neck_k.max(1e-4);
+    d_body.min(d_tri) - h * h * neck_k * 0.25
 }
 
 /// Operating mode for [`ProgressiveBlurSpec`] / `progressive_blur.wgsl`.
@@ -1072,7 +1324,7 @@ struct SpecPool<T> {
     tick: u64,
 }
 
-impl<T: Copy + Eq + Hash> SpecPool<T> {
+impl<T: Clone + Eq + Hash> SpecPool<T> {
     fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -1104,12 +1356,13 @@ impl<T: Copy + Eq + Hash> SpecPool<T> {
         if self.entries.len() < SPEC_POOL_CAPACITY {
             let idx = self.entries.len();
             let handle = Self::make_handle(epoch, idx);
+            let spec_clone = spec.clone();
             self.entries.push(PoolEntry {
                 spec,
                 handle,
                 last_touch: tick,
             });
-            self.by_spec.insert(spec, idx);
+            self.by_spec.insert(spec_clone, idx);
             return handle;
         }
         let mut victim = self.cursor;
@@ -1127,15 +1380,16 @@ impl<T: Copy + Eq + Hash> SpecPool<T> {
                 victim = idx;
             }
         }
-        let old = self.entries[victim].spec;
+        let old = self.entries[victim].spec.clone();
         self.by_spec.remove(&old);
         let handle = Self::make_handle(epoch, victim);
+        let spec_clone = spec.clone();
         self.entries[victim] = PoolEntry {
             spec,
             handle,
             last_touch: tick,
         };
-        self.by_spec.insert(spec, victim);
+        self.by_spec.insert(spec_clone, victim);
         handle
     }
 
@@ -1147,7 +1401,7 @@ impl<T: Copy + Eq + Hash> SpecPool<T> {
         self.entries
             .get(idx)
             .filter(|e| e.handle == handle)
-            .map(|e| e.spec)
+            .map(|e| e.spec.clone())
     }
 }
 
@@ -1163,6 +1417,16 @@ fn progressive_blur_pool() -> &'static Mutex<SpecPool<ProgressiveBlurSpec>> {
 
 fn conic_wheel_pool() -> &'static Mutex<SpecPool<ConicWheelSpec>> {
     static POOL: OnceLock<Mutex<SpecPool<ConicWheelSpec>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(SpecPool::new()))
+}
+
+fn squircle_icon_pool() -> &'static Mutex<SpecPool<SquircleIconSpec>> {
+    static POOL: OnceLock<Mutex<SpecPool<SquircleIconSpec>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(SpecPool::new()))
+}
+
+fn analytic_dot_pool() -> &'static Mutex<SpecPool<AnalyticDotSpec>> {
+    static POOL: OnceLock<Mutex<SpecPool<AnalyticDotSpec>>> = OnceLock::new();
     POOL.get_or_init(|| Mutex::new(SpecPool::new()))
 }
 
@@ -1208,6 +1472,34 @@ pub(crate) fn lookup_conic_wheel(handle: u32) -> Option<ConicWheelSpec> {
         .lookup(handle)
 }
 
+pub(crate) fn intern_squircle_icon(spec: SquircleIconSpec) -> u32 {
+    squircle_icon_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .intern(spec)
+}
+
+pub(crate) fn lookup_squircle_icon(handle: u32) -> Option<SquircleIconSpec> {
+    squircle_icon_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .lookup(handle)
+}
+
+pub(crate) fn intern_analytic_dot(spec: AnalyticDotSpec) -> u32 {
+    analytic_dot_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .intern(spec)
+}
+
+pub(crate) fn lookup_analytic_dot(handle: u32) -> Option<AnalyticDotSpec> {
+    analytic_dot_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .lookup(handle)
+}
+
 // ============================================================================
 // `rune::El` Builder Extension Trait
 // ============================================================================
@@ -1228,6 +1520,13 @@ pub trait MacosOpticalElExt: Sized {
 
     /// Renders a 360° angular rainbow color wheel (`conic_wheel.wgsl`, `Color Picker - Wheel`).
     fn conic_wheel(self, spec: ConicWheelSpec) -> Self;
+
+    /// Renders a linear-light premultiplied mipmapped icon clipped analytically to an `n = 4.0`
+    /// superellipse with a `0.8 px` inner specular highlight (`squircle_icon.wgsl`).
+    fn squircle_icon(self, spec: SquircleIconSpec) -> Self;
+
+    /// Renders an analytic radial SDF indicator dot (`analytic_dot.wgsl`).
+    fn analytic_dot(self, spec: AnalyticDotSpec) -> Self;
 }
 
 impl MacosOpticalElExt for rune::El {
@@ -1274,6 +1573,24 @@ impl MacosOpticalElExt for rune::El {
         self.effect(MARK_CONIC_WHEEL)
             .effect_backdrop(false)
             .effect_applies_opacity(true)
+            .effect_data([f32::from_bits(handle), 0.0, 0.0, 0.0])
+    }
+
+    fn squircle_icon(self, spec: SquircleIconSpec) -> Self {
+        let handle = intern_squircle_icon(spec);
+        self.effect(MARK_SQUIRCLE_ICON)
+            .effect_backdrop(false)
+            .effect_applies_opacity(true)
+            .effect_bleed(2.0)
+            .effect_data([f32::from_bits(handle), 0.0, 0.0, 0.0])
+    }
+
+    fn analytic_dot(self, spec: AnalyticDotSpec) -> Self {
+        let handle = intern_analytic_dot(spec);
+        self.effect(MARK_ANALYTIC_DOT)
+            .effect_backdrop(false)
+            .effect_applies_opacity(true)
+            .effect_bleed(2.0)
             .effect_data([f32::from_bits(handle), 0.0, 0.0, 0.0])
     }
 }

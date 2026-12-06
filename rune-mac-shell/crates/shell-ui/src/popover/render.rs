@@ -29,10 +29,10 @@ use super::icons::{
     PC_MONITOR_ICON, SPEAKER_ICON, SPEAKER_MUTED_ICON, STACK_EXPLORER_ICON, STACK_FILE_ICON,
     STACK_FOLDER_ICON,
 };
-use super::menu::menu_body;
+use super::menu::{menu_body, submenu_body};
 use super::model::{
     AboutPcState, DOWNLOADS_STACK_OPEN_FOLDER_PREFIX, DOWNLOADS_STACK_OPEN_ITEM_PREFIX,
-    DownloadsStackItem, PopoverContent, PopoverState, popover_corner_radius_dip,
+    DownloadsStackItem, PopoverContent, PopoverMenuItem, PopoverState, popover_corner_radius_dip,
 };
 use super::notification::notification_center_body;
 use super::window_fan::window_fan_body;
@@ -54,25 +54,43 @@ pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
     let mut needs_rebuild = prev_phase != next_phase;
 
     // Advance Control Center iOS floating sheet morph spring (`0.22s, zeta = 0.94`, or
-    // `<= 80ms` critically damped opacity fade under Reduce Motion).
+    // `<= 80ms` critically damped opacity fade under Reduce Motion) capped to 60 Hz.
+    const SHEET_STEP_MIN_DT: f64 = 0.014;
     let mut sheet_active = false;
+    let mut sheet_next_wake: Option<f64> = None;
     if !s.sheet_anim.settled {
-        let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
-        let sheet_spring = if motion_profile.reduce_motion {
-            motion_profile.opacity_spring(SPRING_CC_FLOATING_SHEET)
+        let elapsed = if s.sheet_last_step_now > 0.0 && now > s.sheet_last_step_now {
+            now - s.sheet_last_step_now
         } else {
-            SPRING_CC_FLOATING_SHEET
+            dt as f64
         };
-        if sheet_spring == Spring::NONE {
-            s.sheet_anim.snap_to(s.sheet_anim.target);
-        } else {
-            s.sheet_anim.step(sheet_spring, dt);
-        }
-        needs_rebuild = true;
-        if s.sheet_anim.settled && s.sheet_anim.target <= 0.0 {
-            s.sheet_render_kind = None;
-        } else if !s.sheet_anim.settled {
+        if s.sheet_last_step_now > 0.0 && now > s.sheet_last_step_now && elapsed < SHEET_STEP_MIN_DT
+        {
             sheet_active = true;
+            sheet_next_wake = Some(s.sheet_last_step_now + 1.0 / 60.0);
+        } else {
+            let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+            let sheet_spring = if motion_profile.reduce_motion {
+                motion_profile.opacity_spring(SPRING_CC_FLOATING_SHEET)
+            } else {
+                SPRING_CC_FLOATING_SHEET
+            };
+            if sheet_spring == Spring::NONE {
+                s.sheet_anim.snap_to(s.sheet_anim.target);
+            } else {
+                s.sheet_anim
+                    .step(sheet_spring, elapsed.clamp(1.0 / 120.0, 0.05) as f32);
+            }
+            s.sheet_last_step_now = now;
+            tx.instant();
+            needs_rebuild = true;
+            if s.sheet_anim.settled && s.sheet_anim.target <= 0.0 {
+                s.sheet_render_kind = None;
+                s.sheet_last_step_now = 0.0;
+            } else if !s.sheet_anim.settled {
+                sheet_active = true;
+                sheet_next_wake = Some(now + 1.0 / 60.0);
+            }
         }
     }
 
@@ -87,12 +105,85 @@ pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
     }
 
     if flash_active || sheet_active {
-        tx.wake_at(now + 1.0 / 120.0);
+        let wake_target = if flash_active {
+            now + 1.0 / 120.0
+        } else {
+            sheet_next_wake.unwrap_or(now + 1.0 / 60.0)
+        };
+        tx.wake_at(wake_target);
         if !needs_rebuild {
             tx.live_only();
         }
     }
     needs_rebuild
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_popover_card_chrome(
+    s: &PopoverState,
+    key: String,
+    body: El,
+    needs_card_clip: bool,
+    fixed_size_dip: Option<(f32, f32)>,
+    radius: f32,
+    glass_variant: GlassMaterialVariant,
+    elevation: FloatingElevation,
+    dark: bool,
+    scale: f32,
+    scale_spring: Spring,
+    opacity_spring: Spring,
+    content_open_anim: Anim,
+) -> El {
+    let mut clip_body = col()
+        .key(format!("{key}-clip"))
+        .w_full()
+        .h_full()
+        .radius(radius);
+    if needs_card_clip {
+        clip_body = clip_body.clip_rounded(radius);
+    }
+    let clip_body = clip_body.child(body);
+    let clip_body = if s.confirm_flash.is_some() {
+        clip_body.live_opacity(&s.content_opacity)
+    } else {
+        clip_body.live_opacity(s.content_opacity.smooth_with(content_open_anim))
+    };
+
+    let card_shell = apply_glass_surface(
+        col().key(key).radius(radius),
+        glass_variant,
+        dark,
+        s.reduce_transparency,
+    );
+    let card_shell = if let Some((cw, ch)) = fixed_size_dip {
+        apply_floating_elevation_shadow(card_shell.size(cw, ch), elevation, dark)
+    } else {
+        card_shell.w_full().h_full()
+    };
+
+    let mut card = apply_popover_dual_hairline_bezel_with_accessibility(
+        card_shell,
+        scale,
+        dark,
+        s.reduce_transparency,
+    )
+    .origin(0.5, 0.0)
+    .live_scale(s.enter_scale.smooth(scale_spring))
+    .on_mount(|state: &mut PopoverState, _tx: &mut Tx| {
+        if state.is_open && state.confirm_flash.is_none() {
+            state.enter_scale.set(1.0);
+            state.enter_opacity.set(1.0);
+            state.content_opacity.set(1.0);
+        }
+    })
+    .child(clip_body);
+
+    if s.confirm_flash.is_some() {
+        card = card.live_opacity(&s.enter_opacity);
+    } else {
+        card = card.live_opacity(s.enter_opacity.smooth(opacity_spring));
+    }
+    card
 }
 
 /// Declarative Rune view for the shared frosted-glass `PopoverWindow`.
@@ -105,6 +196,170 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
     let radius = popover_corner_radius_dip(&s.content);
     let flash = s.active_confirm_flash();
     let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+
+    let is_panel = matches!(
+        s.content,
+        PopoverContent::ControlCenter(_)
+            | PopoverContent::NetworkMenu(_)
+            | PopoverContent::NotificationCenter(_)
+            | PopoverContent::AboutPc(_)
+    );
+    let enter_spring = if s.hover_switch_instant {
+        TRANSITION_MENU_HOVER_SWITCH
+    } else if is_panel {
+        SPRING_PANEL_POP
+    } else {
+        TRANSITION_MENU_OPEN
+    };
+    let scale_spring = motion_profile.spring_or_instant(enter_spring);
+    let opacity_spring = motion_profile.opacity_spring(enter_spring);
+    let content_open_anim =
+        popover_content_open_anim(is_panel, s.hover_switch_instant, s.reduce_motion);
+    let needs_card_clip = !matches!(
+        s.content,
+        PopoverContent::ControlCenter(_) | PopoverContent::NetworkMenu(_)
+    );
+    let glass_variant = if matches!(s.content, PopoverContent::VolumeHud { .. }) {
+        GlassMaterialVariant::Clear
+    } else {
+        GlassMaterialVariant::Regular
+    };
+    let elevation = if is_panel {
+        FloatingElevation::Panel
+    } else {
+        FloatingElevation::Popover
+    };
+    let margin = s.shadow_margin_dip.max(0.0);
+
+    let root = el()
+        .key("popover-root")
+        .w_full()
+        .h_full()
+        .focusable(true)
+        .no_focus_ring()
+        .on_key_preview(|state: &mut PopoverState, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                if state.handle_escape_key(Some(tx)) {
+                    return true;
+                }
+                if let Some(cb) = &state.callbacks.on_dismiss {
+                    cb();
+                }
+                return true;
+            }
+            false
+        });
+
+    if let PopoverContent::Menu { title, items } = &s.content
+        && let Some(layout) = s.active_menu_layout_dip()
+        && let Some(sr) = layout.submenu_rect
+        && let Some(open_idx) = s.open_submenu_index
+        && let Some(PopoverMenuItem::Submenu {
+            items: sub_items, ..
+        }) = items.get(open_idx)
+    {
+        let pr = layout.parent_rect;
+        let parent_body = menu_body(
+            title.as_deref(),
+            items,
+            dark,
+            flash,
+            s.option_alt_held,
+            s.hovered_menu_index,
+            s.open_submenu_index,
+            s.reduce_transparency,
+        );
+        let sub_body = submenu_body(
+            sub_items,
+            dark,
+            flash,
+            s.option_alt_held,
+            s.hovered_submenu_item_index,
+        );
+        let mut parent_card = build_popover_card_chrome(
+            s,
+            format!("popover-card-{}", s.open_generation),
+            parent_body,
+            true,
+            if margin > 0.0 {
+                Some((pr[2], pr[3]))
+            } else {
+                None
+            },
+            radius,
+            glass_variant,
+            elevation,
+            dark,
+            scale,
+            scale_spring,
+            opacity_spring,
+            content_open_anim,
+        )
+        .absolute(pr[0], pr[1]);
+        if margin <= 0.0 {
+            parent_card = parent_card.size(pr[2], pr[3]);
+        }
+        let mut sub_card = build_popover_card_chrome(
+            s,
+            format!("popover-submenu-card-{}-{}", s.open_generation, open_idx),
+            sub_body,
+            true,
+            if margin > 0.0 {
+                Some((sr[2], sr[3]))
+            } else {
+                None
+            },
+            radius,
+            glass_variant,
+            elevation,
+            dark,
+            scale,
+            scale_spring,
+            opacity_spring,
+            content_open_anim,
+        )
+        .absolute(sr[0], sr[1]);
+        if margin <= 0.0 {
+            sub_card = sub_card.size(sr[2], sr[3]);
+        }
+
+        let (tw, th) = layout.total_size;
+        let mut group = el()
+            .key(format!("popover-menu-group-{}", s.open_generation))
+            .size(tw, th)
+            .child(parent_card)
+            .child(sub_card);
+        if let Some(br) = layout.bridge_rect {
+            group = group.child(
+                el().key("popover-submenu-bridge")
+                    .absolute(br[0], br[1])
+                    .size(br[2], br[3])
+                    .hit()
+                    .on_hover_change(|_: &mut PopoverState, _, _| {}),
+            );
+        }
+
+        return if margin > 0.0 {
+            let outer_pad = 1.0_f32.min(margin);
+            let inner_pad = (margin - outer_pad).max(0.0);
+            let shadow_clip = el()
+                .key("popover-shadow-clip")
+                .w_full()
+                .h_full()
+                .clip_fade(
+                    POPOVER_SOFT_CLIP_EDGE_DIP,
+                    POPOVER_SOFT_CLIP_EDGE_DIP,
+                    POPOVER_SOFT_CLIP_EDGE_DIP,
+                    POPOVER_SOFT_CLIP_BOTTOM_DIP,
+                )
+                .padding(inner_pad)
+                .child(group);
+            root.padding(outer_pad).child(shadow_clip)
+        } else {
+            root.child(group)
+        };
+    }
+
     let body = match &s.content {
         PopoverContent::Menu { title, items } => menu_body(
             title.as_deref(),
@@ -113,6 +368,8 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
             flash,
             s.option_alt_held,
             s.hovered_menu_index,
+            s.open_submenu_index,
+            s.reduce_transparency,
         ),
         PopoverContent::ControlCenter(cc) => {
             control_center_body(s, cc, dark, scale, s.reduce_transparency, motion_profile)
@@ -164,105 +421,21 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
         ),
     };
 
-    let is_panel = matches!(
-        s.content,
-        PopoverContent::ControlCenter(_)
-            | PopoverContent::NetworkMenu(_)
-            | PopoverContent::NotificationCenter(_)
-            | PopoverContent::AboutPc(_)
-    );
-    let enter_spring = if s.hover_switch_instant {
-        TRANSITION_MENU_HOVER_SWITCH
-    } else if is_panel {
-        SPRING_PANEL_POP
-    } else {
-        TRANSITION_MENU_OPEN
-    };
-    let scale_spring = motion_profile.spring_or_instant(enter_spring);
-    let opacity_spring = motion_profile.opacity_spring(enter_spring);
-    let content_open_anim =
-        popover_content_open_anim(is_panel, s.hover_switch_instant, s.reduce_motion);
-
-    let clip_body = col()
-        .key("popover-card-clip")
-        .w_full()
-        .h_full()
-        .radius(radius)
-        .clip_rounded(radius)
-        .child(body);
-    let clip_body = if s.confirm_flash.is_some() {
-        clip_body.live_opacity(&s.content_opacity)
-    } else {
-        clip_body.live_opacity(s.content_opacity.smooth_with(content_open_anim))
-    };
-
-    let glass_variant = if matches!(s.content, PopoverContent::VolumeHud { .. }) {
-        GlassMaterialVariant::Clear
-    } else {
-        GlassMaterialVariant::Regular
-    };
-    let margin = s.shadow_margin_dip.max(0.0);
-    let mut card_shell = apply_glass_surface(
-        col()
-            .key(format!("popover-card-{}", s.open_generation))
-            .radius(radius),
+    let card = build_popover_card_chrome(
+        s,
+        format!("popover-card-{}", s.open_generation),
+        body,
+        needs_card_clip,
+        (margin > 0.0).then(|| s.card_size_dip()),
+        radius,
         glass_variant,
+        elevation,
         dark,
-        s.reduce_transparency,
-    );
-    card_shell = if margin > 0.0 {
-        let (cw, ch) = s.card_size_dip();
-        let elevation = if is_panel {
-            FloatingElevation::Panel
-        } else {
-            FloatingElevation::Popover
-        };
-        apply_floating_elevation_shadow(card_shell.size(cw, ch), elevation, dark)
-    } else {
-        card_shell.w_full().h_full()
-    };
-
-    let mut card = apply_popover_dual_hairline_bezel_with_accessibility(
-        card_shell,
         scale,
-        dark,
-        s.reduce_transparency,
-    )
-        .origin(0.5, 0.0)
-        .live_scale(s.enter_scale.smooth(scale_spring))
-        .on_mount(|state: &mut PopoverState, _tx: &mut Tx| {
-            if state.is_open && state.confirm_flash.is_none() {
-                state.enter_scale.set(1.0);
-                state.enter_opacity.set(1.0);
-                state.content_opacity.set(1.0);
-            }
-        })
-        .child(clip_body);
-
-    card = if s.confirm_flash.is_some() {
-        card.live_opacity(&s.enter_opacity)
-    } else {
-        card.live_opacity(s.enter_opacity.smooth(opacity_spring))
-    };
-
-    let root = el()
-        .key("popover-root")
-        .w_full()
-        .h_full()
-        .focusable(true)
-        .no_focus_ring()
-        .on_key_preview(|state: &mut PopoverState, ev: &KeyEvent, tx: &mut Tx| {
-            if ev.key == Key::Escape {
-                if state.handle_escape_key(Some(tx)) {
-                    return true;
-                }
-                if let Some(cb) = &state.callbacks.on_dismiss {
-                    cb();
-                }
-                return true;
-            }
-            false
-        });
+        scale_spring,
+        opacity_spring,
+        content_open_anim,
+    );
 
     if margin > 0.0 {
         let outer_pad = 1.0_f32.min(margin);

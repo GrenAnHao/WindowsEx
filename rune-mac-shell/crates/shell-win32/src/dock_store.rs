@@ -13,15 +13,14 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    SEE_MASK_DEFAULT, SHGSI_ICON, SHGSI_ICONLOCATION, SHGSI_LARGEICON, SHGSI_SYSICONINDEX,
-    SHIL_JUMBO, SHQUERYRBINFO, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL,
-    SHERB_NOCONFIRMATION, SHELLEXECUTEINFOW, SHEmptyRecycleBinW, SHGetImageList,
-    SHGetStockIconInfo, SHQueryRecycleBinW, ShellExecuteExW,
+    SEE_MASK_DEFAULT, SHGSI_ICONLOCATION, SHGSI_SYSICONINDEX, SHIL_JUMBO, SHQUERYRBINFO,
+    SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL, SHERB_NOCONFIRMATION, SHELLEXECUTEINFOW,
+    SHEmptyRecycleBinW, SHGetImageList, SHGetStockIconInfo, SHQueryRecycleBinW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{HICON, PrivateExtractIconsW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::icons::{IconRgba, downscale_icon_rgba_fast, hicon_to_rgba};
+use crate::icons::{IconRgba, hicon_to_rgba, normalize_icon_to_square};
 use crate::monitor_topology::DockEdge;
 use crate::raii::OwnedHIcon;
 use crate::window_tracker::{
@@ -638,6 +637,35 @@ impl PinStore {
     /// Pins `shortcut` if not already present and persists to disk.
     /// Returns `Ok(true)` if newly added, `Ok(false)` if already pinned.
     pub fn pin_app(&mut self, shortcut: PinnedShortcut) -> Result<bool> {
+        if self.contains_shortcut(&shortcut) {
+            return Ok(false);
+        }
+
+        self.pins.push(shortcut);
+        self.save()?;
+        Ok(true)
+    }
+
+    /// Pins `shortcut` at pinned slot `index` (clamped to the end) if not already present, e.g.
+    /// when a running/recent Dock icon is dropped between two pinned icons, and atomically
+    /// persists the list (rolling the in-memory insert back if the write fails).
+    /// Returns `Ok(true)` if newly inserted, `Ok(false)` if already pinned (no disk I/O).
+    pub fn pin_app_at(&mut self, shortcut: PinnedShortcut, index: usize) -> Result<bool> {
+        if self.contains_shortcut(&shortcut) {
+            return Ok(false);
+        }
+        let at = index.min(self.pins.len());
+        self.pins.insert(at, shortcut);
+        if let Err(err) = self.save() {
+            self.pins.remove(at);
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    /// Returns `true` when `shortcut` matches an existing pin by normalized `app_id` or `exe_path`
+    /// (with identical Chromium-style `profile_directory`).
+    fn contains_shortcut(&self, shortcut: &PinnedShortcut) -> bool {
         let norm_id = normalize_app_id(&shortcut.app_id);
         let norm_exe = shortcut.exe_path.as_deref().map(normalize_path_key);
         let norm_prof = shortcut
@@ -645,7 +673,7 @@ impl PinStore {
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase());
 
-        let already = self.pins.iter().any(|p| {
+        self.pins.iter().any(|p| {
             let p_prof = p
                 .profile_directory
                 .as_deref()
@@ -659,14 +687,7 @@ impl PinStore {
                                 .as_deref()
                                 .is_some_and(|pe| normalize_path_key(pe) == *ex)
                     }))
-        });
-        if already {
-            return Ok(false);
-        }
-
-        self.pins.push(shortcut);
-        self.save()?;
-        Ok(true)
+        })
     }
 
     /// Unpins `app_id` (case-insensitive) and persists to disk.
@@ -2086,7 +2107,9 @@ fn extract_icon_from_resource_dll(path_wide: &[u16], icon_index: i32, size: i32)
 }
 
 /// Extracts the crisp Windows 11 Dock-tier (`256x256`) Recycle Bin stock icon
-/// (`SIID_RECYCLER` when empty, `SIID_RECYCLERFULL` when non-empty).
+/// (`SIID_RECYCLER` when empty, `SIID_RECYCLERFULL` when non-empty) strictly via
+/// `SHGetStockIconInfo(..., SHGSI_SYSICONINDEX)` + `SHGetImageList(SHIL_JUMBO)` (or native
+/// `256x256` resource fallback) normalized with high-quality Lanczos3 resampling (never `SHGSI_LARGEICON`).
 pub fn extract_recycle_bin_icon(is_empty: bool) -> Option<IconRgba> {
     let _com = ComGuard::init_sta();
     let target_px = crate::icons::DOCK_ICON_SIZE;
@@ -2096,29 +2119,12 @@ pub fn extract_recycle_bin_icon(is_empty: bool) -> Option<IconRgba> {
         SIID_RECYCLERFULL
     };
 
-    // 1. Primary: SHGetStockIconInfo(SHGSI_ICONLOCATION) -> native PrivateExtractIconsW
-    let mut sii_loc = SHSTOCKICONINFO {
-        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
-        ..Default::default()
+    let opaque_span = |ic: &IconRgba| -> u32 {
+        crate::icons::opaque_max_dim_for_icon(ic)
     };
-    if unsafe { SHGetStockIconInfo(siid, SHGSI_ICONLOCATION, &mut sii_loc) }.is_ok() {
-        let nul = sii_loc
-            .szPath
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(sii_loc.szPath.len());
-        if nul > 0
-            && let Some(rgba) = extract_icon_from_resource_dll(
-                &sii_loc.szPath[..=nul.min(259)],
-                sii_loc.iIcon,
-                target_px as i32,
-            )
-        {
-            return Some(downscale_icon_rgba_fast(rgba, target_px));
-        }
-    }
 
-    // 2. Fallback: Jumbo Shell Image List downscaled cleanly via fast 2x2 integer box filter.
+    // 1. Primary: SHGetStockIconInfo(SHGSI_SYSICONINDEX) -> SHGetImageList(SHIL_JUMBO) 256x256.
+    let mut best: Option<IconRgba> = None;
     let mut sii_idx = SHSTOCKICONINFO {
         cbSize: size_of::<SHSTOCKICONINFO>() as u32,
         ..Default::default()
@@ -2129,31 +2135,51 @@ pub fn extract_recycle_bin_icon(is_empty: bool) -> Option<IconRgba> {
         && !hicon.0.is_null()
     {
         let _guard = OwnedHIcon(hicon);
-        if let Ok(rgba) = hicon_to_rgba(hicon) {
-            return Some(downscale_icon_rgba_fast(rgba, target_px));
+        if let Ok(rgba) = hicon_to_rgba(hicon)
+            && opaque_span(&rgba) > 0
+        {
+            best = Some(rgba);
         }
     }
 
-    // 3. Fallback: SHGetStockIconInfo(SHGSI_ICON | SHGSI_LARGEICON).
-    let mut sii = SHSTOCKICONINFO {
-        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
-        ..Default::default()
-    };
-    if unsafe { SHGetStockIconInfo(siid, SHGSI_ICON | SHGSI_LARGEICON, &mut sii) }.is_ok()
-        && !sii.hIcon.0.is_null()
-    {
-        let _guard = OwnedHIcon(sii.hIcon);
-        if let Ok(rgba) = hicon_to_rgba(sii.hIcon) {
-            return Some(rgba);
+    // 2. If Jumbo returned a small/stamped asset (< 128px), also try SHGSI_ICONLOCATION -> PrivateExtractIconsW(256).
+    if best.as_ref().is_none_or(|ic| opaque_span(ic) < 128) {
+        let mut sii_loc = SHSTOCKICONINFO {
+            cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { SHGetStockIconInfo(siid, SHGSI_ICONLOCATION, &mut sii_loc) }.is_ok() {
+            let nul = sii_loc
+                .szPath
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(sii_loc.szPath.len());
+            if nul > 0
+                && let Some(rgba) = extract_icon_from_resource_dll(
+                    &sii_loc.szPath[..=nul.min(259)],
+                    sii_loc.iIcon,
+                    target_px as i32,
+                )
+                && opaque_span(&rgba) > best.as_ref().map_or(0, opaque_span)
+            {
+                best = Some(rgba);
+            }
         }
     }
 
-    // 4. Final fallback: direct Windows 10/11 imageres.dll stock Recycle Bin resource IDs (-55 empty / -54 full).
-    let imageres_w = w!(r"C:\Windows\System32\imageres.dll");
-    let imageres = unsafe { imageres_w.as_wide() };
-    let res_id = if is_empty { -55 } else { -54 };
-    extract_icon_from_resource_dll(imageres, res_id, target_px as i32)
-        .map(|rgba| downscale_icon_rgba_fast(rgba, target_px))
+    // 3. Final fallback: direct Windows 10/11 imageres.dll stock Recycle Bin resource IDs (-55 empty / -54 full).
+    if best.as_ref().is_none_or(|ic| opaque_span(ic) < 128) {
+        let imageres_w = w!(r"C:\Windows\System32\imageres.dll");
+        let imageres = unsafe { imageres_w.as_wide() };
+        let res_id = if is_empty { -55 } else { -54 };
+        if let Some(rgba) = extract_icon_from_resource_dll(imageres, res_id, target_px as i32)
+            && opaque_span(&rgba) > best.as_ref().map_or(0, opaque_span)
+        {
+            best = Some(rgba);
+        }
+    }
+
+    best.map(|ic| normalize_icon_to_square(ic.width, ic.height, ic.pixels))
 }
 
 /// Opens the Recycle Bin folder (`shell:RecycleBinFolder`) in File Explorer.

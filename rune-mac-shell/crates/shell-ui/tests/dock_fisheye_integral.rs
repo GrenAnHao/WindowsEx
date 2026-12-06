@@ -80,9 +80,8 @@ fn build_18_icon_dock_state(canvas_w: f32) -> DockState {
     state.set_recycle_bin(RecycleBinViewState {
         is_empty: true,
         item_count: 0,
-        icon: rune::Pixels::new(),
-        has_icon: false,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     });
     assert_eq!(state.total_slot_count(), 18);
     assert_eq!(state.layout_config().divider_count(state.items.len()), 2);

@@ -1,6 +1,8 @@
 //! Deterministic interaction state machines shared between `shell-app` runtime orchestration
 //! and automated Layer-3 verification tests (`interaction_fsm.rs`).
 
+use crate::dpi::DisplayDescriptor;
+use crate::monitor_topology::MonitorTopology;
 use crate::window_tracker::ScreenRectPx;
 
 // ---------------------------------------------------------------------------
@@ -24,6 +26,14 @@ pub const PEEK_HIDE_DELAY_MS: u64 = 180;
 pub const PEEK_KEEP_OPEN_BUFFER_DIP: f32 = 12.0;
 /// Upward vertical headroom above the resting Dock pill covering 1.48x fisheye-magnified icons.
 pub const DOCK_FISHEYE_HEADROOM_DIP: f32 = 26.0;
+/// Safety buffer margin (DIPs) around the expanded Dock bounds when woken via Home Indicator (`14.0 DIP`).
+pub const HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP: f32 = 14.0;
+/// Continuous cursor-leave delay (`320 ms`) before hiding a Home-Indicator-woken Dock.
+pub const HOME_INDICATOR_DOCK_HIDE_DELAY_MS: u64 = 320;
+/// Fast downward fling velocity threshold (`1100.0 DIP/s`) triggering `28 ms` covered-seam pass-through recheck.
+pub const HOME_INDICATOR_FAST_FLING_VY_DIP_PER_SEC: f32 = 1100.0;
+/// Micro delayed pass-through verification window (`28 ms`) for covered bottom seams.
+pub const HOME_INDICATOR_SEAM_RECHECK_MS: u64 = 28;
 /// Thickness of the covered vertical seam band (`[mon.bottom - 5 DIP, mon.bottom)`) above a
 /// lower stacked display where deliberate slow hover dwell may wake or recall the Dock.
 pub const COVERED_SEAM_STRIP_DIP: f32 = 5.0;
@@ -256,15 +266,41 @@ pub fn compute_expanded_dock_keep_open_rect_px(
     animated_x_span_dip: (f32, f32),
     scale: f32,
 ) -> ScreenRectPx {
+    compute_expanded_dock_keep_open_rect_px_with_margin(
+        dock_window_origin_px,
+        monitor_bottom_px,
+        resting_pill_dip,
+        animated_x_span_dip,
+        scale,
+        PEEK_KEEP_OPEN_BUFFER_DIP,
+    )
+}
+
+/// Configurable version of [`compute_expanded_dock_keep_open_rect_px`] using explicit `margin_dip`
+/// (e.g., [`HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP`] = `14.0 DIP`) while clamping bottom strictly to
+/// `monitor_bottom_px`.
+pub fn compute_expanded_dock_keep_open_rect_px_with_margin(
+    dock_window_origin_px: (i32, i32),
+    monitor_bottom_px: i32,
+    resting_pill_dip: (f32, f32, f32, f32),
+    animated_x_span_dip: (f32, f32),
+    scale: f32,
+    margin_dip: f32,
+) -> ScreenRectPx {
     let s = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
+    let margin = if margin_dip.is_finite() && margin_dip >= 0.0 {
+        margin_dip
+    } else {
+        PEEK_KEEP_OPEN_BUFFER_DIP
+    };
     let (rx, ry, rw, _) = resting_pill_dip;
-    let min_x_dip = rx.min(animated_x_span_dip.0) - PEEK_KEEP_OPEN_BUFFER_DIP;
-    let max_x_dip = (rx + rw).max(animated_x_span_dip.1) + PEEK_KEEP_OPEN_BUFFER_DIP;
-    let min_y_dip = (ry - DOCK_FISHEYE_HEADROOM_DIP - PEEK_KEEP_OPEN_BUFFER_DIP).max(0.0);
+    let min_x_dip = rx.min(animated_x_span_dip.0) - margin;
+    let max_x_dip = (rx + rw).max(animated_x_span_dip.1) + margin;
+    let min_y_dip = (ry - DOCK_FISHEYE_HEADROOM_DIP - margin).max(0.0);
 
     let left = dock_window_origin_px
         .0
@@ -341,17 +377,37 @@ impl DockAutoHideMachine {
         self.leave_since_ms = None;
     }
 
+    /// Immediately primes peek-open state (used when woken from bottom Home Indicator).
+    pub fn force_peek_open(&mut self) {
+        self.dock_peek_active = true;
+        self.edge_dwell_since_ms = None;
+        self.leave_since_ms = None;
+        self.has_ticked = true;
+        self.prev_dodge_mode = true;
+    }
+
     /// Advances the hysteresis state machine for `input` using default [`PEEK_WAKE_DWELL_MS`].
     pub fn update(&mut self, input: DockAutoHideInput) -> DockAutoHideDecision {
         self.update_with_delay(input, PEEK_WAKE_DWELL_MS)
     }
 
     /// Advances the hysteresis state machine for `input` with a configurable `wake_dwell_ms`
-    /// (e.g. `200ms` default or `0ms` instant wake).
+    /// (e.g. `200ms` default or `0ms` instant wake) and legacy `> 180ms` hide delay.
     pub fn update_with_delay(
         &mut self,
         input: DockAutoHideInput,
         wake_dwell_ms: u64,
+    ) -> DockAutoHideDecision {
+        self.update_with_delays(input, wake_dwell_ms, PEEK_HIDE_DELAY_MS + 1)
+    }
+
+    /// Advances the hysteresis state machine with explicit `wake_dwell_ms` and inclusive
+    /// `hide_delay_ms` (`now_ms - left_at >= hide_delay_ms`).
+    pub fn update_with_delays(
+        &mut self,
+        input: DockAutoHideInput,
+        wake_dwell_ms: u64,
+        hide_delay_ms: u64,
     ) -> DockAutoHideDecision {
         let dodge_mode = input.user_auto_hide || input.should_dodge_windows;
 
@@ -399,7 +455,7 @@ impl DockAutoHideMachine {
                 self.leave_since_ms = None;
             } else {
                 let left_at = *self.leave_since_ms.get_or_insert(input.now_ms);
-                if input.now_ms.saturating_sub(left_at) > PEEK_HIDE_DELAY_MS {
+                if input.now_ms.saturating_sub(left_at) >= hide_delay_ms {
                     self.dock_peek_active = false;
                     self.leave_since_ms = None;
                 }
@@ -1026,7 +1082,22 @@ impl FullscreenOverlayPeek {
         self.dock_leave_since_ms = None;
     }
 
+    /// Immediately primes Dock peek-open state under normal fullscreen (Home Indicator wake).
+    pub fn force_dock_peek_open(&mut self) {
+        self.dock_active = true;
+        self.dock_edge_since_ms = None;
+        self.dock_leave_since_ms = None;
+    }
+
     pub fn update(&mut self, input: FullscreenOverlayPeekInput) -> FullscreenOverlayPeekDecision {
+        self.update_with_hide_delay(input, PEEK_HIDE_DELAY_MS + 1)
+    }
+
+    pub fn update_with_hide_delay(
+        &mut self,
+        input: FullscreenOverlayPeekInput,
+        dock_hide_delay_ms: u64,
+    ) -> FullscreenOverlayPeekDecision {
         if !input.is_fullscreen {
             self.reset();
             return FullscreenOverlayPeekDecision {
@@ -1051,7 +1122,7 @@ impl FullscreenOverlayPeek {
             }
         }
 
-        // Bottom Dock 4 DIP edge + configurable autohide_delay_ms overlay peek.
+        // Bottom Dock edge / Home Indicator overlay peek with configurable leave delay.
         if input.dock_popover_open {
             self.dock_active = true;
             self.dock_edge_since_ms = None;
@@ -1073,7 +1144,7 @@ impl FullscreenOverlayPeek {
                 self.dock_leave_since_ms = None;
             } else {
                 let left_at = *self.dock_leave_since_ms.get_or_insert(input.now_ms);
-                if input.now_ms.saturating_sub(left_at) > PEEK_HIDE_DELAY_MS {
+                if input.now_ms.saturating_sub(left_at) >= dock_hide_delay_ms {
                     self.dock_active = false;
                     self.dock_leave_since_ms = None;
                 }
@@ -1834,6 +1905,256 @@ impl MenuSessionFsm {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// iPadOS-Style Bottom Home Indicator Geometry & Pure WM_MOUSEMOVE Wake FSM
+// ---------------------------------------------------------------------------
+
+const HOME_INDICATOR_WIN_W_DIP: f32 = 180.0;
+const HOME_INDICATOR_WIN_H_DIP: f32 = 20.0;
+const HOME_INDICATOR_HIT_W_DIP: f32 = 168.0;
+const HOME_INDICATOR_HIT_H_DIP: f32 = 16.0;
+const HOME_INDICATOR_VISUAL_W_DIP: f32 = 134.0;
+const HOME_INDICATOR_VISUAL_H_DIP: f32 = 5.0;
+const HOME_INDICATOR_VISUAL_GAP_DIP: f32 = 7.0;
+
+/// Exact physical pixel geometry for a monitor's bottom Home Indicator host window, `HTCLIENT`
+/// pointer trigger strip (`168 x 16 DIP`), visual capsule (`134 x 5 DIP` floating `7 DIP` above
+/// bottom), and covered bottom-seam classification.
+///
+/// Hard invariant: `window_rect_px.bottom <= monitor_rect_px.bottom` and
+/// `pill_hit_screen_rect_px.bottom <= monitor_rect_px.bottom` (0 px intrusion into lower monitors).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HomeIndicatorMonitorGeometry {
+    pub hmonitor: isize,
+    pub monitor_rect_px: ScreenRectPx,
+    pub dpi_scale: f32,
+    pub window_rect_px: ScreenRectPx,
+    pub pill_hit_screen_rect_px: ScreenRectPx,
+    /// Local client `(left, top, right, bottom)` inside `window_rect_px` for `set_interactive_client_rect`.
+    pub pill_hit_client_rect_px: (i32, i32, i32, i32),
+    pub visual_capsule_screen_rect_px: ScreenRectPx,
+    pub has_covered_bottom_seam: bool,
+}
+
+/// Computes pixel-exact Home Indicator geometry for `desc`, strictly inside `mon.rc_monitor`.
+pub fn compute_home_indicator_geometry(
+    desc: &DisplayDescriptor,
+    topology: &MonitorTopology,
+) -> HomeIndicatorMonitorGeometry {
+    let (ml, mt, mr, mb) = desc.metrics.monitor_rect_px();
+    let monitor_rect_px = ScreenRectPx::new(ml, mt, mr, mb);
+    let scale = if desc.metrics.scale.is_finite() && desc.metrics.scale > 0.0 {
+        desc.metrics.scale
+    } else {
+        1.0
+    };
+    let mon_w = (mr - ml).max(1);
+    let mon_h = (mb - mt).max(1);
+    let center_x = ml.saturating_add(mon_w / 2);
+
+    let win_w = (HOME_INDICATOR_WIN_W_DIP * scale)
+        .round()
+        .clamp(1.0, mon_w as f32) as i32;
+    let win_h = (HOME_INDICATOR_WIN_H_DIP * scale)
+        .round()
+        .clamp(1.0, mon_h as f32) as i32;
+    let win_left = (center_x.saturating_sub(win_w / 2)).clamp(ml, mr.saturating_sub(win_w));
+    let win_top = mb.saturating_sub(win_h).max(mt);
+    let window_rect_px = ScreenRectPx::new(win_left, win_top, win_left.saturating_add(win_w), mb);
+
+    let hit_w = (HOME_INDICATOR_HIT_W_DIP * scale)
+        .round()
+        .clamp(1.0, win_w as f32) as i32;
+    let hit_h = (HOME_INDICATOR_HIT_H_DIP * scale)
+        .round()
+        .clamp(1.0, win_h as f32) as i32;
+    let hit_left =
+        (center_x.saturating_sub(hit_w / 2)).clamp(win_left, window_rect_px.right - hit_w);
+    let hit_top = mb.saturating_sub(hit_h).max(win_top);
+    let hit_right = hit_left.saturating_add(hit_w);
+    let pill_hit_screen_rect_px = ScreenRectPx::new(hit_left, hit_top, hit_right, mb);
+    let pill_hit_client_rect_px = (
+        hit_left.saturating_sub(win_left),
+        hit_top.saturating_sub(win_top),
+        hit_right.saturating_sub(win_left),
+        mb.saturating_sub(win_top),
+    );
+
+    let vis_w = (HOME_INDICATOR_VISUAL_W_DIP * scale)
+        .round()
+        .clamp(1.0, hit_w as f32) as i32;
+    let vis_h = (HOME_INDICATOR_VISUAL_H_DIP * scale)
+        .round()
+        .clamp(1.0, hit_h as f32) as i32;
+    let vis_gap = (HOME_INDICATOR_VISUAL_GAP_DIP * scale).round().max(0.0) as i32;
+    let vis_bottom = mb.saturating_sub(vis_gap).max(hit_top.saturating_add(vis_h));
+    let vis_top = vis_bottom.saturating_sub(vis_h).max(win_top);
+    let vis_left =
+        (center_x.saturating_sub(vis_w / 2)).clamp(hit_left, hit_right.saturating_sub(vis_w));
+    let visual_capsule_screen_rect_px = ScreenRectPx::new(
+        vis_left,
+        vis_top,
+        vis_left.saturating_add(vis_w),
+        vis_bottom.min(mb),
+    );
+
+    let has_covered_bottom_seam = [hit_left, center_x, hit_right.saturating_sub(1)]
+        .into_iter()
+        .any(|probe_x| topology.is_covered_bottom_seam(desc.hmonitor, probe_x));
+
+    HomeIndicatorMonitorGeometry {
+        hmonitor: desc.hmonitor,
+        monitor_rect_px,
+        dpi_scale: scale,
+        window_rect_px,
+        pill_hit_screen_rect_px,
+        pill_hit_client_rect_px,
+        visual_capsule_screen_rect_px,
+        has_covered_bottom_seam,
+    }
+}
+
+/// Input to [`HomeIndicatorWakeMachine::on_mouse_move`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HomeIndicatorMoveInput {
+    pub now_ms: u64,
+    pub cursor_px: (i32, i32),
+    pub monitor_bottom_px: i32,
+    pub dpi_scale: f32,
+    pub covered_bottom_seam: bool,
+    pub left_button_down: bool,
+    pub immersive_hidden: bool,
+    /// Optional externally measured downward velocity (`DIP/s`, positive downward). When `None`,
+    /// the machine derives `vy` from its previous sample inside `1..=250 ms`.
+    pub vertical_speed_override_dip_per_sec: Option<f32>,
+}
+
+/// Deterministic decision returned by [`HomeIndicatorWakeMachine`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeIndicatorWakeDecision {
+    Idle,
+    SuppressedLeftDrag,
+    SuppressedImmersive,
+    PendingRecheck { deadline_ms: u64 },
+    CancelledPassThrough,
+    WakeNow,
+}
+
+/// Pure `WM_MOUSEMOVE` trigger & covered-seam pass-through filter for a monitor Home Indicator.
+///
+/// - Physical exposed bottom edges wake at **`0 ms`** immediately on first `WM_MOUSEMOVE` inside the
+///   `168 x 16 DIP` `HTCLIENT` strip (zero `WM_INPUT` required — works seamlessly in RDP/ToDesk/Parsec).
+/// - Covered upper-monitor seams above a lower display wake immediately (`0 ms`) for normal pointer
+///   speeds (`vy <= 1100 DIP/s`), and open a brief **`28 ms`** recheck for ultra-fast downward
+///   flings (`vy > 1100 DIP/s`), cancelling cleanly if the cursor has crossed below `mon.bottom`.
+#[derive(Debug, Clone, Default)]
+pub struct HomeIndicatorWakeMachine {
+    pending_deadline_ms: Option<u64>,
+    last_sample: Option<((i32, i32), u64)>,
+}
+
+impl HomeIndicatorWakeMachine {
+    pub const fn new() -> Self {
+        Self {
+            pending_deadline_ms: None,
+            last_sample: None,
+        }
+    }
+
+    #[inline]
+    pub const fn pending_deadline_ms(&self) -> Option<u64> {
+        self.pending_deadline_ms
+    }
+
+    pub fn reset(&mut self) {
+        self.pending_deadline_ms = None;
+        self.last_sample = None;
+    }
+
+    pub fn on_mouse_move(&mut self, input: HomeIndicatorMoveInput) -> HomeIndicatorWakeDecision {
+        let computed_vy = match input.vertical_speed_override_dip_per_sec {
+            Some(v) if v.is_finite() => v,
+            Some(_) => 0.0,
+            None => self
+                .last_sample
+                .map_or(0.0, |(prev_px, prev_ms)| {
+                    compute_cursor_velocity_dip_per_sec(
+                        prev_px,
+                        prev_ms,
+                        input.cursor_px,
+                        input.now_ms,
+                        input.dpi_scale,
+                    )
+                    .1
+                }),
+        };
+        self.last_sample = Some((input.cursor_px, input.now_ms));
+
+        if input.immersive_hidden {
+            self.pending_deadline_ms = None;
+            return HomeIndicatorWakeDecision::SuppressedImmersive;
+        }
+        if input.left_button_down {
+            self.pending_deadline_ms = None;
+            return HomeIndicatorWakeDecision::SuppressedLeftDrag;
+        }
+        if !input.covered_bottom_seam {
+            self.pending_deadline_ms = None;
+            return HomeIndicatorWakeDecision::WakeNow;
+        }
+
+        if let Some(deadline_ms) = self.pending_deadline_ms {
+            if input.cursor_px.1 >= input.monitor_bottom_px {
+                self.pending_deadline_ms = None;
+                return HomeIndicatorWakeDecision::CancelledPassThrough;
+            }
+            if input.now_ms >= deadline_ms {
+                self.pending_deadline_ms = None;
+                return HomeIndicatorWakeDecision::WakeNow;
+            }
+            return HomeIndicatorWakeDecision::PendingRecheck { deadline_ms };
+        }
+
+        if computed_vy > HOME_INDICATOR_FAST_FLING_VY_DIP_PER_SEC {
+            let deadline_ms = input.now_ms.saturating_add(HOME_INDICATOR_SEAM_RECHECK_MS);
+            self.pending_deadline_ms = Some(deadline_ms);
+            HomeIndicatorWakeDecision::PendingRecheck { deadline_ms }
+        } else {
+            HomeIndicatorWakeDecision::WakeNow
+        }
+    }
+
+    pub fn evaluate_recheck(
+        &mut self,
+        now_ms: u64,
+        cursor_px: Option<(i32, i32)>,
+        monitor_bottom_px: i32,
+        left_button_down: bool,
+        immersive_hidden: bool,
+    ) -> HomeIndicatorWakeDecision {
+        let Some(deadline_ms) = self.pending_deadline_ms else {
+            return HomeIndicatorWakeDecision::Idle;
+        };
+        if immersive_hidden {
+            self.pending_deadline_ms = None;
+            return HomeIndicatorWakeDecision::SuppressedImmersive;
+        }
+        if left_button_down {
+            self.pending_deadline_ms = None;
+            return HomeIndicatorWakeDecision::SuppressedLeftDrag;
+        }
+        if cursor_px.is_some_and(|(_, cy)| cy >= monitor_bottom_px) {
+            self.pending_deadline_ms = None;
+            return HomeIndicatorWakeDecision::CancelledPassThrough;
+        }
+        if now_ms >= deadline_ms {
+            self.pending_deadline_ms = None;
+            return HomeIndicatorWakeDecision::WakeNow;
+        }
+        HomeIndicatorWakeDecision::PendingRecheck { deadline_ms }
+    }
+}
 
 #[cfg(test)]
 mod tests;

@@ -9,13 +9,15 @@ use shell_compositor::{PopoverAnchor, is_alt_key_down};
 use shell_ui::{
     DownloadsStackItem, MENUBAR_HEIGHT_DIP, MENUBAR_TRAY_ITEM_W_DIP, MenuBarPopoverTrigger,
     MenuBarTriggerKind, NETWORK_POPOVER_WIDTH_DIP, PopoverContent, PopoverMenuItem, UiLocale,
-    build_apple_menu_items, build_apps_launcher_dock_menu, build_dock_settings_menu_full,
-    build_downloads_stack_menu, build_trash_menu, build_window_menu_items,
-    build_workspace_menu_items, is_virtual_apps_launcher_id,
+    build_apple_menu_items_with_search_hotkey, build_apps_launcher_dock_menu,
+    build_dock_settings_menu_full, build_downloads_stack_menu, build_trash_menu,
+    build_window_menu_items, build_workspace_menu_items, is_virtual_apps_launcher_id,
+    menubar::{menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor},
 };
 use shell_win32::{
-    DEFAULT_FOLDER_STACK_LIMIT, hidden_app_hwnds, is_hwnd_app_hidden, is_window_topmost,
-    list_recent_folder_items, log_info, resolve_downloads_folder,
+    DEFAULT_FOLDER_STACK_LIMIT, MenuSessionEvent, MenuSessionState, MenuSessionTrigger,
+    cancel_previous_tray_menu_owner, get_cursor_pos_px, hidden_app_hwnds, is_hwnd_app_hidden,
+    is_window_topmost, list_recent_folder_items, log_info, resolve_downloads_folder,
 };
 
 use crate::spotlight::SpotlightController;
@@ -40,9 +42,13 @@ fn language_switch_menu_label(locale: UiLocale) -> &'static str {
     }
 }
 
-pub(super) fn build_apple_popover_content(locale: UiLocale, runtime: &ShellRuntime) -> PopoverContent {
+pub(super) fn build_apple_popover_content(
+    locale: UiLocale,
+    search_hotkey: &str,
+    runtime: &ShellRuntime,
+) -> PopoverContent {
     let auto_hide = runtime.dock_auto_hide_enabled.load(Ordering::Acquire);
-    let mut items = build_apple_menu_items(locale, auto_hide);
+    let mut items = build_apple_menu_items_with_search_hotkey(locale, auto_hide, search_hotkey);
     // Insert one-click language switch right alongside shell preferences.
     let insert_pos = items
         .iter()
@@ -104,7 +110,14 @@ pub fn build_dock_app_menu_content(
         UiLocale::EnUs => s.menu_open_windows_header,
     };
 
+    let is_background_tray_resident = runtime.is_entry_background_tray_resident(&entry);
     let mut items = Vec::new();
+    if is_background_tray_resident && entry.windows.is_empty() {
+        items.push(PopoverMenuItem::action(
+            format!("dock:show_main:{}", entry.app_id),
+            s.menu_show_main_window,
+        ));
+    }
     if !entry.windows.is_empty() {
         items.push(PopoverMenuItem::Header(open_windows_header.into()));
         for w in entry.windows.iter().take(8) {
@@ -194,7 +207,7 @@ pub fn build_dock_app_menu_content(
     );
     items.push(
         PopoverMenuItem::action(format!("dock:quit:{}", entry.app_id), s.menu_quit)
-            .enabled(entry.is_running)
+            .enabled(entry.is_running || is_background_tray_resident)
             .alt(format!("dock:force_quit:{}", entry.app_id), s.menu_force_quit)
             .alt_destructive(true),
     );
@@ -365,7 +378,7 @@ fn build_menubar_trigger_payload(
                 anchor_x_dip: (anchor_x_dip - 12.0).max(6.0),
                 menubar_height_dip: MENUBAR_HEIGHT_DIP,
             },
-            build_apple_popover_content(locale, runtime),
+            build_apple_popover_content(locale, hotkey_label, runtime),
         ),
         MenuBarPopoverTrigger::WindowMenu { anchor_x_dip } => (
             PopoverAnchor::BelowMenuBar {
@@ -427,6 +440,76 @@ pub fn handle_menubar_trigger(
     spotlight: &Arc<Mutex<SpotlightController>>,
 ) {
     handle_menubar_trigger_on_monitor(trigger, None, runtime, popovers, spotlight);
+}
+
+/// Global `Win+X` quick-link hotkey handler: toggles the top-left MenuBar menu cleanly on the
+/// active cursor/focus monitor and settles the session in `StickyOpen` without activating a HWND.
+pub fn toggle_apple_menu_from_hotkey(
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+    spotlight: &Arc<Mutex<SpotlightController>>,
+) {
+    if let Ok(mut ctrl) = popovers.lock()
+        && ctrl.active_menubar_trigger() == Some(MenuBarTriggerKind::AppleMenu)
+    {
+        ctrl.close(runtime);
+        return;
+    }
+
+    let topology = runtime.current_monitor_topology();
+    let cursor_desc =
+        get_cursor_pos_px().and_then(|(cx, cy)| topology.monitor_at_point(cx, cy).copied());
+    let focus_hmon = runtime.active_focus_monitor();
+    let target_desc = cursor_desc
+        .or_else(|| topology.find_by_hmonitor(focus_hmon).copied())
+        .or_else(|| topology.primary().copied());
+    let monitor_ctx = target_desc
+        .map(|desc| {
+            let layout = crate::layout::compute_shell_layout_from_metrics(desc.metrics);
+            let mb_hwnd = runtime.menubar_hwnd_for_monitor(desc.hmonitor);
+            PopoverMonitorContext::for_menubar(desc.hmonitor, desc.metrics, layout, mb_hwnd)
+        })
+        .unwrap_or_else(|| PopoverMonitorContext::primary(runtime));
+
+    let per_mon = menubar_trigger_rects_dip_for_monitor(
+        monitor_ctx.monitor_id,
+        MenuBarTriggerKind::AppleMenu,
+        f32::NAN,
+    );
+    let rects = if per_mon.is_empty() {
+        menubar_trigger_rects_dip(MenuBarTriggerKind::AppleMenu, f32::NAN)
+    } else {
+        per_mon
+    };
+    let anchor_x_dip = rects
+        .first()
+        .map(|r| r[0] + r[2] * 0.5)
+        .filter(|x| x.is_finite() && *x > 0.0)
+        .unwrap_or(20.0);
+
+    cancel_previous_tray_menu_owner();
+    runtime.set_active_focus_monitor(monitor_ctx.monitor_id);
+    if runtime.menu_session_state() != MenuSessionState::Idle {
+        runtime.force_close_menu_session();
+    }
+    let _ = runtime.handle_menu_session(MenuSessionEvent::PressMenuBarTrigger {
+        trigger: MenuSessionTrigger::Apple,
+    });
+    handle_menubar_trigger_on_monitor(
+        MenuBarPopoverTrigger::AppleMenu { anchor_x_dip },
+        Some(monitor_ctx),
+        runtime,
+        popovers,
+        spotlight,
+    );
+    let _ = runtime.handle_menu_session(MenuSessionEvent::ReleasePointer {
+        on_menubar_trigger: Some(MenuSessionTrigger::Apple),
+        in_menubar: true,
+        popover_hit: None,
+    });
+    if let Ok(ctrl) = popovers.lock() {
+        ctrl.sync_dismiss_guard_paused(runtime);
+    }
 }
 
 

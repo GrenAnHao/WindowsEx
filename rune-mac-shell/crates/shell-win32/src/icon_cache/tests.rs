@@ -59,8 +59,8 @@ fn disk_icon_cache_roundtrip_hit_miss_and_corrupt_rejection() {
 }
 
 #[test]
-fn disk_icon_cache_version_2_invalidates_stale_v1_files() {
-    assert_eq!(ICON_CACHE_VERSION, 2);
+fn disk_icon_cache_version_5_invalidates_stale_older_files() {
+    assert_eq!(ICON_CACHE_VERSION, 5);
 
     let dir = unique_test_dir("version-mismatch");
     let _ = fs::remove_dir_all(&dir);
@@ -74,24 +74,27 @@ fn disk_icon_cache_version_2_invalidates_stale_v1_files() {
     };
     cache
         .write_straight(key, &icon)
-        .expect("write v2 icon cache entry");
+        .expect("write v3 icon cache entry");
     assert_eq!(cache.read_straight(key), Some(icon));
 
-    // Rewrite header version field (bytes 8..12) to old v1 -> must miss so stale small stamps
-    // are regenerated cleanly.
+    // Rewrite header version field (bytes 8..12) to old v2 and v1 -> must miss so stale small
+    // or CPU-clipped stamps are regenerated cleanly with 256px SHIL_JUMBO + bleed.
     let entry_path = cache.entry_path(key);
     let mut raw = fs::read(&entry_path).expect("read cached entry");
     assert_eq!(
         u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
-        2,
-        "header must store ICON_CACHE_VERSION == 2"
+        5,
+        "header must store ICON_CACHE_VERSION == 5"
     );
-    raw[8..12].copy_from_slice(&1u32.to_le_bytes());
-    fs::write(&entry_path, &raw).expect("write v1 header");
-    assert!(
-        cache.read_straight(key).is_none(),
-        "stale v1 icon cache entry must automatically miss under v2"
-    );
+    // v3 entries may hold nearest-neighbour blow-ups; v4 entries hold streaked full-bleed corners.
+    for old_ver in [4u32, 3u32, 2u32, 1u32] {
+        raw[8..12].copy_from_slice(&old_ver.to_le_bytes());
+        fs::write(&entry_path, &raw).expect("write old header version");
+        assert!(
+            cache.read_straight(key).is_none(),
+            "stale v{old_ver} icon cache entry must automatically miss under v5"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

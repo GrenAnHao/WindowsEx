@@ -24,13 +24,15 @@ use shell_win32::{
     ComGuard, DisplayDescriptor, DockMigrationAction, DockMigrationConfig,
     DockMigrationController, DockMigrationInput, EdgeSummonConfig, EdgeSummonGate,
     EdgeSummonInput, EdgeSummonScenario, FullscreenOverlayPeek, FullscreenOverlayPeekInput,
-    FullscreenTransitionEvent, FullscreenTransitionMachine, MonitorTopology, MonitorWindowMode,
-    SubOverlayHoldLock, enumerate_all_monitor_metrics, format_macos_datetime_localized,
+    FullscreenTransitionEvent, FullscreenTransitionMachine, HOME_INDICATOR_DOCK_HIDE_DELAY_MS,
+    HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP, ImmersiveHideInput, MonitorTopology, MonitorWindowMode,
+    SubOverlayHoldLock, compute_expanded_dock_keep_open_rect_px_with_margin,
+    enumerate_all_monitor_metrics, evaluate_immersive_hide, format_macos_datetime_localized,
     get_system_status_localized, is_cursor_at_top_wake_edge, is_foreground_location_dirty,
     is_native_popup_menu_open, is_window_movesize_active, log_info, probe_foreground_window_mode,
-    query_active_focus_monitor, query_monitor_metrics_for_hwnd, query_monitor_window_modes,
-    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
-    trim_process_working_set,
+    query_active_focus_monitor, query_immersive_hide_snapshot, query_monitor_metrics_for_hwnd,
+    query_monitor_window_modes, take_external_foreground_zorder_dirty,
+    take_foreground_location_dirty, trim_process_working_set,
 };
 
 use crate::apps_launcher::AppsLauncherController;
@@ -46,7 +48,7 @@ use crate::spotlight::SpotlightController;
 use crate::state::{
     DockAutoHideInput, DockAutoHideMachine, DockSlotHit, ShellRuntime,
     TopmostReassertCoalescer, WindowFanAction, WindowFanHoveredSlot, WindowFanTickInput,
-    compute_expanded_dock_keep_open_rect_px, is_cursor_at_bottom_wake_edge,
+    is_cursor_at_bottom_wake_edge,
 };
 use crate::watchdog::{UiStage, enter_ui_stage, monotonic_now_ms};
 
@@ -58,7 +60,9 @@ use super::dock_compositor::{
     DOCK_VSYNC_ENTER_HINT, DockCompositorState, PendingDockPostAction, PendingDockReposition,
     enqueue_dock_reposition, is_escape_key_down, keep_open_popover_above_dock,
     publish_live_dock_monitor_width_dip, reassert_non_fullscreen_menubars_topmost,
+    reassert_visible_home_indicators_topmost,
 };
+use super::home_indicator_host::HomeIndicatorHost;
 use super::menubar_compositor::{MenuBarCompositorState, SecondaryMenuBarHost};
 
 /// Starts the event-driven [`crate::os_services::OsServicesHub`] (0 Hz idle polling for Audio,
@@ -694,13 +698,10 @@ pub(crate) fn apply_live_display_layout(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn dispatch_dock_reposition_to_target(
+fn dispatch_dock_reposition_with_post_action(
     target: DisplayDescriptor,
-    animate_present: bool,
-    present_duration_ms: u64,
-    reduce_motion: bool,
-    remain_hidden_if_snap: bool,
+    post_action: Option<PendingDockPostAction>,
+    next_hidden: bool,
     runtime: &Arc<ShellRuntime>,
     dock_compositor: &Arc<Mutex<DockCompositorState>>,
     popovers: &Arc<Mutex<PopoverController>>,
@@ -715,7 +716,6 @@ pub(crate) fn dispatch_dock_reposition_to_target(
     let next_layout = compute_monitor_shell_layout(target.metrics, app_count, dock_cfg);
     publish_live_dock_monitor_width_dip(next_layout.monitor_width_dip());
     runtime.update_active_dock_layout(target.hmonitor, next_layout);
-    let next_hidden = !animate_present && remain_hidden_if_snap;
     runtime
         .dock_currently_hidden
         .store(next_hidden, Ordering::Release);
@@ -735,6 +735,29 @@ pub(crate) fn dispatch_dock_reposition_to_target(
         });
     }
 
+    enqueue_dock_reposition(
+        PendingDockReposition {
+            layout: next_layout,
+            preserve_zorder: true,
+            post_action,
+        },
+        Some(dock_compositor),
+        runtime,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_dock_reposition_to_target(
+    target: DisplayDescriptor,
+    animate_present: bool,
+    present_duration_ms: u64,
+    reduce_motion: bool,
+    remain_hidden_if_snap: bool,
+    runtime: &Arc<ShellRuntime>,
+    dock_compositor: &Arc<Mutex<DockCompositorState>>,
+    popovers: &Arc<Mutex<PopoverController>>,
+) {
+    let next_hidden = !animate_present && remain_hidden_if_snap;
     let fade_ms = if reduce_motion { 75 } else { 0 };
     let post_action = if animate_present {
         Some(PendingDockPostAction::AnimatePresent {
@@ -746,14 +769,29 @@ pub(crate) fn dispatch_dock_reposition_to_target(
             remain_hidden: remain_hidden_if_snap,
         })
     };
-    enqueue_dock_reposition(
-        PendingDockReposition {
-            layout: next_layout,
-            preserve_zorder: true,
-            post_action,
-        },
-        Some(dock_compositor),
+    dispatch_dock_reposition_with_post_action(
+        target,
+        post_action,
+        next_hidden,
         runtime,
+        dock_compositor,
+        popovers,
+    );
+}
+
+pub(crate) fn dispatch_dock_wake_from_home_indicator_to_target(
+    target: DisplayDescriptor,
+    runtime: &Arc<ShellRuntime>,
+    dock_compositor: &Arc<Mutex<DockCompositorState>>,
+    popovers: &Arc<Mutex<PopoverController>>,
+) {
+    dispatch_dock_reposition_with_post_action(
+        target,
+        Some(PendingDockPostAction::WakeFromHomeIndicator),
+        false,
+        runtime,
+        dock_compositor,
+        popovers,
     );
 }
 
@@ -767,6 +805,7 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
     spotlight: Arc<Mutex<SpotlightController>>,
     apps_launcher: Arc<Mutex<AppsLauncherController>>,
     secondary_menubar_host: Arc<Mutex<SecondaryMenuBarHost>>,
+    home_indicator_host: Arc<Mutex<HomeIndicatorHost>>,
     volume_hud: Arc<Mutex<VolumeHudController>>,
     volume_hud_visible: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
@@ -808,6 +847,8 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
             let mut cached_fs_monitors: HashSet<isize> = HashSet::new();
             let mut cached_menubar_mode = MenuBarBackdropMode::TahoeTransparent;
             let mut was_cursor_hitting_dock = false;
+            let mut cached_immersive_snap: Option<ImmersiveHideInput> = None;
+            let mut last_immersive_probe_ms: Option<u64> = None;
 
             while !stop_flag.load(Ordering::Acquire) {
                 let now_ms = started_at.elapsed().as_millis() as u64;
@@ -904,6 +945,10 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                 );
 
                 let cursor_opt = sync_cursor_screen_point();
+                let mono_now_ms = monotonic_now_ms();
+                if let Some((cx, cy)) = cursor_opt {
+                    runtime.publish_cursor_sample(cx, cy, mono_now_ms);
+                }
                 let motion_cfg = runtime.current_motion_config();
                 let wake_dwell_ms = u64::from(motion_cfg.measured.dock_autohide_delay_ms);
                 let mb_fs_exit_delay_ms = if runtime.effective_reduce_motion() {
@@ -1068,12 +1113,26 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                 }
                 if topmost_coalescer.take_due(now_ms) {
                     reassert_non_fullscreen_menubars_topmost(&runtime);
+                    reassert_visible_home_indicators_topmost(&runtime);
                     keep_open_popover_above_dock(&runtime);
                 }
 
+                let immersive_probe_due = cached_immersive_snap.is_none()
+                    || discrete_due
+                    || last_immersive_probe_ms
+                        .is_none_or(|prev| now_ms.saturating_sub(prev) >= 180)
+                    || (cursor_opt != last_cursor
+                        && cached_immersive_snap.is_some_and(evaluate_immersive_hide));
+                if immersive_probe_due {
+                    let own_hwnds = runtime.own_hwnds_vec();
+                    cached_immersive_snap = Some(query_immersive_hide_snapshot(&own_hwnds));
+                    last_immersive_probe_ms = Some(now_ms);
+                }
+                let immersive_hidden = cached_immersive_snap.is_some_and(evaluate_immersive_hide);
+
                 let effective_smart_dodge = runtime.dodge_maximized_enabled.load(Ordering::Acquire)
                     && motion_cfg.tunables.dock_maximized_policy == MaximizedDockPolicy::SmartDodge;
-                let cached_should_dodge = cached_dock_fs
+                let mut cached_should_dodge = cached_dock_fs
                     || (effective_smart_dodge
                         && cached_dock_mode == MonitorWindowMode::Win11MaximizedOrBottomSnap);
                 runtime
@@ -1338,6 +1397,106 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                     }
                 }
 
+                // Consume instant pure-WM_MOUSEMOVE Home Indicator wake or cross-monitor recall.
+                if let Some(wake_req) = runtime.take_pending_home_indicator_dock_wake() {
+                    let current_dock_hmon = runtime.active_dock_monitor();
+                    same_mon_edge_gate.reset();
+                    if wake_req.monitor_id == current_dock_hmon {
+                        if cached_dock_fs {
+                            dock_fs_peek.force_dock_peek_open();
+                            fs_dock_peeking = true;
+                        } else {
+                            machine.force_peek_open();
+                        }
+                        runtime.dock_currently_hidden.store(false, Ordering::Release);
+                        runtime.dock_peek_active.store(true, Ordering::Release);
+                        runtime.set_dock_hide_progress(0.0);
+                        let dc_ui = Arc::clone(&dock_compositor);
+                        let suppress_topmost = cached_dock_mode.is_exclusive_d3d();
+                        let fs_now = cached_dock_fs;
+                        runtime.dock_handle.update(move |state, _| {
+                            let _stage = enter_ui_stage(UiStage::DockSync);
+                            let resting = state.current_resting_bounds();
+                            if let Ok(mut comp) = dc_ui.lock() {
+                                if fs_now {
+                                    comp.set_fullscreen_hidden(false, false, resting);
+                                    comp.set_auto_hidden(false);
+                                } else {
+                                    comp.set_auto_hidden_with_topmost(false, !suppress_topmost);
+                                }
+                            }
+                            state.wake_from_home_indicator();
+                        });
+                        runtime.wake_dock_surface();
+                    } else if let Some(target) = topology.find_by_hmonitor(wake_req.monitor_id) {
+                        runtime.cancel_active_dock_drag();
+                        if runtime.is_dock_popover_open() {
+                            let rt_close = Arc::clone(&runtime);
+                            let pop_close = Arc::clone(&popovers);
+                            runtime.dock_handle.update(move |_, _| {
+                                if rt_close.is_dock_popover_open()
+                                    && let Ok(mut ctrl) = pop_close.try_lock()
+                                {
+                                    ctrl.close(&rt_close);
+                                }
+                            });
+                        }
+                        if apps_launcher.try_lock().is_ok_and(|a| a.is_open()) {
+                            let rt_close = Arc::clone(&runtime);
+                            let apps_close = Arc::clone(&apps_launcher);
+                            runtime.dock_handle.update(move |_, _| {
+                                if let Ok(mut apps) = apps_close.try_lock()
+                                    && apps.is_open()
+                                {
+                                    apps.close(&rt_close);
+                                }
+                            });
+                        }
+
+                        migration_ctrl.set_active_dock_monitor(target.hmonitor);
+                        dock_fs_machine = FullscreenTransitionMachine::new();
+                        dock_fs_peek.reset();
+                        fs_dock_peeking = false;
+                        machine.reset_peek();
+
+                        cached_dock_mode = cached_monitor_modes
+                            .get(&target.hmonitor)
+                            .copied()
+                            .unwrap_or(MonitorWindowMode::NormalFloating);
+                        let target_is_fs = cached_fs_monitors.contains(&target.hmonitor)
+                            || cached_dock_mode.is_fullscreen();
+                        cached_dock_fs = target_is_fs;
+                        cached_should_dodge = target_is_fs
+                            || (effective_smart_dodge
+                                && cached_dock_mode == MonitorWindowMode::Win11MaximizedOrBottomSnap);
+                        runtime
+                            .dock_dodge_active
+                            .store(cached_should_dodge, Ordering::Release);
+                        runtime
+                            .fullscreen_active
+                            .store(target_is_fs, Ordering::Release);
+                        runtime.dock_currently_hidden.store(false, Ordering::Release);
+                        runtime.dock_peek_active.store(true, Ordering::Release);
+                        runtime.set_dock_hide_progress(0.0);
+
+                        if target_is_fs {
+                            let _ = dock_fs_machine.update(now_ms, true);
+                            let _ = dock_fs_machine.update(now_ms.saturating_add(1_000), true);
+                            fs_dock_peeking = true;
+                            dock_fs_peek.force_dock_peek_open();
+                        } else if user_auto_hide || cached_should_dodge {
+                            machine.force_peek_open();
+                        }
+
+                        dispatch_dock_wake_from_home_indicator_to_target(
+                            *target,
+                            &runtime,
+                            &dock_compositor,
+                            &popovers,
+                        );
+                    }
+                }
+
                 // Refresh active Dock monitor geometry after possible migration reposition above.
                 let dock_layout = runtime.current_dock_layout();
                 let dock_monitor = dock_layout.monitor_bounds_px();
@@ -1351,12 +1510,18 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                     &dock_metrics,
                 );
                 let anim_x_span = runtime.dock_anim_x_span_dip(resting_pill);
-                let expanded_keep_open = compute_expanded_dock_keep_open_rect_px(
+                let expanded_keep_open = compute_expanded_dock_keep_open_rect_px_with_margin(
                     dock_layout.dock_pos_px,
                     dock_monitor.bottom,
-                    resting_pill,
+                    (
+                        resting_pill.x,
+                        resting_pill.y,
+                        resting_pill.width,
+                        resting_pill.height,
+                    ),
                     anim_x_span,
                     dock_scale,
+                    HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP,
                 );
 
                 let dock_popover_open = runtime.is_dock_popover_open();
@@ -1419,6 +1584,7 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                                 });
                             }
                             FullscreenTransitionEvent::FinishHide => {
+                                runtime.set_dock_hide_progress(1.0);
                                 runtime.set_dock_drag_active(false);
                                 runtime.set_dock_drag_click_suppressed(false);
                                 let dock_comp_ui = Arc::clone(&dock_compositor);
@@ -1440,6 +1606,11 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                                 runtime
                                     .dock_currently_hidden
                                     .store(dock_remain_hidden, Ordering::Release);
+                                if !dock_remain_hidden {
+                                    runtime.set_dock_hide_progress(0.0);
+                                } else {
+                                    runtime.set_dock_hide_progress(1.0);
+                                }
                                 let dock_comp_ui = Arc::clone(&dock_compositor);
                                 runtime.dock_handle.update(move |state, _| {
                                     let _stage = enter_ui_stage(UiStage::WindowLifecycle);
@@ -1512,23 +1683,27 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                                     expanded_keep_open.contains_point(cx, cy)
                                 });
 
-                            let peek_dec = dock_fs_peek.update(FullscreenOverlayPeekInput {
-                                now_ms,
-                                is_fullscreen: true,
-                                cursor_at_top_2dip: false,
-                                cursor_in_menubar: false,
-                                menubar_popover_open: false,
-                                cursor_at_bottom_4dip,
-                                cursor_in_dock,
-                                dock_popover_open: dock_hold_visible || dock_drag_active,
-                                dock_autohide_delay_ms: 0,
-                            });
+                            let peek_dec = dock_fs_peek.update_with_hide_delay(
+                                FullscreenOverlayPeekInput {
+                                    now_ms,
+                                    is_fullscreen: true,
+                                    cursor_at_top_2dip: false,
+                                    cursor_in_menubar: false,
+                                    menubar_popover_open: false,
+                                    cursor_at_bottom_4dip,
+                                    cursor_in_dock,
+                                    dock_popover_open: dock_hold_visible || dock_drag_active,
+                                    dock_autohide_delay_ms: 0,
+                                },
+                                HOME_INDICATOR_DOCK_HIDE_DELAY_MS,
+                            );
 
                             if peek_dec.show_dock_overlay != fs_dock_peeking {
                                 fs_dock_peeking = peek_dec.show_dock_overlay;
                                 let show = fs_dock_peeking;
                                 runtime.dock_currently_hidden.store(!show, Ordering::Release);
                                 runtime.dock_peek_active.store(show, Ordering::Release);
+                                runtime.set_dock_hide_progress(if show { 0.0 } else { 1.0 });
                                 if !show {
                                     runtime.set_dock_drag_active(false);
                                     runtime.set_dock_drag_click_suppressed(false);
@@ -1613,7 +1788,7 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                         let cursor_in_expanded_dock = cursor_opt
                             .is_some_and(|(cx, cy)| expanded_keep_open.contains_point(cx, cy));
 
-                        let decision = machine.update_with_delay(
+                        let decision = machine.update_with_delays(
                             DockAutoHideInput {
                                 now_ms,
                                 user_auto_hide,
@@ -1623,6 +1798,7 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                                 dock_popover_open: dock_hold_visible || dock_drag_active,
                             },
                             0,
+                            HOME_INDICATOR_DOCK_HIDE_DELAY_MS,
                         );
                         runtime
                             .dock_peek_active
@@ -1871,6 +2047,16 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                     }
                 }
 
+                // 5b. Multi-monitor Home Indicator visibility, immersive suppression & 28 ms recheck.
+                let hi_fast_tick = HomeIndicatorHost::sync_visibility_and_rechecks_unlocked(
+                    &home_indicator_host,
+                    &runtime,
+                    mono_now_ms,
+                    cursor_opt,
+                    immersive_hidden,
+                    &cached_fs_monitors,
+                );
+
                 // 6. Window Fan hover-dwell (`400 ms`) & `150 ms` seam-crossing grace on the
                 //    single global Dock (strictly non-activating & suppressed on drag/menu).
                 let mut hovered_fan_target: Option<(WindowFanHoveredSlot, PopoverMonitorContext)> =
@@ -1973,7 +2159,9 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
 
                 let cursor_moved = cursor_opt != last_cursor;
                 last_cursor = cursor_opt;
-                let sleep_ms = if cursor_moved
+                let sleep_ms = if hi_fast_tick {
+                    10
+                } else if cursor_moved
                     || dirty
                     || topmost_coalescer.has_pending()
                     || any_active_motion
@@ -1988,7 +2176,7 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                 } else {
                     CURSOR_IDLE_TICK_MS
                 };
-                thread::sleep(Duration::from_millis(sleep_ms));
+                runtime.wait_autohide_poller_tick(Duration::from_millis(sleep_ms));
             }
         })
         .expect("spawn shell-app-fullscreen-autohide")

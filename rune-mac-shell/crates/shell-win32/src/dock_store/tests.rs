@@ -763,3 +763,44 @@ fn decode_apps_recent_json_accepts_legacy_payload_without_aumid() {
     let roundtrip = decode_apps_recent_json(&reencoded).expect("roundtrip apps_recent");
     assert_eq!(roundtrip, decoded);
 }
+
+#[test]
+fn pin_store_pin_app_at_inserts_at_drop_slot_and_dedupes() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rune-mac-shell-pinstore-pin-at-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let json_path = tmp_dir.join("dock_pins.json");
+
+    let pin = |id: &str, exe: &str| PinnedShortcut {
+        app_id: id.into(),
+        title: id.into(),
+        exe_path: Some(PathBuf::from(exe)),
+        launch_path: PathBuf::from(exe),
+        profile_directory: None,
+    };
+    fn ids(pins: &[PinnedShortcut]) -> Vec<&str> {
+        pins.iter().map(|p| p.app_id.as_str()).collect()
+    }
+
+    let mut store = PinStore::load_or_seed_at(json_path.clone(), || {
+        vec![pin("app.a", r"C:\A\a.exe"), pin("app.b", r"C:\B\b.exe")]
+    });
+
+    // Drop a running app between A and B.
+    assert!(store.pin_app_at(pin("app.c", r"C:\C\c.exe"), 1).expect("pin_app_at(1)"));
+    assert_eq!(ids(store.pins()), vec!["app.a", "app.c", "app.b"]);
+    let reloaded = PinStore::load_or_seed_at(json_path.clone(), Vec::new);
+    assert_eq!(reloaded.pins(), store.pins());
+
+    // Out-of-range drop slots clamp to the end of the pinned zone.
+    assert!(store.pin_app_at(pin("app.d", r"C:\D\d.exe"), 99).expect("pin_app_at(99)"));
+    assert_eq!(ids(store.pins()), vec!["app.a", "app.c", "app.b", "app.d"]);
+
+    // Already pinned (matched by exe path, different id casing) is a no-op.
+    assert!(!store.pin_app_at(pin("APP.C", r"c:\c\C.EXE"), 0).expect("dedupe"));
+    assert_eq!(ids(store.pins()), vec!["app.a", "app.c", "app.b", "app.d"]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

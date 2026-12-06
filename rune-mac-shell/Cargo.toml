@@ -9,6 +9,7 @@ exclude = ["vendor/rune"]
 edition = "2024"
 license = "MIT"
 version = "0.1.0"
+repository = "https://github.com/GrenAnHao/WindowsEx"
 
 [workspace.dependencies]
 # Internal workspace crates.
@@ -18,7 +19,7 @@ shell-compositor = { path = "crates/shell-compositor" }
 shell-ui = { path = "crates/shell-ui" }
 macos-kit = { path = "crates/macos-kit" }
 
-# Vendored Rune crate (`anomalyco/rune` branch `dev` + minimal DirectComposition topmost-slot patch).
+# Vendored Rune crate (`anomalyco/rune` branch `dev`, zero local patches).
 rune = { path = "vendor/rune/crates/rune" }
 
 # High-performance thread-local drop-in global allocator (mimalloc v3).

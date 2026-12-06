@@ -5,7 +5,7 @@
 //! 2. Full 180-frame continuous hover sweep (entry -> sweep across short & ultra-long labels ->
 //!    edge-hysteresis dwell -> exit -> idle convergence):
 //!    - `shell_compositor::dock_set_window_pos_count()` delta == `0`;
-//!    - `rune::surface_configure_count()` delta == `0`;
+//!    - `rt.surface_stats().map_or(0, |s| s.totals.configures)` delta == `0`;
 //!    - `InteractiveHitRegions` updates in lockstep with `DockState::current_pill_hit_rect()` so
 //!      real Win32 `WM_NCHITTEST` returns `HTCLIENT` inside the expanded hysteresis rect and
 //!      `HTTRANSPARENT` everywhere outside it;
@@ -165,10 +165,12 @@ fn make_mixed_label_dock_items() -> Vec<DockItemState> {
             app_id: id.to_string(),
             title: title.to_string(),
             is_running: pinned,
+            is_background_tray_resident: false,
             is_active: id == "app.vscode",
             is_pinned: pinned,
             is_flashing: false,
             icon: blank_icon.clone(),
+            gpu_icon: shell_ui::MipmapIconHandle::new(),
             has_icon: false,
             unread_count: 0,
         })
@@ -304,7 +306,7 @@ fn dock_hover_sweep_and_long_label_switch_triggers_zero_setwindowpos_and_zero_su
 
     // Reset counters RIGHT BEFORE the continuous hover/magnify/tooltip sweep.
     reset_dock_set_window_pos_count();
-    let surface_cfg_before = rune::surface_configure_count();
+    let surface_cfg_before = rt.surface_stats().map_or(0, |s| s.totals.configures);
 
     let pill_mid_y = resting.y + resting.height * 0.5;
     let sweep_start_x = resting.x + 8.0;
@@ -424,7 +426,7 @@ fn dock_hover_sweep_and_long_label_switch_triggers_zero_setwindowpos_and_zero_su
     let idle_frame_2 = rt.frame(0.05);
 
     let set_window_pos_delta = dock_set_window_pos_count();
-    let surface_configure_delta = rune::surface_configure_count().saturating_sub(surface_cfg_before);
+    let surface_configure_delta = rt.surface_stats().map_or(0, |s| s.totals.configures).saturating_sub(surface_cfg_before);
 
     assert!(saw_hover_active, "sweep never entered hover state");
     assert!(

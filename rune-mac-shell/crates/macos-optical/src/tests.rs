@@ -5,13 +5,15 @@ use rune::{Color, Env, Runtime, el};
 
 use crate::compositor::shared_cache_for_offscreen;
 use crate::spec::{
-    SlotFrameUniform, conic_wheel_wgsl, liquid_glass_wgsl, progressive_blur_wgsl,
+    SlotFrameUniform, analytic_dot_wgsl, conic_wheel_wgsl, liquid_glass_wgsl,
+    progressive_blur_wgsl, squircle_icon_wgsl,
 };
 use crate::{
-    CartoucheSpec, ConicWheelSpec, ConicWheelUniform, FigmaBlendMode, InnerShadowSpec,
-    LiquidGlassSpec, LiquidGlassUniform, MacosOpticalElExt, PhysicalOpticalParams,
-    ProgressiveBlurMode, ProgressiveBlurSpec, ProgressiveBlurUniform, evict_device_cache,
-    precompiled_misses, render_runtime_to_offscreen,
+    AnalyticDotSpec, AnalyticDotUniform, CartoucheSpec, ConicWheelSpec, ConicWheelUniform,
+    FigmaBlendMode, InnerShadowSpec, LiquidGlassSpec, LiquidGlassUniform, MacosOpticalElExt,
+    MipmapIconHandle, PhysicalOpticalParams, ProgressiveBlurMode, ProgressiveBlurSpec,
+    ProgressiveBlurUniform, SquircleIconSpec, SquircleIconUniform, eval_conjoined_tooltip_sdf,
+    evict_device_cache, precompiled_misses, render_runtime_to_offscreen,
 };
 
 #[test]
@@ -19,6 +21,8 @@ fn uniform_sizes_and_wgsl_layouts_match_rust() {
     assert_eq!(size_of::<LiquidGlassUniform>(), 320);
     assert_eq!(size_of::<ProgressiveBlurUniform>(), 64);
     assert_eq!(size_of::<ConicWheelUniform>(), 32);
+    assert_eq!(size_of::<SquircleIconUniform>(), 32);
+    assert_eq!(size_of::<AnalyticDotUniform>(), 32);
     assert_eq!(size_of::<SlotFrameUniform>(), 112);
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -65,12 +69,18 @@ fn uniform_sizes_and_wgsl_layouts_match_rust() {
         let lg = liquid_glass_wgsl();
         let pb = progressive_blur_wgsl();
         let cw = conic_wheel_wgsl();
+        let si = squircle_icon_wgsl();
+        let ad = analytic_dot_wgsl();
         check("liquid_glass.wgsl", &lg, "LiquidGlassUniform", 320);
         check("liquid_glass.wgsl", &lg, "SlotFrameUniform", 112);
         check("progressive_blur.wgsl", &pb, "ProgressiveBlurUniform", 64);
         check("progressive_blur.wgsl", &pb, "SlotFrameUniform", 112);
         check("conic_wheel.wgsl", &cw, "ConicWheelUniform", 32);
         check("conic_wheel.wgsl", &cw, "SlotFrameUniform", 112);
+        check("squircle_icon.wgsl", &si, "SquircleIconUniform", 32);
+        check("squircle_icon.wgsl", &si, "SlotFrameUniform", 112);
+        check("analytic_dot.wgsl", &ad, "AnalyticDotUniform", 32);
+        check("analytic_dot.wgsl", &ad, "SlotFrameUniform", 112);
     }
 }
 
@@ -132,6 +142,7 @@ fn all_four_builtin_effects_render_with_zero_precompiled_misses() {
                             edge: 1,
                             offset: 0.0,
                             corner_anchored: false,
+                            compact_tooltip: false,
                         }),
                         ..LiquidGlassSpec::default()
                     },
@@ -209,6 +220,7 @@ fn magnify_lens_center_has_zero_shadow_muddying_over_white() {
         dark_mode: false,
         lip_bezel: false,
         physical: None,
+        directional_specular_rim: false,
     };
     let Some((rgba, _renderer, _gpu)) = render_view(200, 160, 2.0, lens, |lens, _| {
         el().w_full().h_full().fill(Color::WHITE).child(
@@ -257,6 +269,7 @@ fn liquid_glass_snell_bevel_shifts_sharp_blue_white_edge() {
         dark_mode: false,
         lip_bezel: false,
         physical: None,
+        directional_specular_rim: false,
     };
     let blue = rune::color::hex("#0044ff").unwrap();
     let Some((rgba, _renderer, _gpu)) = render_view(200, 120, 2.0, (lens, blue), |&(lens, blue), _| {
@@ -504,6 +517,7 @@ fn liquid_glass_popover_cartouche_and_ancestor_clip_work() {
             edge: 1,
             offset: 0.0,
             corner_anchored: false,
+            compact_tooltip: false,
         }),
         ..LiquidGlassSpec::default()
     };
@@ -845,5 +859,174 @@ fn isolated_layer_opacity_liquid_glass_renders_correctly() {
     assert!(
         u16::from(center[2]) > u16::from(center[0]) + 40,
         "expected blue-tinted liquid glass inside isolated opacity layer, got {center:?}"
+    );
+}
+
+#[test]
+fn conjoined_tooltip_sdf_is_continuous_across_junction_and_45deg_flanks() {
+    let scale = 1.5f32;
+    let half = [60.0 * scale, 12.0 * scale]; // 120x24 DIP at 150% DPI
+    let r = 7.0 * scale;
+    let tip_y = half[1] + 6.0 * scale;
+
+    // Scan vertically through the center axis (`x = 0`) from bubble interior down through the
+    // `y = half.y` body-to-arrow junction to the `1.5 DIP` rounded tip (`y = tip_y`): every point
+    // strictly inside (`< tip_y`) must stay strictly negative (zero positive interior fracture!).
+    let mut y = 0.0f32;
+    while y < tip_y - 0.5 {
+        let d = eval_conjoined_tooltip_sdf([0.0, y], half, r, 1, 0.0, scale);
+        assert!(
+            d < 0.0,
+            "expected strictly negative interior SDF across junction at y={y}, got {d}"
+        );
+        y += 0.25;
+    }
+
+    // Horizontal scan along the exact bottom body edge (`y = half.y`, neck junction): continuous
+    // negative core spanning the pointer root with smooth monotonic transition outward.
+    for x in [-3.0, -1.5, 0.0, 1.5, 3.0] {
+        let d = eval_conjoined_tooltip_sdf([x * scale, half[1]], half, r, 1, 0.0, scale);
+        assert!(
+            d < -1.0,
+            "neck junction must stay strictly negative at x={x} DIP, got {d}"
+        );
+    }
+
+    // Apex boundary (`[0.0, tip_y]`): `d == 0.0` within floating-point precision, positive outside.
+    let d_tip = eval_conjoined_tooltip_sdf([0.0, tip_y], half, r, 1, 0.0, scale);
+    assert!(d_tip.abs() < 1e-4, "expected d == 0 at rounded tip apex, got {d_tip}");
+    let d_below = eval_conjoined_tooltip_sdf([0.0, tip_y + 1.0], half, r, 1, 0.0, scale);
+    assert!((d_below - 1.0).abs() < 1e-3, "expected Euclidean unit gradient outside tip, got {d_below}");
+
+    // Verify offscreen GPU render produces a clean seamless blue tooltip with pointer at 150% DPI.
+    let spec = LiquidGlassSpec {
+        corner_smoothing: 0.0,
+        frost_radius: 0.0,
+        refraction: 0.0,
+        depth: 0.0,
+        dispersion: 0.0,
+        splay: 0.0,
+        light_intensity: 0.0,
+        base_fills: [
+            ([0.10, 0.35, 0.92, 0.96], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+            ([0.0; 4], FigmaBlendMode::Normal),
+        ],
+        inside_stroke: Some((1.0, 0.18, FigmaBlendMode::Normal)),
+        cartouche: Some(CartoucheSpec {
+            edge: 1,
+            offset: 0.0,
+            corner_anchored: false,
+            compact_tooltip: true,
+        }),
+        ..LiquidGlassSpec::default()
+    };
+    let Some((rgba, _renderer, gpu)) = render_view(240, 120, scale, spec, |&spec, _| {
+        el().w_full().h_full().fill(Color::WHITE).child(
+            MacosOpticalElExt::liquid_glass(
+                el().absolute(20.0, 20.0).size(120.0, 24.0).radius(7.0),
+                spec,
+            ),
+        )
+    }) else {
+        return;
+    };
+    assert_eq!(precompiled_misses(&gpu.device).unwrap_or(0), 0);
+    // Body center `(80, 32) DIP -> (120, 48) px` and bottom junction `(80, 44) DIP -> (120, 66) px`
+    // and arrow interior `(80, 47) DIP -> (120, 70) px` must all be consistently blue without dark seams.
+    for (py, label) in [(48u32, "body"), (66u32, "junction"), (70u32, "arrow")] {
+        let px = px_at(&rgba, 240, 120, py);
+        assert!(
+            px[2] > 180 && px[0] < 90,
+            "expected continuous blue tooltip fill at {label} y={py}, got {px:?}"
+        );
+    }
+}
+
+#[test]
+fn squircle_icon_and_analytic_dot_render_cleanly_with_linear_premul_mipmaps() {
+    let size = 256u32;
+    let mut src = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let i = ((y * size + x) * 4) as usize;
+            src[i] = 255;
+            src[i + 1] = 255;
+            src[i + 2] = 255;
+            src[i + 3] = 255;
+        }
+    }
+    let handle = MipmapIconHandle::from_straight_rgba(size, size, &src);
+    let Some((rgba, _renderer, gpu)) =
+        render_view(180, 150, 1.5, handle, |handle, _| {
+            el().w_full()
+                .h_full()
+                .fill(Color {
+                    r: 0.08,
+                    g: 0.09,
+                    b: 0.12,
+                    a: 1.0,
+                })
+                .child(
+                    MacosOpticalElExt::squircle_icon(
+                        el().absolute(38.0, 16.0).size(44.0, 44.0),
+                        SquircleIconSpec::new(handle.clone()).with_squircle_mask(true),
+                    ),
+                )
+                .child(
+                    MacosOpticalElExt::analytic_dot(
+                        el().absolute(58.0, 66.0).size(4.0, 4.0),
+                        AnalyticDotSpec::from_color(Color::WHITE),
+                    ),
+                )
+        })
+    else {
+        return;
+    };
+    assert_eq!(precompiled_misses(&gpu.device).unwrap_or(0), 0);
+
+    // Center of 44x44 DIP icon (`60 DIP * 1.5 = 90 px`, `38 DIP * 1.5 = 57 px`) is pure bright white.
+    let icon_center = px_at(&rgba, 180, 90, 57);
+    assert!(
+        icon_center[0] >= 250 && icon_center[1] >= 250 && icon_center[2] >= 250,
+        "expected pure white squircle icon center, got {icon_center:?}"
+    );
+    // Analytic dot center (`(60, 68) DIP * 1.5 = (90, 102) px`) must be pure white.
+    let dot_center = px_at(&rgba, 180, 90, 102);
+    assert!(
+        dot_center[0] >= 240 && dot_center[1] >= 240 && dot_center[2] >= 240,
+        "expected bright analytic dot center at (90,102), got {dot_center:?}"
+    );
+    // Pixel well outside the 3px-radius (`4 DIP * 1.5 / 2 = 3 px`) dot stays dark background.
+    let outside_dot = px_at(&rgba, 180, 96, 102);
+    assert!(
+        outside_dot[0] < 100 && outside_dot[1] < 105,
+        "expected background outside dot, got {outside_dot:?}"
+    );
+
+    // Default SquircleIconSpec disables white inner rim so dark icons show zero bright edge halo.
+    let dark_src: Vec<u8> = [22u8, 24, 28, 255].repeat((size * size) as usize);
+    let dark_handle = MipmapIconHandle::from_straight_rgba(size, size, &dark_src);
+    let Some((dark_rgba, _, _)) = render_view(140, 140, 1.5, dark_handle, |h, _| {
+        el().w_full().h_full().fill(Color::BLACK).child(
+            MacosOpticalElExt::squircle_icon(
+                el().absolute(20.0, 20.0).size(44.0, 44.0),
+                SquircleIconSpec::new(h.clone()).with_squircle_mask(true),
+            ),
+        )
+    }) else {
+        return;
+    };
+    let luma_at = |x: u32, y: u32| -> f32 {
+        let p = px_at(&dark_rgba, 140, x, y);
+        0.2126 * (f32::from(p[0]) / 255.0)
+            + 0.7152 * (f32::from(p[1]) / 255.0)
+            + 0.0722 * (f32::from(p[2]) / 255.0)
+    };
+    let inner_luma = luma_at(63, 63);
+    let edge_luma = luma_at(35, 63);
+    assert!(
+        edge_luma <= inner_luma + 0.03,
+        "default squircle icon edge luma ({edge_luma:.4}) must not show bright white rim over inner ({inner_luma:.4})"
     );
 }

@@ -320,6 +320,7 @@ fn snap(w: u32, h: u32, fill: [u8; 4]) -> WindowBgraSnapshot {
         pid: 0,
         is_maximized: false,
         seq: 1,
+        normal_rect_px: None,
     }
 }
 

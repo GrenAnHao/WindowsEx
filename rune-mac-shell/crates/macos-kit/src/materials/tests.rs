@@ -136,6 +136,7 @@ fn liquid_glass_and_material_honor_backdrop_mode_and_reduce_transparency() {
                 edge: 1,
                 offset: 0.0,
                 corner_anchored: false,
+                compact_tooltip: false,
             }),
             1.0,
         );
@@ -236,6 +237,7 @@ fn offscreen_gpu_all_8_tiers_magnify_lens_progressive_blur_and_reduce_transparen
                     edge: 1,
                     offset: 0.0,
                     corner_anchored: false,
+                    compact_tooltip: false,
                 })
             } else {
                 None

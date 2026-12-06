@@ -3,6 +3,7 @@ name = "shell-win32"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Win32 Shell, ExplorerGuard, AppBar, Window Tracking, System Status, and High-DPI Icon Extraction for rune-mac-shell"
 
 [dependencies]

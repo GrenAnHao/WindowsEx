@@ -969,6 +969,7 @@ fn run_tray_tracker_thread(
     }
 
     let pending_proxy: Arc<Mutex<Vec<PendingProxyEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let tap_active_flag = Arc::new(AtomicBool::new(false));
     let mut proxy_hwnd_opt: Option<TrayProxyThread> =
         if enable_proxy && !stop_flag.load(Ordering::Acquire) {
             let p = TrayProxyThread::spawn(
@@ -977,6 +978,7 @@ fn run_tray_tracker_thread(
                 Arc::clone(&proxy_identities),
                 icon_target_px,
                 Arc::clone(&pending_proxy),
+                Arc::clone(&tap_active_flag),
             );
             if let Some(ref p) = p {
                 proxy_hwnd_out.store(p.hwnd, Ordering::Release);
@@ -987,7 +989,6 @@ fn run_tray_tracker_thread(
         };
 
     let pending_tap: Arc<Mutex<Vec<TapClientEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let tap_active_flag = Arc::new(AtomicBool::new(false));
     let tap_client_opt: Option<TrayTapClient> =
         if enable_tray_tap && !stop_flag.load(Ordering::Acquire) {
             let pending_tap_cb = Arc::clone(&pending_tap);
@@ -1175,6 +1176,7 @@ fn run_tray_tracker_thread(
                     Arc::clone(&proxy_identities),
                     icon_target_px,
                     Arc::clone(&pending_proxy),
+                    Arc::clone(&tap_active_flag),
                 ) {
                     proxy_hwnd_out.store(proxy.hwnd, Ordering::Release);
                     *proxy_slot = Some(proxy);

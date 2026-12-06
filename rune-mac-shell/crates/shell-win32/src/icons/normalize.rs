@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
 use crate::raii::{OwnedCompatDc, OwnedHBitmap, OwnedScreenDc};
 use crate::{Result, ShellWin32Error};
 
-use super::tile_and_cache::{squircle_pixel_coverage, squircle_signed_dist_px};
+use super::tile_and_cache::squircle_signed_dist_px;
 
 /// Default High-DPI icon extraction resolution (`256x256`).
 pub const DEFAULT_ICON_SIZE: u32 = 256;
@@ -550,6 +550,87 @@ pub(super) fn find_opaque_bbox(width: u32, height: u32, pixels: &[u8], threshold
     })
 }
 
+/// Native legacy frame sizes Windows nearest-neighbour stretches when 256px is requested.
+const NEAREST_UPSCALE_NATIVE_SIDES: [usize; 6] = [16, 20, 24, 32, 48, 64];
+/// Fraction of visible pixels that must reproduce exactly from the native grid.
+const NEAREST_UPSCALE_MIN_MATCH: f32 = 0.995;
+
+/// Detects a square icon that is a nearest-neighbour blow-up of a `16..=64px` native frame and
+/// returns `(native_side, native_premul_rgba)` sampled at block centres. Integer (`8x`) and
+/// fractional (`5.33x` for 48px) block grids are both accepted by testing the `floor(x * n / s)`
+/// and `floor((x + 0.5) * n / s)` mappings.
+pub(super) fn collapse_nearest_upscale(width: u32, height: u32, pixels: &[u8]) -> Option<(u32, Vec<u8>)> {
+    let side = width as usize;
+    if width != height || side < 128 || pixels.len() != side * side * 4 {
+        return None;
+    }
+    let visible = pixels.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
+    // Small stamps (SHIL_JUMBO corner glyphs) are already handled by the opaque-bbox crop.
+    if visible < side * side / 16 {
+        return None;
+    }
+    let budget = ((1.0 - NEAREST_UPSCALE_MIN_MATCH) * visible as f32) as usize;
+
+    'candidate: for &n in &NEAREST_UPSCALE_NATIVE_SIDES {
+        let center = |i: usize| ((2 * i + 1) * side) / (2 * n);
+        let mut small = vec![0u8; n * n * 4];
+        for j in 0..n {
+            for i in 0..n {
+                let src = (center(j) * side + center(i)) * 4;
+                let dst = (j * n + i) * 4;
+                small[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
+            }
+        }
+        let maps = |x: usize| [(x * n) / side, ((2 * x + 1) * n) / (2 * side)];
+        let mut mismatched = 0usize;
+        for y in 0..side {
+            let ys = maps(y);
+            for x in 0..side {
+                let o = (y * side + x) * 4;
+                let px = &pixels[o..o + 4];
+                let xs = maps(x);
+                let hit = ys.iter().any(|&sy| {
+                    xs.iter().any(|&sx| {
+                        let s = (sy.min(n - 1) * n + sx.min(n - 1)) * 4;
+                        px.iter().zip(&small[s..s + 4]).all(|(a, b)| a.abs_diff(*b) <= 2)
+                    })
+                });
+                if !hit {
+                    mismatched += 1;
+                    if mismatched > budget {
+                        continue 'candidate;
+                    }
+                }
+            }
+        }
+        // An axis-aligned hard-edged rectangle also reproduces from a coarse grid but shows no
+        // staircase; only collapse when the native silhouette actually steps between rows.
+        if silhouette_row_steps(&small, n) < 2 {
+            return None;
+        }
+        return Some((n as u32, small));
+    }
+    None
+}
+
+/// Counts adjacent non-empty row pairs whose visible `[first, last]` span differs.
+fn silhouette_row_steps(rgba: &[u8], n: usize) -> usize {
+    let mut prev: Option<(usize, usize)> = None;
+    let mut steps = 0usize;
+    for y in 0..n {
+        let row = &rgba[y * n * 4..(y + 1) * n * 4];
+        let alpha = |x: usize| row[x * 4 + 3] > 0;
+        let span = (0..n).find(|&x| alpha(x)).zip((0..n).rev().find(|&x| alpha(x)));
+        if let (Some(a), Some(b)) = (prev, span)
+            && a != b
+        {
+            steps += 1;
+        }
+        prev = span;
+    }
+    steps
+}
+
 /// Normalizes an extracted premultiplied RGBA8 application icon onto a canonical `256x256` square
 /// canvas, defeating Windows `SHIL_JUMBO` 32px corner-stamp artifacts while keeping modern
 /// high-resolution icons razor-sharp and free of redundant white borders:
@@ -577,6 +658,14 @@ pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> Ico
         };
     }
 
+    // `PrivateExtractIconsW(256)` / `IShellItemImageFactory` blow a PE that only ships 32/48px
+    // frames up to 256px with nearest-neighbour blocks; recover the native frame so Branch B
+    // Lanczos-upscales it instead of Branch A keeping the mosaic edges.
+    let (width, height, pixels) = match collapse_nearest_upscale(width, height, &pixels) {
+        Some((native, small)) => (native, native, small),
+        None => (width, height, pixels),
+    };
+
     let Some(bbox) = find_opaque_bbox(width, height, &pixels, NORMALIZE_OPAQUE_ALPHA_THRESHOLD)
         .or_else(|| find_opaque_bbox(width, height, &pixels, 0))
     else {
@@ -592,6 +681,7 @@ pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> Ico
     let cx = out_size as f32 * 0.5;
     let cy = out_size as f32 * 0.5;
     let radius = NORMALIZE_SQUIRCLE_BOX_PX as f32 * 0.5; // 112.0 -> 224x224 centered in 256x256
+    let bleed_radius = radius + 6.0; // +6px outward bleed so GPU Mipmap/SDF never samples transparent edge texels
     let tile_diam = radius * 2.0;
     let tile_top = cy - radius;
 
@@ -648,9 +738,10 @@ pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> Ico
 
             for x in 0..out_usize {
                 let px = x as f32 + 0.5;
-                let sd = squircle_signed_dist_px(px, py, cx, cy, radius);
-                let cov = squircle_pixel_coverage(px, py, cx, cy, radius, sd);
-                if cov <= 0.0 {
+                // Keep +3px outward plate bleed with NO hard CPU corner clip so the GPU
+                // superellipse SDF cuts razor-sharp physical-pixel corners at every magnification.
+                let sd_bleed = squircle_signed_dist_px(px, py, cx, cy, bleed_radius);
+                if sd_bleed > 0.75 {
                     continue;
                 }
 
@@ -674,33 +765,11 @@ pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> Ico
                     b = gp[2] + b * inv_ga;
                 }
 
-                let mut rgb_pm = [r * cov, g * cov, b * cov];
-                let mut tile_a = cov;
-
-                // Subtle 1.2px top-lit inner specular rim on the silver-mist plate.
-                if sd <= 0.5 && sd > -1.2 {
-                    let raw_band = (1.0 - (sd.min(0.0).abs() / 1.2)).clamp(0.0, 1.0);
-                    let rim_band = raw_band * raw_band * (3.0 - 2.0 * raw_band);
-                    let rim_strength = if v_norm < 0.35 {
-                        0.26 - (v_norm / 0.35) * 0.18
-                    } else {
-                        0.08 - ((v_norm - 0.35) / 0.65) * 0.04
-                    };
-                    let rim_a = (rim_band * rim_strength * tile_a).clamp(0.0, 1.0);
-                    let inv_rim = 1.0 - rim_a;
-                    rgb_pm[0] = rim_a + rgb_pm[0] * inv_rim;
-                    rgb_pm[1] = rim_a + rgb_pm[1] * inv_rim;
-                    rgb_pm[2] = rim_a + rgb_pm[2] * inv_rim;
-                    tile_a = (rim_a + tile_a * inv_rim).min(1.0);
-                }
-
-                let a_u8 = (tile_a * 255.0).round().clamp(0.0, 255.0) as u8;
-                let max_rgb = a_u8 as f32;
                 let idx = row_out + x * 4;
-                out[idx] = (rgb_pm[0] * 255.0).round().clamp(0.0, max_rgb) as u8;
-                out[idx + 1] = (rgb_pm[1] * 255.0).round().clamp(0.0, max_rgb) as u8;
-                out[idx + 2] = (rgb_pm[2] * 255.0).round().clamp(0.0, max_rgb) as u8;
-                out[idx + 3] = a_u8;
+                out[idx] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] = (b * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[idx + 3] = 255;
             }
         }
 
@@ -712,9 +781,10 @@ pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> Ico
     }
 
     // Branch A (`content_max >= 96`) and Medium (`65..=95`):
-    // Crop oversized empty transparent frames, scale smoothly to fit the centered `224x224`
-    // superellipse safe zone inside `256x256` preserving aspect ratio, and apply `n = 4.0`
-    // continuous squircle clipping directly without adding any extra white border.
+    // Crop oversized empty transparent frames and Lanczos3-scale to fit the centered `224x224`
+    // superellipse safe zone inside `256x256`. When the asset fills the square plate, keep full
+    // corner texels + 3px edge bleed (NO hard CPU corner clip) so the GPU superellipse shader
+    // renders crisp, halo-free corners across all Dock fisheye scales.
     let target_box = NORMALIZE_SQUIRCLE_BOX_PX as f32;
     let (dst_w, dst_h) = if bw >= bh {
         let h = ((bh as f32 * target_box) / bw as f32)
@@ -728,8 +798,6 @@ pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> Ico
         (w, NORMALIZE_SQUIRCLE_BOX_PX)
     };
 
-    // Detect whether the source already has transparent rounded/squircle/circular corners inside
-    // its tight bounding box so we avoid double-multiplying anti-aliased edge coverage.
     let src_alpha_at = |x: u32, y: u32| -> u8 {
         pixels[((y as usize) * (width as usize) + (x as usize)) * 4 + 3]
     };
@@ -770,49 +838,40 @@ pub fn normalize_icon_to_square(width: u32, height: u32, pixels: Vec<u8>) -> Ico
     let dst_top = ((out_size - dst_h) / 2) as usize;
     let dw_usize = dst_w as usize;
     let dh_usize = dst_h as usize;
+    let bleed_px = if !corners_already_transparent && dst_w >= 216 && dst_h >= 216 {
+        6usize
+    } else {
+        0usize
+    };
+    let x_start = dst_left.saturating_sub(bleed_px);
+    let x_end = (dst_left + dw_usize + bleed_px).min(out_usize);
+    let y_start = dst_top.saturating_sub(bleed_px);
+    let y_end = (dst_top + dh_usize + bleed_px).min(out_usize);
 
     let mut out = vec![0u8; out_usize * out_usize * 4];
-    for dy in 0..dh_usize {
-        let y = dst_top + dy;
-        let py = y as f32 + 0.5;
+    for y in y_start..y_end {
+        let dy = y.saturating_sub(dst_top).min(dh_usize - 1);
         let row_out = y * out_usize * 4;
         let src_row = dy * dw_usize;
-        for dx in 0..dw_usize {
-            let x = dst_left + dx;
-            let px = x as f32 + 0.5;
-            let sd = squircle_signed_dist_px(px, py, cx, cy, radius);
-            let cov = squircle_pixel_coverage(px, py, cx, cy, radius, sd);
-            if cov <= 0.0 {
-                continue;
+        for x in x_start..x_end {
+            if bleed_px > 0 {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                if squircle_signed_dist_px(px, py, cx, cy, bleed_radius) > 0.75 {
+                    continue;
+                }
             }
+            let dx = x.saturating_sub(dst_left).min(dw_usize - 1);
             let sample = resampled[src_row + dx];
             if sample[3] <= 0.0 {
                 continue;
             }
-            let (r, g, b, a) = if cov >= 1.0 {
-                (sample[0], sample[1], sample[2], sample[3])
-            } else if corners_already_transparent {
-                if sample[3] > cov {
-                    let s = cov / sample[3];
-                    (sample[0] * s, sample[1] * s, sample[2] * s, cov)
-                } else {
-                    (sample[0], sample[1], sample[2], sample[3])
-                }
-            } else {
-                (
-                    sample[0] * cov,
-                    sample[1] * cov,
-                    sample[2] * cov,
-                    sample[3] * cov,
-                )
-            };
-
-            let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            let a_u8 = (sample[3] * 255.0).round().clamp(0.0, 255.0) as u8;
             let max_rgb = a_u8 as f32;
             let idx = row_out + x * 4;
-            out[idx] = (r * 255.0).round().clamp(0.0, max_rgb) as u8;
-            out[idx + 1] = (g * 255.0).round().clamp(0.0, max_rgb) as u8;
-            out[idx + 2] = (b * 255.0).round().clamp(0.0, max_rgb) as u8;
+            out[idx] = (sample[0] * 255.0).round().clamp(0.0, max_rgb) as u8;
+            out[idx + 1] = (sample[1] * 255.0).round().clamp(0.0, max_rgb) as u8;
+            out[idx + 2] = (sample[2] * 255.0).round().clamp(0.0, max_rgb) as u8;
             out[idx + 3] = a_u8;
         }
     }

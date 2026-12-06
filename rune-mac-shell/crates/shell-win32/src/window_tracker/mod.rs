@@ -10,10 +10,10 @@ mod system_status;
 
 pub use actions::{
     CycleWindowCandidate, activate_or_toggle_app, close_all_windows,
-    close_all_windows_for_app_hwnd, cycle_foreground_app_windows, force_quit_app,
-    force_quit_app_by_hwnd, launch_new_window, minimize_all_windows,
-    minimize_all_windows_for_app_hwnd, quit_app, restore_window_preserve_others,
-    select_next_cycle_window,
+    close_all_windows_for_app_hwnd, cycle_foreground_app_windows, force_grant_window_foreground,
+    force_quit_app, force_quit_app_by_hwnd, launch_new_window, launch_path_deelevated,
+    minimize_all_windows, minimize_all_windows_for_app_hwnd, quit_app, quit_pids_safely,
+    restore_window_preserve_others, select_next_cycle_window,
 };
 pub(crate) use actions::{
     activate_non_minimized_hwnd, focus_window_hwnd, post_polite_close_to_hwnd,
@@ -21,17 +21,20 @@ pub(crate) use actions::{
 
 pub use enumerate::{
     DockAppEntry, DockOrderTracker, DockSnapshot, DockWindowItem, ForegroundInfo,
-    ForegroundWindowProps, PinnedShortcut, RunningWindowInfo, WindowFilterInput, best_pinned_match,
-    canonical_app_family_stem, enumerate_taskbar_windows, extract_profile_directory_arg,
-    extract_squirrel_process_start_arg, get_foreground_info,
-    is_eligible_foreground_menubar_window, is_manageable_foreground_window,
-    is_shell_desktop_or_taskbar_class, is_taskbar_eligible_window, load_pinned_shortcuts_from_dir,
-    load_pinned_taskbar_shortcuts, merge_pinned_and_running, normalize_helper_exe_path,
-    pinned_match_score, squirrel_stub_matches,
+    ForegroundWindowProps, PinnedShortcut, RunningWindowInfo, ShortcutTargetMeta,
+    WindowFilterInput, best_pinned_match, canonical_app_family_stem, enumerate_taskbar_windows,
+    extract_app_install_dirs, extract_msix_package_family_name, extract_profile_directory_arg,
+    extract_squirrel_process_start_arg, get_foreground_info, has_tasklist_deleted_prop,
+    is_eligible_foreground_menubar_window, is_empty_immersive_shell_host,
+    is_manageable_foreground_window, is_shell_desktop_or_taskbar_class,
+    is_taskbar_eligible_window, is_taskbar_eligible_window_with_props,
+    load_pinned_shortcuts_from_dir, load_pinned_taskbar_shortcuts, merge_pinned_and_running,
+    normalize_helper_exe_path, normalize_path_key, pinned_match_score,
+    resolve_shortcut_target_meta, squirrel_stub_matches,
 };
 pub(crate) use enumerate::{
-    extract_app_install_dirs, has_window_title_nonblocking, normalize_app_id, normalize_path_key,
-    query_process_exe_and_aumid,
+    has_window_title_nonblocking, normalize_app_id, query_process_exe_and_aumid,
+    query_window_aumid,
 };
 #[allow(unused_imports)]
 pub(crate) use enumerate::read_window_title_nonblocking;
@@ -48,13 +51,15 @@ pub use events::{
 pub(crate) use events::current_process_id_cached;
 
 pub use fullscreen::{
-    FullscreenMonitorWindow, MonitorWindowMode, MonitorWindowProbe, classify_monitor_window_modes,
-    evaluate_fullscreen_monitor_ids, fullscreen_monitor_ids, fullscreen_monitor_ids_ignoring,
-    is_bottom_aero_snap_rect, is_foreground_maximized_on_primary, is_fullscreen_window_candidate,
-    is_monitor_fullscreen, is_native_popup_menu_open, is_primary_monitor_fullscreen,
-    is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
-    probe_foreground_window_mode, query_active_focus_monitor, query_monitor_window_modes,
-    rect_covers_monitor, rect_covers_monitor_with_tolerance,
+    FullscreenMonitorWindow, ImmersiveHideInput, MonitorWindowMode, MonitorWindowProbe,
+    classify_monitor_window_modes, evaluate_fullscreen_monitor_ids, evaluate_immersive_hide,
+    fullscreen_monitor_ids, fullscreen_monitor_ids_ignoring, is_bottom_aero_snap_rect,
+    is_clip_rect_confined_to_window, is_foreground_maximized_on_primary,
+    is_fullscreen_window_candidate, is_monitor_fullscreen, is_native_popup_menu_open,
+    is_primary_monitor_fullscreen, is_transient_unreserved_maximized_window,
+    is_true_fullscreen_window_on_monitor, probe_foreground_window_mode, query_active_focus_monitor,
+    query_immersive_hide_snapshot, query_monitor_window_modes, rect_covers_monitor,
+    rect_covers_monitor_with_tolerance,
 };
 pub(crate) use fullscreen::{is_screenshot_or_overlay_exe, is_wallpaper_engine_or_lively_exe};
 

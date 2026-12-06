@@ -3,6 +3,7 @@ name = "shell-compositor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "DirectComposition HostBackdrop squircle glass, zero-lag WM_NCHITTEST click-through, and Win32 overlay window styling for rune-mac-shell"
 
 [dependencies]

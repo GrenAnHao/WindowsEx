@@ -3,6 +3,7 @@ name = "tray-tap-dll"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Minimal single-thread read-only Shell_TrayWnd tap DLL for rune-mac-shell"
 
 [lib]

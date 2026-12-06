@@ -3,11 +3,17 @@
 
 use std::ffi::{CStr, c_void};
 use std::marker::PhantomData;
+use std::mem::size_of;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    CloseHandle, FreeLibrary, GENERIC_READ, GENERIC_WRITE, GlobalFree, HANDLE, HGLOBAL, HLOCAL,
-    HMODULE, LocalFree, WAIT_OBJECT_0,
+    CloseHandle, ERROR_NOT_ALL_ASSIGNED, FreeLibrary, GENERIC_READ, GENERIC_WRITE, GetLastError,
+    GlobalFree, HANDLE, HGLOBAL, HLOCAL, HMODULE, LUID, LocalFree, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+    SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
@@ -34,7 +40,7 @@ use windows::Win32::System::RemoteDesktop::{
 };
 use windows::Win32::System::Threading::{
     GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount,
-    GetProcessIdOfThread, OpenProcess, OpenThread, PROCESS_ACCESS_RIGHTS,
+    GetProcessIdOfThread, OpenProcess, OpenProcessToken, OpenThread, PROCESS_ACCESS_RIGHTS,
     THREAD_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -790,6 +796,72 @@ pub fn enumerate_wts_processes() -> Option<Vec<WtsProcessEntry>> {
         });
     }
     Some(out)
+}
+
+/// Returns `true` when the current process runs with an elevated (High-IL) primary token.
+///
+/// Used before spawning new external application instances so an elevated shell delegates launch
+/// back to the Medium-IL desktop shell (`explorer.exe`) rather than elevating child apps.
+pub fn is_current_process_elevated() -> bool {
+    let mut raw_token = HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }.is_err() {
+        return false;
+    }
+    let Some(token) = OwnedHandle::from_raw(raw_token) else {
+        return false;
+    };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut return_len: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut return_len,
+        )
+    }
+    .is_ok();
+    ok && elevation.TokenIsElevated != 0
+}
+
+/// Enables `SE_SHUTDOWN_NAME` on the current process's primary access token under an RAII
+/// [`OwnedHandle`] guard so `ExitWindowsEx(EWX_REBOOT | EWX_SHUTDOWN | EWX_POWEROFF, ...)`
+/// succeeds cleanly.
+pub(crate) fn enable_current_process_shutdown_privilege() -> Result<()> {
+    let mut raw_token = HANDLE::default();
+    unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut raw_token,
+        )
+    }
+    .map_err(|e| ShellWin32Error::win32("OpenProcessToken(SE_SHUTDOWN_NAME)", e))?;
+    let token = OwnedHandle::from_raw(raw_token).ok_or_else(|| {
+        ShellWin32Error::InvalidState("OpenProcessToken returned invalid handle".into())
+    })?;
+
+    let mut luid = LUID::default();
+    unsafe { LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut luid) }
+        .map_err(|e| ShellWin32Error::win32("LookupPrivilegeValueW(SE_SHUTDOWN_NAME)", e))?;
+
+    let tp = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: luid,
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    unsafe { AdjustTokenPrivileges(token.0, false, Some(&tp), 0, None, None) }
+        .map_err(|e| ShellWin32Error::win32("AdjustTokenPrivileges(SE_SHUTDOWN_NAME)", e))?;
+    let last_err = unsafe { GetLastError() };
+    if last_err == ERROR_NOT_ALL_ASSIGNED {
+        return Err(ShellWin32Error::InvalidState(
+            "SE_SHUTDOWN_NAME privilege was not assigned to the current token".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::backdrop::{BackdropRegion, HostBackdropController};
-use crate::hit_test::{DpiSyncGuard, RepositionGuard, is_repositioning_hwnd};
+use crate::hit_test::{DpiSyncGuard, RectPx, RepositionGuard, is_repositioning_hwnd};
 use crate::{CompositorError, Result};
 
 /// Maximum physical window extent (width or height in pixels) permitted by
@@ -240,6 +240,63 @@ pub fn configure_toast_banner_window(hwnd: isize) -> Result<()> {
         false,
         "SetWindowPos(configure_toast_banner_window)",
     )
+}
+
+/// Configures a lightweight multi-monitor bottom Home Indicator host window (`180 x 20 DIP`):
+///
+/// - Enforces `WS_POPUP` and strips `WS_VISIBLE` so the indicator starts hidden (`0 fps`).
+/// - Enforces `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and strips `WS_EX_APPWINDOW`,
+///   `WS_EX_LAYERED`, and `WS_EX_TRANSPARENT` so `ClickThroughSubclass` routes strictly the
+///   centered `168 x 16 DIP` trigger rect to `HTCLIENT` (while outer sides are `HTTRANSPARENT`).
+/// - Sets `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND`.
+pub fn configure_home_indicator_window(hwnd: isize) -> Result<()> {
+    apply_overlay_styles(
+        hwnd,
+        false,
+        true,
+        false,
+        false,
+        "SetWindowPos(configure_home_indicator_window)",
+    )
+}
+
+/// Shows and positions a non-activating topmost Home Indicator HWND at physical `rect`
+/// (`SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER`) guarded by [`RepositionGuard`].
+pub fn show_home_indicator_window(hwnd: isize, rect: RectPx) -> Result<()> {
+    let hwnd_win = validate_hwnd(hwnd)?;
+    let w = rect.width();
+    let h = rect.height();
+    if w <= 0 || h <= 0 {
+        return Ok(());
+    }
+    let _reposition_guard = RepositionGuard::enter(hwnd);
+    record_set_window_pos(hwnd);
+    unsafe {
+        SetWindowPos(
+            hwnd_win,
+            Some(HWND_TOPMOST),
+            rect.left,
+            rect.top,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+        )
+        .map_err(|e| {
+            CompositorError::win32("SetWindowPos(show_home_indicator_window)", e.to_string())
+        })?;
+    }
+    Ok(())
+}
+
+/// Hides a Home Indicator HWND (`SW_HIDE`) and validates its client region so `0` background
+/// `WM_PAINT` storms occur while idle or hidden.
+pub fn hide_home_indicator_window(hwnd: isize) -> Result<()> {
+    let hwnd_win = validate_hwnd(hwnd)?;
+    unsafe {
+        let _ = ShowWindow(hwnd_win, SW_HIDE);
+        let _ = ValidateRect(Some(hwnd_win), None);
+    }
+    Ok(())
 }
 
 fn apply_overlay_styles(

@@ -22,20 +22,21 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SetFocus, VIRTUAL_KEY, VK_ESCAPE, VK_LBUTTON, VK_LMENU, VK_MENU, VK_RBUTTON,
-    VK_RMENU,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, GetCursorPos, GetForegroundWindow, GetWindowRect,
-    GetWindowThreadProcessId, HHOOK, HOOKPROC, HWND_TOPMOST, IsWindow, KBDLLHOOKSTRUCT, MSG,
-    MSLLHOOKSTRUCT, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
-    PostThreadMessageW, QS_ALLINPUT, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
-    WA_INACTIVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_ACTIVATE, WM_APP, WM_DPICHANGED,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_NCDESTROY, WM_PAINT, WM_QUIT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-    WM_WINDOWPOSCHANGED,
+    GetWindowThreadProcessId, HHOOK, HOOKPROC, HWND_TOPMOST, IsWindow, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE,
+    PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    UnhookWindowsHookEx, WA_INACTIVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_ACTIVATE,
+    WM_APP, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE,
+    WM_NCDESTROY, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_USER, WM_WINDOWPOSCHANGED,
 };
 
 use crate::backdrop::{BackdropRegion, HostBackdropController};
@@ -67,6 +68,10 @@ const WM_SYNC_BUTTON_STATE: u32 = WM_APP + 0x42;
 /// Private thread message posted when `VK_MENU` (`Alt`) transitions in `WH_KEYBOARD_LL` while a
 /// popover is open so live Option/Alt alternate menu labels refresh immediately.
 const WM_ALT_STATE_CHANGED: u32 = WM_APP + 0x43;
+
+/// Private thread message posted when physical `Win+X` is intercepted by [`WinXHotkeyGuard`] so
+/// Start Menu suppression (`0xFF` mask) and callback dispatch run outside the LL hook callback.
+const WM_WIN_X_TRIGGERED: u32 = WM_APP + 0x44;
 
 /// Physical-pixel screen bounds of a display monitor (`[left, right) x [top, bottom)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -502,6 +507,69 @@ pub fn show_popover_window_with_margin(
     Ok(())
 }
 
+/// Positions and shows a non-activating popover window using an expanded `outer_window_rect_px`
+/// and updates its [`HostBackdropController`] with one or more circular (`n = 2`) rounded-rectangle
+/// regions `(left_dip, top_dip, width_dip, height_dip, corner_radius_dip)` inset by `0.5`
+/// physical pixels per card so parent + cascading submenu cards each receive crisp frosted glass
+/// with zero double-alpha fill in the gap between them.
+pub fn show_popover_window_with_regions(
+    hwnd: isize,
+    backdrop: &mut Option<HostBackdropController>,
+    outer_window_rect_px: RectPx,
+    card_regions_dip: &[(f32, f32, f32, f32, f32)],
+    dpi_scale: f32,
+) -> Result<()> {
+    let hwnd_win = validate_hwnd(hwnd)?;
+    let scale = sanitize_dpi_scale(dpi_scale);
+    let w_px = outer_window_rect_px.width();
+    let h_px = outer_window_rect_px.height();
+
+    if let Some(bd) = backdrop.as_mut() {
+        let inset_px = 0.5 / scale;
+        let regions: Vec<BackdropRegion> = card_regions_dip
+            .iter()
+            .filter_map(|&(x, y, w, h, r)| {
+                let cw = (sanitize_non_neg(w) - 2.0 * inset_px).max(0.0);
+                let ch = (sanitize_non_neg(h) - 2.0 * inset_px).max(0.0);
+                if cw <= 0.0 || ch <= 0.0 {
+                    return None;
+                }
+                Some(BackdropRegion::new(
+                    sanitize_finite(x) + inset_px,
+                    sanitize_finite(y) + inset_px,
+                    cw,
+                    ch,
+                    (sanitize_non_neg(r) - inset_px).max(0.0),
+                ))
+            })
+            .collect();
+        bd.update_regions_with_smoothing(&regions, scale, 0.0)?;
+    }
+
+    // SAFETY: `hwnd_win` is validated via `IsWindow`. `SWP_NOACTIVATE` guarantees the popover
+    // never steals focus from the user's foreground application.
+    crate::window_style::record_set_window_pos(hwnd);
+    unsafe {
+        SetWindowPos(
+            hwnd_win,
+            Some(HWND_TOPMOST),
+            outer_window_rect_px.left,
+            outer_window_rect_px.top,
+            w_px,
+            h_px,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+        .map_err(|e| {
+            CompositorError::win32(
+                "SetWindowPos(show_popover_window_with_regions)",
+                e.to_string(),
+            )
+        })?;
+    }
+
+    Ok(())
+}
+
 /// Positions and shows the Spotlight overlay window at `rect_px`, synchronizes its
 /// [`HostBackdropController`] squircle clip, and acquires foreground keyboard focus (with safe
 /// `AttachThreadInput` fallback if Windows foreground lock rejects a direct `SetForegroundWindow`).
@@ -820,6 +888,34 @@ pub fn hit_test_menubar_and_popover_with_card_px(
     popover_hwnd: isize,
     popover_card_rect_px: Option<RectPx>,
 ) -> MenuDragTarget {
+    match popover_card_rect_px {
+        Some(rect) => hit_test_menubar_and_popover_with_cards_px(
+            screen_x,
+            screen_y,
+            menubar_hwnd,
+            popover_hwnd,
+            &[rect],
+        ),
+        None => hit_test_menubar_and_popover_with_cards_px(
+            screen_x,
+            screen_y,
+            menubar_hwnd,
+            popover_hwnd,
+            &[],
+        ),
+    }
+}
+
+/// Multi-card variant of [`hit_test_menubar_and_popover_with_card_px`] supporting cascading submenus
+/// (accepts `screen_x, screen_y` inside any rectangle in `popover_card_rects_px`, or the full
+/// `popover_hwnd` window rect when empty).
+pub fn hit_test_menubar_and_popover_with_cards_px(
+    screen_x: i32,
+    screen_y: i32,
+    menubar_hwnd: isize,
+    popover_hwnd: isize,
+    popover_card_rects_px: &[RectPx],
+) -> MenuDragTarget {
     if let Some(bar_rc) = get_window_rect_px(menubar_hwnd)
         && bar_rc.contains(screen_x, screen_y)
     {
@@ -832,8 +928,14 @@ pub fn hit_test_menubar_and_popover_with_card_px(
         };
     }
     if let Some(pop_win_rc) = get_window_rect_px(popover_hwnd) {
-        let hit_rc = popover_card_rect_px.unwrap_or(pop_win_rc);
-        if hit_rc.contains(screen_x, screen_y) {
+        let hit = if popover_card_rects_px.is_empty() {
+            pop_win_rc.contains(screen_x, screen_y)
+        } else {
+            popover_card_rects_px
+                .iter()
+                .any(|rc| rc.contains(screen_x, screen_y))
+        };
+        if hit {
             let s = sanitize_dpi_scale(get_hwnd_dpi_scale(popover_hwnd));
             let cx = screen_x - pop_win_rc.left;
             let cy = screen_y - pop_win_rc.top;
@@ -1108,7 +1210,28 @@ pub fn should_dismiss_outside_click_rects(
     popover_rect_px: RectPx,
     active_trigger_rects_px: &[RectPx],
 ) -> bool {
-    if popover_rect_px.contains(screen_x, screen_y) {
+    should_dismiss_outside_click_any_rect(
+        screen_x,
+        screen_y,
+        &[popover_rect_px],
+        active_trigger_rects_px,
+    )
+}
+
+/// Multi-card outside-click helper checking whether `(screen_x, screen_y)` lies strictly outside
+/// every rectangle in `popover_rects_px` (e.g., parent menu card + cascading submenu card) and
+/// every rectangle in `active_trigger_rects_px`.
+#[inline]
+pub fn should_dismiss_outside_click_any_rect(
+    screen_x: i32,
+    screen_y: i32,
+    popover_rects_px: &[RectPx],
+    active_trigger_rects_px: &[RectPx],
+) -> bool {
+    if popover_rects_px
+        .iter()
+        .any(|rect| rect.contains(screen_x, screen_y))
+    {
         return false;
     }
     if active_trigger_rects_px
@@ -1185,6 +1308,25 @@ impl PopoverDismissTracker {
         popover_rect_px: RectPx,
         active_trigger_rects_px: &[RectPx],
     ) -> PopoverDismissAction {
+        self.evaluate_multi(
+            left_down,
+            right_down,
+            cursor_px,
+            &[popover_rect_px],
+            active_trigger_rects_px,
+        )
+    }
+
+    /// Multi-card variant of [`Self::evaluate`] treating all `popover_rects_px` (such as a parent
+    /// menu card and its open cascading submenu card) as interior popover surfaces.
+    pub fn evaluate_multi(
+        &mut self,
+        left_down: bool,
+        right_down: bool,
+        cursor_px: Option<(i32, i32)>,
+        popover_rects_px: &[RectPx],
+        active_trigger_rects_px: &[RectPx],
+    ) -> PopoverDismissAction {
         if self.wait_initial_release {
             if !left_down && !right_down {
                 self.wait_initial_release = false;
@@ -1210,10 +1352,10 @@ impl PopoverDismissTracker {
             return PopoverDismissAction::KeepOpen;
         };
 
-        if should_dismiss_outside_click_rects(
+        if should_dismiss_outside_click_any_rect(
             screen_x,
             screen_y,
-            popover_rect_px,
+            popover_rects_px,
             active_trigger_rects_px,
         ) {
             PopoverDismissAction::Dismiss
@@ -1248,6 +1390,9 @@ pub struct PopoverDismissTarget {
     pub popover_hwnd: isize,
     /// Cached physical screen rect used if `popover_hwnd == 0` or `GetWindowRect` fails.
     pub fallback_popover_rect_px: RectPx,
+    /// Additional physical screen rects considered inside the popover (e.g. an open submenu card
+    /// and pointer bridge corridor) when `popover_hwnd` has transparent margins.
+    pub extra_popover_rects_px: Vec<RectPx>,
     /// `MenuBar` or `Dock` HWND queried live via `GetWindowRect` to compute active trigger screen rects.
     pub trigger_owner_hwnd: isize,
     /// Active trigger button rect(s) in `trigger_owner_hwnd`'s logical DIPs (`[x, y, w, h]`).
@@ -1262,10 +1407,19 @@ impl PopoverDismissTarget {
         Self {
             popover_hwnd: 0,
             fallback_popover_rect_px: popover_rect_px,
+            extra_popover_rects_px: Vec::new(),
             trigger_owner_hwnd: 0,
             trigger_local_rects_dip: Vec::new(),
             fallback_trigger_rects_px: grace_rect_px.into_iter().collect(),
         }
+    }
+
+    /// Attaches additional interior popover physical screen rects (such as an open cascading submenu
+    /// card + bridge corridor) while leaving transparent margins dismissible.
+    #[inline]
+    pub fn with_extra_popover_rects(mut self, rects: Vec<RectPx>) -> Self {
+        self.extra_popover_rects_px = rects;
+        self
     }
 
     /// Resolves live physical screen rects from `GetWindowRect(popover_hwnd)` and
@@ -1287,6 +1441,16 @@ impl PopoverDismissTarget {
         };
 
         (popover_rect, trigger_rects)
+    }
+
+    /// Resolves all interior popover rects (primary card + any `extra_popover_rects_px`) alongside
+    /// active trigger rects.
+    pub fn resolve_all_physical_rects(&self) -> (Vec<RectPx>, Vec<RectPx>) {
+        let (primary_rect, trigger_rects) = self.resolve_physical_rects();
+        let mut rects = Vec::with_capacity(1 + self.extra_popover_rects_px.len());
+        rects.push(primary_rect);
+        rects.extend_from_slice(&self.extra_popover_rects_px);
+        (rects, trigger_rects)
     }
 }
 
@@ -1507,6 +1671,7 @@ impl OutsideClickDismissGuard {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.fallback_popover_rect_px = popover_rect_px;
+        guard.extra_popover_rects_px.clear();
         guard.fallback_trigger_rects_px = grace_rect_px.into_iter().collect();
     }
 
@@ -1796,12 +1961,12 @@ fn run_dismiss_hook_thread(
                 let action = if needs_hit_test {
                     let cursor_px = query_live_cursor_px();
                     if let Ok(target) = ctx.shared.target.try_read() {
-                        let (popover_rect, trigger_rects) = target.resolve_physical_rects();
-                        tracker.evaluate(
+                        let (popover_rects, trigger_rects) = target.resolve_all_physical_rects();
+                        tracker.evaluate_multi(
                             left_down,
                             right_down,
                             cursor_px,
-                            popover_rect,
+                            &popover_rects,
                             &trigger_rects,
                         )
                     } else {
@@ -1894,12 +2059,12 @@ unsafe extern "system" fn low_level_mouse_proc(
 
                     let cursor_px = query_live_cursor_px().or(Some((hook_pt.x, hook_pt.y)));
                     let action = if let Ok(target) = ctx.shared.target.try_read() {
-                        let (popover_rect, trigger_rects) = target.resolve_physical_rects();
-                        tracker.evaluate(
+                        let (popover_rects, trigger_rects) = target.resolve_all_physical_rects();
+                        tracker.evaluate_multi(
                             next_left,
                             next_right,
                             cursor_px,
-                            popover_rect,
+                            &popover_rects,
                             &trigger_rects,
                         )
                     } else {
@@ -1990,6 +2155,307 @@ unsafe extern "system" fn low_level_keyboard_proc(
         }
     }
     // SAFETY: Always pass through immediately so system keyboard input never lags.
+    unsafe { CallNextHookEx(None, ncode, wparam, lparam) }
+}
+
+// ---------------------------------------------------------------------------
+// Win+X Quick Link Hotkey Interceptor (`WH_KEYBOARD_LL`)
+// ---------------------------------------------------------------------------
+
+/// Decision produced by [`WinXKeyState::evaluate`] for an incoming low-level keyboard event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinXKeyDecision {
+    /// Forward the key event untouched via `CallNextHookEx`.
+    PassThrough,
+    /// Swallow `X` and trigger the shell `Win+X` action once.
+    SwallowAndTrigger,
+    /// Swallow auto-repeat or matching key-up for an intercepted `Win+X` without re-triggering.
+    SwallowSilent,
+}
+
+/// Pure, unit-testable key state machine intercepting physical `Win+X` (with no `Ctrl`/`Alt`/
+/// `Shift`) while passing injected events, autorepeats cleanly, and unrelated chords untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WinXKeyState {
+    lwin_down: bool,
+    rwin_down: bool,
+    swallowed_x_down: bool,
+}
+
+impl WinXKeyState {
+    const VK_X_U32: u32 = b'X' as u32;
+
+    /// Evaluates one low-level keyboard transition.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate(
+        &mut self,
+        msg: u32,
+        vk: u32,
+        is_injected: bool,
+        ctrl_down: bool,
+        alt_down: bool,
+        shift_down: bool,
+        async_win_down: bool,
+    ) -> WinXKeyDecision {
+        if is_injected {
+            return WinXKeyDecision::PassThrough;
+        }
+        let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        if vk == u32::from(VK_LWIN.0) {
+            if is_down {
+                self.lwin_down = true;
+            } else if is_up {
+                self.lwin_down = false;
+            }
+            return WinXKeyDecision::PassThrough;
+        }
+        if vk == u32::from(VK_RWIN.0) {
+            if is_down {
+                self.rwin_down = true;
+            } else if is_up {
+                self.rwin_down = false;
+            }
+            return WinXKeyDecision::PassThrough;
+        }
+
+        if vk != Self::VK_X_U32 {
+            return WinXKeyDecision::PassThrough;
+        }
+
+        if is_up {
+            if self.swallowed_x_down {
+                self.swallowed_x_down = false;
+                return WinXKeyDecision::SwallowSilent;
+            }
+            return WinXKeyDecision::PassThrough;
+        }
+
+        if !is_down {
+            return WinXKeyDecision::PassThrough;
+        }
+
+        let win_down = self.lwin_down || self.rwin_down || async_win_down;
+        if win_down && !ctrl_down && !alt_down && !shift_down {
+            if !self.swallowed_x_down {
+                self.swallowed_x_down = true;
+                WinXKeyDecision::SwallowAndTrigger
+            } else {
+                WinXKeyDecision::SwallowSilent
+            }
+        } else {
+            WinXKeyDecision::PassThrough
+        }
+    }
+}
+
+struct WinXHookContext {
+    thread_id: u32,
+    stopped: Arc<AtomicBool>,
+    state: RefCell<WinXKeyState>,
+}
+
+thread_local! {
+    static WINX_HOOK_CTX: RefCell<Option<WinXHookContext>> = const { RefCell::new(None) };
+}
+
+struct WinXThreadCtxGuard;
+
+impl Drop for WinXThreadCtxGuard {
+    fn drop(&mut self) {
+        let _ = WINX_HOOK_CTX.try_with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+/// Suppresses the Windows Start Menu latch that normally triggers when releasing `Win` after a
+/// swallowed `Win+X` chord by emitting a harmless unassigned virtual-key (`0xFF`) key-up event.
+fn inject_win_menu_mask_keyup() {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0xFF),
+                wScan: 0,
+                dwFlags: KEYEVENTF_KEYUP,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    // SAFETY: Single well-formed keyboard input struct matching `size_of::<INPUT>()`.
+    unsafe {
+        let _ = SendInput(&[input], size_of::<INPUT>() as i32);
+    }
+}
+
+/// Global low-level keyboard hook taking over Windows `Win+X` (which `explorer.exe` reserves via
+/// `RegisterHotKey` at session logon) and invoking `on_trigger` on a dedicated non-blocking worker.
+pub struct WinXHotkeyGuard {
+    thread_id: u32,
+    stopped: Arc<AtomicBool>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl WinXHotkeyGuard {
+    /// Installs the `WH_KEYBOARD_LL` `Win+X` interceptor thread and invokes `on_trigger` whenever
+    /// physical `Win+X` is pressed cleanly.
+    pub fn start(on_trigger: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let thread_stopped = Arc::clone(&stopped);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32>>(1);
+
+        let join_handle = thread::Builder::new()
+            .name("shell-compositor-winx-hook".to_string())
+            .spawn(move || run_winx_hook_thread(thread_stopped, on_trigger, ready_tx))
+            .map_err(|e| CompositorError::win32("spawn(WinXHotkeyGuard)", e.to_string()))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(thread_id)) => Ok(Self {
+                thread_id,
+                stopped,
+                join_handle: Some(join_handle),
+            }),
+            Ok(Err(err)) => {
+                let _ = join_handle.join();
+                Err(err)
+            }
+            Err(_) => {
+                let _ = join_handle.join();
+                Err(CompositorError::win32(
+                    "WinXHotkeyGuard",
+                    "Win+X hook thread exited before initialization completed",
+                ))
+            }
+        }
+    }
+}
+
+impl Drop for WinXHotkeyGuard {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        // SAFETY: `self.thread_id` had its Win32 message queue initialized via `PeekMessageW`.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(handle) = self.join_handle.take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_winx_hook_thread(
+    stopped: Arc<AtomicBool>,
+    on_trigger: Arc<dyn Fn() + Send + Sync>,
+    ready_tx: mpsc::SyncSender<Result<u32>>,
+) {
+    // SAFETY: Win32 thread-local message pump + `WH_KEYBOARD_LL` installation/teardown.
+    unsafe {
+        let thread_id = GetCurrentThreadId();
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+
+        WINX_HOOK_CTX.with(|cell| {
+            *cell.borrow_mut() = Some(WinXHookContext {
+                thread_id,
+                stopped: Arc::clone(&stopped),
+                state: RefCell::new(WinXKeyState::default()),
+            });
+        });
+        let _ctx_guard = WinXThreadCtxGuard;
+
+        let _key_hook = match OwnedHook::install(
+            WH_KEYBOARD_LL,
+            Some(win_x_keyboard_proc),
+            "SetWindowsHookExW(WH_KEYBOARD_LL, WinX)",
+        ) {
+            Ok(hook) => hook,
+            Err(err) => {
+                drop(_ctx_guard);
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+        };
+
+        if ready_tx.send(Ok(thread_id)).is_err() {
+            return;
+        }
+
+        while !stopped.load(Ordering::Acquire) {
+            let _ = MsgWaitForMultipleObjects(None, false, u32::MAX, QS_ALLINPUT);
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return;
+                }
+                if msg.message == WM_WIN_X_TRIGGERED && !stopped.load(Ordering::Acquire) {
+                    inject_win_menu_mask_keyup();
+                    on_trigger();
+                }
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn win_x_keyboard_proc(
+    ncode: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if ncode >= 0 && lparam.0 != 0 {
+        let msg = wparam.0 as u32;
+        // SAFETY: For `WH_KEYBOARD_LL` with `ncode >= 0`, `lparam` points to `KBDLLHOOKSTRUCT`.
+        let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let is_injected = (kb.flags.0 & LLKHF_INJECTED.0) != 0;
+        let ctrl_down = is_vk_high_bit_down(VK_CONTROL)
+            || is_vk_high_bit_down(VK_LCONTROL)
+            || is_vk_high_bit_down(VK_RCONTROL);
+        let alt_down = is_vk_high_bit_down(VK_MENU)
+            || is_vk_high_bit_down(VK_LMENU)
+            || is_vk_high_bit_down(VK_RMENU);
+        let shift_down = is_vk_high_bit_down(VK_SHIFT)
+            || is_vk_high_bit_down(VK_LSHIFT)
+            || is_vk_high_bit_down(VK_RSHIFT);
+        let async_win_down = is_vk_high_bit_down(VK_LWIN) || is_vk_high_bit_down(VK_RWIN);
+
+        let decision = WINX_HOOK_CTX.with(|cell| {
+            cell.borrow().as_ref().and_then(|ctx| {
+                if ctx.stopped.load(Ordering::Acquire) {
+                    return None;
+                }
+                let decision = ctx.state.borrow_mut().evaluate(
+                    msg,
+                    kb.vkCode,
+                    is_injected,
+                    ctrl_down,
+                    alt_down,
+                    shift_down,
+                    async_win_down,
+                );
+                if decision == WinXKeyDecision::SwallowAndTrigger {
+                    // SAFETY: Non-blocking post to our own hook thread queue.
+                    unsafe {
+                        let _ = PostThreadMessageW(
+                            ctx.thread_id,
+                            WM_WIN_X_TRIGGERED,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                Some(decision)
+            })
+        });
+
+        if matches!(
+            decision,
+            Some(WinXKeyDecision::SwallowAndTrigger | WinXKeyDecision::SwallowSilent)
+        ) {
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: Pass through every non-Win+X event immediately.
     unsafe { CallNextHookEx(None, ncode, wparam, lparam) }
 }
 

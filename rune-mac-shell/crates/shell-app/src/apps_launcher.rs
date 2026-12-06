@@ -4,10 +4,10 @@
 //! rescan catalog + Pinyin search (non-empty query overrides category chips), bounded background
 //! icon hydration, `AppsRecentStore` launch history (`<= 6` MRU), and live Pin/Unpin sync.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,15 +21,20 @@ use shell_compositor::{
 use shell_ui::{
     APPS_LAUNCHER_CORNER_RADIUS_DIP, APPS_LAUNCHER_GRID_COLUMNS, APPS_LAUNCHER_HEIGHT_DIP,
     APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCallbacks, AppsLauncherCategory, AppsLauncherItem,
-    AppsLauncherState, DOCK_BOTTOM_MARGIN_DIP, POPOVER_SHADOW_MARGIN_DIP, UiLocale,
+    AppsLauncherState, DOCK_BOTTOM_MARGIN_DIP, MipmapIconHandle, POPOVER_SHADOW_MARGIN_DIP,
+    UiLocale,
 };
 use shell_win32::{
     AppCategory, AppsRecentRecord, ComGuard, MonitorMetrics, PinnedShortcut, SpotlightEntry,
-    filter_and_rank_apps, open_path_safely, open_settings_uri,
+    allow_set_foreground_window_any, filter_and_rank_apps, log_warn,
 };
 
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+
 use crate::popovers::PopoverController;
-use crate::state::{ShellRuntime, resolve_uwp_aumid, should_load_uwp_logo_on_mta};
+use crate::state::{
+    ShellRuntime, resolve_uwp_aumid, should_load_uwp_logo_on_mta,
+};
 use crate::watchdog::{UiStage, enter_ui_stage};
 
 /// Viewport lookahead window (5 rows = 30 tiles) prioritized ahead of offscreen icons whenever the
@@ -37,6 +42,58 @@ use crate::watchdog::{UiStage, enter_ui_stage};
 const APPS_LAUNCHER_VISIBLE_WINDOW_ITEMS: usize = APPS_LAUNCHER_GRID_COLUMNS * 5;
 /// Maximum number of decoded offscreen icons batched into a single UI state update.
 const APPS_LAUNCHER_OFFSCREEN_FLUSH_BATCH: usize = 8;
+
+/// Per-open-session `app_id -> MipmapIconHandle` map shared by the UI thread and icon hydrators.
+/// Handles wrap CPU mips cached in `UiIconStore` (built once on decoder workers), so building
+/// 100s of tiles costs O(1) per tile; clearing the map on close drops every handle so the shared
+/// optical texture cache releases the launcher's VRAM.
+type SessionIconHandles = Arc<Mutex<HashMap<String, MipmapIconHandle>>>;
+
+/// Returns the session GPU icon handle for `app_id`, wrapping the cached mip payload on first use.
+fn session_icon_handle(
+    session: &Mutex<HashMap<String, MipmapIconHandle>>,
+    runtime: &ShellRuntime,
+    app_id: &str,
+) -> Option<MipmapIconHandle> {
+    let mut map = session.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(handle) = map.get(app_id) {
+        return Some(handle.clone());
+    }
+    let payload = runtime.icon_store.get_cached_launcher_icon_mips(app_id)?;
+    let handle = MipmapIconHandle::from_payload(payload);
+    map.insert(app_id.to_string(), handle.clone());
+    Some(handle)
+}
+
+/// Pending open-latency sample `(open() entered, UI-thread prepare time)`, consumed by the first
+/// presented frame so every open logs one click-to-first-frame line in `rune-mac-shell.log`.
+static OPEN_LATENCY_TRACE: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
+static OPEN_LATENCY_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn begin_open_latency_trace(open_started: Instant) {
+    let prepare = open_started.elapsed();
+    *OPEN_LATENCY_TRACE.lock().unwrap_or_else(|e| e.into_inner()) = Some((open_started, prepare));
+    OPEN_LATENCY_PENDING.store(true, Ordering::Release);
+}
+
+/// Invoked from the `"apps_launcher"` window's `on_frame_drawn` hook (cheap atomic check per frame).
+pub(crate) fn note_apps_launcher_frame_drawn() {
+    if !OPEN_LATENCY_PENDING.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let Some((started, prepare)) = OPEN_LATENCY_TRACE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
+        return;
+    };
+    shell_win32::log_info(format!(
+        "apps launcher open: first frame {} ms (UI prepare {} ms)",
+        started.elapsed().as_millis(),
+        prepare.as_millis()
+    ));
+}
 
 /// Pending Apps Launcher icon decode request carrying both `icon_path` and `launch_path` so
 /// Explorer's shortcut fallback (`extract_icon_for_shortcut`) can resolve `.lnk` / `.url` / `.ico`.
@@ -192,8 +249,11 @@ pub struct AppsLauncherController {
     pending_open: bool,
     target_monitor: Option<MonitorMetrics>,
     catalog: Vec<SpotlightEntry>,
+    last_ranked_entries: Vec<SpotlightEntry>,
+    self_weak: Option<Weak<Mutex<Self>>>,
     last_query: String,
     last_category: AppsLauncherCategory,
+    session_icons: SessionIconHandles,
 }
 
 impl AppsLauncherController {
@@ -214,8 +274,11 @@ impl AppsLauncherController {
             pending_open: false,
             target_monitor: None,
             catalog: Vec::new(),
+            last_ranked_entries: Vec::new(),
+            self_weak: None,
             last_query: String::new(),
             last_category: AppsLauncherCategory::All,
+            session_icons: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -257,6 +320,7 @@ impl AppsLauncherController {
     ) {
         self.window_handle = Some(handle.clone());
         self.hwnd = hwnd;
+        self.self_weak = Some(Arc::downgrade(self_arc));
         runtime.register_own_hwnd(hwnd);
 
         if let Err(err) = configure_spotlight_window(hwnd) {
@@ -358,6 +422,7 @@ impl AppsLauncherController {
         if self.hwnd == 0 && !self.release_on_close {
             return;
         }
+        let open_started = Instant::now();
         if let Ok(mut pop) = popovers.lock() {
             pop.close(runtime);
         }
@@ -380,6 +445,8 @@ impl AppsLauncherController {
             })
             .unwrap_or_else(|| (runtime.merged_launcher_catalog(Vec::new()), false));
         self.catalog = catalog.clone();
+        self.last_ranked_entries = catalog.clone();
+        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
 
         let pinned_ids = runtime.pinned_app_id_set();
         let recents = runtime.apps_recent_records();
@@ -388,12 +455,14 @@ impl AppsLauncherController {
             &catalog,
             &pinned_ids,
             runtime,
+            &self.session_icons,
         );
         let recent_miss_ids: HashSet<String> = misses.iter().map(|m| m.app_id.clone()).collect();
         let (all_ui_items, grid_misses) = build_apps_launcher_items_cached_only(
             &catalog,
             &pinned_ids,
             runtime,
+            &self.session_icons,
         );
         misses.extend(
             grid_misses
@@ -424,10 +493,11 @@ impl AppsLauncherController {
 
         self.show_or_request_open(runtime);
         if waiting_for_initial_scan {
-            self.spawn_deferred_catalog_ready_hydrator(runtime);
+            self.spawn_deferred_catalog_ready_hydrator(expected_gen, runtime);
         } else {
-            self.spawn_icon_hydrator(misses, runtime);
+            self.spawn_icon_hydrator(misses, expected_gen, runtime);
         }
+        begin_open_latency_trace(open_started);
     }
 
     fn show_or_request_open(&mut self, runtime: &ShellRuntime) {
@@ -533,6 +603,44 @@ impl AppsLauncherController {
         });
     }
 
+    fn apply_query_or_category_inner(
+        &mut self,
+        query: &str,
+        category: AppsLauncherCategory,
+        runtime: &Arc<ShellRuntime>,
+    ) -> Vec<AppsLauncherItem> {
+        self.last_query = query.to_string();
+        self.last_category = category;
+        self.visible_start_idx.store(0, Ordering::Release);
+        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let is_zh = runtime.is_zh();
+        let ranked = filter_apps_for_launcher(runtime, &self.catalog, query, category, is_zh);
+        self.last_ranked_entries = ranked.clone();
+        if query.trim().is_empty() && category == AppsLauncherCategory::All && !ranked.is_empty() {
+            self.catalog = ranked.clone();
+        }
+        let pinned_ids = runtime.pinned_app_id_set();
+        let (ui_items, misses) = build_apps_launcher_items_cached_only(
+            &ranked,
+            &pinned_ids,
+            runtime,
+            &self.session_icons,
+        );
+        self.spawn_icon_hydrator(misses, expected_gen, runtime);
+        ui_items
+    }
+
+    /// Synchronous query/category filter used inline inside `on_query_or_category_change_sync` so
+    /// typing + immediate `Enter` always sees the newly filtered list and `last_ranked_entries`.
+    pub fn apply_query_or_category_sync(
+        &mut self,
+        query: &str,
+        category: AppsLauncherCategory,
+        runtime: &Arc<ShellRuntime>,
+    ) -> Vec<AppsLauncherItem> {
+        self.apply_query_or_category_inner(query, category, runtime)
+    }
+
     /// Updates filtered grid results using `SpotlightIndexer::search_apps_localized` (passing
     /// `AppCategory::All` whenever `!query.trim().is_empty()` per Batch 3 spec).
     pub fn apply_query_or_category(
@@ -541,59 +649,90 @@ impl AppsLauncherController {
         category: AppsLauncherCategory,
         runtime: &Arc<ShellRuntime>,
     ) {
-        self.last_query = query.to_string();
-        self.last_category = category;
-        self.visible_start_idx.store(0, Ordering::Release);
-        let is_zh = runtime.is_zh();
-        let ranked = filter_apps_for_launcher(runtime, &self.catalog, query, category, is_zh);
-        let pinned_ids = runtime.pinned_app_id_set();
-        let (ui_items, misses) = build_apps_launcher_items_cached_only(&ranked, &pinned_ids, runtime);
+        let ui_items = self.apply_query_or_category_inner(query, category, runtime);
         runtime.update_apps_launcher(move |state| {
             state.set_filtered_apps(ui_items);
         });
-        self.spawn_icon_hydrator(misses, runtime);
+    }
+
+    /// Resolves `app_id` across `last_ranked_entries`, `catalog`, live merged UWP+shortcut
+    /// snapshot, recent launch history, or direct `uwp:<AUMID>` synthesis.
+    pub fn resolve_entry_by_id(
+        &self,
+        app_id: &str,
+        runtime: &ShellRuntime,
+    ) -> Option<SpotlightEntry> {
+        if let Some(found) = self
+            .last_ranked_entries
+            .iter()
+            .find(|e| e.id == app_id)
+            .cloned()
+        {
+            return Some(found);
+        }
+        if let Some(found) = self.catalog.iter().find(|e| e.id == app_id).cloned() {
+            return Some(found);
+        }
+        let merged_live = runtime.merged_launcher_catalog(
+            runtime
+                .spotlight_indexer
+                .as_ref()
+                .map(|idx| idx.list_launcher_apps_snapshot())
+                .unwrap_or_default(),
+        );
+        if let Some(found) = merged_live.into_iter().find(|e| e.id == app_id) {
+            return Some(found);
+        }
+        if let Some(rec) = runtime
+            .apps_recent_records()
+            .into_iter()
+            .find(|r| r.id == app_id)
+        {
+            return Some(SpotlightEntry {
+                id: rec.id,
+                title: rec.title,
+                subtitle: String::new(),
+                kind: shell_win32::SpotlightItemKind::Application,
+                category: AppCategory::All,
+                launch_path: rec.launch_path,
+                hwnd: None,
+                command_id: None,
+                icon_path: rec.icon_path,
+                aumid: rec.aumid,
+            });
+        }
+        if let Some(aumid) = app_id
+            .strip_prefix("uwp:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(SpotlightEntry {
+                id: app_id.to_string(),
+                title: aumid.to_string(),
+                subtitle: String::new(),
+                kind: shell_win32::SpotlightItemKind::Application,
+                category: AppCategory::Utilities,
+                launch_path: Some(PathBuf::from(format!(r"shell:AppsFolder\{aumid}"))),
+                hwnd: None,
+                command_id: None,
+                icon_path: None,
+                aumid: Some(aumid.to_string()),
+            });
+        }
+        None
     }
 
     /// Launches the selected application, records it in `AppsRecentStore` (atomic write on launch
     /// only, max 6 MRU), and closes the Apps Launcher cleanly.
     pub fn launch_app_by_id(&mut self, app_id: &str, runtime: &Arc<ShellRuntime>) {
-        let entry_opt = self
-            .catalog
-            .iter()
-            .find(|e| e.id == app_id)
-            .cloned()
-            .or_else(|| {
-                runtime
-                    .spotlight_indexer
-                    .as_ref()
-                    .and_then(|idx| {
-                        idx.list_launcher_apps_snapshot()
-                            .into_iter()
-                            .find(|e| e.id == app_id)
-                    })
-            })
-            .or_else(|| {
-                runtime
-                    .apps_recent_records()
-                    .into_iter()
-                    .find(|r| r.id == app_id)
-                    .map(|r| SpotlightEntry {
-                        id: r.id,
-                        title: r.title,
-                        subtitle: String::new(),
-                        kind: shell_win32::SpotlightItemKind::Application,
-                        category: AppCategory::All,
-                        launch_path: r.launch_path,
-                        hwnd: None,
-                        command_id: None,
-                        icon_path: r.icon_path,
-                        aumid: r.aumid,
-                    })
-            });
-
+        let entry_opt = self.resolve_entry_by_id(app_id, runtime);
+        allow_set_foreground_window_any();
         self.close(runtime);
 
         let Some(entry) = entry_opt else {
+            let msg = format!("AppsLauncher launch_app_by_id unresolved app_id='{app_id}'");
+            log_warn(&msg);
+            eprintln!("[shell-app] {msg}");
             return;
         };
         let resolved_aumid =
@@ -604,6 +743,11 @@ impl AppsLauncherController {
                 .map(|a| PathBuf::from(format!(r"shell:AppsFolder\{a}")))
         });
         let Some(launch_path) = effective_launch_path else {
+            let msg = format!(
+                "AppsLauncher launch_app_by_id missing launch_path/aumid app_id='{app_id}'"
+            );
+            log_warn(&msg);
+            eprintln!("[shell-app] {msg}");
             return;
         };
         runtime.record_apps_launcher_launch(AppsRecentRecord {
@@ -613,40 +757,22 @@ impl AppsLauncherController {
             icon_path: entry.icon_path.clone(),
             aumid: resolved_aumid.clone().or_else(|| entry.aumid.clone()),
         });
-        if let Some(aumid) = resolved_aumid {
-            let aumid_log = aumid.clone();
-            crate::os_services::activate_application_async(
-                aumid,
-                Some(Box::new(move |res| {
-                    if let Err(err) = res {
-                        eprintln!(
-                            "[shell-app] AppsLauncher activate_application({aumid_log}) failed: {err}"
-                        );
-                    }
-                })),
-            );
-            return;
-        }
-        // Classic `.lnk`/`.exe`/`.url` shortcuts use STA Shell COM (`ShellExecuteExW`).
-        thread::spawn(move || {
-            if let Err(err) = open_path_safely(&launch_path) {
-                let is_url = launch_path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("url"));
-                if is_url
-                    && let Some(uri) =
-                        shell_win32::icons::parse_url_shortcut_fields(&launch_path).url
-                    && open_settings_uri(&uri).is_ok()
-                {
-                    return;
-                }
-                eprintln!(
-                    "[shell-app] AppsLauncher open_path_safely({}) failed: {err}",
-                    launch_path.display()
-                );
-            }
-        });
+        let shift_held = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 };
+        let target = crate::os_services::AppTargetSpec {
+            app_id: entry.id.clone(),
+            title: entry.title.clone(),
+            exe_path: None,
+            launch_path: Some(launch_path),
+            aumid: resolved_aumid,
+            ..Default::default()
+        };
+        crate::os_services::activate_or_launch_from_runtime(
+            "AppsLauncher",
+            Arc::clone(runtime),
+            target,
+            shift_held,
+            None,
+        );
     }
 
     /// Toggles pinning/unpinning `app_id` in `ShellRuntime`'s single-writer `PinStore` and updates
@@ -706,15 +832,20 @@ impl AppsLauncherController {
         });
     }
 
-    fn spawn_deferred_catalog_ready_hydrator(&self, runtime: &Arc<ShellRuntime>) {
+    fn spawn_deferred_catalog_ready_hydrator(
+        &self,
+        expected_gen: u64,
+        runtime: &Arc<ShellRuntime>,
+    ) {
         let Some(indexer) = runtime.spotlight_indexer.clone() else {
             return;
         };
-        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let gen_ref = Arc::clone(&self.query_gen);
         let open_ref = Arc::clone(&self.is_open_flag);
         let vis_ref = Arc::clone(&self.visible_start_idx);
+        let self_weak = self.self_weak.clone();
         let rt = Arc::clone(runtime);
+        let session = Arc::clone(&self.session_icons);
 
         let _ = thread::Builder::new()
             .name("shell-apps-launcher-catalog-wait".into())
@@ -737,14 +868,28 @@ impl AppsLauncherController {
                 if catalog.is_empty() {
                     return;
                 }
+                if let Some(ctrl_arc) = self_weak.as_ref().and_then(Weak::upgrade)
+                    && let Ok(mut ctrl) = ctrl_arc.lock()
+                {
+                    if ctrl.query_gen.load(Ordering::Acquire) != expected_gen || !ctrl.is_open {
+                        return;
+                    }
+                    ctrl.catalog = catalog.clone();
+                    ctrl.last_ranked_entries = catalog.clone();
+                }
                 let pinned_ids = rt.pinned_app_id_set();
                 let recents = rt.apps_recent_records();
-                let (recent_ui_items, mut misses) =
-                    build_recent_launcher_items_cached_only(&recents, &catalog, &pinned_ids, &rt);
+                let (recent_ui_items, mut misses) = build_recent_launcher_items_cached_only(
+                    &recents,
+                    &catalog,
+                    &pinned_ids,
+                    &rt,
+                    &session,
+                );
                 let recent_miss_ids: HashSet<String> =
                     misses.iter().map(|m| m.app_id.clone()).collect();
                 let (all_ui_items, grid_misses) =
-                    build_apps_launcher_items_cached_only(&catalog, &pinned_ids, &rt);
+                    build_apps_launcher_items_cached_only(&catalog, &pinned_ids, &rt, &session);
                 misses.extend(
                     grid_misses
                         .into_iter()
@@ -760,6 +905,7 @@ impl AppsLauncherController {
                     let o_mta = Arc::clone(&open_ref);
                     let v_mta = Arc::clone(&vis_ref);
                     let rt_mta = Arc::clone(&rt);
+                    let s_mta = Arc::clone(&session);
                     crate::os_services::thread_pool::submit_mta(move || {
                         hydrate_uwp_launcher_misses_on_mta(
                             uwp_misses,
@@ -768,6 +914,7 @@ impl AppsLauncherController {
                             &o_mta,
                             &v_mta,
                             &rt_mta,
+                            &s_mta,
                         );
                     });
                 }
@@ -778,6 +925,7 @@ impl AppsLauncherController {
                     &open_ref,
                     &vis_ref,
                     &rt,
+                    &session,
                 );
             });
     }
@@ -785,12 +933,12 @@ impl AppsLauncherController {
     fn spawn_icon_hydrator(
         &self,
         misses: Vec<LauncherIconMiss>,
+        expected_gen: u64,
         runtime: &Arc<ShellRuntime>,
     ) {
         if misses.is_empty() {
             return;
         }
-        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let (uwp_misses, sta_misses) = partition_launcher_misses(misses);
 
         if !uwp_misses.is_empty() {
@@ -798,6 +946,7 @@ impl AppsLauncherController {
             let open_ref = Arc::clone(&self.is_open_flag);
             let vis_ref = Arc::clone(&self.visible_start_idx);
             let rt = Arc::clone(runtime);
+            let session = Arc::clone(&self.session_icons);
             crate::os_services::thread_pool::submit_mta(move || {
                 hydrate_uwp_launcher_misses_on_mta(
                     uwp_misses,
@@ -806,6 +955,7 @@ impl AppsLauncherController {
                     &open_ref,
                     &vis_ref,
                     &rt,
+                    &session,
                 );
             });
         }
@@ -815,6 +965,7 @@ impl AppsLauncherController {
             let open_ref = Arc::clone(&self.is_open_flag);
             let vis_ref = Arc::clone(&self.visible_start_idx);
             let rt = Arc::clone(runtime);
+            let session = Arc::clone(&self.session_icons);
             let _ = thread::Builder::new()
                 .name("shell-apps-launcher-icons".into())
                 .spawn(move || {
@@ -825,6 +976,7 @@ impl AppsLauncherController {
                         &open_ref,
                         &vis_ref,
                         &rt,
+                        &session,
                     );
                 });
         }
@@ -845,6 +997,11 @@ impl AppsLauncherController {
     fn clear_closed_catalog(&mut self) {
         self.catalog.clear();
         self.catalog.shrink_to_fit();
+        self.last_ranked_entries.clear();
+        self.last_ranked_entries.shrink_to_fit();
+        let mut session = self.session_icons.lock().unwrap_or_else(|e| e.into_inner());
+        session.clear();
+        session.shrink_to_fit();
     }
 
     pub fn close_with_state(&mut self, state: &mut AppsLauncherState, runtime: &ShellRuntime) {
@@ -906,21 +1063,22 @@ fn hydrate_uwp_launcher_misses_on_mta(
     open_ref: &AtomicBool,
     vis_ref: &AtomicUsize,
     rt: &Arc<ShellRuntime>,
+    session: &SessionIconHandles,
 ) {
     if misses.is_empty() {
         return;
     }
     let mut pending = misses;
-    let mut ready_batch: Vec<(String, u32, u32, Vec<u8>)> = Vec::new();
+    let mut ready_batch: Vec<(String, MipmapIconHandle)> = Vec::new();
     let mut last_flush = Instant::now();
 
-    let flush_batch = |batch: &mut Vec<(String, u32, u32, Vec<u8>)>, last: &mut Instant| {
+    let flush_batch = |batch: &mut Vec<(String, MipmapIconHandle)>, last: &mut Instant| {
         if batch.is_empty() {
             return;
         }
         let updates = std::mem::take(batch);
         rt.update_apps_launcher(move |state| {
-            let _ = state.update_app_icons_batch(updates);
+            let _ = state.update_app_icon_handles_batch(updates);
         });
         *last = Instant::now();
     };
@@ -937,15 +1095,18 @@ fn hydrate_uwp_launcher_misses_on_mta(
         else {
             continue;
         };
-        if let Some((w, h, rgba)) = rt
+        if rt
             .icon_store
             .cache_launcher_uwp_logo_on_mta(&miss.app_id, &aumid)
+            .is_some()
         {
             if gen_ref.load(Ordering::Acquire) != expected_gen || !open_ref.load(Ordering::Acquire)
             {
                 break;
             }
-            ready_batch.push((miss.app_id, w, h, rgba));
+            if let Some(handle) = session_icon_handle(session, rt, &miss.app_id) {
+                ready_batch.push((miss.app_id, handle));
+            }
             let should_flush = pending.is_empty()
                 || (is_priority
                     && (ready_batch.len() >= 2
@@ -973,6 +1134,7 @@ fn hydrate_launcher_misses_on_sta(
     open_ref: &AtomicBool,
     vis_ref: &AtomicUsize,
     rt: &Arc<ShellRuntime>,
+    session: &SessionIconHandles,
 ) {
     if misses.is_empty() {
         return;
@@ -980,16 +1142,16 @@ fn hydrate_launcher_misses_on_sta(
     let _com = ComGuard::init_sta();
     let mut pending = misses;
     let mut mta_fallbacks: Vec<LauncherIconMiss> = Vec::new();
-    let mut ready_batch: Vec<(String, u32, u32, Vec<u8>)> = Vec::new();
+    let mut ready_batch: Vec<(String, MipmapIconHandle)> = Vec::new();
     let mut last_flush = Instant::now();
 
-    let flush_batch = |batch: &mut Vec<(String, u32, u32, Vec<u8>)>, last: &mut Instant| {
+    let flush_batch = |batch: &mut Vec<(String, MipmapIconHandle)>, last: &mut Instant| {
         if batch.is_empty() {
             return;
         }
         let updates = std::mem::take(batch);
         rt.update_apps_launcher(move |state| {
-            let _ = state.update_app_icons_batch(updates);
+            let _ = state.update_app_icon_handles_batch(updates);
         });
         *last = Instant::now();
     };
@@ -1001,16 +1163,22 @@ fn hydrate_launcher_misses_on_sta(
             break;
         }
         let miss = pending.remove(pick_pos);
-        if let Some((w, h, rgba)) = rt.icon_store.extract_and_cache_launcher_icon_for_paths(
-            &miss.app_id,
-            miss.icon_path.as_deref(),
-            miss.launch_path.as_deref(),
-        ) {
+        if rt
+            .icon_store
+            .extract_and_cache_launcher_icon_for_paths(
+                &miss.app_id,
+                miss.icon_path.as_deref(),
+                miss.launch_path.as_deref(),
+            )
+            .is_some()
+        {
             if gen_ref.load(Ordering::Acquire) != expected_gen || !open_ref.load(Ordering::Acquire)
             {
                 break;
             }
-            ready_batch.push((miss.app_id, w, h, rgba));
+            if let Some(handle) = session_icon_handle(session, rt, &miss.app_id) {
+                ready_batch.push((miss.app_id, handle));
+            }
             let should_flush = pending.is_empty()
                 || (is_priority
                     && (ready_batch.len() >= 2
@@ -1036,21 +1204,24 @@ fn hydrate_launcher_misses_on_sta(
         flush_batch(&mut ready_batch, &mut last_flush);
         if !mta_fallbacks.is_empty() {
             let rt_fb = Arc::clone(rt);
+            let session_fb = Arc::clone(session);
             crate::os_services::thread_pool::submit_mta(move || {
                 let mut updates = Vec::new();
                 for miss in mta_fallbacks {
                     if let Some(aumid) =
                         resolve_uwp_aumid(miss.aumid.as_deref(), miss.launch_path.as_deref())
-                        && let Some((w, h, rgba)) = rt_fb
+                        && rt_fb
                             .icon_store
                             .cache_launcher_uwp_logo_on_mta(&miss.app_id, &aumid)
+                            .is_some()
+                        && let Some(handle) = session_icon_handle(&session_fb, &rt_fb, &miss.app_id)
                     {
-                        updates.push((miss.app_id, w, h, rgba));
+                        updates.push((miss.app_id, handle));
                     }
                 }
                 if !updates.is_empty() {
                     rt_fb.update_apps_launcher(move |state| {
-                        let _ = state.update_app_icons_batch(updates);
+                        let _ = state.update_app_icon_handles_batch(updates);
                     });
                 }
             });
@@ -1110,6 +1281,7 @@ fn build_apps_launcher_items_cached_only(
     entries: &[SpotlightEntry],
     pinned_ids: &HashSet<String>,
     runtime: &ShellRuntime,
+    session: &Mutex<HashMap<String, MipmapIconHandle>>,
 ) -> (Vec<AppsLauncherItem>, Vec<LauncherIconMiss>) {
     let mut items = Vec::with_capacity(entries.len());
     let mut misses = Vec::new();
@@ -1119,8 +1291,8 @@ fn build_apps_launcher_items_cached_only(
         let mut item = AppsLauncherItem::new(entry.id.clone(), entry.title.clone(), cat)
             .with_subtitle(entry.subtitle.clone())
             .with_pinned(pinned);
-        if let Some((w, h, rgba)) = runtime.icon_store.get_cached_launcher_icon(&entry.id) {
-            item.set_straight_rgba(w, h, rgba);
+        if let Some(handle) = session_icon_handle(session, runtime, &entry.id) {
+            item.set_gpu_icon(handle);
         } else if entry.icon_path.is_some() || entry.launch_path.is_some() || entry.aumid.is_some()
         {
             misses.push(LauncherIconMiss {
@@ -1141,6 +1313,7 @@ fn build_recent_launcher_items_cached_only(
     catalog: &[SpotlightEntry],
     pinned_ids: &HashSet<String>,
     runtime: &ShellRuntime,
+    session: &Mutex<HashMap<String, MipmapIconHandle>>,
 ) -> (Vec<AppsLauncherItem>, Vec<LauncherIconMiss>) {
     let mut items = Vec::with_capacity(recents.len());
     let mut misses = Vec::new();
@@ -1156,8 +1329,8 @@ fn build_recent_launcher_items_cached_only(
             });
         let mut item =
             AppsLauncherItem::new(rec.id.clone(), rec.title.clone(), cat).with_pinned(pinned);
-        if let Some((w, h, rgba)) = runtime.icon_store.get_cached_launcher_icon(&rec.id) {
-            item.set_straight_rgba(w, h, rgba);
+        if let Some(handle) = session_icon_handle(session, runtime, &rec.id) {
+            item.set_gpu_icon(handle);
         } else if rec.icon_path.is_some() || rec.launch_path.is_some() || rec.aumid.is_some() {
             misses.push(LauncherIconMiss {
                 grid_idx: None,
@@ -1178,11 +1351,17 @@ pub fn build_apps_launcher_callbacks(
     runtime: Arc<ShellRuntime>,
     controller: Arc<Mutex<AppsLauncherController>>,
 ) -> AppsLauncherCallbacks {
+    if let Ok(mut ctrl) = controller.lock() {
+        ctrl.self_weak = Some(Arc::downgrade(&controller));
+    }
+
     let rt_q = Arc::clone(&runtime);
     let ctrl_q = Arc::clone(&controller);
-    let on_query_or_category_change = Arc::new(move |query: &str, cat: AppsLauncherCategory| {
+    let on_query_or_category_change_sync = Arc::new(move |query: &str, cat: AppsLauncherCategory| {
         if let Ok(mut ctrl) = ctrl_q.lock() {
-            ctrl.apply_query_or_category(query, cat, &rt_q);
+            ctrl.apply_query_or_category_sync(query, cat, &rt_q)
+        } else {
+            Vec::new()
         }
     });
 
@@ -1219,7 +1398,8 @@ pub fn build_apps_launcher_callbacks(
     });
 
     AppsLauncherCallbacks {
-        on_query_or_category_change: Some(on_query_or_category_change),
+        on_query_or_category_change: None,
+        on_query_or_category_change_sync: Some(on_query_or_category_change_sync),
         on_launch_app: Some(on_launch_app),
         on_toggle_pin_app: Some(on_toggle_pin_app),
         on_dismiss: Some(on_dismiss),
@@ -1329,5 +1509,133 @@ mod tests {
         }
         assert_eq!(rest, 162);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn apps_launcher_sync_filter_increments_query_gen_and_resolves_stale_catalog_and_uwp() {
+        use shell_ui::{DockState, MenuBarState, PopoverState, SpotlightState};
+        use shell_win32::{PinStore, ShellSettingsStore, SpotlightIndexer};
+
+        let pid = std::process::id();
+        let base = std::env::temp_dir().join(format!("rune_apps_launcher_test_{pid}"));
+        let pin_path = base.with_extension("pins.json");
+        let settings_path = base.with_extension("settings.json");
+        let _ = std::fs::remove_file(&pin_path);
+        let _ = std::fs::remove_file(&settings_path);
+
+        let layout = crate::layout::compute_shell_layout_from_metrics(MonitorMetrics::from_raw(
+            0, 0, 1920, 1080, 96,
+        ));
+        let mb_app = rune::App::new(rune::AppSpec::new(
+            "Test MB",
+            layout.menubar_size_dip,
+            MenuBarState::default,
+            shell_ui::menubar_view,
+        ));
+        let dock_app = rune::App::new(rune::AppSpec::new(
+            "Test Dock",
+            layout.dock_size_dip,
+            DockState::default,
+            shell_ui::dock_view,
+        ));
+        let pop_app = rune::App::new(rune::AppSpec::new(
+            "Test Pop",
+            (320.0, 240.0),
+            PopoverState::default,
+            shell_ui::popover_view,
+        ));
+        let sp_app = rune::App::new(rune::AppSpec::new(
+            "Test Spotlight",
+            (640.0, 64.0),
+            SpotlightState::default,
+            shell_ui::spotlight_view,
+        ));
+
+        let indexed_app = SpotlightEntry {
+            id: "app:c:\\apps\\alpha.exe".into(),
+            title: "AlphaTool".into(),
+            subtitle: "Application".into(),
+            kind: shell_win32::SpotlightItemKind::Application,
+            category: AppCategory::Utilities,
+            launch_path: Some(PathBuf::from(r"C:\Apps\alpha.exe")),
+            hwnd: None,
+            command_id: None,
+            icon_path: None,
+            aumid: None,
+        };
+        let indexer = SpotlightIndexer::with_preloaded_apps(vec![indexed_app.clone()]);
+        let runtime = Arc::new(ShellRuntime::new(
+            layout,
+            true,
+            Arc::new(crate::state::UiIconStore::default()),
+            mb_app.handle(),
+            dock_app.handle(),
+            pop_app.handle(),
+            sp_app.handle(),
+            Vec::new(),
+            PinStore::load_or_seed_at(pin_path.clone(), Vec::new),
+            ShellSettingsStore::load_or_default_at(settings_path.clone()),
+            UiLocale::EnUs,
+            false,
+            Some(indexer),
+        ));
+
+        // Inject a UWP app into `discovered_uwp_apps` AFTER `ctrl.catalog` is empty/stale.
+        runtime.set_discovered_uwp_apps(vec![crate::os_services::AppLaunchEntry {
+            aumid: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into(),
+            display_name: "Terminal".into(),
+            description: "Modern Terminal".into(),
+            package_family_name: "Microsoft.WindowsTerminal_8wekyb3d8bbwe".into(),
+            install_dir: None,
+            shell_launch_path: PathBuf::from(
+                r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+            ),
+            logo_rgba: None,
+        }]);
+
+        let mut ctrl = AppsLauncherController::new(true);
+        assert!(ctrl.catalog.is_empty());
+        let gen0 = ctrl.query_gen.load(Ordering::Acquire);
+
+        // Filtering with 0 icon misses (already cached or iconless) still increments `query_gen`.
+        let filtered =
+            ctrl.apply_query_or_category_sync("terminal", AppsLauncherCategory::All, &runtime);
+        let gen1 = ctrl.query_gen.load(Ordering::Acquire);
+        assert!(gen1 > gen0, "0-miss filter must increment query_gen");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(
+            filtered[0].id,
+            "uwp:microsoft.windowsterminal_8wekyb3d8bbwe!app"
+        );
+
+        // Even with empty `ctrl.catalog` AND empty `last_ranked_entries`, `resolve_entry_by_id`
+        // finds both the live UWP entry and synthesized `uwp:<AUMID>`.
+        ctrl.catalog.clear();
+        ctrl.last_ranked_entries.clear();
+        let resolved_uwp = ctrl
+            .resolve_entry_by_id("uwp:microsoft.windowsterminal_8wekyb3d8bbwe!app", &runtime)
+            .expect("live merged UWP entry");
+        assert_eq!(
+            resolved_uwp.aumid.as_deref(),
+            Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
+        );
+
+        let synth_uwp = ctrl
+            .resolve_entry_by_id("uwp:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", &runtime)
+            .expect("synthesized uwp fallback");
+        assert_eq!(
+            synth_uwp.launch_path.as_deref(),
+            Some(std::path::Path::new(
+                r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+            ))
+        );
+        assert_eq!(
+            ctrl.resolve_entry_by_id(&indexed_app.id, &runtime)
+                .map(|e| e.id),
+            Some(indexed_app.id)
+        );
+
+        let _ = std::fs::remove_file(pin_path);
+        let _ = std::fs::remove_file(settings_path);
     }
 }

@@ -9,7 +9,8 @@ use rune::{Display, WindowHandle, WindowOptions, WindowsWindowOptions};
 use shell_ui::{
     AudioOutputDeviceItem, BluetoothDeviceViewItem, ControlCenterSheetKind, ControlCenterState,
     DockItemState, DockState, EthernetAdapterViewItem, MenuBarCallbacks, MenuBarState,
-    NetworkMenuState, NetworkMenuTab, PopoverContent, PopoverState, UiLocale, WifiNetworkViewItem,
+    NetworkMenuState, NetworkMenuTab, PopoverContent, PopoverMenuItem, PopoverState, UiLocale,
+    WifiNetworkViewItem, build_apple_menu_items_with_search_hotkey,
 };
 use shell_win32::{
     DockAppEntry, DockOrderTracker, PinStore, RecentAppStore, SystemStatus, TrayIconEntry,
@@ -465,6 +466,67 @@ pub(crate) fn popover_scene_cc_bluetooth(state: &mut PopoverState) {
     state.snap_cc_floating_sheet_settled(ControlCenterSheetKind::Bluetooth);
 }
 
+fn find_apple_submenu_index(items: &[PopoverMenuItem], action_id: &str) -> usize {
+    items
+        .iter()
+        .position(|item| matches!(item, PopoverMenuItem::Submenu { id, .. } if id == action_id))
+        .unwrap_or(0)
+}
+
+pub(crate) fn popover_scene_apple_menu(state: &mut PopoverState) {
+    state.dark = true;
+    state.set_reduce_transparency(false);
+    state.set_locale(UiLocale::ZhCn);
+    state.set_shadow_margin_dip(0.0);
+    let items = build_apple_menu_items_with_search_hotkey(UiLocale::ZhCn, true, "Alt+Space");
+    state.open(PopoverContent::Menu { title: None, items });
+    state.snap_open_settled();
+}
+
+pub(crate) fn popover_scene_apple_menu_tools(state: &mut PopoverState) {
+    state.dark = true;
+    state.set_reduce_transparency(false);
+    state.set_locale(UiLocale::ZhCn);
+    state.set_shadow_margin_dip(0.0);
+    let items = build_apple_menu_items_with_search_hotkey(UiLocale::ZhCn, true, "Alt+Space");
+    let sub_idx = find_apple_submenu_index(&items, "apple:sub:system_tools");
+    state.open(PopoverContent::Menu { title: None, items });
+    state.snap_submenu_open(sub_idx);
+}
+
+pub(crate) fn popover_scene_apple_menu_power(state: &mut PopoverState) {
+    state.dark = true;
+    state.set_reduce_transparency(false);
+    state.set_locale(UiLocale::ZhCn);
+    state.set_shadow_margin_dip(0.0);
+    let items = build_apple_menu_items_with_search_hotkey(UiLocale::ZhCn, true, "Alt+Space");
+    let sub_idx = find_apple_submenu_index(&items, "apple:sub:power");
+    state.open(PopoverContent::Menu { title: None, items });
+    state.snap_submenu_open(sub_idx);
+}
+
+pub(crate) fn popover_scene_apple_menu_light(state: &mut PopoverState) {
+    state.dark = false;
+    state.set_reduce_transparency(false);
+    state.set_locale(UiLocale::EnUs);
+    state.set_shadow_margin_dip(0.0);
+    let items = build_apple_menu_items_with_search_hotkey(UiLocale::EnUs, true, "Alt+Space");
+    let sub_idx = find_apple_submenu_index(&items, "apple:sub:system_tools");
+    state.open(PopoverContent::Menu { title: None, items });
+    state.snap_submenu_open(sub_idx);
+}
+
+pub(crate) fn popover_scene_apple_menu_rt(state: &mut PopoverState) {
+    state.dark = true;
+    state.set_reduce_transparency(true);
+    state.set_locale(UiLocale::ZhCn);
+    state.set_shadow_margin_dip(0.0);
+    let items = build_apple_menu_items_with_search_hotkey(UiLocale::ZhCn, true, "Alt+Space");
+    let sub_idx = find_apple_submenu_index(&items, "apple:sub:power");
+    state.open(PopoverContent::Menu { title: None, items });
+    state.snap_submenu_open(sub_idx);
+}
+
 pub(crate) fn shell_overlay_window_options(
     pos_px: (i32, i32),
     size_px: Option<(u32, u32)>,
@@ -584,5 +646,45 @@ pub(crate) fn push_notification_center_update_if_open(
             }
         });
     }
+}
+
+pub(crate) fn home_indicator_scene_white_bg(state: &mut shell_ui::HomeIndicatorState) {
+    state.light_background = true;
+    state.fullscreen_mode = false;
+    state.reduce_transparency = false;
+    state.preview_backdrop = Some(shell_ui::home_indicator_preview_white_bg());
+    state.snap_active();
+}
+
+pub(crate) fn home_indicator_scene_dark_bg(state: &mut shell_ui::HomeIndicatorState) {
+    state.light_background = false;
+    state.fullscreen_mode = false;
+    state.reduce_transparency = false;
+    state.preview_backdrop = Some(shell_ui::home_indicator_preview_dark_bg());
+    state.snap_active();
+}
+
+pub(crate) fn home_indicator_scene_white_idle(state: &mut shell_ui::HomeIndicatorState) {
+    state.light_background = true;
+    state.fullscreen_mode = false;
+    state.reduce_transparency = false;
+    state.preview_backdrop = Some(shell_ui::home_indicator_preview_white_bg());
+    state.snap_idle();
+}
+
+pub(crate) fn home_indicator_scene_white_rt(state: &mut shell_ui::HomeIndicatorState) {
+    state.light_background = true;
+    state.fullscreen_mode = false;
+    state.reduce_transparency = true;
+    state.preview_backdrop = Some(shell_ui::home_indicator_preview_white_bg());
+    state.snap_active();
+}
+
+pub(crate) fn home_indicator_scene_dark_fs_idle(state: &mut shell_ui::HomeIndicatorState) {
+    state.light_background = false;
+    state.fullscreen_mode = true;
+    state.reduce_transparency = false;
+    state.preview_backdrop = Some(shell_ui::home_indicator_preview_dark_bg());
+    state.snap_idle();
 }
 

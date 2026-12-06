@@ -155,7 +155,10 @@ fn floating_overlays_emit_unclipped_soft_shadows_in_offscreen_render() {
     use rune::el;
     use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 
-    let gpu = Gpu::test_headless().expect("headless GPU");
+    let Some(gpu) = Gpu::test_headless() else {
+        eprintln!("macos-kit popover GPU test: skipping (no headless adapter)");
+        return;
+    };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let scale = 1.5_f32;
     let margin = POPOVER_SHADOW_MARGIN_DIP;
@@ -416,7 +419,10 @@ fn batch4_visual_qa_sheets_render_cleanly() {
     let out_dir = PathBuf::from(out_dir_raw);
     std::fs::create_dir_all(&out_dir).expect("create MACOS_KIT_B4_QA_DIR");
 
-    let gpu = Gpu::test_headless().expect("headless GPU");
+    let Some(gpu) = Gpu::test_headless() else {
+        eprintln!("macos-kit popover GPU test: skipping (no headless adapter)");
+        return;
+    };
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let scale = 1.5_f32;
 

@@ -1097,3 +1097,108 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
     rt.request_workarea_setup_with_runner(None, true, make_runner());
     assert_eq!(runs.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn home_indicator_cross_monitor_recall_from_left_to_right_primary_zero_bleed() {
+    use shell_win32::{
+        HomeIndicatorMoveInput, HomeIndicatorWakeDecision, HomeIndicatorWakeMachine,
+        compute_home_indicator_geometry,
+    };
+
+    let (right_primary, left_secondary, bottom_secondary) = real_three_monitor_descriptors();
+    let topology =
+        MonitorTopology::from_descriptors(vec![right_primary, left_secondary, bottom_secondary]);
+
+    let rp_geom = compute_home_indicator_geometry(&right_primary, &topology);
+    let ls_geom = compute_home_indicator_geometry(&left_secondary, &topology);
+    let bs_geom = compute_home_indicator_geometry(&bottom_secondary, &topology);
+
+    // 1. Strict 0 px bottom hard-wall & negative-X left-monitor centering across all 3 displays.
+    assert_eq!(rp_geom.window_rect_px.bottom, 1440);
+    assert_eq!(rp_geom.pill_hit_screen_rect_px.bottom, 1440);
+    assert!(
+        rp_geom.pill_hit_screen_rect_px.bottom <= bottom_secondary.metrics.origin_phys.1,
+        "right primary pill hit rect must not bleed into bottom secondary [1440..2520]"
+    );
+    assert!(rp_geom.has_covered_bottom_seam);
+
+    assert_eq!(ls_geom.window_rect_px.bottom, 1080);
+    assert_eq!(ls_geom.pill_hit_screen_rect_px.bottom, 1080);
+    assert!(ls_geom.pill_hit_screen_rect_px.left < 0 && ls_geom.pill_hit_screen_rect_px.right <= 0);
+    let ls_center =
+        (ls_geom.pill_hit_screen_rect_px.left + ls_geom.pill_hit_screen_rect_px.right) / 2;
+    assert!((ls_center - (-960)).abs() <= 1);
+    assert!(!ls_geom.has_covered_bottom_seam);
+
+    assert_eq!(bs_geom.window_rect_px.bottom, 2520);
+    assert_eq!(bs_geom.pill_hit_screen_rect_px.bottom, 2520);
+    assert!(!bs_geom.has_covered_bottom_seam);
+
+    // 2. Park singleton Dock on left secondary, then touch right primary pill via pure WM_MOUSEMOVE.
+    let rt = build_test_runtime(right_primary);
+    rt.refresh_monitor_topology(vec![right_primary, left_secondary, bottom_secondary]);
+    let left_layout = compute_monitor_shell_layout(
+        left_secondary.metrics,
+        8,
+        DockLayoutConfig::default(),
+    );
+    rt.update_active_dock_layout(HMON_LEFT_SECONDARY, left_layout);
+    assert_eq!(rt.active_dock_monitor(), HMON_LEFT_SECONDARY);
+
+    let mut migration_ctrl = DockMigrationController::new(HMON_LEFT_SECONDARY);
+    let mut wake_machine = HomeIndicatorWakeMachine::new();
+
+    // Normal remote/touch approach inside right primary pill at (1280, 1434) with 0 WM_INPUT.
+    let wake_decision = wake_machine.on_mouse_move(HomeIndicatorMoveInput {
+        now_ms: 1000,
+        cursor_px: (1280, 1434),
+        monitor_bottom_px: 1440,
+        dpi_scale: rp_geom.dpi_scale,
+        covered_bottom_seam: rp_geom.has_covered_bottom_seam,
+        left_button_down: false,
+        immersive_hidden: false,
+        vertical_speed_override_dip_per_sec: Some(180.0),
+    });
+    assert_eq!(wake_decision, HomeIndicatorWakeDecision::WakeNow);
+
+    rt.request_home_indicator_dock_wake(HMON_RIGHT_PRIMARY, 1000);
+    let req = rt
+        .take_pending_home_indicator_dock_wake()
+        .expect("cross-monitor Home Indicator wake request queued");
+    assert_eq!(req.monitor_id, HMON_RIGHT_PRIMARY);
+
+    migration_ctrl.set_active_dock_monitor(req.monitor_id);
+    let right_layout = compute_monitor_shell_layout(
+        right_primary.metrics,
+        8,
+        DockLayoutConfig::default(),
+    );
+    rt.update_active_dock_layout(HMON_RIGHT_PRIMARY, right_layout);
+
+    assert_eq!(migration_ctrl.active_dock_monitor(), HMON_RIGHT_PRIMARY);
+    assert!(!migration_ctrl.is_migrating());
+    assert_eq!(rt.active_dock_monitor(), HMON_RIGHT_PRIMARY);
+
+    let (_rx, ry, _rw, rh) = rt
+        .current_dock_layout()
+        .dock_hwnd_target_rect_px()
+        .expect("right primary Dock target rect");
+    assert_eq!(ry + rh, 1440);
+
+    // 3. Fast vertical fling downward across covered seam (1600 DIP/s -> crosses below 1440 by t=16ms)
+    //    must suppress Dock wakeup.
+    let mut fling_machine = HomeIndicatorWakeMachine::new();
+    let d0 = fling_machine.on_mouse_move(HomeIndicatorMoveInput {
+        now_ms: 2000,
+        cursor_px: (1280, 1434),
+        monitor_bottom_px: 1440,
+        dpi_scale: rp_geom.dpi_scale,
+        covered_bottom_seam: true,
+        left_button_down: false,
+        immersive_hidden: false,
+        vertical_speed_override_dip_per_sec: Some(1600.0),
+    });
+    assert!(matches!(d0, HomeIndicatorWakeDecision::PendingRecheck { .. }));
+    let d1 = fling_machine.evaluate_recheck(2016, Some((1280, 1455)), 1440, false, false);
+    assert_eq!(d1, HomeIndicatorWakeDecision::CancelledPassThrough);
+}

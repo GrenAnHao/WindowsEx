@@ -19,15 +19,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, HTCLIENT, HTTRANSPARENT, IsWindow, KillTimer, MA_NOACTIVATE, MSG,
     PM_REMOVE, PeekMessageW, PostMessageW, SetTimer, WM_CANCELMODE, WM_CAPTURECHANGED,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGED,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_TIMER,
+    WM_WINDOWPOSCHANGED,
 };
 
 use crate::window_style::{get_hwnd_dpi_scale, validate_hwnd};
 use crate::{CompositorError, Result};
 
 use super::geometry::{
-    InteractiveHitRegions, PointerModifiers, client_to_screen_px, decode_lparam_screen_xy,
+    InteractiveHitRegions, PointerModifiers, RectPx, client_to_screen_px, decode_lparam_screen_xy,
     modifiers_from_mouse_wparam, sync_cursor_screen_point, validate_and_complete_paint,
 };
 use super::guards::{
@@ -852,6 +853,30 @@ impl ClickThroughSubclass {
         &self.state.regions
     }
 
+    /// Restricts `WM_NCHITTEST` `HTCLIENT` hit-testing to a single local client-space rectangle
+    /// (`Some(r)` with non-empty extent), or switches the entire window to `HTTRANSPARENT` when
+    /// `None` (or empty rectangle).
+    pub fn set_interactive_client_rect(&self, rect: Option<RectPx>) {
+        match rect {
+            Some(r) if r.width() > 0 && r.height() > 0 => {
+                self.state.regions.set_single_region(r);
+                self.state.regions.set_click_through_all(false);
+            }
+            _ => {
+                self.state.regions.set_click_through_all(true);
+                self.state.regions.clear();
+            }
+        }
+    }
+
+    /// Returns the currently installed interactive client hit rectangle, if `HTCLIENT` is active.
+    pub fn interactive_client_rect(&self) -> Option<RectPx> {
+        if self.state.regions.is_click_through_all() {
+            return None;
+        }
+        self.state.regions.regions().into_iter().next()
+    }
+
     /// Returns the unique monotonic `comctl32` subclass ID assigned to this instance.
     #[inline]
     pub fn subclass_id(&self) -> usize {
@@ -1317,12 +1342,12 @@ unsafe extern "system" fn subclass_proc(
             }
             unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
         }
-        WM_RBUTTONDOWN | WM_RBUTTONUP => {
+        WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {
             let mut sync_winit_pos = false;
             if dw_ref_data != 0 {
                 let state = unsafe { &*(dw_ref_data as *const SubclassState) };
                 sync_winit_pos = state.vsync_hover_sampling.load(Ordering::Acquire);
-                if umsg == WM_RBUTTONDOWN {
+                if matches!(umsg, WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
                     state.has_active_press.store(false, Ordering::Release);
                     unsafe {
                         let _ = KillTimer(Some(hwnd), DOCK_LONG_PRESS_TIMER_ID);

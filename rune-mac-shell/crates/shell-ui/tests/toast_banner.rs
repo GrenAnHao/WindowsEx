@@ -19,13 +19,14 @@ use shell_ui::{
     toast_banner_poll, toast_banner_view,
 };
 
-const VISUAL_OUT_DIR: &str =
-    r"C:\Users\41688\.gemini\antigravity\brain\06888e63-ece0-42be-9040-0602334fd155\toast_banner_visuals";
-
 fn save_png(name: &str, width: u32, height: u32, rgba: &[u8]) -> PathBuf {
     let dir = std::env::var("TOAST_BANNER_VISUAL_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(VISUAL_OUT_DIR));
+        .unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join("windowsex-test-artifacts")
+                .join("toast-banner")
+        });
     std::fs::create_dir_all(&dir).expect("create toast_banner_visuals dir");
     let path = dir.join(name);
     let file = File::create(&path).expect("create snapshot png");

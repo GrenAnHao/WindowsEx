@@ -9,8 +9,9 @@ use crate::motion::{REDUCE_MOTION_MAX_FADE_MS, SPRING_DOCK_ENTER, SPRING_DOCK_EX
 use crate::motion_config::{BouncePolicy, should_trigger_informational_bounce};
 
 use super::dock::{
-    BounceState, DOCK_HOVER_SWITCH_HYSTERESIS_DIP, DockBoundsDip, DockDragOutcome, DockDragPhase,
-    DockFrameTickResult, DockMotionSlot, DockSlotLayout, DockState,
+    BounceState, DOCK_BACKGROUND_RESIDENT_DOT_ALPHA, DOCK_HOVER_SWITCH_HYSTERESIS_DIP,
+    DockBoundsDip, DockDragOutcome, DockDragPhase, DockFrameTickResult, DockItemState,
+    DockMotionSlot, DockSlotLayout, DockState,
 };
 
 impl DockState {
@@ -101,7 +102,8 @@ impl DockState {
     }
 
     /// Records a primary pointer press at `(window_x_dip, window_y_dip)` as a drag candidate when
-    /// it lands on a live pinned slot. Returns `true` if a pinned candidate was recorded.
+    /// it lands on a live app slot (pinned: reorder / drag-out; running or recent: drag-to-pin).
+    /// Returns `true` if a candidate was recorded.
     pub fn on_pointer_down_drag(&mut self, window_x_dip: f32, window_y_dip: f32) -> bool {
         self.drag.suppress_next_click = false;
         self.drag.suppressed_app_id = None;
@@ -112,8 +114,9 @@ impl DockState {
         self.begin_pinned_press(slot_index, window_x_dip, window_y_dip)
     }
 
-    /// Records a primary pointer press on an already hit-tested `slot_index` as a pinned drag
-    /// candidate (`Idle -> Pending`). Returns `true` only if `slot_index` is a live pinned app.
+    /// Records a primary pointer press on an already hit-tested `slot_index` as a drag candidate
+    /// (`Idle -> Pending`). Pinned apps start a reorder/drag-out gesture; running or recent
+    /// (unpinned) apps start a drag-to-pin gesture. Returns `true` only for a live app slot.
     pub fn begin_pinned_press(
         &mut self,
         slot_index: usize,
@@ -122,16 +125,19 @@ impl DockState {
     ) -> bool {
         self.drag.suppress_next_click = false;
         self.drag.suppressed_app_id = None;
-        if slot_index < self.items.len()
-            && !self.is_slot_leaving(slot_index)
-            && self.items[slot_index].is_pinned
-        {
-            let origin_pin = self.live_pinned_rank(slot_index);
+        if slot_index < self.items.len() && !self.is_slot_leaving(slot_index) {
+            let from_unpinned = !self.items[slot_index].is_pinned;
+            let origin_index = if from_unpinned {
+                self.live_unpinned_rank(slot_index)
+            } else {
+                self.live_pinned_rank(slot_index)
+            };
             self.drag.phase = DockDragPhase::Pending {
-                origin_index: origin_pin,
+                origin_index,
                 app_id: self.items[slot_index].app_id.clone(),
                 press_x_dip: window_x_dip,
                 press_y_dip: window_y_dip,
+                from_unpinned,
             };
             true
         } else {
@@ -143,9 +149,12 @@ impl DockState {
     /// Advances the drag FSM on pointer motion `(window_x_dip, window_y_dip)`:
     /// - Enters `Active` once `|dx| > 8.0 || |dy| > 8.0`, suppressing tooltips and invoking
     ///   `on_drag_capture_changed(true)`.
-    /// - Reorders strictly within the live pinned slot range (`0..pinned_count`) upon crossing
-    ///   neighbor resting midpoints (without touching unpinned running apps or Recycle Bin).
-    /// - Tracks upward drag-out pending removal (`pointer_y_dip < resting_pill.y - 60.0 DIP`).
+    /// - Pinned drags reorder strictly within the live pinned slot range (`0..pinned_count`) upon
+    ///   crossing neighbor resting midpoints and track upward drag-out pending removal
+    ///   (`pointer_y_dip < resting_pill.y - 60.0 DIP`).
+    /// - Running/recent drags preview the icon inside the pinned zone once the pointer crosses the
+    ///   pinned divider (siblings glide apart), then reorder like a pinned icon; moving back right
+    ///   past the pinned zone returns it to its original running/recent slot.
     ///
     /// Returns `true` when drag mode is `Active` (consuming normal hover/fisheye/long-press).
     pub fn on_pointer_move_drag(&mut self, window_x_dip: f32, window_y_dip: f32) -> bool {
@@ -155,6 +164,7 @@ impl DockState {
             ref app_id,
             press_x_dip,
             press_y_dip,
+            from_unpinned,
         } = self.drag.phase
         {
             let dx = (window_x_dip - press_x_dip).abs();
@@ -167,7 +177,7 @@ impl DockState {
                 self.drag.phase = DockDragPhase::Idle;
                 return false;
             };
-            if !self.items[cur_idx].is_pinned {
+            if self.items[cur_idx].is_pinned == from_unpinned {
                 self.drag.phase = DockDragPhase::Idle;
                 return false;
             }
@@ -176,11 +186,16 @@ impl DockState {
             let slot_cx = rest.x + layout.centers.get(cur_idx).copied().unwrap_or(0.0);
             let half_icon = layout.metrics.effective_icon_dip * 0.5;
             let grab_offset_x_dip = (press_x_dip - slot_cx).clamp(-half_icon, half_icon);
-            let pending_unpin = window_y_dip < rest.y - DOCK_DRAG_OUT_THRESHOLD_DIP;
+            let pending_unpin =
+                !from_unpinned && window_y_dip < rest.y - DOCK_DRAG_OUT_THRESHOLD_DIP;
 
-            let origin_pin = self.live_pinned_rank(cur_idx);
+            let origin_index = if from_unpinned {
+                self.live_unpinned_rank(cur_idx)
+            } else {
+                self.live_pinned_rank(cur_idx)
+            };
             self.drag.phase = DockDragPhase::Active {
-                origin_index: origin_pin,
+                origin_index,
                 current_index: cur_idx,
                 app_id,
                 press_x_dip,
@@ -189,6 +204,8 @@ impl DockState {
                 pointer_y_dip: window_y_dip,
                 grab_offset_x_dip,
                 pending_unpin,
+                from_unpinned,
+                preview_pinned: false,
             };
             self.is_hovering = false;
             self.active_cursor_x = None;
@@ -215,21 +232,42 @@ impl DockState {
 
         let DockDragPhase::Active {
             mut current_index,
+            origin_index,
+            from_unpinned,
+            mut preview_pinned,
             ..
         } = self.drag.phase
         else {
             return false;
         };
 
-        let rest = self.current_resting_bounds();
-        let pending_unpin = window_y_dip < rest.y - DOCK_DRAG_OUT_THRESHOLD_DIP;
-        let layout = self.compute_slot_layout();
+        let pending_unpin = !from_unpinned
+            && window_y_dip < self.current_resting_bounds().y - DOCK_DRAG_OUT_THRESHOLD_DIP;
+
+        if from_unpinned {
+            let in_pinned_zone = self
+                .pinned_zone_right_boundary_x()
+                .is_some_and(|boundary_x| window_x_dip < boundary_x);
+            if in_pinned_zone && !preview_pinned {
+                current_index = self.preview_unpinned_drag_as_pinned(current_index, window_x_dip);
+                preview_pinned = true;
+            } else if !in_pinned_zone && preview_pinned {
+                current_index = self.restore_unpinned_drag_slot(current_index, origin_index);
+                preview_pinned = false;
+            }
+        }
 
         // Collect all live pinned indices strictly within the pinned zone (never crossing into
         // unpinned running apps, the divider, or the Recycle Bin).
-        let pinned_indices: Vec<usize> = (0..self.items.len())
-            .filter(|&i| self.items[i].is_pinned && !self.is_slot_leaving(i))
-            .collect();
+        let rest = self.current_resting_bounds();
+        let layout = self.compute_slot_layout();
+        let pinned_indices: Vec<usize> = if !from_unpinned || preview_pinned {
+            (0..self.items.len())
+                .filter(|&i| self.items[i].is_pinned && !self.is_slot_leaving(i))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         if let Some(mut pos) = pinned_indices.iter().position(|&i| i == current_index) {
             // Crossing right neighbor midpoints
@@ -277,6 +315,7 @@ impl DockState {
             pointer_x_dip: ref mut px,
             pointer_y_dip: ref mut py,
             pending_unpin: ref mut unpin_flag,
+            preview_pinned: ref mut preview_flag,
             ..
         } = self.drag.phase
         {
@@ -284,6 +323,7 @@ impl DockState {
             *px = window_x_dip;
             *py = window_y_dip;
             *unpin_flag = pending_unpin;
+            *preview_flag = preview_pinned;
         }
 
         self.is_hovering = false;
@@ -304,6 +344,134 @@ impl DockState {
         (0..visual_index.min(self.items.len()))
             .filter(|&i| self.items[i].is_pinned && !self.is_slot_leaving(i))
             .count()
+    }
+
+    /// Rank of `visual_index` among live (non-leaving) running/recent (unpinned) app slots.
+    pub(super) fn live_unpinned_rank(&self, visual_index: usize) -> usize {
+        (0..visual_index.min(self.items.len()))
+            .filter(|&i| !self.items[i].is_pinned && !self.is_slot_leaving(i))
+            .count()
+    }
+
+    /// Resting window-DIP X of the right edge of the pinned zone, used as the drop boundary for
+    /// running/recent drags: the pinned divider when unpinned apps follow, else the trailing
+    /// divider before Downloads/Trash. With no live pinned app it is the first app's center.
+    fn pinned_zone_right_boundary_x(&self) -> Option<f32> {
+        let rest = self.current_resting_bounds();
+        let layout = self.compute_slot_layout();
+        let eff = layout.metrics.effective_icon_dip;
+        let app_count = self.items.len();
+        let center = |i: usize| rest.x + layout.centers.get(i).copied().unwrap_or(0.0);
+        let left_edge = |i: usize| center(i) - 0.5 * eff * self.slot_presence(i);
+        let right_edge = |i: usize| center(i) + 0.5 * eff * self.slot_presence(i);
+        let live = |i: usize| !self.is_slot_leaving(i);
+        let last_pinned = (0..app_count)
+            .rev()
+            .find(|&i| live(i) && self.items[i].is_pinned);
+        let first_unpinned = (0..app_count).find(|&i| live(i) && !self.items[i].is_pinned);
+        match (last_pinned, first_unpinned) {
+            (Some(lp), Some(fu)) => Some(0.5 * (right_edge(lp) + left_edge(fu))),
+            (Some(lp), None) => Some(0.5 * (right_edge(lp) + left_edge(app_count))),
+            (None, Some(fu)) => Some(center(fu)),
+            (None, None) => None,
+        }
+    }
+
+    /// Moves the dragged running/recent item at `current_index` into the pinned zone at the slot
+    /// nearest `window_x_dip`, previewing it as pinned. Returns its new visual index.
+    fn preview_unpinned_drag_as_pinned(&mut self, current_index: usize, window_x_dip: f32) -> usize {
+        let rest = self.current_resting_bounds();
+        let layout = self.compute_slot_layout();
+        let live_pinned: Vec<usize> = (0..self.items.len())
+            .filter(|&i| self.items[i].is_pinned && !self.is_slot_leaving(i))
+            .collect();
+        let rank = live_pinned
+            .iter()
+            .filter(|&&i| rest.x + layout.centers.get(i).copied().unwrap_or(0.0) < window_x_dip)
+            .count();
+        let target = live_pinned
+            .get(rank)
+            .copied()
+            .or_else(|| live_pinned.last().map(|&i| i + 1))
+            .unwrap_or(0);
+        let target_after_removal = if target > current_index { target - 1 } else { target };
+        self.move_item_preserving_visuals(
+            current_index,
+            |_| target_after_removal,
+            |item, slot| {
+                item.is_pinned = true;
+                slot.was_pinned = true;
+            },
+        )
+    }
+
+    /// Returns a previewed running/recent drag item at `current_index` to its original live
+    /// unpinned rank `unpinned_rank` (clamped). Returns its new visual index.
+    fn restore_unpinned_drag_slot(&mut self, current_index: usize, unpinned_rank: usize) -> usize {
+        self.move_item_preserving_visuals(
+            current_index,
+            |state| {
+                let live = |i: usize| !state.is_slot_leaving(i);
+                let unpinned: Vec<usize> = (0..state.items.len())
+                    .filter(|&i| live(i) && !state.items[i].is_pinned)
+                    .collect();
+                unpinned
+                    .get(unpinned_rank)
+                    .copied()
+                    .or_else(|| unpinned.last().map(|&i| i + 1))
+                    .or_else(|| {
+                        (0..state.items.len())
+                            .rev()
+                            .find(|&i| live(i) && state.items[i].is_pinned)
+                            .map(|i| i + 1)
+                    })
+                    .unwrap_or(0)
+            },
+            |item, slot| {
+                item.is_pinned = false;
+                slot.was_pinned = false;
+            },
+        )
+    }
+
+    /// Moves app item `from` (items + motion slots in lockstep) to the index returned by
+    /// `target` (evaluated after removal), applying `mutate` to the moved pair. Every other slot
+    /// keeps its on-screen X through `drag_shift_x`, so siblings, dividers' neighbors, and the
+    /// trailing utilities glide into their new resting places instead of jumping (snapped under
+    /// Reduce Motion). Returns the moved item's new visual index.
+    fn move_item_preserving_visuals(
+        &mut self,
+        from: usize,
+        target: impl FnOnce(&Self) -> usize,
+        mutate: impl FnOnce(&mut DockItemState, &mut DockMotionSlot),
+    ) -> usize {
+        if from >= self.items.len() || from >= self.slots.len() {
+            return from;
+        }
+        let _ = self.refresh_live_transforms();
+        let old_cx: Vec<f32> = self.slots.iter().map(|slot| slot.last_cx).collect();
+        let mut item = self.items.remove(from);
+        let mut slot = self.slots.remove(from);
+        mutate(&mut item, &mut slot);
+        slot.drag_shift_x = 0.0;
+        let to = target(self).min(self.items.len());
+        self.items.insert(to, item);
+        self.slots.insert(to, slot);
+        let _ = self.refresh_live_transforms();
+        if !self.reduce_motion {
+            for (j, slot) in self.slots.iter_mut().enumerate() {
+                if j == to {
+                    continue;
+                }
+                let k = if j < to { j } else { j - 1 };
+                let old = if k < from { k } else { k + 1 };
+                if let Some(&prev_cx) = old_cx.get(old) {
+                    slot.drag_shift_x += prev_cx - slot.last_cx;
+                }
+            }
+            let _ = self.refresh_live_transforms();
+        }
+        to
     }
 
     /// Restores a dragged pinned item from `current_visual_idx` back to its logical live pinned
@@ -352,12 +520,23 @@ impl DockState {
                 current_index,
                 app_id,
                 pending_unpin,
+                from_unpinned,
+                preview_pinned,
                 ..
             } => {
                 self.drag.suppress_next_click = true;
                 self.drag.suppressed_app_id = Some(app_id.clone());
                 if let Some(cb) = &self.callbacks.on_drag_capture_changed {
                     cb(false);
+                }
+
+                if from_unpinned {
+                    return self.finish_unpinned_drag(
+                        app_id,
+                        origin_index,
+                        current_index,
+                        preview_pinned,
+                    );
                 }
 
                 if pending_unpin {
@@ -405,6 +584,38 @@ impl DockState {
         }
     }
 
+    /// Releases a running/recent drag: inside the pinned zone it stays previewed as pinned and
+    /// reports `on_pin_drag_in(app_id, live_pinned_rank)` so `shell-app` persists it at that slot;
+    /// anywhere else (or with no pin handler wired) it settles back into its original slot.
+    fn finish_unpinned_drag(
+        &mut self,
+        app_id: String,
+        unpinned_rank: usize,
+        current_index: usize,
+        preview_pinned: bool,
+    ) -> DockDragOutcome {
+        let pin_cb = self.callbacks.on_pin_drag_in.clone();
+        let mut settled_index = current_index;
+        if preview_pinned && pin_cb.is_none() {
+            settled_index = self.restore_unpinned_drag_slot(current_index, unpinned_rank);
+        }
+        if let Some(slot) = self.slots.get_mut(settled_index) {
+            slot.drag_shift_x = 0.0;
+        }
+        let _ = self.refresh_live_transforms();
+        self.publish_current_pill_rect();
+        self.sync_animation_active();
+
+        match pin_cb {
+            Some(cb) if preview_pinned => {
+                let to_index = self.live_pinned_rank(settled_index);
+                cb(&app_id, to_index);
+                DockDragOutcome::Pinned { app_id, to_index }
+            }
+            _ => DockDragOutcome::CancelledOrNoOp,
+        }
+    }
+
     /// Cancels any pending or active Dock drag (e.g. on `WM_CAPTURECHANGED`, `WM_CANCELMODE`,
     /// `Escape`, or fullscreen hide), restoring the pre-drag slot order with zero persistence writes.
     pub fn cancel_drag(&mut self) {
@@ -414,10 +625,16 @@ impl DockState {
         if let DockDragPhase::Active {
             origin_index,
             current_index,
+            from_unpinned,
+            preview_pinned,
             ..
         } = prev_phase
         {
-            self.restore_dragged_pinned_slot_to_rank(current_index, origin_index);
+            if !from_unpinned {
+                self.restore_dragged_pinned_slot_to_rank(current_index, origin_index);
+            } else if preview_pinned {
+                self.restore_unpinned_drag_slot(current_index, origin_index);
+            }
             for slot in &mut self.slots {
                 slot.drag_shift_x = 0.0;
             }
@@ -1156,8 +1373,17 @@ impl DockState {
         };
         let hide_alpha = self.sync_pill_hide_opacity_handles();
 
+        let div_scale = if self.pixel_scale.is_finite() && self.pixel_scale > 0.0 {
+            self.pixel_scale
+        } else {
+            1.0
+        };
         for div in &solved.dividers {
-            let rect = [div.x, div.y + hide_y, div.width, div.height];
+            // Snap divider center X to physical pixel centers `(x_px.floor() + 0.5)` so thin 1px
+            // vertical hairlines never shimmer across half-pixels at 125%/150% DPI.
+            let cx_px = (div.x + div.width * 0.5) * div_scale;
+            let snapped_x_dip = ((cx_px.floor() + 0.5) - 0.5 * div.width * div_scale) / div_scale;
+            let rect = [snapped_x_dip, div.y + hide_y, div.width, div.height];
             if div.id == 0 {
                 self.divider_pinned_rect.set(rect);
             } else {
@@ -1174,6 +1400,21 @@ impl DockState {
 
         for solved_slot in &solved.slots {
             let i = solved_slot.slot_index;
+            let dot_state_alpha = if i < app_count {
+                self.items.get(i).map_or(0.0, |item| {
+                    if item.is_virtual_apps_launcher() {
+                        0.0
+                    } else if item.is_running {
+                        1.0
+                    } else if item.is_background_tray_resident {
+                        DOCK_BACKGROUND_RESIDENT_DOT_ALPHA
+                    } else {
+                        0.0
+                    }
+                })
+            } else {
+                1.0
+            };
             let Some(slot) = self.slots.get_mut(i) else {
                 continue;
             };
@@ -1238,7 +1479,7 @@ impl DockState {
             } else {
                 slot_alpha * hide_alpha
             };
-            let dot_alpha = slot_alpha * hide_alpha;
+            let dot_alpha = slot_alpha * hide_alpha * dot_state_alpha;
             let draw_scale = solved_slot.k * slot_alpha;
             let cx = solved_slot.cx + slot.drag_shift_x;
             let rest_cx = bounds.x
@@ -1277,6 +1518,7 @@ impl DockState {
             slot.last_offset_x = total_ox;
             slot.last_icon_lift_y = bounce_y;
             slot.last_icon_opacity = icon_alpha;
+            slot.last_dot_opacity = dot_alpha;
         }
 
         // Same-frame `0ms` Hard-Snap Tooltip directly from the just-solved active slot!

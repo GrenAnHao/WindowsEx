@@ -166,6 +166,11 @@ pub struct WindowBgraSnapshot {
     pub pid: u32,
     pub is_maximized: bool,
     pub seq: u64,
+    /// [`query_resting_normal_rect_px`] sampled together with the pixels (`None` when the window
+    /// was maximized / snapped or the source is unknown, e.g. disk cache). A later Genie session
+    /// compares it with the live placement so a window moved after the capture is still met at
+    /// its real restore position.
+    pub normal_rect_px: Option<(i32, i32, i32, i32)>,
 }
 
 /// Converts BGRA8 bytes in-place or out-of-place to RGBA8 (for WIC PNG encoding).
@@ -548,6 +553,7 @@ pub fn capture_window_bgra(hwnd_raw: isize) -> Option<WindowBgraSnapshot> {
     let mut raw_rc = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut raw_rc) }.ok()?;
     let mut vis_rc = read_extended_frame_rect(hwnd)?;
+    let normal_rect_px = query_resting_normal_rect_px(hwnd_raw);
     let is_maximized = unsafe { IsZoomed(hwnd) }.as_bool();
     if is_maximized {
         let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
@@ -730,6 +736,7 @@ pub fn capture_window_bgra(hwnd_raw: isize) -> Option<WindowBgraSnapshot> {
         pid,
         is_maximized,
         seq: now_seq,
+        normal_rect_px,
     })
 }
 
@@ -1056,6 +1063,7 @@ impl GenieSnapshotCache {
                 pid,
                 is_maximized: false,
                 seq: 0,
+                normal_rect_px: None,
             });
         }
         None
@@ -1109,6 +1117,51 @@ pub fn query_window_restore_rect(hwnd_raw: isize) -> Option<(i32, i32, i32, i32,
     let x = (r.left + ox).clamp(work.left, (work.right - 120).max(work.left));
     let y = (r.top + oy).clamp(work.top, (work.bottom - 90).max(work.top));
     Some((x, y, w.min(mon_w), h.min(mon_h), false))
+}
+
+/// Raw `GetWindowPlacement` normal rect `(x, y, w, h)` in screen pixels (no clamping, no
+/// maximize override): where Windows puts `hwnd` back in its normal state. `rcNormalPosition` is
+/// in workspace coordinates, so it is shifted by the monitor's work-area offset
+/// (`MonitorFromWindow` resolves an iconic window through its pre-minimize rect).
+pub fn query_window_normal_rect_px(hwnd_raw: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return None;
+    }
+    let mut wp = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowPlacement(hwnd, &mut wp) }.ok()?;
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+        return None;
+    }
+    let r = wp.rcNormalPosition;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let ox = mi.rcWork.left - mi.rcMonitor.left;
+    let oy = mi.rcWork.top - mi.rcMonitor.top;
+    Some((r.left + ox, r.top + oy, w, h))
+}
+
+/// [`query_window_normal_rect_px`] only while `hwnd` rests at its normal placement (window rect
+/// equals it). `None` when maximized or snapped: their placement can change while the window
+/// itself stays put, so a later delta against it would move the Genie sheet the wrong way.
+pub fn query_resting_normal_rect_px(hwnd_raw: isize) -> Option<(i32, i32, i32, i32)> {
+    let normal = query_window_normal_rect_px(hwnd_raw)?;
+    let mut rc = RECT::default();
+    unsafe { GetWindowRect(HWND(hwnd_raw as *mut c_void), &mut rc) }.ok()?;
+    (normal == (rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)).then_some(normal)
 }
 
 /// Trigger payload fired when an external window starts minimizing via `HTMINBUTTON` or

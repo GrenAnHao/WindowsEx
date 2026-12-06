@@ -8,8 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use shell_ui::{
-    ControlCenterSheetKind, DownloadsStackAction, NetworkMenuTab, PopoverCallbacks, PopoverContent,
-    ShellAction, UiLocale, parse_downloads_stack_action, parse_window_fan_action,
+    ControlCenterSheetKind, ControlCenterState, DownloadsStackAction, NetworkMenuTab,
+    PopoverCallbacks, PopoverContent, ShellAction, UiLocale, parse_downloads_stack_action,
+    parse_window_fan_action,
 };
 use shell_win32::{
     DesktopWindowPlacement, DockAppEntry, DockModifiers, MinAnimateSuppressor, MonitorMetrics,
@@ -18,12 +19,15 @@ use shell_win32::{
     compute_usable_desktop_window_rect, compute_window_resize_duration_ms_from_rects,
     copy_text_to_clipboard, empty_recycle_bin, execute_dock_click, focus_specific_hwnd,
     force_quit_app, force_quit_app_by_hwnd, force_quit_window_process, hidden_app_hwnds,
-    is_hwnd_app_hidden, launch_new_window, lock_workstation, log_warn,
-    minimize_all_windows_for_app_hwnd, minimize_window, open_path_safely, open_recycle_bin,
-    open_settings_uri, open_system_information, open_system_settings, open_task_manager,
-    pick_icon_file, query_monitor_metrics_for_hwnd,
-    query_usable_desktop_rect_for_hwnd_on_active_dock, quit_app, resolve_downloads_folder,
-    restore_or_reopen_hwnd, reveal_in_explorer, set_desktop_icons_visible, sleep_system,
+    is_hwnd_app_hidden, lock_workstation, log_warn, minimize_all_windows_for_app_hwnd,
+    minimize_window, open_computer_management, open_device_manager, open_disk_management,
+    open_event_viewer, open_file_explorer, open_installed_apps, open_network_adapters_cpl,
+    open_network_connections, open_path_safely, open_power_options, open_recycle_bin,
+    open_run_dialog, open_settings_uri, open_system_about_settings, open_system_information,
+    open_system_settings, open_task_manager, open_terminal, open_windows_search, pick_icon_file,
+    query_monitor_metrics_for_hwnd, query_usable_desktop_rect_for_hwnd_on_active_dock, quit_app,
+    resolve_downloads_folder, restart_system, restore_or_reopen_hwnd, reveal_in_explorer,
+    set_desktop_icons_visible, shutdown_system, sign_out_user, sleep_system, toggle_show_desktop,
     toggle_window_topmost,
 };
 use windows::Win32::Foundation::{HWND, RECT};
@@ -41,6 +45,16 @@ use super::control_center::{apply_locale_everywhere, build_control_center_state}
 use super::controller::PopoverController;
 use super::notification_center::build_notification_center_state;
 use super::window_fan::handle_window_fan_select_action;
+
+fn push_control_center_if_changed(runtime: &ShellRuntime, next_cc: ControlCenterState) {
+    runtime.popover_handle.update_if(move |state, _| match &state.content {
+        PopoverContent::ControlCenter(cur) if *cur != next_cc => {
+            state.update_control_center(next_cc);
+            true
+        }
+        _ => false,
+    });
+}
 
 /// Builds the full [`PopoverCallbacks`] wired to all MenuBar menus, Dock context menus,
 /// Recycle Bin actions, Control Center controls, and one-click `中文 | EN` language switching.
@@ -133,9 +147,7 @@ pub fn build_popover_callbacks(
     let on_toggle_autohide = Arc::new(move || {
         let _ = rt_auto.toggle_dock_auto_hide();
         let next_cc = build_control_center_state(&rt_auto);
-        rt_auto.popover_handle.update(move |state, _| {
-            state.update_control_center(next_cc);
-        });
+        push_control_center_if_changed(&rt_auto, next_cc);
     });
 
     // 6. Control Center Desktop Icons toggle (`0ms` optimistic UI + MTA reconciliation)
@@ -145,26 +157,20 @@ pub fn build_popover_callbacks(
         let target = !current;
         rt_desk.desktop_icons_visible.store(target, Ordering::Release);
         let optimistic_cc = build_control_center_state(&rt_desk);
-        rt_desk.popover_handle.update(move |state, _| {
-            state.update_control_center(optimistic_cc);
-        });
+        push_control_center_if_changed(&rt_desk, optimistic_cc);
         let rt = Arc::clone(&rt_desk);
         crate::os_services::thread_pool::submit_mta(move || match set_desktop_icons_visible(target) {
             Ok(now_visible) => {
                 rt.desktop_icons_visible
                     .store(now_visible, Ordering::Release);
                 let next_cc = build_control_center_state(&rt);
-                rt.popover_handle.update(move |state, _| {
-                    state.update_control_center(next_cc);
-                });
+                push_control_center_if_changed(&rt, next_cc);
             }
             Err(err) => {
                 eprintln!("[shell-app] set_desktop_icons_visible failed: {err}");
                 rt.desktop_icons_visible.store(current, Ordering::Release);
                 let revert_cc = build_control_center_state(&rt);
-                rt.popover_handle.update(move |state, _| {
-                    state.update_control_center(revert_cc);
-                });
+                push_control_center_if_changed(&rt, revert_cc);
             }
         });
     });
@@ -514,9 +520,7 @@ pub fn build_popover_callbacks(
     let on_toggle_reduce_motion = Arc::new(move || {
         let _ = rt_rm.toggle_reduce_motion_override();
         let next_cc = build_control_center_state(&rt_rm);
-        rt_rm.popover_handle.update(move |state, _| {
-            state.update_control_center(next_cc);
-        });
+        push_control_center_if_changed(&rt_rm, next_cc);
     });
 
     // 8c. Control Center / Notification Center Do Not Disturb toggle
@@ -525,9 +529,22 @@ pub fn build_popover_callbacks(
         let _ = rt_dnd.toggle_do_not_disturb();
         let next_cc = build_control_center_state(&rt_dnd);
         let next_nc = build_notification_center_state(&rt_dnd);
-        rt_dnd.popover_handle.update(move |state, _| {
-            state.update_control_center(next_cc);
-            state.update_notification_center(next_nc);
+        rt_dnd.popover_handle.update_if(move |state, _| match &state.content {
+            PopoverContent::ControlCenter(cur) if *cur != next_cc => {
+                state.update_control_center(next_cc);
+                true
+            }
+            PopoverContent::NotificationCenter(cur)
+                if cur.do_not_disturb != next_nc.do_not_disturb
+                    || cur.items != next_nc.items
+                    || cur.locale != next_nc.locale
+                    || (!next_nc.expanded_groups.is_empty()
+                        && cur.expanded_groups != next_nc.expanded_groups) =>
+            {
+                state.update_notification_center(next_nc);
+                true
+            }
+            _ => false,
         });
     });
 
@@ -812,6 +829,30 @@ fn dispatch_menu_action(
                 });
                 return;
             }
+            ShellAction::Restart { .. } => {
+                thread::spawn(|| {
+                    if let Err(err) = restart_system() {
+                        eprintln!("[shell-app] restart_system failed: {err}");
+                    }
+                });
+                return;
+            }
+            ShellAction::ShutDown { .. } => {
+                thread::spawn(|| {
+                    if let Err(err) = shutdown_system() {
+                        eprintln!("[shell-app] shutdown_system failed: {err}");
+                    }
+                });
+                return;
+            }
+            ShellAction::SignOut { .. } => {
+                thread::spawn(|| {
+                    if let Err(err) = sign_out_user() {
+                        eprintln!("[shell-app] sign_out_user failed: {err}");
+                    }
+                });
+                return;
+            }
             ShellAction::CloseAllWindows { app_id: None } => {
                 if let Some(hwnd) = runtime.active_foreground_target_hwnd() {
                     crate::os_services::thread_pool::submit_mta(move || {
@@ -886,7 +927,7 @@ fn dispatch_menu_action(
     }
 
     match action_id {
-        // Apple Menu & Workspace system actions
+        // Apple Menu & Win+X Power User / System actions
         "apple:settings" | "ws:settings" => {
             thread::spawn(|| {
                 if let Err(err) = open_system_settings() {
@@ -894,10 +935,123 @@ fn dispatch_menu_action(
                 }
             });
         }
+        "apple:installed_apps" => {
+            thread::spawn(|| {
+                if let Err(err) = open_installed_apps() {
+                    eprintln!("[shell-app] open_installed_apps failed: {err}");
+                }
+            });
+        }
+        "apple:power_options" => {
+            thread::spawn(|| {
+                if let Err(err) = open_power_options() {
+                    eprintln!("[shell-app] open_power_options failed: {err}");
+                }
+            });
+        }
+        "apple:system_about" => {
+            thread::spawn(|| {
+                if let Err(err) = open_system_about_settings() {
+                    eprintln!("[shell-app] open_system_about_settings failed: {err}");
+                }
+            });
+        }
+        "apple:network_connections" => {
+            thread::spawn(|| {
+                if let Err(err) = open_network_connections() {
+                    eprintln!("[shell-app] open_network_connections failed: {err}");
+                }
+            });
+        }
+        "apple:network_adapters" => {
+            thread::spawn(|| {
+                if let Err(err) = open_network_adapters_cpl() {
+                    eprintln!("[shell-app] open_network_adapters_cpl failed: {err}");
+                }
+            });
+        }
+        "apple:device_manager" => {
+            thread::spawn(|| {
+                if let Err(err) = open_device_manager() {
+                    eprintln!("[shell-app] open_device_manager failed: {err}");
+                }
+            });
+        }
+        "apple:disk_management" => {
+            thread::spawn(|| {
+                if let Err(err) = open_disk_management() {
+                    eprintln!("[shell-app] open_disk_management failed: {err}");
+                }
+            });
+        }
+        "apple:event_viewer" => {
+            thread::spawn(|| {
+                if let Err(err) = open_event_viewer() {
+                    eprintln!("[shell-app] open_event_viewer failed: {err}");
+                }
+            });
+        }
+        "apple:computer_management" => {
+            thread::spawn(|| {
+                if let Err(err) = open_computer_management() {
+                    eprintln!("[shell-app] open_computer_management failed: {err}");
+                }
+            });
+        }
         "apple:taskmgr" | "ws:taskmgr" => {
             thread::spawn(|| {
                 if let Err(err) = open_task_manager() {
                     eprintln!("[shell-app] open_task_manager failed: {err}");
+                }
+            });
+        }
+        "apple:explorer" => {
+            thread::spawn(|| {
+                if let Err(err) = open_file_explorer() {
+                    eprintln!("[shell-app] open_file_explorer failed: {err}");
+                }
+            });
+        }
+        "apple:terminal" => {
+            thread::spawn(|| {
+                if let Err(err) = open_terminal(false) {
+                    eprintln!("[shell-app] open_terminal failed: {err}");
+                }
+            });
+        }
+        "apple:terminal_admin" => {
+            thread::spawn(|| {
+                if let Err(err) = open_terminal(true) {
+                    eprintln!("[shell-app] open_terminal(admin) failed: {err}");
+                }
+            });
+        }
+        "apple:search" => {
+            let _ = SpotlightController::open_on_monitor(
+                spotlight,
+                trigger_monitor_id,
+                runtime,
+                popovers,
+            );
+        }
+        "apple:win_search" => {
+            thread::spawn(|| {
+                if let Err(err) = open_windows_search() {
+                    eprintln!("[shell-app] open_windows_search failed: {err}");
+                }
+            });
+        }
+        "apple:run" => {
+            thread::spawn(|| {
+                if let Err(err) = open_run_dialog() {
+                    eprintln!("[shell-app] open_run_dialog failed: {err}");
+                }
+            });
+        }
+        "apple:desktop" => {
+            thread::spawn(|| {
+                if let Err(err) = toggle_show_desktop() {
+                    eprintln!("[shell-app] toggle_show_desktop failed: {err}");
                 }
             });
         }
@@ -912,6 +1066,27 @@ fn dispatch_menu_action(
             crate::os_services::thread_pool::submit_mta(|| {
                 if let Err(err) = sleep_system() {
                     eprintln!("[shell-app] sleep_system failed: {err}");
+                }
+            });
+        }
+        "apple:restart" | "apple:restart_direct" => {
+            thread::spawn(|| {
+                if let Err(err) = restart_system() {
+                    eprintln!("[shell-app] restart_system failed: {err}");
+                }
+            });
+        }
+        "apple:shutdown" | "apple:shutdown_direct" => {
+            thread::spawn(|| {
+                if let Err(err) = shutdown_system() {
+                    eprintln!("[shell-app] shutdown_system failed: {err}");
+                }
+            });
+        }
+        "apple:sign_out" | "apple:sign_out_direct" => {
+            thread::spawn(|| {
+                if let Err(err) = sign_out_user() {
+                    eprintln!("[shell-app] sign_out_user failed: {err}");
                 }
             });
         }
@@ -1160,29 +1335,33 @@ fn dispatch_dock_context_action(action_id: &str, runtime: &Arc<ShellRuntime>) {
     let lookup_entry =
         |app_id: &str| -> Option<DockAppEntry> { runtime.find_dock_entry_by_app_id(app_id) };
 
-    if let Some(app_id) = action_id.strip_prefix("dock:new_window:") {
+    if let Some(app_id) = action_id.strip_prefix("dock:show_main:") {
         if let Some(entry) = lookup_entry(app_id) {
-            if let Some(aumid) =
-                crate::state::resolve_uwp_aumid(None, entry.launch_path.as_deref())
-            {
-                let aumid_log = aumid.clone();
-                crate::os_services::activate_application_async(
-                    aumid,
-                    Some(Box::new(move |res| {
-                        if let Err(err) = res {
-                            eprintln!(
-                                "[shell-app] Dock new_window activate_application('{aumid_log}') failed: {err}"
-                            );
-                        }
-                    })),
-                );
-            } else {
-                thread::spawn(move || {
-                    if let Err(err) = launch_new_window(&entry) {
-                        eprintln!("[shell-app] launch_new_window failed: {err}");
-                    }
-                });
-            }
+            let target = crate::os_services::AppTargetSpec {
+                app_id: entry.app_id.clone(),
+                title: entry.title.clone(),
+                exe_path: entry.exe_path.clone(),
+                launch_path: entry.launch_path.clone(),
+                ..Default::default()
+            };
+            crate::os_services::activate_or_launch_from_runtime(
+                "DockMenu-ShowMain",
+                Arc::clone(runtime),
+                target,
+                false,
+                None,
+            );
+        }
+    } else if let Some(app_id) = action_id.strip_prefix("dock:new_window:") {
+        if let Some(entry) = lookup_entry(app_id) {
+            let target = crate::os_services::AppTargetSpec {
+                app_id: entry.app_id.clone(),
+                title: entry.title.clone(),
+                exe_path: entry.exe_path.clone(),
+                launch_path: entry.launch_path.clone(),
+                ..Default::default()
+            };
+            crate::os_services::launch_new_instance_async("DockMenu-NewWindow", target);
         }
     } else if let Some(app_id) = action_id.strip_prefix("dock:pin:") {
         if let Some(entry) = lookup_entry(app_id)
@@ -1313,38 +1492,54 @@ fn dispatch_dock_context_action(action_id: &str, runtime: &Arc<ShellRuntime>) {
         if let Some(entry) = lookup_entry(app_id) {
             runtime.set_last_dock_activated_app(None);
             runtime.mark_dock_app_inactive(&entry.app_id);
-            let rt_quit = Arc::clone(runtime);
-            crate::os_services::thread_pool::submit_mta(move || {
-                if let Err(err) = quit_app(&entry) {
-                    log_warn(format!(
-                        "[shell-app] quit_app('{}') failed: {err}",
-                        entry.title
-                    ));
-                    eprintln!("[shell-app] dock quit_app failed: {err}");
-                }
-                rt_quit.request_tracker_refresh(false);
-                thread::sleep(Duration::from_millis(250));
-                rt_quit.request_tracker_refresh(false);
-            });
+            if !entry.is_running && entry.hwnds.is_empty() && entry.windows.is_empty() {
+                crate::os_services::quit_background_resident_app_async(
+                    Arc::clone(runtime),
+                    entry,
+                    false,
+                );
+            } else {
+                let rt_quit = Arc::clone(runtime);
+                crate::os_services::thread_pool::submit_mta(move || {
+                    if let Err(err) = quit_app(&entry) {
+                        log_warn(format!(
+                            "[shell-app] quit_app('{}') failed: {err}",
+                            entry.title
+                        ));
+                        eprintln!("[shell-app] dock quit_app failed: {err}");
+                    }
+                    rt_quit.request_tracker_refresh(false);
+                    thread::sleep(Duration::from_millis(250));
+                    rt_quit.request_tracker_refresh(false);
+                });
+            }
         }
     } else if let Some(app_id) = action_id.strip_prefix("dock:force_quit:")
         && let Some(entry) = lookup_entry(app_id)
     {
         runtime.set_last_dock_activated_app(None);
         runtime.mark_dock_app_inactive(&entry.app_id);
-        let rt_fq = Arc::clone(runtime);
-        crate::os_services::thread_pool::submit_mta(move || {
-            if let Err(err) = force_quit_app(&entry) {
-                log_warn(format!(
-                    "[shell-app] force_quit_app('{}') failed: {err}",
-                    entry.title
-                ));
-                eprintln!("[shell-app] force_quit_app failed: {err}");
-            }
-            rt_fq.request_tracker_refresh(false);
-            thread::sleep(Duration::from_millis(250));
-            rt_fq.request_tracker_refresh(false);
-        });
+        if !entry.is_running && entry.hwnds.is_empty() && entry.windows.is_empty() {
+            crate::os_services::quit_background_resident_app_async(
+                Arc::clone(runtime),
+                entry,
+                true,
+            );
+        } else {
+            let rt_fq = Arc::clone(runtime);
+            crate::os_services::thread_pool::submit_mta(move || {
+                if let Err(err) = force_quit_app(&entry) {
+                    log_warn(format!(
+                        "[shell-app] force_quit_app('{}') failed: {err}",
+                        entry.title
+                    ));
+                    eprintln!("[shell-app] force_quit_app failed: {err}");
+                }
+                rt_fq.request_tracker_refresh(false);
+                thread::sleep(Duration::from_millis(250));
+                rt_fq.request_tracker_refresh(false);
+            });
+        }
     }
 }
 

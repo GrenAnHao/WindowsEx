@@ -59,6 +59,7 @@ fn tray_proxy_thread_never_blocks_shell_notify_icon_while_state_is_locked() {
         Arc::new(RwLock::new(Vec::new())),
         32,
         Arc::clone(&pending),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
     )
     .expect("dedicated proxy thread must start");
     assert_ne!(

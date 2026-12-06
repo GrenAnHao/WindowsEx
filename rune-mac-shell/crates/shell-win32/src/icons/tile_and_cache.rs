@@ -635,6 +635,252 @@ pub fn apply_squircle_tile(src: &IconRgba, out_px: u32) -> IconRgba {
     }
 }
 
+/// GPU-ready variant of [`apply_squircle_tile`] that renders the centered `224/256` (`0.4375`)
+/// squircle plate with `3 px` outward edge bleed and no CPU corner hard-clipping or baked rim/
+/// shadow, allowing `squircle_icon.wgsl` + linear premultiplied mipmaps to perform analytic
+/// `n = 4.0` superellipse masking and `0.8 px` specular rim rendering at every magnification.
+pub fn apply_squircle_tile_bleed(src: &IconRgba, out_px: u32) -> IconRgba {
+    let size = out_px.max(16);
+    let expected = (src.width as usize)
+        .checked_mul(src.height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if src.width == 0 || src.height == 0 || expected != Some(src.pixels.len()) {
+        return IconRgba {
+            width: size,
+            height: size,
+            pixels: vec![0u8; (size as usize) * (size as usize) * 4],
+        };
+    }
+
+    let straight = src.to_straight_rgba();
+    let mut min_x = src.width;
+    let mut min_y = src.height;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+
+    let sw = src.width as usize;
+    for y in 0..src.height {
+        let row_base = (y as usize) * sw * 4;
+        for x in 0..src.width {
+            if straight[row_base + (x as usize) * 4 + 3] > 40 {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+
+    if !found {
+        return IconRgba {
+            width: size,
+            height: size,
+            pixels: vec![0u8; (size as usize) * (size as usize) * 4],
+        };
+    }
+
+    let bw = (max_x - min_x + 1) as f32;
+    let bh = (max_y - min_y + 1) as f32;
+    let aspect_diff = (bw - bh).abs() / bw.max(bh);
+
+    let mut opaque_200 = 0u32;
+    for y in min_y..=max_y {
+        let row_base = (y as usize) * sw * 4;
+        for x in min_x..=max_x {
+            if straight[row_base + (x as usize) * 4 + 3] > 200 {
+                opaque_200 += 1;
+            }
+        }
+    }
+    let fill = opaque_200 as f32 / (bw * bh);
+    let is_full_bleed_square = aspect_diff <= 0.08 && fill > 0.84;
+
+    let (grad_top, grad_bot) = if is_full_bleed_square {
+        ([1.0f32; 3], [1.0f32; 3])
+    } else if let Some(hue_deg) =
+        sample_dominant_hue_deg(&straight, src.width, min_x, min_y, max_x, max_y)
+    {
+        let (hr, hg, hb) = hsv_to_rgb(hue_deg, 0.72, 0.92);
+        let top = [
+            1.0 + (hr - 1.0) * 0.10,
+            1.0 + (hg - 1.0) * 0.10,
+            1.0 + (hb - 1.0) * 0.10,
+        ];
+        let base_bot = [238.0 / 255.0, 240.0 / 255.0, 245.0 / 255.0];
+        let bot = [
+            base_bot[0] + (hr - base_bot[0]) * 0.26,
+            base_bot[1] + (hg - base_bot[1]) * 0.26,
+            base_bot[2] + (hb - base_bot[2]) * 0.26,
+        ];
+        (top, bot)
+    } else {
+        (
+            [1.0, 1.0, 1.0],
+            [230.0 / 255.0, 231.0 / 255.0, 236.0 / 255.0],
+        )
+    };
+
+    let size_f = size as f32;
+    let radius = size_f * (224.0 / 512.0);
+    let bleed_radius = radius + (size_f * (6.0 / 256.0)).max(3.0);
+    let tile_diam = radius * 2.0;
+    let cx = size_f * 0.5;
+    let cy = size_f * 0.5;
+    let tile_top = cy - radius;
+    let tile_left = cx - radius;
+
+    let glyph_max = tile_diam * 0.76;
+    let glyph_scale = glyph_max / bw.max(bh);
+    let glyph_w = bw * glyph_scale;
+    let glyph_h = bh * glyph_scale;
+    let glyph_left = cx - glyph_w * 0.5;
+    let glyph_top = cy - glyph_h * 0.5;
+
+    let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+    for y in 0..size {
+        let py = y as f32 + 0.5;
+        let v_norm = ((py - tile_top) / tile_diam).clamp(0.0, 1.0);
+        let row_out = (y as usize) * (size as usize) * 4;
+
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            if squircle_signed_dist_px(px, py, cx, cy, bleed_radius) > 0.75 {
+                continue;
+            }
+
+            let (r, g, b, a) = if is_full_bleed_square {
+                let u = ((px - tile_left) / tile_diam).clamp(0.0, 1.0);
+                let v = ((py - tile_top) / tile_diam).clamp(0.0, 1.0);
+                let sx = min_x as f32 + u * (bw - 1.0).max(0.0);
+                let sy = min_y as f32 + v * (bh - 1.0).max(0.0);
+                let sample = sample_premul_filtered(
+                    &src.pixels,
+                    src.width,
+                    sx,
+                    sy,
+                    bw / tile_diam,
+                    bh / tile_diam,
+                    PixelBBox {
+                        min_x,
+                        min_y,
+                        max_x,
+                        max_y,
+                    },
+                );
+                // Full-bleed art (WeChat) ships its own rounded corners; where the n = 4 plate
+                // reaches past them, edge-clamped samples smear semi-transparent rows into
+                // streaks. Fill the plate opaque with the nearest solid art colour instead, so
+                // only the GPU squircle SDF shapes the silhouette.
+                let near_rim =
+                    squircle_signed_dist_px(px, py, cx, cy, radius) > -(tile_diam * 0.12);
+                let solid = if sample[3] >= 0.98 || !near_rim {
+                    sample
+                } else {
+                    nearest_solid_toward_center(&src.pixels, src.width, sx, sy, min_x, min_y, bw, bh)
+                        .unwrap_or(sample)
+                };
+                if solid[3] > 1e-3 {
+                    let inv = 1.0 / solid[3];
+                    (solid[0] * inv, solid[1] * inv, solid[2] * inv, 1.0)
+                } else {
+                    (sample[0], sample[1], sample[2], sample[3])
+                }
+            } else {
+                let bg_r = grad_top[0] + (grad_bot[0] - grad_top[0]) * v_norm;
+                let bg_g = grad_top[1] + (grad_bot[1] - grad_top[1]) * v_norm;
+                let bg_b = grad_top[2] + (grad_bot[2] - grad_top[2]) * v_norm;
+
+                let (mut r, mut g, mut b) = (bg_r, bg_g, bg_b);
+                if px >= glyph_left
+                    && px <= glyph_left + glyph_w
+                    && py >= glyph_top
+                    && py <= glyph_top + glyph_h
+                {
+                    let gu = ((px - glyph_left) / glyph_w).clamp(0.0, 1.0);
+                    let gv = ((py - glyph_top) / glyph_h).clamp(0.0, 1.0);
+                    let sx = min_x as f32 + gu * (bw - 1.0).max(0.0);
+                    let sy = min_y as f32 + gv * (bh - 1.0).max(0.0);
+                    let sample = sample_premul_filtered(
+                        &src.pixels,
+                        src.width,
+                        sx,
+                        sy,
+                        bw / glyph_w,
+                        bh / glyph_h,
+                        PixelBBox {
+                            min_x,
+                            min_y,
+                            max_x,
+                            max_y,
+                        },
+                    );
+                    let inv_a = 1.0 - sample[3];
+                    r = sample[0] + bg_r * inv_a;
+                    g = sample[1] + bg_g * inv_a;
+                    b = sample[2] + bg_b * inv_a;
+                }
+                (r, g, b, 1.0)
+            };
+
+            let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            let max_rgb = a_u8 as f32;
+            let idx = row_out + (x as usize) * 4;
+            out[idx] = (r * 255.0).round().clamp(0.0, max_rgb) as u8;
+            out[idx + 1] = (g * 255.0).round().clamp(0.0, max_rgb) as u8;
+            out[idx + 2] = (b * 255.0).round().clamp(0.0, max_rgb) as u8;
+            out[idx + 3] = a_u8;
+        }
+    }
+
+    IconRgba {
+        width: size,
+        height: size,
+        pixels: out,
+    }
+}
+
+/// Walks from source point `(sx, sy)` toward the art bbox centre in 1px steps and returns the
+/// first premultiplied texel with `alpha >= 0.98` (normalised to `[0, 1]`).
+#[allow(clippy::too_many_arguments)]
+fn nearest_solid_toward_center(
+    pixels: &[u8],
+    width: u32,
+    sx: f32,
+    sy: f32,
+    min_x: u32,
+    min_y: u32,
+    bw: f32,
+    bh: f32,
+) -> Option<[f32; 4]> {
+    let ccx = min_x as f32 + bw * 0.5;
+    let ccy = min_y as f32 + bh * 0.5;
+    let (dx, dy) = (ccx - sx, ccy - sy);
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist < 1.0 {
+        return None;
+    }
+    let steps = dist.ceil().min(96.0) as usize;
+    let (ux, uy) = (dx / dist, dy / dist);
+    let w = width as usize;
+    let h = pixels.len() / 4 / w.max(1);
+    for k in 1..=steps {
+        let x = (sx + ux * k as f32).round().clamp(0.0, (w - 1) as f32) as usize;
+        let y = (sy + uy * k as f32).round().clamp(0.0, (h - 1) as f32) as usize;
+        let i = (y * w + x) * 4;
+        if pixels[i + 3] >= 250 {
+            return Some([
+                f32::from(pixels[i]) / 255.0,
+                f32::from(pixels[i + 1]) / 255.0,
+                f32::from(pixels[i + 2]) / 255.0,
+                f32::from(pixels[i + 3]) / 255.0,
+            ]);
+        }
+    }
+    None
+}
+
 /// Trims transparent outer margins (`alpha > 8`) from a user-supplied custom icon and scales it
 /// centered into an `out_px x out_px` premultiplied RGBA8 canvas preserving exact original aspect
 /// ratio — WITHOUT adding any synthetic squircle tile background or mask.
@@ -952,6 +1198,94 @@ pub fn build_apps_launcher_icon(size_px: u32) -> IconRgba {
             out[idx + 1] = (rgb_pm[1] * 255.0).round().clamp(0.0, max_rgb) as u8;
             out[idx + 2] = (rgb_pm[2] * 255.0).round().clamp(0.0, max_rgb) as u8;
             out[idx + 3] = a_u8;
+        }
+    }
+
+    IconRgba {
+        width: size,
+        height: size,
+        pixels: out,
+    }
+}
+
+/// GPU-ready unclipped variant of [`build_apps_launcher_icon`] with centered `(0.5, 0.5)` plate
+/// (`r = 0.4375`) + `3 px` outward bleed and crisp inner `3x3` colored grid tiles.
+pub fn build_apps_launcher_icon_bleed(size_px: u32) -> IconRgba {
+    let size = size_px.max(16);
+    let size_f = size as f32;
+    let radius = size_f * (224.0 / 512.0);
+    let bleed_radius = radius + (size_f * (6.0 / 256.0)).max(3.0);
+    let tile_diam = radius * 2.0;
+    let cx = size_f * 0.5;
+    let cy = size_f * 0.5;
+    let tile_top = cy - radius;
+
+    const GRID_COLORS: [[f32; 3]; 9] = [
+        [1.0, 69.0 / 255.0, 58.0 / 255.0],
+        [1.0, 159.0 / 255.0, 10.0 / 255.0],
+        [1.0, 214.0 / 255.0, 10.0 / 255.0],
+        [48.0 / 255.0, 209.0 / 255.0, 88.0 / 255.0],
+        [64.0 / 255.0, 200.0 / 255.0, 224.0 / 255.0],
+        [10.0 / 255.0, 132.0 / 255.0, 1.0],
+        [94.0 / 255.0, 92.0 / 255.0, 230.0 / 255.0],
+        [191.0 / 255.0, 90.0 / 255.0, 242.0 / 255.0],
+        [1.0, 55.0 / 255.0, 95.0 / 255.0],
+    ];
+
+    let cell_size = tile_diam * 0.195;
+    let cell_half = cell_size * 0.5;
+    let cell_step = tile_diam * 0.262;
+    let bg_top = [52.0 / 255.0, 57.0 / 255.0, 70.0 / 255.0];
+    let bg_bot = [28.0 / 255.0, 31.0 / 255.0, 40.0 / 255.0];
+
+    let mut out = vec![0u8; (size as usize) * (size as usize) * 4];
+    for y in 0..size {
+        let py = y as f32 + 0.5;
+        let v_norm = ((py - tile_top) / tile_diam).clamp(0.0, 1.0);
+        let row_out = (y as usize) * (size as usize) * 4;
+
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            if squircle_signed_dist_px(px, py, cx, cy, bleed_radius) > 0.75 {
+                continue;
+            }
+            let mut r = bg_top[0] + (bg_bot[0] - bg_top[0]) * v_norm;
+            let mut g = bg_top[1] + (bg_bot[1] - bg_top[1]) * v_norm;
+            let mut b = bg_top[2] + (bg_bot[2] - bg_top[2]) * v_norm;
+
+            for gy in 0..3i32 {
+                let cell_cy = cy + (gy - 1) as f32 * cell_step;
+                if (py - cell_cy).abs() > cell_half + 1.5 {
+                    continue;
+                }
+                for gx in 0..3i32 {
+                    let cell_cx = cx + (gx - 1) as f32 * cell_step;
+                    if (px - cell_cx).abs() > cell_half + 1.5 {
+                        continue;
+                    }
+                    let cell_sd = squircle_signed_dist_px(px, py, cell_cx, cell_cy, cell_half);
+                    let cell_cov =
+                        squircle_pixel_coverage(px, py, cell_cx, cell_cy, cell_half, cell_sd);
+                    if cell_cov > 0.0 {
+                        let base = GRID_COLORS[(gy * 3 + gx) as usize];
+                        let cell_v = ((py - (cell_cy - cell_half)) / cell_size).clamp(0.0, 1.0);
+                        let sheen = (1.0 - cell_v) * 0.16;
+                        let cr = (base[0] + (1.0 - base[0]) * sheen).clamp(0.0, 1.0);
+                        let cg = (base[1] + (1.0 - base[1]) * sheen).clamp(0.0, 1.0);
+                        let cb = (base[2] + (1.0 - base[2]) * sheen).clamp(0.0, 1.0);
+                        let inv = 1.0 - cell_cov;
+                        r = cr * cell_cov + r * inv;
+                        g = cg * cell_cov + g * inv;
+                        b = cb * cell_cov + b * inv;
+                    }
+                }
+            }
+
+            let idx = row_out + (x as usize) * 4;
+            out[idx] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[idx + 1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[idx + 2] = (b * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[idx + 3] = 255;
         }
     }
 

@@ -343,7 +343,12 @@ fn dock_liquid_glass_spec_matches_symmetric_clear_coat_and_dcomp_frost() {
     for dark in [false, true] {
         let spec = dock_liquid_glass_spec(dark);
         assert_eq!(spec.frost_radius, 0.0, "Win11 HostBackdrop supplies blur");
-        assert!((spec.corner_smoothing - 0.6).abs() < 1e-5);
+        assert_eq!(
+            spec.corner_smoothing, 0.0,
+            "Dock capsule uses exact Euclidean sdRoundBox (|∇d| == 1.0)"
+        );
+        assert!(spec.directional_specular_rim);
+        assert!(spec.inside_stroke.is_some());
         assert!((spec.refraction - 0.70).abs() < 1e-5);
         assert!((spec.depth - 30.0).abs() < 1e-5);
         let top = spec.inner_shadows[0].expect("top specular band");

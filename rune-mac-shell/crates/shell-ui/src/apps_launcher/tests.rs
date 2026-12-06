@@ -297,3 +297,37 @@ fn apps_launcher_shares_canonical_macos27_scrollbar_width_and_inset() {
     assert!((active[2] - 10.0).abs() < 1e-5);
     assert!((active[0] - (APPS_LAUNCHER_SCROLLBAR_GUTTER_DIP - 3.0 - 10.0)).abs() < 1e-5);
 }
+
+#[test]
+fn apps_launcher_sync_query_updates_filtered_apps_before_immediate_enter() {
+    let launched = Arc::new(Mutex::new(Vec::<String>::new()));
+    let launched_cb = Arc::clone(&launched);
+
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks {
+        on_query_or_category_change_sync: Some(Arc::new(|q, _cat| match q {
+            "steam" => vec![AppsLauncherItem::new(
+                "app:steam",
+                "Steam",
+                AppsLauncherCategory::Games,
+            )],
+            _ => vec![AppsLauncherItem::new(
+                "app:calc",
+                "Calculator",
+                AppsLauncherCategory::Utilities,
+            )],
+        })),
+        on_launch_app: Some(Arc::new(move |id| {
+            launched_cb.lock().unwrap().push(id.to_string());
+        })),
+        ..Default::default()
+    });
+    st.set_all_apps(vec![AppsLauncherItem::new(
+        "app:calc",
+        "Calculator",
+        AppsLauncherCategory::Utilities,
+    )]);
+    st.set_query("steam");
+    st.activate_selected();
+
+    assert_eq!(launched.lock().unwrap().as_slice(), &["app:steam"]);
+}

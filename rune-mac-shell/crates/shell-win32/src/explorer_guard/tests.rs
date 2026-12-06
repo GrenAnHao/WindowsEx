@@ -324,7 +324,7 @@ fn explorer_exe_path_fallback_matches_only_explorer_binary() {
     assert!(is_explorer_exe_path(Path::new(r"C:\Windows\explorer.exe")));
     assert!(is_explorer_exe_path(Path::new(r"C:\WINDOWS\EXPLORER.EXE")));
     assert!(!is_explorer_exe_path(Path::new(
-        r"E:\Coding\WindowsEx\target\release\shell-app.exe"
+        r"C:\Apps\WindowsEx\shell-app.exe"
     )));
     assert!(!is_explorer_exe_path(Path::new(
         r"C:\Tools\my_explorer.exe"

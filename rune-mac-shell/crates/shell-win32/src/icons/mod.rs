@@ -30,6 +30,7 @@ pub use extract::{
 pub(crate) use extract::{
     decode_hicon_3state, decode_hicon_with_fallback, extract_tray_stage_c_fallback_icon,
     hicon_to_rgba, icon_has_visible_alpha_above, looks_like_aumid,
+    raw_icon_opaque_max_dim as opaque_max_dim_for_icon,
 };
 pub use normalize::{
     DEFAULT_ICON_SIZE, DEFAULT_PLACEHOLDER_ICON_SIZE, DOCK_ICON_SIZE, IconRgba,
@@ -39,11 +40,11 @@ pub use normalize::{
 };
 pub use tile_and_cache::{
     IconCache, NormalizedIconBatchOutput, RawIconBatchItem, apply_squircle_tile,
-    build_apps_launcher_icon, build_default_placeholder_folder_icon,
-    build_default_placeholder_icon, build_icon_mipmap_chain, default_placeholder_app_icon,
-    default_placeholder_app_icon_straight, default_placeholder_folder_icon_straight,
-    default_placeholder_recycle_bin_icon_straight, fit_custom_icon, load_custom_icon_from_path,
-    normalize_icons_batch_parallel, pick_icon_file,
+    apply_squircle_tile_bleed, build_apps_launcher_icon, build_apps_launcher_icon_bleed,
+    build_default_placeholder_folder_icon, build_default_placeholder_icon,
+    build_icon_mipmap_chain, default_placeholder_app_icon, default_placeholder_app_icon_straight,
+    default_placeholder_folder_icon_straight, default_placeholder_recycle_bin_icon_straight,
+    fit_custom_icon, load_custom_icon_from_path, normalize_icons_batch_parallel, pick_icon_file,
 };
 
 #[cfg(test)]
@@ -56,7 +57,7 @@ use extract::{
 #[allow(unused_imports)]
 use normalize::{
     NORMALIZE_OPAQUE_ALPHA_THRESHOLD, NORMALIZE_SMALL_GLYPH_MAX_PX, NORMALIZE_SQUIRCLE_BOX_PX,
-    PixelBBox, find_opaque_bbox,
+    PixelBBox, collapse_nearest_upscale, find_opaque_bbox,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

@@ -28,13 +28,14 @@ use shell_ui::{
     menubar_poll, menubar_view, popover_view, spotlight_view,
 };
 
-const VISUAL_DIR: &str =
-    r"C:\Users\41688\.gemini\antigravity\brain\b20254ea-9fa2-4b1e-9cb6-a32e85b24bae\baseline_visuals";
-
 fn save_png(name: &str, width: u32, height: u32, rgba: &[u8]) {
     let dir = std::env::var("DOCK_P0_VISUAL_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(VISUAL_DIR));
+        .unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join("windowsex-test-artifacts")
+                .join("visual-baseline")
+        });
     std::fs::create_dir_all(&dir).expect("create baseline_visuals dir");
     let path = dir.join(name);
     let file = File::create(&path).expect("create png");
@@ -50,6 +51,26 @@ fn make_solid_square_rgba(size: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut buf = Vec::with_capacity((size * size * 4) as usize);
     for _ in 0..(size * size) {
         buf.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+    buf
+}
+
+fn make_inset_square_rgba(size: u32, rgb: [u8; 3], inset_frac: f32) -> Vec<u8> {
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    let c = size as f32 * 0.5;
+    let half = c * inset_frac;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 + 0.5 - c).abs();
+            let dy = (y as f32 + 0.5 - c).abs();
+            if dx <= half && dy <= half {
+                let idx = ((y * size + x) * 4) as usize;
+                buf[idx] = rgb[0];
+                buf[idx + 1] = rgb[1];
+                buf[idx + 2] = rgb[2];
+                buf[idx + 3] = 255;
+            }
+        }
     }
     buf
 }
@@ -114,13 +135,15 @@ fn run_dock_symmetry_probe(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
     state.set_recycle_bin(RecycleBinViewState {
         is_empty: true,
         item_count: 0,
-        icon: rune::Pixels::new(),
         has_icon: true,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     });
-    state
-        .recycle_bin
-        .set_straight_rgba(96, 96, make_solid_square_rgba(96, [0, 210, 255]));
+    state.recycle_bin.set_straight_rgba(
+        96,
+        96,
+        make_inset_square_rgba(96, [0, 210, 255], 224.0 / 256.0),
+    );
 
     let mut rt = Runtime::new(
         state,
@@ -610,9 +633,9 @@ fn run_dock_autoshrink_and_drag_probes(gpu: &Gpu, renderer: &mut Renderer, scale
     shrunk_state.set_recycle_bin(RecycleBinViewState {
         is_empty: true,
         item_count: 0,
-        icon: rune::Pixels::new(),
         has_icon: true,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     });
     shrunk_state
         .recycle_bin

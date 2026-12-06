@@ -7,17 +7,19 @@ use std::time::{Duration, Instant};
 
 use rune::Pixels;
 use shell_ui::{
-    BLANK_FRAME_HASH, DockItemState, DownloadsStackViewState, RecycleBinViewState, RgbaImage,
-    SPOTLIGHT_MAX_VISIBLE_RESULTS, SpotlightResultItem, TrayIconViewItem, TrayPixelCache,
-    TrayRuntimeKey, TraySlotCacheKey, UiLocale, is_virtual_apps_launcher_id, load_straight_rgba,
+    BLANK_FRAME_HASH, DockItemState, DownloadsStackViewState, MipmapIconHandle, MipmapIconPayload,
+    RecycleBinViewState, RgbaImage, SPOTLIGHT_MAX_VISIBLE_RESULTS, SpotlightResultItem,
+    TrayIconViewItem, TrayPixelCache, TrayRuntimeKey, TraySlotCacheKey, UiLocale,
+    build_straight_rgba_mip_payload, is_virtual_apps_launcher_id, load_straight_rgba,
+    load_straight_rgba_synced,
 };
 use shell_win32::{
     AppCategory, AsyncDockIconLoader, DEFAULT_ICON_SIZE, DOCK_ICON_SIZE, DockAppEntry,
     DockIconLookup, DockIconReadyKind, IconOverrideStore, IconRgba, RecycleBinStatus,
-    SPOTLIGHT_ICON_SIZE, SpotlightEntry, SpotlightItemKind, TrayIconEntry, apply_squircle_tile,
-    build_apps_launcher_icon, extract_icon_for_app, extract_icon_for_shortcut,
-    extract_icon_from_hwnd, extract_icon_from_path, extract_recycle_bin_icon, is_class_identity,
-    load_custom_icon_from_path,
+    SPOTLIGHT_ICON_SIZE, SpotlightEntry, SpotlightItemKind, TrayIconEntry,
+    apply_squircle_tile_bleed, build_apps_launcher_icon_bleed, extract_icon_for_app,
+    extract_icon_for_shortcut, extract_icon_from_hwnd, extract_icon_from_path,
+    extract_recycle_bin_icon, is_class_identity, load_custom_icon_from_path,
 };
 
 fn hash_icon_rgba(icon: Option<&IconRgba>) -> u64 {
@@ -93,9 +95,19 @@ impl SpotlightIconLru {
 pub(super) const APPS_LAUNCHER_ICON_CACHE_CAPACITY: usize = 512;
 
 pub(super) struct LauncherIconLru {
-    entries: HashMap<String, (u32, u32, Vec<u8>, u64)>,
+    entries: HashMap<String, LauncherIconEntry>,
     clock: u64,
     capacity: usize,
+}
+
+/// One cached Apps Launcher tile: straight-alpha `RGBA8` plus its prebuilt linear-premultiplied
+/// mip chain (built once on the decoding worker so reopening never re-runs Lanczos on the UI thread).
+struct LauncherIconEntry {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    mips: Option<Arc<MipmapIconPayload>>,
+    last_used: u64,
 }
 
 impl LauncherIconLru {
@@ -107,16 +119,31 @@ impl LauncherIconLru {
         }
     }
 
-    pub(super) fn get(&mut self, key: &str) -> Option<(u32, u32, Vec<u8>)> {
+    fn touch(&mut self, key: &str) -> Option<&LauncherIconEntry> {
         self.clock = self.clock.wrapping_add(1);
         let tick = self.clock;
-        self.entries.get_mut(key).map(|(w, h, rgba, last_used)| {
-            *last_used = tick;
-            (*w, *h, rgba.clone())
-        })
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = tick;
+        Some(entry)
     }
 
-    pub(super) fn insert(&mut self, key: String, width: u32, height: u32, rgba: Vec<u8>) {
+    pub(super) fn get(&mut self, key: &str) -> Option<(u32, u32, Vec<u8>)> {
+        self.touch(key)
+            .map(|entry| (entry.width, entry.height, entry.rgba.clone()))
+    }
+
+    pub(super) fn get_mips(&mut self, key: &str) -> Option<Arc<MipmapIconPayload>> {
+        self.touch(key).and_then(|entry| entry.mips.clone())
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        key: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        mips: Option<Arc<MipmapIconPayload>>,
+    ) {
         self.clock = self.clock.wrapping_add(1);
         let tick = self.clock;
         if self.entries.len() >= self.capacity
@@ -124,12 +151,21 @@ impl LauncherIconLru {
             && let Some(oldest_key) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (_, _, _, last_used))| *last_used)
+                .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(k, _)| k.clone())
         {
             self.entries.remove(&oldest_key);
         }
-        self.entries.insert(key, (width, height, rgba, tick));
+        self.entries.insert(
+            key,
+            LauncherIconEntry {
+                width,
+                height,
+                rgba,
+                mips,
+                last_used: tick,
+            },
+        );
     }
 }
 
@@ -141,7 +177,7 @@ impl LauncherIconLru {
 /// - Apps Launcher: bounded 512-entry LRU `96x96` straight-alpha RGBA cache.
 pub struct UiIconStore {
     async_loader: Mutex<Option<Arc<AsyncDockIconLoader>>>,
-    pub(super) dock_pixels: Mutex<HashMap<String, (Pixels, bool, u64)>>,
+    pub(super) dock_pixels: Mutex<HashMap<String, (Pixels, MipmapIconHandle, bool, u64)>>,
     dock_fallback_rgba: Mutex<HashMap<String, RgbaImage>>,
     /// `app_id -> (next_retry_at, failed_attempts)` for Dock slots whose icon could not be resolved
     /// yet (cold-starting apps, late `WM_SETICON`, slow AppsFolder registration), so a transient
@@ -150,9 +186,9 @@ pub struct UiIconStore {
     launcher_icons: Mutex<LauncherIconLru>,
     tray_pixels: Mutex<TrayPixelCache>,
     spotlight_lru: Mutex<SpotlightIconLru>,
-    recycle_empty: Mutex<Option<(Pixels, bool)>>,
-    recycle_full: Mutex<Option<(Pixels, bool)>>,
-    downloads_folder_icon: Mutex<Option<(String, Pixels, bool)>>,
+    recycle_empty: Mutex<Option<(Pixels, MipmapIconHandle, bool)>>,
+    recycle_full: Mutex<Option<(Pixels, MipmapIconHandle, bool)>>,
+    downloads_folder_icon: Mutex<Option<(String, Pixels, MipmapIconHandle, bool)>>,
 }
 
 impl Default for UiIconStore {
@@ -187,6 +223,108 @@ fn dock_icon_style_hash(icon_tiles: bool, custom_override: Option<&Path>) -> u64
     if h == 0 { 1 } else { h }
 }
 
+/// Enriches a [`DockAppEntry`] purely for icon extraction by matching running windows
+/// (`launch_path` absent or pointing only to a bare `.exe`) against AppsLauncher's indexed
+/// `.lnk` / `.url` / UWP `256x256` icon catalog (using normalized AUMID first, then normalized
+/// `exe_path`). Never mutates the caller's original entry used for window clicking/pinning.
+pub(crate) fn enrich_dock_entry_from_catalog(
+    entry: &DockAppEntry,
+    catalog: &[SpotlightEntry],
+) -> DockAppEntry {
+    let has_shortcut_source = entry.launch_path.as_deref().is_some_and(|lp| {
+        lp.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                e.eq_ignore_ascii_case("lnk")
+                    || e.eq_ignore_ascii_case("url")
+                    || e.eq_ignore_ascii_case("ico")
+                    || e.eq_ignore_ascii_case("png")
+            })
+            || lp
+                .to_string_lossy()
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("shell:")
+    });
+    if has_shortcut_source || catalog.is_empty() {
+        return entry.clone();
+    }
+
+    let entry_id_norm = entry.app_id.trim().to_ascii_lowercase();
+    let entry_exe_norm = entry
+        .exe_path
+        .as_deref()
+        .map(|p| p.to_string_lossy().replace('/', "\\").trim().to_ascii_lowercase());
+    let entry_exe_stem = entry
+        .exe_path
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| !matches!(s.as_str(), "update" | "launcher" | "bootstrapper" | "host"));
+
+    let mut matched: Option<&SpotlightEntry> = None;
+    if !entry_id_norm.is_empty() && entry_id_norm.contains(['.', '!']) {
+        matched = catalog.iter().find(|se| {
+            se.aumid
+                .as_deref()
+                .is_some_and(|a| a.trim().to_ascii_lowercase() == entry_id_norm)
+        });
+    }
+    if matched.is_none()
+        && let Some(ref exe_norm) = entry_exe_norm
+    {
+        let matches_path = |p: &Path| {
+            p.to_string_lossy()
+                .replace('/', "\\")
+                .trim()
+                .eq_ignore_ascii_case(exe_norm)
+        };
+        matched = catalog.iter().find(|se| {
+            se.icon_path.as_deref().is_some_and(matches_path)
+                || se.launch_path.as_deref().is_some_and(matches_path)
+        });
+    }
+    if matched.is_none()
+        && let Some(ref stem) = entry_exe_stem
+    {
+        matched = catalog.iter().find(|se| {
+            let icon_or_launch = se.icon_path.as_deref().or(se.launch_path.as_deref());
+            icon_or_launch.is_some_and(|p| {
+                let is_shortcut = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    e.eq_ignore_ascii_case("lnk")
+                        || e.eq_ignore_ascii_case("url")
+                        || e.eq_ignore_ascii_case("ico")
+                });
+                is_shortcut
+                    && (se
+                        .title
+                        .trim()
+                        .to_ascii_lowercase()
+                        .replace(' ', "")
+                        == *stem
+                        || p.file_stem()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|s| s.to_ascii_lowercase().replace(' ', "") == *stem))
+            })
+        });
+    }
+
+    let Some(hit) = matched else {
+        return entry.clone();
+    };
+
+    let mut enriched = entry.clone();
+    if let Some(best_path) = hit.icon_path.as_ref().or(hit.launch_path.as_ref()) {
+        enriched.launch_path = Some(best_path.clone());
+    } else if let Some(ref aumid) = hit.aumid
+        && !aumid.trim().is_empty()
+    {
+        enriched.launch_path = Some(PathBuf::from(format!(r"shell:AppsFolder\{}", aumid.trim())));
+    }
+    enriched
+}
+
 fn resolve_dock_entry_icon_rgba(
     entry: &DockAppEntry,
     icon_tiles: bool,
@@ -198,7 +336,7 @@ fn resolve_dock_entry_icon_rgba(
         return Some(custom_icon);
     }
     if is_virtual_apps_launcher_id(&entry.app_id) {
-        return Some(build_apps_launcher_icon(DOCK_ICON_SIZE));
+        return Some(build_apps_launcher_icon_bleed(DOCK_ICON_SIZE));
     }
     let extract_px = if icon_tiles {
         DEFAULT_ICON_SIZE
@@ -207,7 +345,7 @@ fn resolve_dock_entry_icon_rgba(
     };
     let raw = extract_icon_for_app(entry, extract_px).ok()?;
     if icon_tiles {
-        Some(apply_squircle_tile(&raw, DOCK_ICON_SIZE))
+        Some(apply_squircle_tile_bleed(&raw, DOCK_ICON_SIZE))
     } else {
         Some(raw)
     }
@@ -294,7 +432,7 @@ impl UiIconStore {
             match item.kind {
                 DockIconReadyKind::App { app_id, style_hash } => {
                     let mut map = self.dock_pixels.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((px, has, cur_hash)) = map.get_mut(&app_id)
+                    if let Some((px, gpu_icon, has, cur_hash)) = map.get_mut(&app_id)
                         && *cur_hash == style_hash
                     {
                         if let Some(img) =
@@ -305,8 +443,13 @@ impl UiIconStore {
                                 .unwrap_or_else(|e| e.into_inner())
                                 .insert(app_id, img);
                         }
-                        if load_straight_rgba(px, straight.width, straight.height, straight.pixels)
-                        {
+                        if load_straight_rgba_synced(
+                            px,
+                            gpu_icon,
+                            straight.width,
+                            straight.height,
+                            straight.pixels,
+                        ) {
                             *has = true;
                             updated = true;
                         }
@@ -319,8 +462,14 @@ impl UiIconStore {
                         &self.recycle_full
                     };
                     let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((px, has)) = guard.as_mut()
-                        && load_straight_rgba(px, straight.width, straight.height, straight.pixels)
+                    if let Some((px, gpu_icon, has)) = guard.as_mut()
+                        && load_straight_rgba_synced(
+                            px,
+                            gpu_icon,
+                            straight.width,
+                            straight.height,
+                            straight.pixels,
+                        )
                     {
                         *has = true;
                         updated = true;
@@ -331,9 +480,15 @@ impl UiIconStore {
                         .downloads_folder_icon
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    if let Some((cached_key, px, has)) = guard.as_mut()
+                    if let Some((cached_key, px, gpu_icon, has)) = guard.as_mut()
                         && cached_key == &key
-                        && load_straight_rgba(px, straight.width, straight.height, straight.pixels)
+                        && load_straight_rgba_synced(
+                            px,
+                            gpu_icon,
+                            straight.width,
+                            straight.height,
+                            straight.pixels,
+                        )
                     {
                         *has = true;
                         updated = true;
@@ -401,6 +556,15 @@ impl UiIconStore {
             .get(app_id)
     }
 
+    /// Returns the cached prebuilt mip chain for an Apps Launcher tile (O(1) `Arc` clone), so the
+    /// UI thread only wraps it via `MipmapIconHandle::from_payload` instead of regenerating mips.
+    pub fn get_cached_launcher_icon_mips(&self, app_id: &str) -> Option<Arc<MipmapIconPayload>> {
+        self.launcher_icons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mips(app_id)
+    }
+
     /// Decodes a `256x256` source icon on a background STA worker using Explorer's shortcut icon
     /// resolution (`icon_path` + `launch_path` fallback), normalizes it onto a uniform `128x128`
     /// continuous macOS squircle tile (`apply_squircle_tile`, stripping oversized transparent
@@ -415,14 +579,15 @@ impl UiIconStore {
             return Some(cached);
         }
         let raw = extract_icon_for_shortcut(icon_path, launch_path, 256).ok()?;
-        let icon = apply_squircle_tile(&raw, 128);
+        let icon = apply_squircle_tile_bleed(&raw, 128);
         let straight = icon.to_straight_rgba();
         let entry = (icon.width, icon.height, straight);
+        let mips = build_straight_rgba_mip_payload(entry.0, entry.1, entry.2.clone());
         let mut cache = self
             .launcher_icons
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        cache.insert(app_id.to_string(), entry.0, entry.1, entry.2.clone());
+        cache.insert(app_id.to_string(), entry.0, entry.1, entry.2.clone(), mips);
         Some(entry)
     }
 
@@ -457,11 +622,12 @@ impl UiIconStore {
         }
         .to_straight_rgba();
         let entry = (w, h, straight);
+        let mips = build_straight_rgba_mip_payload(entry.0, entry.1, entry.2.clone());
         let mut cache = self
             .launcher_icons
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        cache.insert(app_id.to_string(), entry.0, entry.1, entry.2.clone());
+        cache.insert(app_id.to_string(), entry.0, entry.1, entry.2.clone(), mips);
         Some(entry)
     }
 
@@ -472,14 +638,25 @@ impl UiIconStore {
         self.build_dock_items_with_options(entries, false, None)
     }
 
-    /// Builds [`DockItemState`] entries honoring `icon_tiles` (`n = 4.0` offline squircle tile
-    /// normalization) and optional per-app [`IconOverrideStore`] custom icon overrides (unmasked
-    /// `fit_custom_icon` for images, icon extraction for executables).
+    /// Builds [`DockItemState`] entries honoring `icon_tiles`, optional per-app [`IconOverrideStore`],
+    /// and an optional AppsLauncher [`SpotlightEntry`] catalog slice so unpinned running windows match
+    /// high-res `.lnk` / `.url` / UWP `256x256` icon sources ahead of `.exe` / `WM_GETICON`.
     pub fn build_dock_items_with_options(
         &self,
         entries: &[DockAppEntry],
         icon_tiles: bool,
         overrides: Option<&IconOverrideStore>,
+    ) -> Vec<DockItemState> {
+        self.build_dock_items_with_options_and_catalog(entries, icon_tiles, overrides, &[])
+    }
+
+    /// Catalog-aware variant of [`Self::build_dock_items_with_options`].
+    pub fn build_dock_items_with_options_and_catalog(
+        &self,
+        entries: &[DockAppEntry],
+        icon_tiles: bool,
+        overrides: Option<&IconOverrideStore>,
+        catalog: &[SpotlightEntry],
     ) -> Vec<DockItemState> {
         let loader_opt = self.async_loader();
         let mut map = self.dock_pixels.lock().unwrap_or_else(|e| e.into_inner());
@@ -495,18 +672,25 @@ impl UiIconStore {
         let items: Vec<DockItemState> = entries
             .iter()
             .map(|entry| {
+                let enriched_entry;
+                let effective_entry = if catalog.is_empty() {
+                    entry
+                } else {
+                    enriched_entry = enrich_dock_entry_from_catalog(entry, catalog);
+                    &enriched_entry
+                };
                 let custom_path = overrides.and_then(|s| s.get(&entry.app_id));
                 let style_hash = dock_icon_style_hash(icon_tiles, custom_path);
-                let (pixels, has_icon) = if let Some(ref loader) = loader_opt {
+                let (pixels, gpu_icon, has_icon) = if let Some(ref loader) = loader_opt {
                     match map.get_mut(&entry.app_id) {
-                        Some((existing_px, prev_has, prev_hash)) => {
+                        Some((existing_px, existing_gpu, prev_has, prev_hash)) => {
                             let style_changed = *prev_hash != style_hash;
                             let retry_failed = !style_changed
                                 && !*prev_has
                                 && dock_icon_retry_due(&retry, &entry.app_id, now);
                             if style_changed || retry_failed {
                                 match loader.resolve_or_enqueue_app(
-                                    entry,
+                                    effective_entry,
                                     DOCK_ICON_SIZE,
                                     icon_tiles,
                                     custom_path,
@@ -520,8 +704,9 @@ impl UiIconStore {
                                         ) {
                                             fb.insert(entry.app_id.clone(), img);
                                         }
-                                        *prev_has = load_straight_rgba(
+                                        *prev_has = load_straight_rgba_synced(
                                             existing_px,
+                                            existing_gpu,
                                             straight.width,
                                             straight.height,
                                             straight.pixels,
@@ -530,8 +715,9 @@ impl UiIconStore {
                                     }
                                     DockIconLookup::Pending(placeholder) => {
                                         fb.remove(&entry.app_id);
-                                        *prev_has = load_straight_rgba(
+                                        *prev_has = load_straight_rgba_synced(
                                             existing_px,
+                                            existing_gpu,
                                             placeholder.width,
                                             placeholder.height,
                                             placeholder.pixels,
@@ -540,12 +726,13 @@ impl UiIconStore {
                                 }
                                 *prev_hash = style_hash;
                             }
-                            (existing_px.clone(), *prev_has)
+                            (existing_px.clone(), existing_gpu.clone(), *prev_has)
                         }
                         None => {
                             let pixels = Pixels::new();
+                            let gpu_icon = MipmapIconHandle::new();
                             let has = match loader.resolve_or_enqueue_app(
-                                entry,
+                                effective_entry,
                                 DOCK_ICON_SIZE,
                                 icon_tiles,
                                 custom_path,
@@ -559,8 +746,9 @@ impl UiIconStore {
                                     ) {
                                         fb.insert(entry.app_id.clone(), img);
                                     }
-                                    let ok = load_straight_rgba(
+                                    let ok = load_straight_rgba_synced(
                                         &pixels,
+                                        &gpu_icon,
                                         straight.width,
                                         straight.height,
                                         straight.pixels,
@@ -568,36 +756,43 @@ impl UiIconStore {
                                     note_dock_icon_result(&mut retry, entry, ok, now);
                                     ok
                                 }
-                                DockIconLookup::Pending(placeholder) => load_straight_rgba(
+                                DockIconLookup::Pending(placeholder) => load_straight_rgba_synced(
                                     &pixels,
+                                    &gpu_icon,
                                     placeholder.width,
                                     placeholder.height,
                                     placeholder.pixels,
                                 ),
                             };
-                            map.insert(entry.app_id.clone(), (pixels.clone(), has, style_hash));
-                            (pixels, has)
+                            map.insert(
+                                entry.app_id.clone(),
+                                (pixels.clone(), gpu_icon.clone(), has, style_hash),
+                            );
+                            (pixels, gpu_icon, has)
                         }
                     }
                 } else {
                     match map.get_mut(&entry.app_id) {
-                        Some((existing_px, prev_has, prev_hash)) => {
+                        Some((existing_px, existing_gpu, prev_has, prev_hash)) => {
                             let style_changed = *prev_hash != style_hash;
                             let retry_failed = !style_changed
                                 && !*prev_has
                                 && dock_icon_retry_due(&retry, &entry.app_id, now);
                             if style_changed || retry_failed {
-                                *prev_has = if let Some(icon) =
-                                    resolve_dock_entry_icon_rgba(entry, icon_tiles, custom_path)
-                                {
+                                *prev_has = if let Some(icon) = resolve_dock_entry_icon_rgba(
+                                    effective_entry,
+                                    icon_tiles,
+                                    custom_path,
+                                ) {
                                     let straight = icon.to_straight_rgba();
                                     if let Some(img) =
                                         RgbaImage::new(icon.width, icon.height, straight.clone())
                                     {
                                         fb.insert(entry.app_id.clone(), img);
                                     }
-                                    load_straight_rgba(
+                                    load_straight_rgba_synced(
                                         existing_px,
+                                        existing_gpu,
                                         icon.width,
                                         icon.height,
                                         straight,
@@ -609,26 +804,38 @@ impl UiIconStore {
                                 *prev_hash = style_hash;
                                 note_dock_icon_result(&mut retry, entry, *prev_has, now);
                             }
-                            (existing_px.clone(), *prev_has)
+                            (existing_px.clone(), existing_gpu.clone(), *prev_has)
                         }
                         None => {
                             let pixels = Pixels::new();
-                            let has = if let Some(icon) =
-                                resolve_dock_entry_icon_rgba(entry, icon_tiles, custom_path)
-                            {
+                            let gpu_icon = MipmapIconHandle::new();
+                            let has = if let Some(icon) = resolve_dock_entry_icon_rgba(
+                                effective_entry,
+                                icon_tiles,
+                                custom_path,
+                            ) {
                                 let straight = icon.to_straight_rgba();
                                 if let Some(img) =
                                     RgbaImage::new(icon.width, icon.height, straight.clone())
                                 {
                                     fb.insert(entry.app_id.clone(), img);
                                 }
-                                load_straight_rgba(&pixels, icon.width, icon.height, straight)
+                                load_straight_rgba_synced(
+                                    &pixels,
+                                    &gpu_icon,
+                                    icon.width,
+                                    icon.height,
+                                    straight,
+                                )
                             } else {
                                 false
                             };
-                            map.insert(entry.app_id.clone(), (pixels.clone(), has, style_hash));
+                            map.insert(
+                                entry.app_id.clone(),
+                                (pixels.clone(), gpu_icon.clone(), has, style_hash),
+                            );
                             note_dock_icon_result(&mut retry, entry, has, now);
-                            (pixels, has)
+                            (pixels, gpu_icon, has)
                         }
                     }
                 };
@@ -639,10 +846,12 @@ impl UiIconStore {
                     title: entry.title.clone(),
                     is_pinned: entry.is_pinned,
                     is_running: if is_virtual_apps { false } else { entry.is_running },
+                    is_background_tray_resident: false,
                     is_active: if is_virtual_apps { false } else { entry.is_active },
                     is_flashing: if is_virtual_apps { false } else { entry.is_flashing },
                     unread_count: if is_virtual_apps { 0 } else { entry.unread_count },
                     icon: pixels,
+                    gpu_icon,
                     has_icon,
                 }
             })
@@ -682,10 +891,13 @@ impl UiIconStore {
             .downloads_folder_icon
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (pixels, has_icon) = match guard.as_ref() {
-            Some((cached_path, px, has)) if cached_path == &path_str => (px.clone(), *has),
+        let (pixels, gpu_icon, has_icon) = match guard.as_ref() {
+            Some((cached_path, px, gpu, has)) if cached_path == &path_str => {
+                (px.clone(), gpu.clone(), *has)
+            }
             _ => {
                 let pixels = Pixels::new();
+                let gpu_icon = MipmapIconHandle::new();
                 let has = if let Some(ref loader) = loader_opt {
                     folder_path.is_some_and(|fp| {
                         let straight = match loader.resolve_or_enqueue_folder(
@@ -695,23 +907,30 @@ impl UiIconStore {
                         ) {
                             DockIconLookup::Hit(ic) | DockIconLookup::Pending(ic) => ic,
                         };
-                        load_straight_rgba(&pixels, straight.width, straight.height, straight.pixels)
+                        load_straight_rgba_synced(
+                            &pixels,
+                            &gpu_icon,
+                            straight.width,
+                            straight.height,
+                            straight.pixels,
+                        )
                     })
                 } else {
                     folder_path
                         .filter(|p| p.exists())
                         .and_then(|p| extract_icon_from_path(p, DOCK_ICON_SIZE).ok())
                         .is_some_and(|icon| {
-                            load_straight_rgba(
+                            load_straight_rgba_synced(
                                 &pixels,
+                                &gpu_icon,
                                 icon.width,
                                 icon.height,
                                 icon.to_straight_rgba(),
                             )
                         })
                 };
-                *guard = Some((path_str.clone(), pixels.clone(), has));
-                (pixels, has)
+                *guard = Some((path_str.clone(), pixels.clone(), gpu_icon.clone(), has));
+                (pixels, gpu_icon, has)
             }
         };
         DownloadsStackViewState {
@@ -719,6 +938,7 @@ impl UiIconStore {
             label: String::new(),
             folder_path: path_str,
             icon: pixels,
+            gpu_icon,
             has_icon,
             locale,
         }
@@ -859,24 +1079,37 @@ impl UiIconStore {
             &self.recycle_full
         };
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let (pixels, has_icon) = match guard.as_ref() {
-            Some((px, has)) => (px.clone(), *has),
+        let (pixels, gpu_icon, has_icon) = match guard.as_ref() {
+            Some((px, gpu, has)) => (px.clone(), gpu.clone(), *has),
             None => {
                 let pixels = Pixels::new();
+                let gpu_icon = MipmapIconHandle::new();
                 let has = if let Some(ref loader) = loader_opt {
                     let straight = match loader
                         .resolve_or_enqueue_recycle_bin(status.is_empty, DOCK_ICON_SIZE)
                     {
                         DockIconLookup::Hit(ic) | DockIconLookup::Pending(ic) => ic,
                     };
-                    load_straight_rgba(&pixels, straight.width, straight.height, straight.pixels)
+                    load_straight_rgba_synced(
+                        &pixels,
+                        &gpu_icon,
+                        straight.width,
+                        straight.height,
+                        straight.pixels,
+                    )
                 } else if let Some(icon) = extract_recycle_bin_icon(status.is_empty) {
-                    load_straight_rgba(&pixels, icon.width, icon.height, icon.to_straight_rgba())
+                    load_straight_rgba_synced(
+                        &pixels,
+                        &gpu_icon,
+                        icon.width,
+                        icon.height,
+                        icon.to_straight_rgba(),
+                    )
                 } else {
                     false
                 };
-                *guard = Some((pixels.clone(), has));
-                (pixels, has)
+                *guard = Some((pixels.clone(), gpu_icon.clone(), has));
+                (pixels, gpu_icon, has)
             }
         };
 
@@ -884,6 +1117,7 @@ impl UiIconStore {
             is_empty: status.is_empty,
             item_count: status.item_count,
             icon: pixels,
+            gpu_icon,
             has_icon,
             locale,
         }
@@ -1105,6 +1339,206 @@ pub fn should_load_uwp_logo_on_mta(
         return false;
     }
     launch_path.is_none_or(is_virtual_uwp_launch_path)
+}
+
+/// Strategy selected for launching an application from Spotlight, Apps Launcher, or Dock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppLaunchPlan {
+    /// Launch via STA `ShellExecuteExW` first (for real on-disk `.lnk`/`.exe`/`.url`/`.appref-ms`),
+    /// optionally falling back to `IApplicationActivationManager::ActivateApplication`.
+    ShellPathThenAumid {
+        path: PathBuf,
+        fallback_aumid: Option<String>,
+    },
+    /// Launch via `IApplicationActivationManager::ActivateApplication` first (for packaged UWP/MSIX
+    /// or off-disk AUMID entries), falling back to an on-disk path or `shell:AppsFolder\<AUMID>`.
+    AumidThenShellFolder {
+        aumid: String,
+        fallback_path: Option<PathBuf>,
+    },
+    /// Neither a launchable path nor a valid AUMID is present.
+    Unlaunchable,
+}
+
+/// Pure launch planner prioritizing on-disk shell paths (`.lnk`/`.exe`/`.url`/`.appref-ms`) over
+/// Win32 `PKEY_AppUserModel_ID` metadata while routing `shell:AppsFolder\` virtual UWP apps to
+/// `IApplicationActivationManager` with Shell fallback.
+pub fn decide_app_launch_plan(
+    launch_path: Option<&Path>,
+    aumid: Option<&str>,
+    path_exists_on_disk: bool,
+) -> AppLaunchPlan {
+    let resolved_aumid = resolve_uwp_aumid(aumid, launch_path);
+    let clean_path = launch_path.filter(|p| !p.to_string_lossy().trim().is_empty());
+
+    if let Some(path) = clean_path {
+        if is_virtual_uwp_launch_path(path) {
+            return match resolved_aumid {
+                Some(aumid) => AppLaunchPlan::AumidThenShellFolder {
+                    aumid,
+                    fallback_path: None,
+                },
+                None => AppLaunchPlan::ShellPathThenAumid {
+                    path: path.to_path_buf(),
+                    fallback_aumid: None,
+                },
+            };
+        }
+        if path_exists_on_disk {
+            return AppLaunchPlan::ShellPathThenAumid {
+                path: path.to_path_buf(),
+                fallback_aumid: resolved_aumid,
+            };
+        }
+        return match resolved_aumid {
+            Some(aumid) => AppLaunchPlan::AumidThenShellFolder {
+                aumid,
+                fallback_path: Some(path.to_path_buf()),
+            },
+            None => AppLaunchPlan::ShellPathThenAumid {
+                path: path.to_path_buf(),
+                fallback_aumid: None,
+            },
+        };
+    }
+
+    match resolved_aumid {
+        Some(aumid) => AppLaunchPlan::AumidThenShellFolder {
+            aumid,
+            fallback_path: None,
+        },
+        None => AppLaunchPlan::Unlaunchable,
+    }
+}
+
+fn open_shell_path_with_url_fallback(path: &Path) -> Result<(), String> {
+    match shell_win32::launch_path_deelevated(path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let is_url = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("url"));
+            if is_url
+                && let Some(uri) = shell_win32::icons::parse_url_shortcut_fields(path).url
+            {
+                match shell_win32::open_settings_uri(&uri) {
+                    Ok(()) => return Ok(()),
+                    Err(uri_err) => {
+                        return Err(format!("{err}; .url fallback '{uri}' failed: {uri_err}"));
+                    }
+                }
+            }
+            Err(err.to_string())
+        }
+    }
+}
+
+/// Launches an application asynchronously using [`decide_app_launch_plan`] with bidirectional
+/// ShellExecute <-> `ActivateApplication` fallback and structured diagnostic logging.
+pub fn launch_app_entry_async(
+    source: &'static str,
+    launch_path: Option<PathBuf>,
+    aumid: Option<String>,
+) {
+    let path_exists = launch_path
+        .as_deref()
+        .is_some_and(|p| !is_virtual_uwp_launch_path(p) && p.exists());
+    match decide_app_launch_plan(launch_path.as_deref(), aumid.as_deref(), path_exists) {
+        AppLaunchPlan::ShellPathThenAumid {
+            path,
+            fallback_aumid,
+        } => {
+            let spawn_res = std::thread::Builder::new()
+                .name("shell-app-launch".into())
+                .spawn(move || {
+                    if let Err(err) = open_shell_path_with_url_fallback(&path) {
+                        let msg =
+                            format!("{source} shell launch '{}' failed: {err}", path.display());
+                        shell_win32::log_warn(&msg);
+                        eprintln!("[shell-app] {msg}");
+                        if let Some(aumid) = fallback_aumid {
+                            let aumid_log = aumid.clone();
+                            crate::os_services::activate_application_async(
+                                aumid,
+                                Some(Box::new(move |res| {
+                                    if let Err(act_err) = res {
+                                        let fb_msg = format!(
+                                            "{source} fallback activate_application('{aumid_log}') failed: {act_err}"
+                                        );
+                                        shell_win32::log_warn(&fb_msg);
+                                        eprintln!("[shell-app] {fb_msg}");
+                                    }
+                                })),
+                            );
+                        }
+                    }
+                });
+            if let Err(err) = spawn_res {
+                let msg = format!("{source} spawn shell-app-launch failed: {err}");
+                shell_win32::log_warn(&msg);
+                eprintln!("[shell-app] {msg}");
+            }
+        }
+        AppLaunchPlan::AumidThenShellFolder {
+            aumid,
+            fallback_path,
+        } => {
+            let aumid_log = aumid.clone();
+            crate::os_services::activate_application_async(
+                aumid.clone(),
+                Some(Box::new(move |res| {
+                    if let Err(err) = res {
+                        let msg = format!(
+                            "{source} activate_application('{aumid_log}') failed: {err}"
+                        );
+                        shell_win32::log_warn(&msg);
+                        eprintln!("[shell-app] {msg}");
+                        let spawn_res = std::thread::Builder::new()
+                            .name("shell-app-launch-fallback".into())
+                            .spawn(move || {
+                                if let Some(ref fb_path) = fallback_path
+                                    && !is_virtual_uwp_launch_path(fb_path)
+                                    && fb_path.exists()
+                                {
+                                    match open_shell_path_with_url_fallback(fb_path) {
+                                        Ok(()) => return,
+                                        Err(fb_err) => {
+                                            let fb_msg = format!(
+                                                "{source} fallback shell launch '{}' failed: {fb_err}",
+                                                fb_path.display()
+                                            );
+                                            shell_win32::log_warn(&fb_msg);
+                                            eprintln!("[shell-app] {fb_msg}");
+                                        }
+                                    }
+                                }
+                                let shell_uri = format!(r"shell:AppsFolder\{aumid}");
+                                if let Err(shell_err) = shell_win32::open_settings_uri(&shell_uri) {
+                                    let uri_msg = format!(
+                                        "{source} fallback ShellExecute('{shell_uri}') failed: {shell_err}"
+                                    );
+                                    shell_win32::log_warn(&uri_msg);
+                                    eprintln!("[shell-app] {uri_msg}");
+                                }
+                            });
+                        if let Err(spawn_err) = spawn_res {
+                            let s_msg = format!(
+                                "{source} spawn shell-app-launch-fallback failed: {spawn_err}"
+                            );
+                            shell_win32::log_warn(&s_msg);
+                            eprintln!("[shell-app] {s_msg}");
+                        }
+                    }
+                })),
+            );
+        }
+        AppLaunchPlan::Unlaunchable => {
+            let msg = format!("{source} launch skipped: empty launch_path and aumid");
+            shell_win32::log_warn(&msg);
+            eprintln!("[shell-app] {msg}");
+        }
+    }
 }
 
 fn infer_uwp_app_category(title: &str, subtitle: &str, aumid: Option<&str>) -> AppCategory {

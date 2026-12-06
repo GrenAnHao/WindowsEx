@@ -159,14 +159,11 @@ impl ShellRuntime {
     }
 
     fn sync_audio_into_ui(&self, vol: u8, muted: bool) {
+        // MenuBar no longer renders volume UI, so mirror state silently without marking MenuBar dirty.
         self.broadcast_to_all_menubars_if(move |state| {
-            if state.volume_percent == vol && state.is_muted == muted {
-                false
-            } else {
-                state.volume_percent = vol;
-                state.is_muted = muted;
-                true
-            }
+            state.volume_percent = vol;
+            state.is_muted = muted;
+            false
         });
         self.popover_handle.update_if(move |state, _| {
             if let PopoverContent::ControlCenter(ref mut cc) = state.content
@@ -190,11 +187,13 @@ impl ShellRuntime {
             0.0
         };
         let pct = (clamped * 100.0).round().clamp(0.0, 100.0) as u8;
-        let cur_muted = self
-            .last_system_status
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_muted;
+        let (prev_vol, cur_muted) = {
+            let guard = self
+                .last_system_status
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            (guard.volume_percent, guard.is_muted)
+        };
         let (ui_muted, mute_cmd) = if pct == 0 {
             (true, Some(true))
         } else if unmute_if_positive {
@@ -208,6 +207,9 @@ impl ShellRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             ov.record_user_override(pct, ui_muted, Instant::now());
+        }
+        if prev_vol == Some(pct) && cur_muted == ui_muted {
+            return;
         }
         {
             let mut guard = self

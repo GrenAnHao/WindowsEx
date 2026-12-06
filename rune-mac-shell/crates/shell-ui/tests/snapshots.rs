@@ -34,8 +34,11 @@ use shell_ui::{
     spotlight_view,
 };
 
-const ARTIFACT_DIR: &str =
-    r"C:\Users\41688\.gemini\antigravity\brain\4ce59765-bdcc-4fb4-9cf2-6bec4ecc1c4b";
+fn snapshot_output_dir(subdir: &str) -> PathBuf {
+    std::env::var("SHELL_UI_SNAPSHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("windowsex-test-artifacts").join(subdir))
+}
 
 fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
     if let Some(parent) = path.parent() {
@@ -568,9 +571,8 @@ fn dock_click_context_anchor_recycle_bin_i18n_and_autohide_spring() {
     state.set_recycle_bin(RecycleBinViewState {
         is_empty: false,
         item_count: 3,
-        icon: rune::Pixels::new(),
-        has_icon: false,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     });
 
     let mut spec = AppSpec::new(
@@ -590,6 +592,16 @@ fn dock_click_context_anchor_recycle_bin_i18n_and_autohide_spring() {
     rt.pointer_up(nx, ny);
     rt.frame(1.0 / 60.0);
     assert_eq!(clicked.lock().unwrap().as_slice(), &["notes"]);
+    assert!(
+        !rt.state.has_active_bounce(),
+        "UI press must defer launch bounce to shell-app on_cold_launch"
+    );
+    let notes_idx = rt
+        .state
+        .find_live_app_index("notes")
+        .expect("notes live index");
+    rt.state.trigger_launch_bounce(notes_idx);
+    rt.frame(1.0 / 60.0);
     assert!(rt.state.has_active_bounce());
 
     let (cx, cy) = rt.find("dock-btn-cursor").expect("find cursor dock button");
@@ -1244,7 +1256,7 @@ fn render_phase3_gpu_snapshots() {
         eprintln!("shell-ui: skipping GPU snapshots (no headless GPU adapter)");
         return;
     };
-    let out_dir = PathBuf::from(ARTIFACT_DIR);
+    let out_dir = snapshot_output_dir("shell-ui-snapshots");
     let scale = 2.0_f32;
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
 
@@ -1720,9 +1732,7 @@ fn render_dock_bug3_gpu_snapshots() {
         eprintln!("shell-ui: skipping Bug 3 Dock GPU snapshots (no headless GPU adapter)");
         return;
     };
-    let out_dir = PathBuf::from(
-        r"C:\Users\41688\.gemini\antigravity\brain\f81336c4-477f-44a3-b9a5-d479f83ffe15",
-    );
+    let out_dir = snapshot_output_dir("shell-ui-dock-bug3");
     let scale = 2.0_f32;
     let w_dip = 720.0_f32;
     let h_dip = DOCK_WINDOW_HEIGHT_DIP;

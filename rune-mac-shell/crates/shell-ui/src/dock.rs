@@ -9,7 +9,8 @@ use macos_kit::materials::liquid_glass_spec_for_tier;
 use macos_kit::tokens::glass::DOCK_GLASS_PRESET;
 use macos_kit::{GlassBackdropMode, GlassTier, MacTheme};
 use macos_optical::{
-    CartoucheSpec, FigmaBlendMode, InnerShadowSpec, LiquidGlassSpec, MacosOpticalElExt,
+    AnalyticDotSpec, CartoucheSpec, FigmaBlendMode, InnerShadowSpec, LiquidGlassSpec,
+    MacosOpticalElExt, SquircleIconSpec,
 };
 use rune::{
     Align, Anim, Color, Cx, El, Icon, PointerEvent, Shadow, SurfaceFit, TextStyle, Transition, Tx,
@@ -27,7 +28,8 @@ use crate::motion::{
     SPRING_GLASS_PRESS_RELEASE,
 };
 use crate::state::{
-    DockBoundsDip, DockItemState, DockState, DownloadsStackViewState, RecycleBinViewState,
+    DOCK_BACKGROUND_RESIDENT_DOT_ALPHA, DockBoundsDip, DockItemState, DockState,
+    DownloadsStackViewState, RecycleBinViewState,
 };
 pub use crate::tokens::{
     DOCK_APPS_LAUNCHER_APP_ID, DOCK_ATTENTION_BOUNCE_CYCLE_SECS, DOCK_ATTENTION_BOUNCE_HOP_SECS,
@@ -1325,7 +1327,7 @@ pub fn dock_liquid_glass_spec(dark: bool) -> LiquidGlassSpec {
         ]
     };
     LiquidGlassSpec {
-        corner_smoothing: p.corner_smoothing,
+        corner_smoothing: 0.0,
         frost_radius: 0.0,
         refraction: p.refraction,
         depth: p.depth,
@@ -1352,13 +1354,18 @@ pub fn dock_liquid_glass_spec(dark: bool) -> LiquidGlassSpec {
                 blend: FigmaBlendMode::LinearDodge,
             }),
         ],
-        inside_stroke: None,
+        inside_stroke: Some((
+            1.0,
+            if dark { 0.26 } else { 0.42 },
+            FigmaBlendMode::Normal,
+        )),
         cartouche: None,
         lip_bezel: false,
         reduce_transparency: false,
         high_contrast: false,
         dark_mode: dark,
         physical: None,
+        directional_specular_rim: true,
     }
 }
 
@@ -1418,19 +1425,13 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
         .absolute(0.0, 0.0)
         .size(1.0, 1.0)
         .live_rect(&s.pill_rect)
-        .radius(metrics.pill_radius_dip)
-        .continuous_corners();
-    let styled_pill = if s.reduce_transparency {
-        apply_glass_surface(base_pill, GlassMaterialVariant::Clear, dark, true)
+        .radius(metrics.pill_radius_dip);
+    let glass_pill = if s.reduce_transparency {
+        let matte = apply_glass_surface(base_pill, GlassMaterialVariant::Clear, dark, true);
+        apply_dock_liquid_glass_rim_with_accessibility(matte, dpi_scale, dark, true)
     } else {
         base_pill.liquid_glass(dock_liquid_glass_spec(dark))
-    };
-    let glass_pill = apply_dock_liquid_glass_rim_with_accessibility(
-        styled_pill,
-        dpi_scale,
-        dark,
-        s.reduce_transparency,
-    )
+    }
     .box_shadow(Shadow::core_animation(
         0.0,
         6.0,
@@ -1546,16 +1547,27 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
             edge: 1,
             offset: 0.0,
             corner_anchored: false,
+            compact_tooltip: true,
         }),
         1.0,
     );
+    tooltip_spec.corner_smoothing = 0.0;
+    tooltip_spec.physical = None;
+    tooltip_spec.directional_specular_rim = false;
     if !s.reduce_transparency {
         tooltip_spec.frost_radius = 0.0;
+        tooltip_spec.refraction = 0.0;
+        tooltip_spec.light_intensity = 0.0;
         tooltip_spec.base_fills[0] = if dark {
             ([24.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 0.88], FigmaBlendMode::Normal)
         } else {
             ([248.0 / 255.0, 248.0 / 255.0, 252.0 / 255.0, 0.92], FigmaBlendMode::Normal)
         };
+        tooltip_spec.inside_stroke = Some((
+            1.0,
+            if dark { 0.18 } else { 0.14 },
+            FigmaBlendMode::Normal,
+        ));
         tooltip_spec.unified_drop_shadow = Some((4.0, 8.0));
     }
     let tooltip_capsule = el()
@@ -1565,7 +1577,6 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
         .live_rect(&s.tooltip_rect)
         .live_opacity(&s.tooltip_opacity)
         .radius(DOCK_TOOLTIP_RADIUS_DIP)
-        .continuous_corners()
         .liquid_glass(tooltip_spec)
         .transition(Transition::none())
         .inert();
@@ -1701,13 +1712,33 @@ fn build_dock_icon_visual(
     key_prefix: &str,
 ) -> El {
     let mut base = if item.has_icon {
-        // Render extracted RGBA icons using strict aspect-ratio-preserving `SurfaceFit::Fit`
-        // (`contain`) centered inside the square slot without corner clipping or a rectangular
-        // box shadow so transparent & non-square silhouettes keep exact 1:1 proportions.
-        el().key(format!("{key_prefix}-img-{}", item.app_id))
-            .size(size_dip, size_dip)
-            .pixels_fit(&item.icon, SurfaceFit::Fit)
-            .surface_anchor(Align::Center, Align::Center)
+        let icon_el = el().key(format!("{key_prefix}-img-{}", item.app_id)).size(size_dip, size_dip);
+        if item.gpu_icon.generation() > 0 {
+            // macOS Dock tiles sit on a soft contact shadow that hides the 1x edge staircase.
+            // The GPU mask cuts the tile at `224/256` of the quad, so the shadow body is inset to
+            // that plate and sits underneath the icon (badges stay on top as later children).
+            let plate = size_dip * (224.0 / 256.0);
+            let inset = (size_dip - plate) * 0.5;
+            let shadow = el()
+                .key(format!("{key_prefix}-shadow-{}", item.app_id))
+                .absolute(inset, inset)
+                .size(plate, plate)
+                .radius(radius_dip * (224.0 / 256.0))
+                .continuous_corners()
+                .box_shadow(Shadow::core_animation(0.0, 1.0, 2.0, Color::BLACK.alpha(0.30)))
+                .box_shadow(Shadow::core_animation(0.0, 2.5, 5.0, Color::BLACK.alpha(0.12)))
+                .transition(Transition::none())
+                .inert();
+            el().size(size_dip, size_dip).child(shadow).child(
+                icon_el
+                    .absolute(0.0, 0.0)
+                    .squircle_icon(SquircleIconSpec::new(item.gpu_icon.clone()).with_squircle_mask(true)),
+            )
+        } else {
+            icon_el
+                .pixels_fit(&item.icon, SurfaceFit::Fit)
+                .surface_anchor(Align::Center, Align::Center)
+        }
     } else if item.is_virtual_apps_launcher() {
         // Clean macOS-style 3x3 colorful grid fallback inside an `n = 4.0` continuous squircle
         // tile before `shell-win32::build_apps_launcher_icon` hydrates the pixel texture.
@@ -1853,27 +1884,28 @@ fn dock_icon_and_dot(
             interactive_icon = interactive_icon.inert();
         } else {
             let app_id_click = item.app_id.clone();
+            let app_id_mid = item.app_id.clone();
             let app_id_sec = item.app_id.clone();
             interactive_icon = interactive_icon
                 .hit()
-                .on_press_tx(move |state: &mut DockState, tx: &mut Tx| {
+                .on_press_tx(move |state: &mut DockState, _tx: &mut Tx| {
                     if state.is_dragging() || state.take_suppressed_click() {
                         return;
                     }
-                    if let Some(current_idx) = state.find_live_app_index(&app_id_click) {
-                        let (is_running, is_virtual_apps) = state
-                            .items
-                            .get(current_idx)
-                            .map_or((false, false), |entry| {
-                                (entry.is_running, entry.is_virtual_apps_launcher())
-                            });
-                        if !is_running && !is_virtual_apps && !state.reduce_motion {
-                            state.trigger_launch_bounce(current_idx);
-                            tx.wake_at(state.clock_now + 1.0 / 120.0);
-                        }
-                        if let Some(cb) = &state.callbacks.on_click_app {
-                            cb(&app_id_click);
-                        }
+                    if state.find_live_app_index(&app_id_click).is_some()
+                        && let Some(cb) = &state.callbacks.on_click_app
+                    {
+                        cb(&app_id_click);
+                    }
+                })
+                .on_middle_press(move |state: &mut DockState, _tx: &mut Tx| {
+                    if state.is_dragging() {
+                        return;
+                    }
+                    if state.find_live_app_index(&app_id_mid).is_some()
+                        && let Some(cb) = &state.callbacks.on_middle_click_app
+                    {
+                        cb(&app_id_mid);
                     }
                 })
                 .on_secondary_press(move |state: &mut DockState, _pt, _| {
@@ -1909,7 +1941,8 @@ fn dock_icon_and_dot(
 
     // Running indicator dot (`4x4 DIP` circular luminosity dot placed at pure `f32`
     // `(cx - 2.0, dot_y)` via `live_rect`, completely decoupled from icon lift/bounce and Flex).
-    let dot_visible = item.is_running && !item.is_virtual_apps_launcher();
+    let dot_visible = (item.is_running || item.is_background_tray_resident)
+        && !item.is_virtual_apps_launcher();
     let dot_color = if item.is_flashing {
         srgb_rgba(255, 196, 72, 0.96)
     } else {
@@ -1919,8 +1952,7 @@ fn dock_icon_and_dot(
         .key(format!("dock-dot-{}", item.app_id))
         .absolute(0.0, 0.0)
         .size(metrics.dot_size_dip, metrics.dot_size_dip)
-        .radius(metrics.dot_size_dip * 0.5)
-        .fill(dot_color)
+        .analytic_dot(AnalyticDotSpec::from_color(dot_color))
         .transition(Transition::none())
         .inert();
     if let Some(motion) = slot {
@@ -1932,6 +1964,8 @@ fn dock_icon_and_dot(
         };
     } else if !dot_visible {
         dot = dot.opacity(0.0);
+    } else if !item.is_running && item.is_background_tray_resident {
+        dot = dot.opacity(DOCK_BACKGROUND_RESIDENT_DOT_ALPHA);
     }
 
     (icon_element, dot)
@@ -1948,10 +1982,15 @@ fn downloads_stack_icon_and_dot(
 ) -> (El, El) {
     let icon_sz = metrics.effective_icon_dip;
     let icon_visual = if stack.has_icon {
-        el().key("dock-img-downloads-stack")
-            .size(icon_sz, icon_sz)
-            .pixels_fit(&stack.icon, SurfaceFit::Fit)
-            .surface_anchor(Align::Center, Align::Center)
+        let icon_el = el().key("dock-img-downloads-stack").size(icon_sz, icon_sz);
+        if stack.gpu_icon.generation() > 0 {
+            icon_el
+                .squircle_icon(SquircleIconSpec::new(stack.gpu_icon.clone()).with_squircle_mask(false))
+        } else {
+            icon_el
+                .pixels_fit(&stack.icon, SurfaceFit::Fit)
+                .surface_anchor(Align::Center, Align::Center)
+        }
     } else {
         let glyph_sz = (24.0 * (icon_sz / DOCK_ICON_BASE_SIZE_DIP)).clamp(14.0, 38.0);
         el().key("dock-fallback-downloads-stack")
@@ -2048,10 +2087,15 @@ fn recycle_bin_icon_and_dot(
 ) -> (El, El) {
     let icon_sz = metrics.effective_icon_dip;
     let icon_visual = if trash.has_icon {
-        el().key("dock-img-recycle-bin")
-            .size(icon_sz, icon_sz)
-            .pixels_fit(&trash.icon, SurfaceFit::Fit)
-            .surface_anchor(Align::Center, Align::Center)
+        let icon_el = el().key("dock-img-recycle-bin").size(icon_sz, icon_sz);
+        if trash.gpu_icon.generation() > 0 {
+            icon_el
+                .squircle_icon(SquircleIconSpec::new(trash.gpu_icon.clone()).with_squircle_mask(false))
+        } else {
+            icon_el
+                .pixels_fit(&trash.icon, SurfaceFit::Fit)
+                .surface_anchor(Align::Center, Align::Center)
+        }
     } else {
         let (top, bottom) = if trash.is_empty || trash.item_count == 0 {
             (srgb_rgba(148, 158, 174, 0.88), srgb_rgba(88, 96, 112, 0.92))

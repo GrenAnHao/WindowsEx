@@ -22,8 +22,8 @@ pub use dock_subclass::{
 };
 pub use geometry::{
     InteractiveHitRegions, PointerModifiers, RectPx, current_pointer_modifiers,
-    decode_lparam_screen_xy, is_alt_key_down, is_any_mouse_button_down, sample_cursor_client_dip,
-    sample_cursor_client_px, sync_cursor_screen_point,
+    decode_lparam_screen_xy, is_alt_key_down, is_any_mouse_button_down, is_left_mouse_button_down,
+    sample_cursor_client_dip, sample_cursor_client_px, sync_cursor_screen_point,
 };
 pub(crate) use geometry::validate_and_complete_paint;
 pub use guards::{

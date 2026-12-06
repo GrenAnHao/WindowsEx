@@ -39,12 +39,13 @@ use rune::{App, AppSpec, GpuMemoryPolicy, RunOptions, WindowSpec};
 use shell_compositor::{
     CompositorHotkeySpec, DisplayChangeKind, GlobalHotkeyGuard, HOTKEY_MOD_ALT,
     HOTKEY_MOD_NOREPEAT, HOTKEY_MOD_SHIFT, VK_OEM_3_U32, WINDOW_CYCLE_HOTKEY_ID,
-    register_tracked_dock_hwnd, release_thread_backdrop_state,
+    WinXHotkeyGuard, register_tracked_dock_hwnd, release_thread_backdrop_state,
 };
 use shell_ui::{
     APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCallbacks, AppsLauncherState,
     CONTROL_CENTER_TOTAL_HEIGHT_DIP, CONTROL_CENTER_WIDTH_DIP, DockBoundsDip, DockCallbacks,
-    DockDragCaptureCallback, DockLayoutConfig, DockPinReorderCallback, DockPinUnpinCallback,
+    DockDragCaptureCallback, DockLayoutConfig, DockPinDragInCallback, DockPinReorderCallback,
+    DockPinUnpinCallback,
     DockState, DownloadsStackClickCallback, MENUBAR_HEIGHT_DIP, MenuBarCallbacks, MenuBarState,
     POPOVER_SHADOW_MARGIN_DIP, PopoverCallbacks, PopoverContent, PopoverState,
     SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP, SPOTLIGHT_WIDTH_DIP, SpotlightCallbacks, SpotlightState,
@@ -72,18 +73,23 @@ use crate::app::bootstrap::{
     build_fallback_demo_items, build_fast_initial_dock_entries_with_recents,
     build_fast_initial_menubar_state, build_initial_dock_entries_with_recents,
     build_initial_menubar_state, dock_scene_hover, extract_win32_hwnd,
+    home_indicator_scene_dark_bg, home_indicator_scene_dark_fs_idle, home_indicator_scene_white_bg,
+    home_indicator_scene_white_idle, home_indicator_scene_white_rt,
     menubar_scene_battery_80_on_battery, menubar_scene_battery_full_charging,
-    popover_scene_cc_bluetooth, popover_scene_cc_main, popover_scene_cc_wifi,
-    popover_scene_cc_wired, popover_scene_menubar_network_wifi,
-    popover_scene_menubar_network_wired, select_primary_display, shell_overlay_window_options,
+    popover_scene_apple_menu, popover_scene_apple_menu_light, popover_scene_apple_menu_power,
+    popover_scene_apple_menu_rt, popover_scene_apple_menu_tools, popover_scene_cc_bluetooth,
+    popover_scene_cc_main, popover_scene_cc_wifi, popover_scene_cc_wired,
+    popover_scene_menubar_network_wifi, popover_scene_menubar_network_wired,
+    select_primary_display, shell_overlay_window_options,
 };
+use crate::app::home_indicator_host::HomeIndicatorHost;
 use crate::app::dock_compositor::{
     DOCK_BLANK_RCLICK_SLOT, DOCK_COMPOSITOR_SLOT, DOCK_ICON_DRAIN_SLOT,
     DOCK_LIVE_MONITOR_WIDTH_DIP_BITS, DOCK_VSYNC_ENTER_HINT, DOCK_VSYNC_HANDLES, DOCK_VSYNC_HWND,
     DockCompositorState, MULTI_MONITOR_RECONCILE_SLOT, PENDING_DOCK_DPI_SYNC,
     PENDING_DOCK_REPOSITION, PendingDockReposition, current_dock_vsync_dpi,
-    enqueue_dock_reposition, execute_dock_app_click, prepare_dock_hwnd_unlocked,
-    prepare_menubar_hwnd_unlocked, publish_dock_vsync_dpi, publish_live_dock_monitor_width_dip,
+    enqueue_dock_reposition, execute_dock_app_click, execute_dock_app_middle_click,
+    prepare_dock_hwnd_unlocked, prepare_menubar_hwnd_unlocked, publish_dock_vsync_dpi, publish_live_dock_monitor_width_dip,
     shell_dock_poll, shell_dock_view,
 };
 use crate::app::event_loop::{
@@ -107,7 +113,7 @@ use crate::popovers::{
     build_popover_callbacks, build_toast_banner_callbacks, handle_incoming_tray_balloon,
     handle_incoming_wpn_event, handle_window_fan_select_action, open_dock_app_context_menu,
     open_dock_settings_menu, open_downloads_stack_context_menu, open_downloads_stack_popover,
-    open_recycle_bin_context_menu,
+    open_recycle_bin_context_menu, toggle_apple_menu_from_hotkey,
 };
 use crate::spotlight::{SpotlightController, build_spotlight_callbacks};
 use crate::state::{ShellRuntime, UiIconStore, sync_apps_launcher_pin};
@@ -341,6 +347,7 @@ fn main() {
     let spotlight_controller = Arc::new(Mutex::new(SpotlightController::new(!is_headless)));
     let apps_launcher_controller = Arc::new(Mutex::new(AppsLauncherController::new(!is_headless)));
     let secondary_menubar_host = Arc::new(Mutex::new(SecondaryMenuBarHost::default()));
+    let home_indicator_host = Arc::new(Mutex::new(HomeIndicatorHost::default()));
     let live_services = Arc::new(Mutex::new(LiveServices::empty()));
     let frame0_gate = Arc::new(PostFrame0Gate::new());
     let bootstrap_stop = Arc::new(AtomicBool::new(false));
@@ -353,6 +360,7 @@ fn main() {
     let sp_for_factory = Arc::clone(&spotlight_controller);
     let apps_for_factory = Arc::clone(&apps_launcher_controller);
     let sec_for_factory = Arc::clone(&secondary_menubar_host);
+    let home_ind_for_factory = Arc::clone(&home_indicator_host);
     let services_for_factory = Arc::clone(&live_services);
     let frame0_gate_for_factory = Arc::clone(&frame0_gate);
     let bootstrap_stop_for_factory = Arc::clone(&bootstrap_stop);
@@ -515,7 +523,9 @@ fn main() {
                     let presented_rt = rt.state.reduce_transparency;
                     let presented_bounds = rt.state.current_animated_bounds();
                     let presented_hit_rect = rt.state.current_pill_hit_rect();
+                    let presented_hide_progress = rt.state.hide_progress();
                     if let Ok(mut guard) = dock_comp_for_frame.lock() {
+                        guard.sync_presented_hide_progress(presented_hide_progress);
                         guard.sync_presented_frame(
                             presented_bounds,
                             presented_hit_rect,
@@ -697,6 +707,11 @@ fn main() {
                     ("cc-bluetooth", popover_scene_cc_bluetooth),
                     ("menubar-network-wifi", popover_scene_menubar_network_wifi),
                     ("menubar-network-wired", popover_scene_menubar_network_wired),
+                    ("apple-menu", popover_scene_apple_menu),
+                    ("apple-menu-tools", popover_scene_apple_menu_tools),
+                    ("apple-menu-power", popover_scene_apple_menu_power),
+                    ("apple-menu-light", popover_scene_apple_menu_light),
+                    ("apple-menu-rt", popover_scene_apple_menu_rt),
                 ],
                 poll: Some(popover_poll),
                 ..AppSpec::new(
@@ -895,8 +910,10 @@ fn main() {
                 let cfg_p = init_cfg.clone();
                 popover_handle.update(move |st, _| {
                     st.set_motion_config(cfg_p);
-                    st.set_reduce_motion(init_rm);
-                    st.set_reduce_transparency(init_rt);
+                    if !is_headless {
+                        st.set_reduce_motion(init_rm);
+                        st.set_reduce_transparency(init_rt);
+                    }
                 });
                 spotlight_handle.update(move |st, _| {
                     st.set_motion_config(init_cfg);
@@ -1029,9 +1046,17 @@ fn main() {
                     }
                     handle_window_fan_select_action(hwnd, is_minimized, &rt_fan_sel);
                 });
+                let rt_sub = Arc::clone(&runtime);
+                let pop_sub = Arc::clone(&pop_for_factory);
+                let on_submenu_changed = Arc::new(move |open_idx: Option<usize>| {
+                    if let Ok(mut ctrl) = pop_sub.lock() {
+                        ctrl.sync_submenu_geometry(open_idx, &rt_sub);
+                    }
+                });
                 popover_handle.update(move |state, _| {
                     state.callbacks = pop_cbs;
                     state.set_on_window_fan_select(Some(on_window_fan_select));
+                    state.set_on_submenu_changed(Some(on_submenu_changed));
                 });
 
                 // 2. Spotlight callbacks
@@ -1066,6 +1091,23 @@ fn main() {
                         &rt_click.dock_handle,
                         &|| {
                             if let Ok(dc) = dock_comp_for_click.lock() {
+                                let _ = dc.post_state_updated();
+                            }
+                        },
+                    );
+                });
+
+                let rt_mid = Arc::clone(&runtime);
+                let pop_mid = Arc::clone(&pop_for_factory);
+                let dock_comp_mid = Arc::clone(&dock_comp_for_factory);
+                let on_middle_click_app = Arc::new(move |app_id: &str| {
+                    execute_dock_app_middle_click(
+                        app_id,
+                        &rt_mid,
+                        &pop_mid,
+                        &rt_mid.dock_handle,
+                        &|| {
+                            if let Ok(dc) = dock_comp_mid.lock() {
                                 let _ = dc.post_state_updated();
                             }
                         },
@@ -1136,6 +1178,12 @@ fn main() {
                 let on_unpin_drag_out: DockPinUnpinCallback = Arc::new(move |app_id: &str| {
                     rt_unpin.unpin_dock_app_from_drag(app_id);
                 });
+
+                let rt_pin_in = Arc::clone(&runtime);
+                let on_pin_drag_in: DockPinDragInCallback =
+                    Arc::new(move |app_id: &str, to_idx: usize| {
+                        rt_pin_in.pin_dock_app_from_drag(app_id, to_idx);
+                    });
 
                 let rt_drag_cap = Arc::clone(&runtime);
                 let pop_drag_cap = Arc::clone(&pop_for_factory);
@@ -1216,20 +1264,24 @@ fn main() {
                     let hud_rec = Arc::clone(&volume_hud_controller);
                     let hover_rec = Arc::clone(&tray_hover_session);
                     let sec_rec = Arc::clone(&sec_for_factory);
+                    let hi_rec = Arc::clone(&home_ind_for_factory);
                     *MULTI_MONITOR_RECONCILE_SLOT
                         .get_or_init(|| Mutex::new(None))
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || {
-                        if rt_rec.take_due_multi_monitor_reconcile(monotonic_now_ms())
-                            && let Ok(mut host) = sec_rec.lock()
-                        {
-                            host.reconcile_on_ui_thread(
-                                &rt_rec,
-                                &pop_rec,
-                                &sp_rec,
-                                &hud_rec,
-                                &hover_rec,
-                            );
+                        if rt_rec.take_due_multi_monitor_reconcile(monotonic_now_ms()) {
+                            if let Ok(mut host) = sec_rec.lock() {
+                                host.reconcile_on_ui_thread(
+                                    &rt_rec,
+                                    &pop_rec,
+                                    &sp_rec,
+                                    &hud_rec,
+                                    &hover_rec,
+                                );
+                            }
+                            if let Ok(mut host) = hi_rec.lock() {
+                                host.reconcile_on_ui_thread(&rt_rec);
+                            }
                         }
                     }));
                 }
@@ -1237,11 +1289,13 @@ fn main() {
                 let rt_init_snap = Arc::clone(&runtime);
                 dock_handle.update(move |state, _| {
                     state.callbacks.on_click_app = Some(on_click_app);
+                    state.callbacks.on_middle_click_app = Some(on_middle_click_app);
                     state.callbacks.on_secondary_click_app = Some(on_secondary_click_app);
                     state.callbacks.on_downloads_stack_click = Some(on_downloads_stack_click);
                     state.callbacks.on_recycle_bin_click = Some(on_recycle_bin_click);
                     state.callbacks.on_reorder_pin = Some(on_reorder_pin);
                     state.callbacks.on_unpin_drag_out = Some(on_unpin_drag_out);
+                    state.callbacks.on_pin_drag_in = Some(on_pin_drag_in);
                     state.callbacks.on_drag_capture_changed = Some(on_drag_capture_changed);
                     rt_init_snap.sync_dock_live_hit_snapshot(state);
                 });
@@ -1330,6 +1384,7 @@ fn main() {
                 let sp_boot = Arc::clone(&sp_for_factory);
                 let apps_boot = Arc::clone(&apps_for_factory);
                 let sec_boot = Arc::clone(&sec_for_factory);
+                let home_ind_boot = Arc::clone(&home_ind_for_factory);
                 let hud_boot = Arc::clone(&volume_hud_controller);
                 let hud_vis_boot = Arc::clone(&volume_hud_visible);
                 let toast_banner_boot = toast_banner_controller_opt.clone();
@@ -1455,6 +1510,33 @@ fn main() {
                                 }
                                 Err(err) => {
                                     eprintln!("[shell-app] GlobalHotkeyGuard(Alt+~) failed: {err}");
+                                }
+                            }
+                        }
+
+                        // 1b-2. Global `Win+X` Power User Menu takeover (`WinXHotkeyGuard`)
+                        if !stop_boot.load(Ordering::Acquire) {
+                            let rt_winx = Arc::clone(&rt_boot);
+                            let pop_winx = Arc::clone(&pop_boot);
+                            let sp_winx = Arc::clone(&sp_boot);
+                            match WinXHotkeyGuard::start(Arc::new(move || {
+                                let rt_ui = Arc::clone(&rt_winx);
+                                let pop_ui = Arc::clone(&pop_winx);
+                                let sp_ui = Arc::clone(&sp_winx);
+                                rt_winx.menubar_handle.update(move |_, _| {
+                                    toggle_apple_menu_from_hotkey(&rt_ui, &pop_ui, &sp_ui);
+                                });
+                                rt_winx.wake_menubar_surface();
+                            })) {
+                                Ok(guard) => {
+                                    if !stop_boot.load(Ordering::Acquire)
+                                        && let Ok(mut svc) = services_arc.lock()
+                                    {
+                                        svc._win_x_hotkey = Some(guard);
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("[shell-app] WinXHotkeyGuard(Win+X) failed: {err}");
                                 }
                             }
                         }
@@ -1902,6 +1984,7 @@ fn main() {
                                 Arc::clone(&sp_boot),
                                 Arc::clone(&apps_boot),
                                 Arc::clone(&sec_boot),
+                                Arc::clone(&home_ind_boot),
                                 Arc::clone(&hud_boot),
                                 Arc::clone(&hud_vis_boot),
                             );
@@ -2281,6 +2364,7 @@ fn main() {
                             ctrl.attach_hwnd(handle, hwnd, &rt_apps_created, &apps_created);
                         }
                     })
+                    .on_frame_drawn(|_| crate::apps_launcher::note_apps_launcher_frame_drawn())
                     .on_window_released(move |_handle| {
                         if let Ok(mut ctrl) = apps_released.lock() {
                             ctrl.on_hwnd_released(&rt_apps_released);
@@ -2397,6 +2481,67 @@ fn main() {
                     .boxed();
                 windows.push(toast_banner_window);
             }
+            if is_headless {
+                let hi_size_dip = if !is_virtual_desktop {
+                    requested_size_dip.unwrap_or((
+                        shell_ui::HOME_INDICATOR_WINDOW_WIDTH_DIP,
+                        shell_ui::HOME_INDICATOR_WINDOW_HEIGHT_DIP,
+                    ))
+                } else {
+                    (
+                        shell_ui::HOME_INDICATOR_WINDOW_WIDTH_DIP,
+                        shell_ui::HOME_INDICATOR_WINDOW_HEIGHT_DIP,
+                    )
+                };
+                let init_rt = runtime.effective_reduce_transparency();
+                let init_rm = runtime.effective_reduce_motion();
+                let hi_spec = AppSpec {
+                    scenes: &[
+                        ("white-bg", home_indicator_scene_white_bg),
+                        ("dark-bg", home_indicator_scene_dark_bg),
+                        ("white-idle", home_indicator_scene_white_idle),
+                        ("white-rt", home_indicator_scene_white_rt),
+                        ("dark-fs-idle", home_indicator_scene_dark_fs_idle),
+                    ],
+                    poll: Some(shell_ui::home_indicator_poll),
+                    ..AppSpec::new(
+                        "Rune Home Indicator",
+                        hi_size_dip,
+                        shell_ui::HomeIndicatorState::default,
+                        shell_ui::home_indicator_view,
+                    )
+                };
+                let home_indicator_app = App::new(hi_spec)
+                    .compositor(macos_optical::OpticalCompositor::new())
+                    .frame_latency(1)
+                    .init(move || {
+                        let mut st = shell_ui::HomeIndicatorState::new(hi_size_dip);
+                        let _ = st.sync_flags(true, false, init_rt, init_rm);
+                        st.snap_active();
+                        st
+                    })
+                    .on_window_geometry(|state, geom, _| {
+                        let scale = if geom.scale_factor.is_finite() && geom.scale_factor > 0.0 {
+                            geom.scale_factor as f32
+                        } else {
+                            1.0
+                        };
+                        let prev_size = state.window_size;
+                        let w_dip = (geom.physical_size.0 as f32) / scale;
+                        let h_dip = (geom.physical_size.1 as f32) / scale;
+                        state.set_window_size((w_dip, h_dip));
+                        (prev_size.0 - w_dip).abs() > 0.25 || (prev_size.1 - h_dip).abs() > 0.25
+                    });
+                let home_indicator_window = WindowSpec::from_app("home_indicator", home_indicator_app)
+                    .configured_options(shell_overlay_window_options(
+                        layout.monitor_origin,
+                        None,
+                        true,
+                        true,
+                    ))
+                    .boxed();
+                windows.push(home_indicator_window);
+            }
             windows
         },
     );
@@ -2448,10 +2593,14 @@ fn main() {
         if let Ok(mut host) = secondary_menubar_host.lock() {
             host.detach_all(rt);
         }
+        if let Ok(mut host) = home_indicator_host.lock() {
+            host.detach_all(rt);
+        }
     }
     drop(teardown_rt);
     drop(live_services);
     drop(secondary_menubar_host);
+    drop(home_indicator_host);
     drop(apps_launcher_controller);
     drop(popover_controller);
     drop(spotlight_controller);

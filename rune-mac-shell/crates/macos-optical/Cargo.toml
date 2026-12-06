@@ -3,6 +3,7 @@ name = "macos-optical"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "macOS 27 optical materials (LiquidGlass, ProgressiveBlur, ConicWheel) built on Rune's public Compositor API."
 
 [dependencies]

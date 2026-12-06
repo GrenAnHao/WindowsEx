@@ -589,16 +589,33 @@ fn set_radio_enabled_on_mta(kind: SystemRadioKind, enabled: bool) -> Result<(), 
     }
 }
 
-/// Event-driven watcher for WinRT `Radio::StateChanged` across Wi-Fi and Bluetooth adapters.
+/// Returns whether [`RadioWatcher`] should maintain a permanent WinRT `Radio::StateChanged`
+/// event subscription for `kind`.
+///
+/// Subscribing to `RadioKind::Bluetooth` `StateChanged` triggers continuous `BthRadioMedia.dll`
+/// kernel `DeviceIoControl` polling (~3–5 KB/s `IO Other`) on the OS threadpool while idle,
+/// whereas `RadioKind::WiFi` `StateChanged` produces `0 B/s` idle I/O. Bluetooth state is
+/// refreshed on demand (when Control Center opens, toggles occur, or Wi-Fi/Airplane Mode changes).
+#[inline]
+pub(crate) const fn should_subscribe_radio_state_changed(kind: SystemRadioKind) -> bool {
+    match kind {
+        SystemRadioKind::WiFi => true,
+        SystemRadioKind::Bluetooth => false,
+    }
+}
+
+/// Event-driven watcher for WinRT `Radio::StateChanged` on zero-idle-I/O adapters (`WiFi`), plus
+/// initial `BluetoothStatusSnapshot` discovery on startup.
 pub struct RadioWatcher {
     stopped: Arc<AtomicBool>,
     subscriptions: Arc<Mutex<Vec<(Radio, i64)>>>,
 }
 
 impl RadioWatcher {
-    /// Discovers Wi-Fi and Bluetooth radios on the MTA pool, subscribes to `StateChanged` on each,
-    /// and emits an initial [`BluetoothStatusSnapshot`]. When a Wi-Fi radio toggles, also invokes
-    /// `on_wifi_radio_changed` so network status updates immediately.
+    /// Discovers Wi-Fi and Bluetooth radios on the MTA pool, emits the initial
+    /// [`BluetoothStatusSnapshot`], and subscribes to `StateChanged` strictly for radios allowed by
+    /// [`should_subscribe_radio_state_changed`] (`WiFi` only). When a Wi-Fi radio toggles, invokes
+    /// `on_wifi_radio_changed` so network & on-demand Bluetooth/Airplane Mode status update.
     pub fn start(
         emit_bluetooth: Arc<dyn Fn(BluetoothStatusSnapshot) + Send + Sync>,
         on_wifi_radio_changed: Arc<dyn Fn() + Send + Sync>,
@@ -620,48 +637,30 @@ impl RadioWatcher {
                 let Ok(kind) = radio.Kind() else {
                     continue;
                 };
-                if kind != RadioKind::WiFi && kind != RadioKind::Bluetooth {
+                let sys_kind = if kind == RadioKind::WiFi {
+                    SystemRadioKind::WiFi
+                } else if kind == RadioKind::Bluetooth {
+                    SystemRadioKind::Bluetooth
+                } else {
+                    continue;
+                };
+                if !should_subscribe_radio_state_changed(sys_kind) {
                     continue;
                 }
                 let s = Arc::clone(&stopped_c);
-                let bt_cb = Arc::clone(&emit_bluetooth);
                 let wifi_cb = Arc::clone(&on_wifi_radio_changed);
-                let subs_for_read = Arc::clone(&subs_c);
 
                 let handler = TypedEventHandler::<Radio, IInspectable>::new(move |_sender, _args| {
                     if s.load(Ordering::Acquire) || is_process_shutting_down() {
                         return Ok(());
                     }
-                    if kind == RadioKind::Bluetooth {
-                        let s2 = Arc::clone(&s);
-                        let bt2 = Arc::clone(&bt_cb);
-                        let subs2 = Arc::clone(&subs_for_read);
-                        submit_mta(move || {
-                            if s2.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let bt_radios: Vec<Radio> = subs2
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .iter()
-                                .map(|(r, _)| r.clone())
-                                .collect();
-                            let snap = if bt_radios.is_empty() {
-                                summarize_bluetooth_from_radios(&fetch_radios_on_mta())
-                            } else {
-                                summarize_bluetooth_from_radios(&bt_radios)
-                            };
-                            (bt2)(snap);
-                        });
-                    } else if kind == RadioKind::WiFi {
-                        let s2 = Arc::clone(&s);
-                        let wifi2 = Arc::clone(&wifi_cb);
-                        submit_mta(move || {
-                            if !s2.load(Ordering::Acquire) {
-                                (wifi2)();
-                            }
-                        });
-                    }
+                    let s2 = Arc::clone(&s);
+                    let wifi2 = Arc::clone(&wifi_cb);
+                    submit_mta(move || {
+                        if !s2.load(Ordering::Acquire) {
+                            (wifi2)();
+                        }
+                    });
                     Ok(())
                 });
 
@@ -1231,6 +1230,14 @@ mod tests {
         drop(radio_watcher);
         drop(net_watcher);
         drop(power_watcher);
+    }
+
+    #[test]
+    fn bluetooth_radio_skips_permanent_state_changed_subscription() {
+        assert!(should_subscribe_radio_state_changed(SystemRadioKind::WiFi));
+        assert!(!should_subscribe_radio_state_changed(
+            SystemRadioKind::Bluetooth
+        ));
     }
 }
 

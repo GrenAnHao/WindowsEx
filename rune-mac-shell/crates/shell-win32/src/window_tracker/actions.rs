@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::mem::size_of;
+use std::mem::{ManuallyDrop, size_of};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -10,11 +10,18 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
+use windows::Win32::System::Com::{
+    CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider,
+};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::{SEE_MASK_DEFAULT, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VT_I4, VariantClear};
+use windows::Win32::UI::Shell::{
+    CSIDL_DESKTOP, IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows,
+    SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE,
     GWL_STYLE, GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongPtrW,
@@ -22,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SC_CLOSE, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
     SwitchToThisWindow, WM_CLOSE, WM_SYSCOMMAND, WS_DISABLED, WS_SYSMENU,
 };
-use windows::core::{BOOL, HSTRING, PCWSTR, w};
+use windows::core::{BOOL, BSTR, Interface};
 
 use crate::raii::OwnedHandle;
 use crate::{ComGuard, Result, ShellWin32Error};
@@ -76,7 +83,7 @@ pub fn activate_or_toggle_app(entry: &DockAppEntry) -> Result<()> {
     Ok(())
 }
 
-/// Launches a fresh instance / new window of `entry` via `ShellExecuteExW`.
+/// Launches a fresh instance / new window of `entry` respecting de-elevation rules when elevated.
 pub fn launch_new_window(entry: &DockAppEntry) -> Result<()> {
     let target = entry
         .launch_path
@@ -85,7 +92,7 @@ pub fn launch_new_window(entry: &DockAppEntry) -> Result<()> {
         .ok_or_else(|| {
             ShellWin32Error::NotFound(format!("no launch_path or exe_path for {}", entry.title))
         })?;
-    launch_path(target)
+    launch_path_deelevated(target)
 }
 
 fn collect_live_entry_hwnds(entry: &DockAppEntry) -> Vec<isize> {
@@ -383,6 +390,72 @@ pub fn quit_app(entry: &DockAppEntry) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Exits or force-terminates background resident processes in `pids` (for tray-resident Dock apps
+/// with zero open windows), strictly skipping self, `explorer.exe`, protected system processes,
+/// and `ApplicationFrameHost.exe`.
+pub fn quit_pids_safely(pids: &[u32], force: bool) -> Result<()> {
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let mut safe_pids = Vec::new();
+    for &pid in pids {
+        if pid == 0 || pid == self_pid || safe_pids.contains(&pid) {
+            continue;
+        }
+        let (exe_path, _) = query_process_exe_and_aumid(pid);
+        if crate::controls::is_protected_system_process(exe_path.as_deref())
+            || is_uwp_frame_host_process(exe_path.as_deref())
+        {
+            continue;
+        }
+        safe_pids.push(pid);
+    }
+
+    if safe_pids.is_empty() {
+        return Err(ShellWin32Error::NotFound(
+            "no eligible non-protected process found to quit".into(),
+        ));
+    }
+
+    if !force {
+        for &pid in &safe_pids {
+            let (_has_visible, hidden_hwnds) = pid_visible_and_hidden_top_level_windows(pid);
+            for h in hidden_hwnds {
+                if unsafe { IsWindow(Some(h)) }.as_bool() {
+                    unsafe {
+                        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        }
+        for _ in 0..8 {
+            if safe_pids.iter().all(|&pid| !is_pid_alive(pid)) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(45));
+        }
+    }
+
+    let mut terminated_any = false;
+    let mut last_err = None;
+    for pid in safe_pids {
+        if !is_pid_alive(pid) {
+            terminated_any = true;
+            continue;
+        }
+        match crate::controls::terminate_pid_safely(pid) {
+            Ok(()) => terminated_any = true,
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    if terminated_any {
+        Ok(())
+    } else {
+        Err(last_err.unwrap_or_else(|| {
+            ShellWin32Error::InvalidState("failed to terminate background process".into())
+        }))
+    }
 }
 
 /// Force-terminates all non-protected effective processes associated with `entry`'s live or
@@ -803,19 +876,174 @@ pub fn cycle_foreground_app_windows(reverse: bool) -> Result<Option<isize>> {
 }
 
 
-fn launch_path(path: &Path) -> Result<()> {
+struct OwnedVariant(VARIANT);
+
+impl OwnedVariant {
+    fn from_i32(val: i32) -> Self {
+        let mut var = VARIANT::default();
+        unsafe {
+            let inner = &mut *var.Anonymous.Anonymous;
+            inner.vt = VT_I4;
+            inner.Anonymous.lVal = val;
+        }
+        Self(var)
+    }
+
+    fn from_bstr(val: &str) -> Self {
+        let mut var = VARIANT::default();
+        unsafe {
+            let inner = &mut *var.Anonymous.Anonymous;
+            inner.vt = VT_BSTR;
+            inner.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from(val));
+        }
+        Self(var)
+    }
+}
+
+impl Drop for OwnedVariant {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = VariantClear(&mut self.0);
+        }
+    }
+}
+
+fn should_use_parent_working_dir(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::trim)
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("com")
+                || ext.eq_ignore_ascii_case("bat")
+                || ext.eq_ignore_ascii_case("cmd")
+        })
+}
+
+fn launch_path_via_explorer_shell_dispatch(path: &Path) -> Result<()> {
     let _com = ComGuard::init_sta();
-    let wide_file = HSTRING::from(path.as_os_str());
-    let mut sei = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_DEFAULT,
-        lpVerb: w!("open"),
-        lpFile: PCWSTR(wide_file.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
+    let shell_windows: IShellWindows =
+        unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) }
+            .map_err(|e| ShellWin32Error::win32("CoCreateInstance(ShellWindows)", e))?;
+    let loc = OwnedVariant::from_i32(CSIDL_DESKTOP as i32);
+    let empty = VARIANT::default();
+    let mut desktop_hwnd: i32 = 0;
+    let disp: IDispatch = unsafe {
+        shell_windows.FindWindowSW(
+            &loc.0,
+            &empty,
+            SWC_DESKTOP,
+            &mut desktop_hwnd,
+            SWFO_NEEDDISPATCH,
+        )
+    }
+    .map_err(|e| ShellWin32Error::win32("IShellWindows::FindWindowSW", e))?;
+    let sp: IServiceProvider = disp
+        .cast()
+        .map_err(|e| ShellWin32Error::win32("IDispatch::cast(IServiceProvider)", e))?;
+    let browser: IShellBrowser = unsafe { sp.QueryService(&SID_STopLevelBrowser) }
+        .map_err(|e| ShellWin32Error::win32("IServiceProvider::QueryService(IShellBrowser)", e))?;
+    let view = unsafe { browser.QueryActiveShellView() }
+        .map_err(|e| ShellWin32Error::win32("IShellBrowser::QueryActiveShellView", e))?;
+    let folder_disp: IDispatch = unsafe { view.GetItemObject(SVGIO_BACKGROUND) }
+        .map_err(|e| ShellWin32Error::win32("IShellView::GetItemObject(SVGIO_BACKGROUND)", e))?;
+    let folder_view: IShellFolderViewDual = folder_disp
+        .cast()
+        .map_err(|e| ShellWin32Error::win32("IDispatch::cast(IShellFolderViewDual)", e))?;
+    let app_disp = unsafe { folder_view.Application() }
+        .map_err(|e| ShellWin32Error::win32("IShellFolderViewDual::Application", e))?;
+    let shell_dispatch: IShellDispatch2 = app_disp
+        .cast()
+        .map_err(|e| ShellWin32Error::win32("IDispatch::cast(IShellDispatch2)", e))?;
+
+    let file_bstr = BSTR::from(path.to_string_lossy().as_ref());
+    let dir_var = if path.is_absolute() && should_use_parent_working_dir(path) && path.is_file() {
+        path.parent()
+            .filter(|d| d.is_dir())
+            .map(|d| OwnedVariant::from_bstr(&d.to_string_lossy()))
+            .unwrap_or_else(|| OwnedVariant(VARIANT::default()))
+    } else {
+        OwnedVariant(VARIANT::default())
     };
-    unsafe { ShellExecuteExW(&mut sei) }
-        .map_err(|e| ShellWin32Error::win32("ShellExecuteExW", e))
+    let show_var = OwnedVariant::from_i32(SW_SHOWNORMAL.0);
+    let op_default = VARIANT::default();
+    if unsafe { shell_dispatch.ShellExecute(&file_bstr, &empty, &dir_var.0, &op_default, &show_var.0) }
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let op_open = OwnedVariant::from_bstr("open");
+    unsafe { shell_dispatch.ShellExecute(&file_bstr, &empty, &dir_var.0, &op_open.0, &show_var.0) }
+        .map_err(|e| ShellWin32Error::win32("IShellDispatch2::ShellExecute", e))
+}
+
+/// Launches `path` cleanly under standard Medium-IL user privileges.
+///
+/// When the shell process itself runs elevated, delegates execution through Explorer's desktop
+/// `IShellDispatch2::ShellExecute` COM interface so launched apps never inherit unintended Admin
+/// elevation; falls back safely to [`crate::controls::open_path_safely`] if Explorer COM is
+/// unavailable or when running non-elevated.
+pub fn launch_path_deelevated(path: &Path) -> Result<()> {
+    if crate::raii::is_current_process_elevated() {
+        match launch_path_via_explorer_shell_dispatch(path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                crate::logger::log_warn(format!(
+                    "de-elevated Explorer ShellExecute failed for '{}': {err}; falling back to open_path_safely",
+                    path.display()
+                ));
+            }
+        }
+    }
+    crate::controls::open_path_safely(path)
+}
+
+/// Grants foreground activation permission to `target_pid` (or `hwnd`'s owner) and borrows
+/// foreground thread input state briefly without calling `ShowWindow`.
+pub fn force_grant_window_foreground(hwnd: isize, target_pid: u32) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let h = HWND(hwnd as *mut c_void);
+    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+        return false;
+    }
+    let mut owner_pid = target_pid;
+    let target_tid = unsafe {
+        let mut queried = 0u32;
+        let tid = GetWindowThreadProcessId(h, Some(&mut queried));
+        if owner_pid == 0 {
+            owner_pid = queried;
+        }
+        tid
+    };
+    let asfw_target = unsafe { AllowSetForegroundWindow(if owner_pid != 0 { owner_pid } else { ASFW_ANY }) }.is_ok();
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+
+    let fg = unsafe { GetForegroundWindow() };
+    let cur_tid = unsafe { GetCurrentThreadId() };
+    let fg_tid = if !fg.0.is_null() {
+        unsafe { GetWindowThreadProcessId(fg, None) }
+    } else {
+        0
+    };
+    let attached_fg = fg_tid != 0
+        && fg_tid != cur_tid
+        && unsafe { AttachThreadInput(cur_tid, fg_tid, true) }.as_bool();
+    let attached_target = target_tid != 0
+        && target_tid != cur_tid
+        && target_tid != fg_tid
+        && unsafe { AttachThreadInput(cur_tid, target_tid, true) }.as_bool();
+
+    let fg_ok = unsafe { SetForegroundWindow(h) }.as_bool();
+
+    if attached_target {
+        let _ = unsafe { AttachThreadInput(cur_tid, target_tid, false) };
+    }
+    if attached_fg {
+        let _ = unsafe { AttachThreadInput(cur_tid, fg_tid, false) };
+    }
+    asfw_target || fg_ok
 }
 
 /// Brings an already non-minimized window (`!IsIconic`) to the foreground without ever issuing

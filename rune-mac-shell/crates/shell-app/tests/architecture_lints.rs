@@ -504,14 +504,18 @@ fn redline_no_working_set_or_gpu_trim_on_hot_paths() {
         ));
     }
 
-    for rel in [
-        "../../vendor/rune/crates/rune/src/window/host/lifecycle.rs",
-        "../../vendor/rune/crates/rune/src/window/host/lifecycle/close.rs",
-    ] {
-        let host = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-        let host_src = strip_comments_and_inline_tests(&fs::read_to_string(&host).expect("read lifecycle source"));
-        if host_src.contains("trim_dxgi_device") {
-            violations.push(format!("rune Host::release ({rel}) trims the shared DXGI device"));
+    let host_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/rune/crates/rune/src/window/host");
+    if host_dir.is_dir() {
+        let mut host_files = Vec::new();
+        collect_prod_rs_files(&host_dir, &mut host_files);
+        for host in host_files {
+            let host_src = strip_comments_and_inline_tests(
+                &fs::read_to_string(&host).expect("read vendor rune host source"),
+            );
+            if host_src.contains("trim_dxgi_device") {
+                violations.push(format!("rune host ({}) trims the shared DXGI device", host.display()));
+            }
         }
     }
 
@@ -1526,28 +1530,69 @@ fn redline_frozen_tray_core_sha256_unchanged() {
     );
 }
 
-/// Gate 12: Vendored `vendor/rune/crates/rune/src/shaders/shader.wgsl` must never be edited
-/// (preserves upstream precompiled DXBC/Metal hashes and fast paths).
+/// Gate 12: Vendored `vendor/rune/crates/rune/src/shaders/shader.wgsl` must never diverge
+/// from upstream (preserves upstream precompiled DXBC/Metal hashes without blocking upstream updates).
 #[test]
 fn redline_vendor_rune_uber_shader_wgsl_unchanged() {
-    const EXPECTED_SHA256: &str =
-        "445f4c1ef1f7345b61e5c085223c7f80bf495a9009659952e810bceba1292d76";
-    let path = workspace_crates_dir()
+    let vendor_rune = workspace_crates_dir()
         .parent()
         .expect("cargo workspace root")
         .join("vendor")
-        .join("rune")
-        .join("crates")
-        .join("rune")
-        .join("src")
-        .join("shaders")
-        .join("shader.wgsl");
-    let raw = fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    let actual = lf_normalized_sha256_hex(&raw);
-    assert_eq!(
-        actual, EXPECTED_SHA256,
-        "vendor/rune uber shader.wgsl must stay unmodified! actual sha256={actual}"
+        .join("rune");
+    let rel_shader = "crates/rune/src/shaders/shader.wgsl";
+    assert!(
+        vendor_rune.join(rel_shader).is_file(),
+        "expected vendor/rune uber shader at {}",
+        vendor_rune.join(rel_shader).display()
     );
+
+    let status_out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&vendor_rune)
+        .args(["status", "--porcelain", "--", rel_shader])
+        .output()
+        .expect("run git status on vendor/rune uber shader.wgsl");
+    assert!(
+        status_out.status.success(),
+        "git status on vendor/rune uber shader.wgsl failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let dirty = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        dirty.trim().is_empty(),
+        "vendor/rune uber shader.wgsl has uncommitted local modifications:\n{dirty}"
+    );
+
+    let has_upstream = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&vendor_rune)
+        .args(["rev-parse", "--verify", "--quiet", "refs/remotes/upstream/dev"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if has_upstream {
+        let diff_out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&vendor_rune)
+            .args([
+                "diff",
+                "--name-only",
+                "refs/remotes/upstream/dev",
+                "--",
+                rel_shader,
+            ])
+            .output()
+            .expect("run git diff against refs/remotes/upstream/dev for uber shader.wgsl");
+        assert!(
+            diff_out.status.success(),
+            "git diff against upstream/dev failed: {}",
+            String::from_utf8_lossy(&diff_out.stderr)
+        );
+        let diverged = String::from_utf8_lossy(&diff_out.stdout);
+        assert!(
+            diverged.trim().is_empty(),
+            "vendor/rune uber shader.wgsl diverges from refs/remotes/upstream/dev:\n{diverged}"
+        );
+    }
 }
 
 /// Gate 13: Never kill `explorer.exe` or write `Winlogon` registry keys in production code.

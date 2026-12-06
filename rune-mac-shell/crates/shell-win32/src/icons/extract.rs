@@ -17,10 +17,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersi
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, IPropertyStore};
 use windows::Win32::UI::Shell::{
     IShellItem2, IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SHFILEINFOW,
-    SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellLink,
+    SHGFI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList, SHIL_JUMBO, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2,
@@ -300,8 +302,8 @@ pub fn decode_largest_ico_or_image_bytes(bytes: &[u8]) -> Result<IconRgba> {
 
             for i in 0..count {
                 let off = 6 + i * 16;
-                let w = if bytes[off] == 0 { 256u32 } else { u32::from(bytes[off]) };
-                let h = if bytes[off + 1] == 0 { 256u32 } else { u32::from(bytes[off + 1]) };
+                let raw_w = if bytes[off] == 0 { 256u32 } else { u32::from(bytes[off]) };
+                let raw_h = if bytes[off + 1] == 0 { 256u32 } else { u32::from(bytes[off + 1]) };
                 let bpp = u16::from_le_bytes([bytes[off + 6], bytes[off + 7]]);
                 let res_len = u32::from_le_bytes([
                     bytes[off + 8],
@@ -321,9 +323,20 @@ pub fn decode_largest_ico_or_image_bytes(bytes: &[u8]) -> Result<IconRgba> {
                 if end > bytes.len() || res_len < 8 {
                     continue;
                 }
+                let payload = &bytes[res_off..end];
+                let (w, h) = if payload.starts_with(ICO_PNG_SIGNATURE) && payload.len() >= 24 {
+                    let png_w = u32::from_be_bytes([payload[16], payload[17], payload[18], payload[19]]);
+                    let png_h = u32::from_be_bytes([payload[20], payload[21], payload[22], payload[23]]);
+                    if png_w > 0 && png_h > 0 && png_w <= 2048 && png_h <= 2048 {
+                        (png_w.max(raw_w), png_h.max(raw_h))
+                    } else {
+                        (raw_w, raw_h)
+                    }
+                } else {
+                    (raw_w, raw_h)
+                };
                 let dim = w.max(h);
                 max_any_dim = max_any_dim.max(dim);
-                let payload = &bytes[res_off..end];
                 if payload.starts_with(ICO_PNG_SIGNATURE) {
                     let key = (dim, bpp, res_len as u32);
                     if best_png.as_ref().is_none_or(|(best_k, _)| key > *best_k) {
@@ -345,7 +358,7 @@ pub fn decode_largest_ico_or_image_bytes(bytes: &[u8]) -> Result<IconRgba> {
 }
 
 #[inline]
-pub(super) fn raw_icon_opaque_max_dim(icon: &IconRgba) -> u32 {
+pub(crate) fn raw_icon_opaque_max_dim(icon: &IconRgba) -> u32 {
     find_opaque_bbox(
         icon.width,
         icon.height,
@@ -712,7 +725,10 @@ pub(super) fn extract_lnk_icon_raw(lnk_path: &Path, target_px: u32) -> Option<Ic
     small_fallback
 }
 
-pub(super) fn try_extract_icon_via_shgetfileinfo_raw(normalized: &str) -> Option<IconRgba> {
+/// Extracts the true native `256x256` Jumbo icon (`SHIL_JUMBO = 0x04`) for `normalized` via
+/// `SHGetFileInfoW(SHGFI_SYSICONINDEX)` + `SHGetImageList(SHIL_JUMBO)` -> `IImageList::GetIcon`.
+/// Never falls back to `SHGFI_LARGEICON` (`32/48px`).
+pub(super) fn extract_path_via_shil_jumbo_raw(normalized: &str) -> Option<IconRgba> {
     if normalized.is_empty() || normalized.to_ascii_lowercase().starts_with("shell:") {
         return None;
     }
@@ -724,15 +740,68 @@ pub(super) fn try_extract_icon_via_shgetfileinfo_raw(normalized: &str) -> Option
             FILE_FLAGS_AND_ATTRIBUTES(0),
             Some(&mut sfi),
             size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
+            SHGFI_SYSICONINDEX,
         )
     };
-    if ok == 0 || sfi.hIcon.0.is_null() {
+    if ok == 0 {
         return None;
     }
-    let _guard = OwnedHIcon(sfi.hIcon);
-    let raw = hicon_to_rgba(sfi.hIcon).ok()?;
+    let image_list: IImageList = unsafe { SHGetImageList::<IImageList>(SHIL_JUMBO as i32) }.ok()?;
+    let hicon = unsafe { image_list.GetIcon(sfi.iIcon, ILD_TRANSPARENT.0) }.ok()?;
+    if hicon.0.is_null() {
+        return None;
+    }
+    let _guard = OwnedHIcon(hicon);
+    let raw = hicon_to_rgba(hicon).ok()?;
     icon_has_visible_pixels(&raw).then_some(raw)
+}
+
+#[inline]
+fn pick_higher_res_raw(a: Option<IconRgba>, b: Option<IconRgba>) -> Option<IconRgba> {
+    match (a, b) {
+        (Some(ia), Some(ib)) => {
+            if raw_icon_opaque_max_dim(&ib) > raw_icon_opaque_max_dim(&ia) {
+                Some(ib)
+            } else {
+                Some(ia)
+            }
+        }
+        (Some(ia), None) => Some(ia),
+        (None, Some(ib)) => Some(ib),
+        (None, None) => None,
+    }
+}
+
+fn extract_pe_or_jumbo_raw(path: &Path, normalized_hint: Option<&str>) -> Option<IconRgba> {
+    let pe_raw = path
+        .exists()
+        .then(|| extract_pe_icon_raw(path, 0, DEFAULT_ICON_SIZE))
+        .flatten();
+    if pe_raw
+        .as_ref()
+        .is_some_and(|ic| raw_icon_opaque_max_dim(ic) >= 128)
+    {
+        return pe_raw;
+    }
+    let owned_norm;
+    let norm = match normalized_hint {
+        Some(n) => n,
+        None => {
+            owned_norm = normalize_shell_parsing_path(path);
+            &owned_norm
+        }
+    };
+    let jumbo_raw = extract_path_via_shil_jumbo_raw(norm);
+    let mut best = pick_higher_res_raw(pe_raw, jumbo_raw);
+    if best
+        .as_ref()
+        .is_none_or(|ic| raw_icon_opaque_max_dim(ic) < 128)
+        && let Ok(si_raw) = extract_icon_from_shell_item_raw(norm, DEFAULT_ICON_SIZE as i32)
+        && icon_has_visible_pixels(&si_raw)
+    {
+        best = pick_higher_res_raw(best, Some(si_raw));
+    }
+    best
 }
 
 pub(super) fn extract_icon_from_shell_item_raw(normalized: &str, request_size: i32) -> Result<IconRgba> {
@@ -841,7 +910,8 @@ pub fn extract_icon_from_path(path: &Path, size: u32) -> Result<IconRgba> {
         return Ok(icon);
     }
 
-    // Tier 3: Native PE executable/library `PrivateExtractIconsW(..., 0, 256, 256, ...)`.
+    // Tier 3: Native PE executable/library `PrivateExtractIconsW(..., 0, 256, 256, ...)` with
+    // `SHGFI_SYSICONINDEX + SHIL_JUMBO` upgrade whenever PE embedded frames are `< 128x128`.
     if matches!(ext.as_str(), "exe" | "dll" | "cpl" | "scr" | "icl") {
         if let Some(alias) = resolve_app_exec_alias(norm_path) {
             if !alias.aumid.is_empty()
@@ -849,41 +919,39 @@ pub fn extract_icon_from_path(path: &Path, size: u32) -> Result<IconRgba> {
             {
                 return Ok(uwp);
             }
-            if alias.exe_path.exists()
-                && let Some(raw) = extract_pe_icon_raw(&alias.exe_path, 0, DEFAULT_ICON_SIZE)
-            {
+            if let Some(raw) = extract_pe_or_jumbo_raw(&alias.exe_path, None) {
                 return Ok(finalize_app_icon(raw, target_px));
             }
         }
-        if norm_path.exists()
-            && let Some(raw) = extract_pe_icon_raw(norm_path, 0, DEFAULT_ICON_SIZE)
-        {
+        if let Some(raw) = extract_pe_or_jumbo_raw(norm_path, Some(&normalized)) {
             return Ok(finalize_app_icon(raw, target_px));
         }
     }
 
-    // Tier 4: Fallback ShellItem (`IShellItemImageFactory::GetImage(256, 256, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY)`).
+    // Tier 4: Fallback ShellItem (`IShellItemImageFactory::GetImage(256, 256)`) and native
+    // `SHGetFileInfoW(SHGFI_SYSICONINDEX) + SHGetImageList(SHIL_JUMBO)` (0x04) for folders/files.
     let request_size = DEFAULT_ICON_SIZE.max(target_px) as i32;
-    match extract_icon_from_shell_item_raw(&normalized, request_size) {
-        Ok(raw) if icon_has_visible_pixels(&raw) => Ok(finalize_app_icon(raw, target_px)),
-        Ok(_) => {
-            if let Some(sfi_raw) = try_extract_icon_via_shgetfileinfo_raw(&normalized) {
-                return Ok(finalize_app_icon(sfi_raw, target_px));
-            }
-            Err(ShellWin32Error::NotFound(format!(
-                "IShellItemImageFactory produced empty icon for {normalized}"
-            )))
-        }
-        Err(primary_err) => {
-            if let Some(wic_icon) = try_decode_direct_image_icon(norm_path, target_px) {
-                return Ok(wic_icon);
-            }
-            if let Some(sfi_raw) = try_extract_icon_via_shgetfileinfo_raw(&normalized) {
-                return Ok(finalize_app_icon(sfi_raw, target_px));
-            }
-            Err(primary_err)
-        }
+    let shell_item_raw = extract_icon_from_shell_item_raw(&normalized, request_size)
+        .ok()
+        .filter(icon_has_visible_pixels);
+    let need_jumbo = shell_item_raw
+        .as_ref()
+        .is_none_or(|raw| raw_icon_opaque_max_dim(raw) < 128);
+    let jumbo_raw = if need_jumbo {
+        extract_path_via_shil_jumbo_raw(&normalized)
+    } else {
+        None
+    };
+    if let Some(best_raw) = pick_higher_res_raw(shell_item_raw, jumbo_raw) {
+        return Ok(finalize_app_icon(best_raw, target_px));
     }
+
+    if let Some(wic_icon) = try_decode_direct_image_icon(norm_path, target_px) {
+        return Ok(wic_icon);
+    }
+    Err(ShellWin32Error::NotFound(format!(
+        "could not extract 256px icon via ShellItem or SHIL_JUMBO for {normalized}"
+    )))
 }
 
 const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
@@ -1371,9 +1439,9 @@ pub(crate) fn extract_tray_stage_c_fallback_icon(
                     .then(|| extract_pe_icon_raw(norm_path, 0, extract_px))
                     .flatten()
             })
-            .or_else(|| try_extract_icon_via_shgetfileinfo_raw(&normalized))
+            .or_else(|| extract_path_via_shil_jumbo_raw(&normalized))
     } else {
-        try_extract_icon_via_shgetfileinfo_raw(&normalized)
+        extract_path_via_shil_jumbo_raw(&normalized)
     }
     .or_else(|| {
         let _com = ComGuard::init_sta();
@@ -1507,15 +1575,29 @@ pub fn extract_icon_for_shortcut(
     ))
 }
 
-/// Extracts the best available High-DPI icon for a [`DockAppEntry`], trying:
-/// 1. UWP / MSIX `altform-unplated` MRT PNG assets (from `app_id` or `AppExecLink` alias)
-/// 2. `launch_path` (e.g. `.lnk` shortcut — preserves custom shortcut & UWP icons)
-/// 3. Resolved `AppExecLink` target / `exe_path` via `IShellItemImageFactory`
-/// 4. Explorer's own AppsFolder identity (`shell:AppsFolder\<AUMID>`)
-/// 5. Live window `HICON` fallback via `WM_GETICON` / `InternalGetWindowIcon` / `GetClassLongPtrW`
+/// Extracts the best available High-DPI (`256x256`) icon for a [`DockAppEntry`], enforcing:
+/// 1. Explicit `app_id` / window `PKEY_AppUserModel_ID` (`SHGetPropertyStoreForWindow`) UWP/MSIX
+///    `altform-unplated` MRT assets & `shell:AppsFolder\<AUMID>`
+/// 2. `launch_path` (AppsLauncher-matched `.lnk` / `.url` / `.ico` or pinned shortcut)
+/// 3. `exe_path` via `PrivateExtractIconsW(256)` -> `SHGFI_SYSICONINDEX + SHIL_JUMBO` (`0x04`)
+/// 4. Live window `HICON` fallback (`WM_GETICON` / `InternalGetWindowIcon` / `GetClassLongPtrW`)
+///    strictly as a last resort when no disk/AUMID/EXE icon resource exists.
 pub fn extract_icon_for_app(entry: &DockAppEntry, size: u32) -> Result<IconRgba> {
     if entry.app_id.contains('!')
         && let Some(uwp_icon) = extract_uwp_unplated_icon(&entry.app_id, size)
+    {
+        return Ok(uwp_icon);
+    }
+    let window_aumid = entry.hwnds.iter().find_map(|&raw_hwnd| {
+        if raw_hwnd == 0 {
+            None
+        } else {
+            crate::window_tracker::query_window_aumid(HWND(raw_hwnd as *mut c_void))
+        }
+    });
+    if let Some(ref aumid) = window_aumid
+        && aumid.contains('!')
+        && let Some(uwp_icon) = extract_uwp_unplated_icon(aumid, size)
     {
         return Ok(uwp_icon);
     }
@@ -1531,14 +1613,27 @@ pub fn extract_icon_for_app(entry: &DockAppEntry, size: u32) -> Result<IconRgba>
             return Ok(icon);
         }
     }
-    if let Some(launch) = &entry.launch_path
-        && let Ok(icon) = extract_icon_from_path(launch, size)
-    {
-        return Ok(icon);
+    if let Some(launch) = &entry.launch_path {
+        let lp_str = launch.to_string_lossy();
+        let trimmed = lp_str.trim();
+        if trimmed.len() > 17
+            && trimmed[..17].eq_ignore_ascii_case("shell:appsfolder\\")
+            && let Some(uwp_icon) = extract_uwp_unplated_icon(&trimmed[17..], size)
+        {
+            return Ok(uwp_icon);
+        }
+        if let Ok(icon) = extract_icon_from_path(launch, size) {
+            return Ok(icon);
+        }
     }
     if let Some(exe) = &entry.exe_path
         && entry.launch_path.as_deref() != Some(exe.as_path())
         && let Ok(icon) = extract_icon_from_path(exe, size)
+    {
+        return Ok(icon);
+    }
+    if let Some(ref aumid) = window_aumid
+        && let Ok(icon) = extract_icon_from_apps_folder(aumid, size)
     {
         return Ok(icon);
     }

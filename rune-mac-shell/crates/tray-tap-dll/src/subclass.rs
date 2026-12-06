@@ -7,7 +7,7 @@
 //! - First line checks `SHUTTING_DOWN` / `WM_TRAY_TAP_DETACH` / `WM_DESTROY` / `WM_NCDESTROY` and
 //!   immediately calls `RemoveWindowSubclass` on `Shell_TrayWnd`'s own thread.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -29,7 +29,8 @@ use windows::core::PCWSTR;
 
 use crate::icon::extract_hicon_rgba;
 use crate::protocol::{
-    ABI_FLAG_DUAL_BG_RGBA, ABI_FLAG_WATCHDOG_ACTIVE, DetachReason, NIF_ICON, NIM_MODIFY,
+    ABI_FLAG_DUAL_BG_RGBA, ABI_FLAG_WATCHDOG_ACTIVE, DetachReason, NIF_ICON, NIF_INFO,
+    NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
     SHELL_TRAY_MIN_LEN, TapFrame, TapHello, TapNotifyIcon, encode_frame, parse_shell_tray_data,
 };
 use crate::raii::OwnedHandle;
@@ -305,6 +306,9 @@ fn observe_wm_copydata(lparam: LPARAM) {
     let Some(parsed) = parse_shell_tray_data(slice) else {
         return;
     };
+    if parsed.dw_message == NIM_SETFOCUS {
+        return;
+    }
 
     // Extract RGBA pixels synchronously on `tray_tid` before `DefSubclassProc` while `hIcon` is
     // live, without ever destroying the caller's `HICON`.
@@ -357,6 +361,7 @@ fn run_sender_loop(cfg: SenderConfig) {
     };
 
     let mut seq: u32 = 1;
+    let mut deduper = SlotDeduper::new();
     let hello = TapFrame::Hello(TapHello {
         explorer_pid: cfg.explorer_pid,
         tray_tid: cfg.tray_tid,
@@ -378,8 +383,11 @@ fn run_sender_loop(cfg: SenderConfig) {
     loop {
         match cfg.queue.pop_blocking() {
             QueuePop::Item(ev) => {
+                let Some(filtered) = deduper.filter_outbound(ev) else {
+                    continue;
+                };
                 seq = next_seq(seq);
-                if let Ok(bytes) = encode_frame(seq, &TapFrame::NotifyIcon(ev))
+                if let Ok(bytes) = encode_frame(seq, &TapFrame::NotifyIcon(filtered))
                     && !write_all_pipe(&pipe, &bytes)
                 {
                     if !cfg.queue.is_stopped() {
@@ -400,6 +408,260 @@ fn run_sender_loop(cfg: SenderConfig) {
                 return;
             }
         }
+    }
+}
+
+const MAX_TRACKED_SLOTS: usize = 256;
+const MEANINGFUL_MODIFY_FLAGS: u32 = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_STATE | NIF_INFO;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SlotKey {
+    Guid([u8; 16]),
+    HwndUid(i64, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CachedIconState {
+    Unknown,
+    Blank,
+    Visible {
+        width: u16,
+        height: u16,
+        rgba: Vec<u8>,
+    },
+}
+
+impl CachedIconState {
+    fn from_event(ev: &TapNotifyIcon) -> Self {
+        if (ev.u_flags & NIF_ICON) == 0 {
+            return Self::Unknown;
+        }
+        match ev.icon_rgba.as_ref() {
+            Some(rgba) => Self::Visible {
+                width: ev.icon_width,
+                height: ev.icon_height,
+                rgba: rgba.clone(),
+            },
+            None => Self::Blank,
+        }
+    }
+
+    fn matches_event(&self, ev: &TapNotifyIcon) -> bool {
+        match (self, ev.icon_rgba.as_deref()) {
+            (Self::Blank, None) => true,
+            (
+                Self::Visible {
+                    width,
+                    height,
+                    rgba,
+                },
+                Some(ev_rgba),
+            ) => *width == ev.icon_width && *height == ev.icon_height && rgba.as_slice() == ev_rgba,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CachedSlot {
+    owner_hwnd: i64,
+    uid: u32,
+    guid: Option<[u8; 16]>,
+    icon: CachedIconState,
+    tip: Option<String>,
+    callback_message: Option<u32>,
+    dw_state: u32,
+    has_dw_state: bool,
+}
+
+impl CachedSlot {
+    fn from_event(ev: &TapNotifyIcon) -> Self {
+        let (dw_state, has_dw_state) = if (ev.u_flags & NIF_STATE) != 0 {
+            (ev.dw_state & ev.dw_state_mask, true)
+        } else {
+            (0, false)
+        };
+        Self {
+            owner_hwnd: ev.owner_hwnd,
+            uid: ev.uid,
+            guid: ev.guid,
+            icon: CachedIconState::from_event(ev),
+            tip: ((ev.u_flags & NIF_TIP) != 0).then(|| ev.tip.clone()),
+            callback_message: ((ev.u_flags & NIF_MESSAGE) != 0 && ev.u_callback_message != 0)
+                .then_some(ev.u_callback_message),
+            dw_state,
+            has_dw_state,
+        }
+    }
+}
+
+/// Sender-thread-local per-slot cache that strips unchanged `NIF_ICON`/metadata fields from
+/// repetitive `NIM_MODIFY` updates and drops completely redundant frames before NamedPipe I/O.
+struct SlotDeduper {
+    slots: HashMap<SlotKey, CachedSlot>,
+}
+
+impl SlotDeduper {
+    fn new() -> Self {
+        Self {
+            slots: HashMap::new(),
+        }
+    }
+
+    fn find_existing_key(&self, owner_hwnd: i64, uid: u32, guid: Option<[u8; 16]>) -> Option<SlotKey> {
+        if let Some(g) = guid {
+            let gk = SlotKey::Guid(g);
+            if self.slots.contains_key(&gk) {
+                return Some(gk);
+            }
+        }
+        let hk = SlotKey::HwndUid(owner_hwnd, uid);
+        if self.slots.contains_key(&hk) {
+            return Some(hk);
+        }
+        if owner_hwnd != 0 {
+            for (k, v) in &self.slots {
+                if v.owner_hwnd == owner_hwnd && v.uid == uid {
+                    return Some(*k);
+                }
+            }
+        }
+        None
+    }
+
+    fn insert_fresh(&mut self, ev: &TapNotifyIcon) {
+        if let Some(g) = ev.guid {
+            self.slots.remove(&SlotKey::HwndUid(ev.owner_hwnd, ev.uid));
+            let key = SlotKey::Guid(g);
+            if !self.slots.contains_key(&key) && self.slots.len() >= MAX_TRACKED_SLOTS {
+                self.slots.clear();
+            }
+            self.slots.insert(key, CachedSlot::from_event(ev));
+        } else {
+            if let Some(existing_key) = self.find_existing_key(ev.owner_hwnd, ev.uid, None) {
+                if let Some(slot) = self.slots.get_mut(&existing_key) {
+                    *slot = CachedSlot::from_event(ev);
+                }
+                return;
+            }
+            let key = SlotKey::HwndUid(ev.owner_hwnd, ev.uid);
+            if !self.slots.contains_key(&key) && self.slots.len() >= MAX_TRACKED_SLOTS {
+                self.slots.clear();
+            }
+            self.slots.insert(key, CachedSlot::from_event(ev));
+        }
+    }
+
+    fn remove_slot(&mut self, owner_hwnd: i64, uid: u32, guid: Option<[u8; 16]>) {
+        if let Some(g) = guid {
+            self.slots.remove(&SlotKey::Guid(g));
+        }
+        self.slots.remove(&SlotKey::HwndUid(owner_hwnd, uid));
+        if owner_hwnd != 0 {
+            self.slots
+                .retain(|_, v| !(v.owner_hwnd == owner_hwnd && v.uid == uid));
+        }
+    }
+
+    fn filter_outbound(&mut self, mut ev: TapNotifyIcon) -> Option<TapNotifyIcon> {
+        if ev.dw_message == NIM_SETFOCUS {
+            return None;
+        }
+        if ev.dw_message == NIM_DELETE {
+            self.remove_slot(ev.owner_hwnd, ev.uid, ev.guid);
+            return Some(ev);
+        }
+        if ev.dw_message == NIM_ADD {
+            self.insert_fresh(&ev);
+            return Some(ev);
+        }
+        if ev.dw_message != NIM_MODIFY {
+            return Some(ev);
+        }
+
+        let Some(existing_key) = self.find_existing_key(ev.owner_hwnd, ev.uid, ev.guid) else {
+            self.insert_fresh(&ev);
+            return Some(ev);
+        };
+
+        // Promote `HwndUid` entry to `Guid` if the slot later supplies a GUID.
+        let active_key = match (existing_key, ev.guid) {
+            (SlotKey::HwndUid(..), Some(g)) => {
+                let target = SlotKey::Guid(g);
+                if let Some(slot) = self.slots.remove(&existing_key) {
+                    self.slots.insert(target, slot);
+                }
+                target
+            }
+            _ => existing_key,
+        };
+
+        let Some(prev) = self.slots.get_mut(&active_key) else {
+            self.insert_fresh(&ev);
+            return Some(ev);
+        };
+
+        if ev.owner_hwnd != 0 {
+            prev.owner_hwnd = ev.owner_hwnd;
+        }
+        if ev.uid != 0 || prev.uid == 0 {
+            prev.uid = ev.uid;
+        }
+
+        if (ev.u_flags & NIF_ICON) != 0 {
+            if prev.icon.matches_event(&ev) {
+                // MUST strip `NIF_ICON` whenever `icon_rgba` is omitted: host `apply_tap_event`
+                // interprets `NIF_ICON` with `icon_rgba == None` as an intentional blank blink frame.
+                ev.u_flags &= !NIF_ICON;
+                ev.icon_width = 0;
+                ev.icon_height = 0;
+                ev.icon_rgba = None;
+            } else {
+                prev.icon = CachedIconState::from_event(&ev);
+            }
+        }
+
+        if (ev.u_flags & NIF_TIP) != 0 {
+            if prev.tip.as_deref() == Some(ev.tip.as_str()) {
+                ev.u_flags &= !NIF_TIP;
+                ev.tip.clear();
+            } else {
+                prev.tip = Some(ev.tip.clone());
+            }
+        }
+
+        if (ev.u_flags & NIF_MESSAGE) != 0 {
+            if ev.u_callback_message == 0 || prev.callback_message == Some(ev.u_callback_message) {
+                ev.u_flags &= !NIF_MESSAGE;
+                ev.u_callback_message = 0;
+            } else {
+                prev.callback_message = Some(ev.u_callback_message);
+            }
+        }
+
+        if (ev.u_flags & NIF_STATE) != 0 {
+            let next_state =
+                (prev.dw_state & !ev.dw_state_mask) | (ev.dw_state & ev.dw_state_mask);
+            if prev.has_dw_state && next_state == prev.dw_state {
+                ev.u_flags &= !NIF_STATE;
+                ev.dw_state = 0;
+                ev.dw_state_mask = 0;
+            } else {
+                prev.dw_state = next_state;
+                prev.has_dw_state = true;
+            }
+        }
+
+        let guid_newly_added = ev.guid.is_some() && prev.guid != ev.guid;
+        if guid_newly_added {
+            prev.guid = ev.guid;
+        }
+
+        if (ev.u_flags & MEANINGFUL_MODIFY_FLAGS) == 0 && !guid_newly_added {
+            return None;
+        }
+
+        Some(ev)
     }
 }
 
@@ -550,5 +812,122 @@ mod tests {
             QueuePop::Stopped(Some(DetachReason::HostStopEvent)) => {}
             _ => panic!("expected Stopped(HostStopEvent)"),
         }
+    }
+
+    fn make_icon_modify(uid: u32, rgba: Option<Vec<u8>>, tip: &str) -> TapNotifyIcon {
+        let (w, h) = match rgba.as_ref() {
+            Some(buf) => {
+                debug_assert_eq!(buf.len(), 16);
+                (2, 2)
+            }
+            None => (0, 0),
+        };
+        TapNotifyIcon {
+            dw_message: NIM_MODIFY,
+            uid,
+            owner_hwnd: 0x2000,
+            u_flags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
+            u_callback_message: 0x0501,
+            dw_state: 0,
+            dw_state_mask: 0,
+            u_timeout_or_version: 0,
+            dw_info_flags: 0,
+            guid: None,
+            icon_width: w,
+            icon_height: h,
+            tip: tip.to_string(),
+            info: String::new(),
+            info_title: String::new(),
+            icon_rgba: rgba,
+        }
+    }
+
+    #[test]
+    fn slot_deduper_suppresses_identical_ticks_and_strips_unchanged_icon_rgba() {
+        let mut deduper = SlotDeduper::new();
+        let red = vec![255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
+
+        let mut add = make_icon_modify(1, Some(red.clone()), "CPU 10%");
+        add.dw_message = NIM_ADD;
+        assert!(deduper.filter_outbound(add).is_some());
+
+        // Identical 1 Hz tick -> suppressed completely.
+        let dup = make_icon_modify(1, Some(red.clone()), "CPU 10%");
+        assert!(deduper.filter_outbound(dup).is_none());
+
+        // Tooltip changed while icon is identical -> strips NIF_ICON + pixels, preserves tip.
+        let tip_only = make_icon_modify(1, Some(red.clone()), "CPU 11%");
+        let filtered = deduper
+            .filter_outbound(tip_only)
+            .expect("tip change must emit");
+        assert_eq!(filtered.u_flags & NIF_ICON, 0);
+        assert_eq!(filtered.u_flags & NIF_TIP, NIF_TIP);
+        assert_eq!(filtered.u_flags & NIF_MESSAGE, 0);
+        assert!(filtered.icon_rgba.is_none());
+        assert_eq!(filtered.icon_width, 0);
+        assert_eq!(filtered.icon_height, 0);
+        assert_eq!(filtered.tip, "CPU 11%");
+    }
+
+    #[test]
+    fn slot_deduper_preserves_blink_transitions_balloons_and_delete_resets() {
+        let mut deduper = SlotDeduper::new();
+        let red = vec![255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
+
+        // First NIM_MODIFY for pre-existing tray icon hydrates full state.
+        let first = make_icon_modify(7, Some(red.clone()), "WeChat");
+        assert!(deduper.filter_outbound(first).is_some());
+
+        // Visible -> Blank blink-off keeps NIF_ICON + None.
+        let mut blank = make_icon_modify(7, None, "WeChat");
+        blank.u_flags = NIF_ICON | NIF_TIP;
+        let out_blank = deduper
+            .filter_outbound(blank.clone())
+            .expect("Visible->Blank must emit");
+        assert_eq!(out_blank.u_flags & NIF_ICON, NIF_ICON);
+        assert!(out_blank.icon_rgba.is_none());
+        assert_eq!(out_blank.u_flags & NIF_TIP, 0);
+
+        // Repeat Blank -> suppressed.
+        assert!(deduper.filter_outbound(blank).is_none());
+
+        // Blank -> Visible restores full pixels.
+        let mut back = make_icon_modify(7, Some(red.clone()), "WeChat");
+        back.u_flags = NIF_ICON | NIF_TIP;
+        let out_back = deduper.filter_outbound(back).expect("Blank->Visible must emit");
+        assert_eq!(out_back.u_flags & NIF_ICON, NIF_ICON);
+        assert_eq!(out_back.icon_rgba.as_deref(), Some(red.as_slice()));
+
+        // Balloon notifications (including empty withdraw) must never be dropped.
+        let mut balloon = make_icon_modify(7, Some(red.clone()), "WeChat");
+        balloon.u_flags = NIF_INFO;
+        balloon.info = "New message".to_string();
+        balloon.info_title = "WeChat".to_string();
+        let out_balloon = deduper.filter_outbound(balloon).expect("NIF_INFO must pass");
+        assert_eq!(out_balloon.u_flags & NIF_INFO, NIF_INFO);
+
+        let mut withdraw = make_icon_modify(7, None, "WeChat");
+        withdraw.u_flags = NIF_INFO;
+        assert!(
+            deduper.filter_outbound(withdraw).is_some(),
+            "empty-body NIF_INFO withdraw must pass"
+        );
+
+        // NIM_SETFOCUS is always dropped.
+        let mut focus = make_event(NIM_SETFOCUS, 7);
+        focus.owner_hwnd = 0x2000;
+        assert!(deduper.filter_outbound(focus).is_none());
+
+        // NIM_DELETE clears cache so next NIM_MODIFY sends full state again.
+        let mut del = make_event(NIM_DELETE, 7);
+        del.owner_hwnd = 0x2000;
+        assert!(deduper.filter_outbound(del).is_some());
+
+        let rehydrate = make_icon_modify(7, Some(red.clone()), "WeChat");
+        let out_rehydrate = deduper
+            .filter_outbound(rehydrate)
+            .expect("post-delete NIM_MODIFY must send full icon");
+        assert_eq!(out_rehydrate.u_flags & NIF_ICON, NIF_ICON);
+        assert_eq!(out_rehydrate.icon_rgba.as_deref(), Some(red.as_slice()));
     }
 }

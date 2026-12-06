@@ -15,16 +15,20 @@ use crate::dock::{
 use crate::i18n::UiLocale;
 use crate::motion::{
     AnalyticSpring1D, REDUCE_MOTION_MAX_FADE_MS, SPRING_DOCK_MIGRATE_PRESENT,
-    SPRING_DOCK_MIGRATE_RETRACT,
+    SPRING_DOCK_MIGRATE_RETRACT, SPRING_DOCK_WAKE_FROM_INDICATOR,
 };
 use crate::motion_config::MotionConfig;
 use crate::tokens::POPOVER_SHADOW_MARGIN_DIP;
 
-use super::common::{load_straight_rgba, next_dark_running_dots_for_luma};
+use super::common::{load_straight_rgba_synced, next_dark_running_dots_for_luma};
 use super::dock_motion::trim_bounce_to_end_of_current_hop;
 
 /// Hysteresis margin (DIPs) preventing Dock hover slot flicker in the gap between neighbor icons.
 pub(super) const DOCK_HOVER_SWITCH_HYSTERESIS_DIP: f32 = 3.0;
+
+/// Soft indicator dot opacity (`0.55`) shown under pinned Dock icons whose process is alive
+/// only in the system tray / background with 0 visible or minimized desktop windows.
+pub const DOCK_BACKGROUND_RESIDENT_DOT_ALPHA: f32 = 0.55;
 
 /// Exact floating Dock squircle geometry in DIPs (logical points) within the Dock window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,10 +83,13 @@ pub struct DockItemState {
     pub title: String,
     pub is_pinned: bool,
     pub is_running: bool,
+    pub is_background_tray_resident: bool,
     pub is_active: bool,
     pub is_flashing: bool,
     pub unread_count: u32,
     pub icon: Pixels,
+    /// Linear-light premultiplied mipmap texture handle for GPU superellipse rendering.
+    pub gpu_icon: macos_optical::MipmapIconHandle,
     /// Tracks whether `icon` has been populated with valid RGBA bytes.
     pub has_icon: bool,
 }
@@ -95,10 +102,12 @@ impl DockItemState {
             title: title.into(),
             is_pinned: false,
             is_running: false,
+            is_background_tray_resident: false,
             is_active: false,
             is_flashing: false,
             unread_count: 0,
             icon: Pixels::new(),
+            gpu_icon: macos_optical::MipmapIconHandle::new(),
             has_icon: false,
         }
     }
@@ -116,9 +125,9 @@ impl DockItemState {
         item
     }
 
-    /// Loads straight-alpha sRGB RGBA8 pixels into this item's [`Pixels`] handle.
+    /// Loads straight-alpha sRGB RGBA8 pixels into both [`Pixels`] and [`Self::gpu_icon`].
     pub fn set_straight_rgba(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
-        if load_straight_rgba(&self.icon, width, height, rgba) {
+        if load_straight_rgba_synced(&self.icon, &self.gpu_icon, width, height, rgba) {
             self.has_icon = true;
         }
     }
@@ -164,6 +173,7 @@ pub struct DownloadsStackViewState {
     pub label: String,
     pub folder_path: String,
     pub icon: Pixels,
+    pub gpu_icon: macos_optical::MipmapIconHandle,
     pub has_icon: bool,
     pub locale: UiLocale,
 }
@@ -175,6 +185,7 @@ impl Default for DownloadsStackViewState {
             label: String::new(),
             folder_path: String::new(),
             icon: Pixels::new(),
+            gpu_icon: macos_optical::MipmapIconHandle::new(),
             has_icon: false,
             locale: UiLocale::default(),
         }
@@ -191,9 +202,9 @@ impl DownloadsStackViewState {
         }
     }
 
-    /// Loads straight-alpha sRGB RGBA8 pixels into the Downloads Stack [`Pixels`] handle.
+    /// Loads straight-alpha sRGB RGBA8 pixels into both [`Pixels`] and [`Self::gpu_icon`].
     pub fn set_straight_rgba(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
-        if load_straight_rgba(&self.icon, width, height, rgba) {
+        if load_straight_rgba_synced(&self.icon, &self.gpu_icon, width, height, rgba) {
             self.has_icon = true;
         }
     }
@@ -219,6 +230,7 @@ pub struct RecycleBinViewState {
     pub is_empty: bool,
     pub item_count: u64,
     pub icon: Pixels,
+    pub gpu_icon: macos_optical::MipmapIconHandle,
     pub has_icon: bool,
     pub locale: UiLocale,
 }
@@ -229,6 +241,7 @@ impl Default for RecycleBinViewState {
             is_empty: true,
             item_count: 0,
             icon: Pixels::new(),
+            gpu_icon: macos_optical::MipmapIconHandle::new(),
             has_icon: false,
             locale: UiLocale::default(),
         }
@@ -236,9 +249,9 @@ impl Default for RecycleBinViewState {
 }
 
 impl RecycleBinViewState {
-    /// Loads straight-alpha sRGB RGBA8 pixels into the Recycle Bin [`Pixels`] handle.
+    /// Loads straight-alpha sRGB RGBA8 pixels into both [`Pixels`] and [`Self::gpu_icon`].
     pub fn set_straight_rgba(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
-        if load_straight_rgba(&self.icon, width, height, rgba) {
+        if load_straight_rgba_synced(&self.icon, &self.gpu_icon, width, height, rgba) {
             self.has_icon = true;
         }
     }
@@ -272,6 +285,9 @@ pub type DockAnimationActiveCallback = Arc<dyn Fn(bool) + Send + Sync>;
 pub type DockPinReorderCallback = Arc<dyn Fn(usize, usize, &str) + Send + Sync>;
 /// Callback invoked on pointer-up when a pinned Dock icon is dragged above the unpin threshold (`app_id`).
 pub type DockPinUnpinCallback = Arc<dyn Fn(&str) + Send + Sync>;
+/// Callback invoked on pointer-up when a running/recent (unpinned) Dock icon is dropped into the
+/// pinned zone (`app_id`, `to_pin_idx` = its live pinned rank at release).
+pub type DockPinDragInCallback = Arc<dyn Fn(&str, usize) + Send + Sync>;
 /// Callback invoked when Dock pointer drag activates (`true` -> engage `SetCapture` & cancel
 /// pending long-press) or ends/cancels (`false` -> release capture).
 pub type DockDragCaptureCallback = Arc<dyn Fn(bool) + Send + Sync>;
@@ -281,6 +297,8 @@ pub type DockDragCaptureCallback = Arc<dyn Fn(bool) + Send + Sync>;
 pub struct DockCallbacks {
     /// Called with `app_id` when the user primary-clicks a Dock icon.
     pub on_click_app: Option<AppClickCallback>,
+    /// Called with `app_id` when the user middle-clicks a Dock icon (wheel press -> open new instance).
+    pub on_middle_click_app: Option<AppClickCallback>,
     /// Called with `(app_id, anchor_x_dip)` on right-click so `shell-app` opens `PopoverWindow`
     /// centered directly above the clicked icon.
     pub on_secondary_click_app: Option<AppSecondaryClickCallback>,
@@ -304,6 +322,10 @@ pub struct DockCallbacks {
     /// Called on pointer-up when a pinned Dock icon was released above the `60.0 DIP` upward
     /// drag-out threshold so `shell-app` can commit `PinStore::unpin_app` atomically.
     pub on_unpin_drag_out: Option<DockPinUnpinCallback>,
+    /// Called on pointer-up when a running/recent (unpinned) Dock icon was dragged left across the
+    /// pinned divider and released inside the pinned zone `(app_id, to_pin_idx)`, so `shell-app`
+    /// can persist it via `PinStore` at exactly that pinned slot.
+    pub on_pin_drag_in: Option<DockPinDragInCallback>,
     /// Called with `true` when Dock pointer movement crosses the `8.0 DIP` drag threshold (so
     /// `shell-app` engages Win32 `SetCapture` and cancels any pending `450ms` long-press timer)
     /// and `false` when the drag finishes or cancels.
@@ -315,14 +337,18 @@ pub struct DockCallbacks {
 pub enum DockDragPhase {
     /// No drag gesture in progress.
     Idle,
-    /// Primary pointer pressed on a pinned slot; waiting to exceed `DOCK_DRAG_THRESHOLD_DIP` (`8.0 DIP`).
+    /// Primary pointer pressed on an app slot; waiting to exceed `DOCK_DRAG_THRESHOLD_DIP` (`8.0 DIP`).
+    /// `origin_index` is the live pinned rank, or the live unpinned rank when `from_unpinned`.
     Pending {
         origin_index: usize,
         app_id: String,
         press_x_dip: f32,
         press_y_dip: f32,
+        from_unpinned: bool,
     },
     /// Active drag (`|dx| > 8.0 || |dy| > 8.0`): pointer captured, tooltip suppressed, icon elevated.
+    /// For `from_unpinned` drags, `origin_index` is the live unpinned rank to restore on cancel and
+    /// `preview_pinned` is `true` while the icon is previewed inside the pinned zone.
     Active {
         origin_index: usize,
         current_index: usize,
@@ -333,6 +359,8 @@ pub enum DockDragPhase {
         pointer_y_dip: f32,
         grab_offset_x_dip: f32,
         pending_unpin: bool,
+        from_unpinned: bool,
+        preview_pinned: bool,
     },
 }
 
@@ -373,6 +401,11 @@ pub enum DockDragOutcome {
     Unpinned {
         app_id: String,
         origin_index: usize,
+    },
+    /// Active drag carried a running/recent (unpinned) icon into the pinned zone at `to_index`.
+    Pinned {
+        app_id: String,
+        to_index: usize,
     },
 }
 
@@ -418,6 +451,7 @@ pub(crate) struct DockMotionSlot {
     pub last_offset_x: f32,
     pub last_icon_lift_y: f32,
     pub last_icon_opacity: f32,
+    pub last_dot_opacity: f32,
     /// Slot presence (`0.0..=1.0`) scaling horizontal slot width and opacity during entrance/exit.
     pub presence: f32,
     /// `true` while a departing item remains in-place as a collapsing tombstone until `presence < 0.02`.
@@ -468,6 +502,7 @@ impl Default for DockMotionSlot {
             last_offset_x: 0.0,
             last_icon_lift_y: 0.0,
             last_icon_opacity: 1.0,
+            last_dot_opacity: 1.0,
             presence: 1.0,
             leaving: false,
             was_pinned: false,
@@ -1080,7 +1115,20 @@ impl DockState {
     /// - Retains removed items in-place as `leaving = true` tombstones until `presence < 0.02`
     ///   (or prunes immediately under `Reduce Motion`).
     /// - Preserves in-flight pinned drag preview ordering if an active drag is currently underway.
-    pub fn set_items(&mut self, incoming: Vec<DockItemState>) {
+    pub fn set_items(&mut self, mut incoming: Vec<DockItemState>) {
+        // A running/recent icon previewed inside the pinned zone mid-drag stays pinned in the
+        // preview until release, even though the tracker still reports it as unpinned.
+        if let DockDragPhase::Active {
+            ref app_id,
+            from_unpinned: true,
+            preview_pinned: true,
+            ..
+        } = self.drag.phase
+        {
+            for item in incoming.iter_mut().filter(|item| item.app_id == *app_id) {
+                item.is_pinned = true;
+            }
+        }
         self.sync_slot_count();
         let prev_app_count = self.items.len();
         let trailing_slots = self.slots.split_off(prev_app_count.min(self.slots.len()));
@@ -1215,16 +1263,25 @@ impl DockState {
         // Re-sync pending/active drag indices after tombstone insertion or external refreshes.
         // `origin_index` stores the tombstone-immune live pinned rank (`0..pinned_count`), while
         // `current_index` tracks the live visual index in `self.items`.
-        let pending_id = match &self.drag.phase {
-            DockDragPhase::Pending { app_id, .. } => Some(app_id.clone()),
+        let pending_target = match &self.drag.phase {
+            DockDragPhase::Pending {
+                app_id,
+                from_unpinned,
+                ..
+            } => Some((app_id.clone(), *from_unpinned)),
             _ => None,
         };
-        if let Some(target_id) = pending_id {
+        if let Some((target_id, from_unpinned)) = pending_target {
             let found = self.items.iter().enumerate().find_map(|(i, it)| {
-                (it.app_id == target_id && it.is_pinned && !self.slots[i].leaving).then_some(i)
+                (it.app_id == target_id && it.is_pinned != from_unpinned && !self.slots[i].leaving)
+                    .then_some(i)
             });
             if let Some(found_idx) = found {
-                let rank = self.live_pinned_rank(found_idx);
+                let rank = if from_unpinned {
+                    self.live_unpinned_rank(found_idx)
+                } else {
+                    self.live_pinned_rank(found_idx)
+                };
                 if let DockDragPhase::Pending {
                     ref mut origin_index,
                     ..
@@ -1237,13 +1294,19 @@ impl DockState {
             }
         }
 
-        let active_id = match &self.drag.phase {
-            DockDragPhase::Active { app_id, .. } => Some(app_id.clone()),
+        let active_target = match &self.drag.phase {
+            DockDragPhase::Active {
+                app_id,
+                from_unpinned,
+                preview_pinned,
+                ..
+            } => Some((app_id.clone(), !*from_unpinned || *preview_pinned, *from_unpinned)),
             _ => None,
         };
-        if let Some(target_id) = active_id {
+        if let Some((target_id, expect_pinned, from_unpinned)) = active_target {
             let found = self.items.iter().enumerate().find_map(|(i, it)| {
-                (it.app_id == target_id && it.is_pinned && !self.slots[i].leaving).then_some(i)
+                (it.app_id == target_id && it.is_pinned == expect_pinned && !self.slots[i].leaving)
+                    .then_some(i)
             });
             if let Some(found_idx) = found {
                 let live_pinned = self.pinned_count();
@@ -1254,7 +1317,9 @@ impl DockState {
                 } = self.drag.phase
                 {
                     *current_index = found_idx;
-                    *origin_index = (*origin_index).min(live_pinned.saturating_sub(1));
+                    if !from_unpinned {
+                        *origin_index = (*origin_index).min(live_pinned.saturating_sub(1));
+                    }
                 }
             } else {
                 self.drag.phase = DockDragPhase::Idle;
@@ -1472,6 +1537,12 @@ impl DockState {
         self.slots.get(index).map_or(0.0, |s| s.last_icon_opacity)
     }
 
+    /// Returns slot `index`'s latest running-indicator dot opacity (`0.0..=1.0`).
+    #[inline]
+    pub fn slot_dot_opacity(&self, index: usize) -> f32 {
+        self.slots.get(index).map_or(0.0, |s| s.last_dot_opacity)
+    }
+
     /// Returns slot `index`'s latest horizontal fisheye offset in DIPs.
     #[inline]
     pub fn slot_offset_x(&self, index: usize) -> f32 {
@@ -1675,6 +1746,48 @@ impl DockState {
     /// Returns whether Smart Auto-Hide is currently hiding the Dock.
     pub fn is_auto_hidden(&self) -> bool {
         self.auto_hidden
+    }
+
+    /// Returns normalized Dock retraction progress in `[0.0, 1.0]` (`0.0` expanded, `1.0` hidden).
+    #[inline]
+    pub fn hide_progress(&self) -> f32 {
+        if self.reduce_motion {
+            (1.0 - self.hide_fade_spring.pos).clamp(0.0, 1.0)
+        } else {
+            let max_off = self.auto_hide_hidden_offset_y().max(1.0);
+            (self.hide_spring_y.pos / max_off).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Reveals the Dock smoothly from the bottom Home Indicator center using
+    /// [`SPRING_DOCK_WAKE_FROM_INDICATOR`] (`response = 0.22s, ζ = 0.94`), or a `<= 80 ms` pure
+    /// opacity fade when `reduce_motion` is active.
+    pub fn wake_from_home_indicator(&mut self) {
+        let prev_hidden = self.auto_hidden;
+        self.auto_hidden = false;
+        self.cancel_drag();
+        self.clear_hover_state_immediately();
+        self.migration_fade_ms = 0;
+        self.migration_opacity.snap(1.0);
+        if self.reduce_motion {
+            self.hide_spring_override = None;
+            self.hide_spring_y.snap(0.0);
+            if prev_hidden && self.hide_fade_spring.pos < 0.99 {
+                self.hide_fade_spring.snap(0.0);
+                self.hide_fade_spring.retarget(1.0);
+            } else {
+                self.hide_fade_spring.snap(1.0);
+            }
+        } else {
+            self.hide_fade_spring.snap(1.0);
+            self.hide_spring_override = Some(SPRING_DOCK_WAKE_FROM_INDICATOR);
+            self.hide_spring_y.retarget(0.0);
+        }
+        let _ = self.refresh_live_transforms();
+        if self.reduce_motion {
+            self.publish_current_pill_rect();
+        }
+        self.sync_animation_active();
     }
 
     /// Returns the current animated vertical slide offset in DIPs (`0.0` visible ..

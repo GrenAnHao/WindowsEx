@@ -20,6 +20,7 @@ fn snapshot_cache_enforces_lru_and_wic_disk_roundtrip() {
         pid: 4242,
         is_maximized: false,
         seq: 0,
+        normal_rect_px: None,
     };
 
     // Pre-capture stays in RAM without flushing PNG until promoted.
@@ -90,6 +91,7 @@ fn downscale_bgra_to_rgba_thumbnail_preserves_aspect_swizzles_and_reads_cache_pr
         pid: 0,
         is_maximized: false,
         seq: 1,
+        normal_rect_px: None,
     };
     let (tw, th, rgba) =
         downscale_bgra_to_rgba_thumbnail(&wide_snap, 220, 140).expect("wide thumbnail");
@@ -109,6 +111,7 @@ fn downscale_bgra_to_rgba_thumbnail_preserves_aspect_swizzles_and_reads_cache_pr
         pid: 0,
         is_maximized: false,
         seq: 2,
+        normal_rect_px: None,
     };
     let (tw2, th2, _) =
         downscale_bgra_to_rgba_thumbnail(&tall_snap, 220, 140).expect("tall thumbnail");
@@ -126,6 +129,7 @@ fn downscale_bgra_to_rgba_thumbnail_preserves_aspect_swizzles_and_reads_cache_pr
         pid: 999999,
         is_maximized: false,
         seq: 3,
+        normal_rect_px: None,
     };
     let mut cache = GenieSnapshotCache::new(4, 4 * 1024 * 1024, None);
     cache.insert_pre_capture(555, small_snap);
@@ -294,6 +298,7 @@ fn genie_hook_worker_bypasses_all_captures_and_triggers_when_animations_disabled
                 pid: 42,
                 is_maximized: false,
                 seq: 1,
+                normal_rect_px: None,
             })
         }
 

@@ -1134,9 +1134,22 @@ pub(crate) fn build_live_menubar_callbacks(
                 }
             }
 
+            let live_tooltip = rt_tray_hover
+                .tray_entries
+                .read()
+                .ok()
+                .and_then(|guard| {
+                    guard
+                        .iter()
+                        .find(|t| t.id == tray_id)
+                        .map(|t| t.tooltip.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| tooltip.to_string());
+
             show_tray_tooltip_bubble_on_monitor(
                 tray_id,
-                tooltip,
+                &live_tooltip,
                 anchor_x_dip,
                 Some(ctx),
                 &rt_tray_hover,

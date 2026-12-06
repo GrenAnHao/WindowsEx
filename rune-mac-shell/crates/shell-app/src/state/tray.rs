@@ -18,6 +18,10 @@ pub type TrayClickNotifyFn = Arc<dyn Fn(TrayRuntimeKey, &str) + Send + Sync>;
 
 /// Visual & interaction fingerprint of one MenuBar tray slot used to gate multi-monitor redraws
 /// (`0 fps` idle when unchanged; immediate all-`N` MenuBar wake on any revision/blink/blank/slot change).
+///
+/// For pixel-bearing or blank tray slots, background tooltip changes do not alter MenuBar visuals
+/// (`rt_tray.tray_entries` stores live tooltips read on hover), so `monogram_tooltip` is
+/// populated ONLY when falling back to a text monogram (`!item.has_icon && !item.is_effectively_blank()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayUiSlotSig {
     pub id: String,
@@ -27,7 +31,7 @@ pub struct TrayUiSlotSig {
     pub frame_hash: u64,
     pub is_blank_frame: bool,
     pub is_blinking: bool,
-    pub tooltip: String,
+    pub monogram_tooltip: Option<String>,
 }
 
 /// Computes the visual/interaction diff fingerprint for a MenuBar tray item slice.
@@ -42,7 +46,8 @@ pub fn build_tray_ui_sigs(items: &[TrayIconViewItem]) -> Vec<TrayUiSlotSig> {
             frame_hash: item.frame_hash,
             is_blank_frame: item.is_blank_frame,
             is_blinking: item.is_blinking,
-            tooltip: item.tooltip.clone(),
+            monogram_tooltip: (!item.has_icon && !item.is_effectively_blank())
+                .then(|| item.tooltip.clone()),
         })
         .collect()
 }
@@ -197,7 +202,12 @@ impl ShellRuntime {
     where
         F: Fn() -> G + Send + Sync + Clone + 'static,
     {
+        let prev_resident = self.pinned_background_resident_app_ids();
         let (_ordered, ui_items, persisted_expanded) = self.apply_live_tray_entries(raw_items);
+        let next_resident = self.pinned_background_resident_app_ids();
+        if prev_resident != next_resident {
+            self.rebuild_and_push_dock_items();
+        }
         let next_sig = build_tray_ui_sigs(&ui_items);
         {
             let mut sig_guard = self

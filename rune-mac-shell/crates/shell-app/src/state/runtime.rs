@@ -341,6 +341,21 @@ pub struct ShellRuntime {
     pub(super) genie_client_slot: Mutex<Option<crate::genie_actor::GenieActorClient>>,
     pub(super) last_dock_activated_app: Mutex<Option<String>>,
     pub(super) pending_dock_press: Mutex<Option<DockPressSnapshot>>,
+    pub(super) last_known_main_windows:
+        RwLock<crate::os_services::app_activator::MainWindowMemory>,
+    pub(super) pending_launch_guard:
+        Mutex<crate::os_services::app_activator::PendingLaunchGuard>,
+    pub(super) tray_single_click_hijacked: Mutex<HashSet<String>>,
+    pub(super) middle_click_debounce:
+        Mutex<crate::os_services::app_activator::MiddleClickDebounceGuard>,
+    pub(super) dock_hide_progress_bits: AtomicU32,
+    pub(super) home_indicator_hwnds: RwLock<HashMap<isize, isize>>,
+    pub(super) last_cursor_sample_valid: AtomicBool,
+    pub(super) last_cursor_sample_x: AtomicI32,
+    pub(super) last_cursor_sample_y: AtomicI32,
+    pub(super) last_cursor_sample_ms: AtomicU64,
+    pub(super) pending_home_indicator_wake: Mutex<Option<HomeIndicatorWakeRequest>>,
+    pub(super) autohide_wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
 
@@ -682,6 +697,24 @@ impl ShellRuntime {
             genie_client_slot: Mutex::new(None),
             last_dock_activated_app: Mutex::new(None),
             pending_dock_press: Mutex::new(None),
+            last_known_main_windows: RwLock::new(
+                crate::os_services::app_activator::MainWindowMemory::default(),
+            ),
+            pending_launch_guard: Mutex::new(
+                crate::os_services::app_activator::PendingLaunchGuard::default(),
+            ),
+            tray_single_click_hijacked: Mutex::new(HashSet::new()),
+            middle_click_debounce: Mutex::new(
+                crate::os_services::app_activator::MiddleClickDebounceGuard::default(),
+            ),
+            dock_hide_progress_bits: AtomicU32::new(0.0f32.to_bits()),
+            home_indicator_hwnds: RwLock::new(HashMap::new()),
+            last_cursor_sample_valid: AtomicBool::new(false),
+            last_cursor_sample_x: AtomicI32::new(0),
+            last_cursor_sample_y: AtomicI32::new(0),
+            last_cursor_sample_ms: AtomicU64::new(0),
+            pending_home_indicator_wake: Mutex::new(None),
+            autohide_wake: Arc::new((Mutex::new(false), Condvar::new())),
         }
     }
 
@@ -883,6 +916,121 @@ impl ShellRuntime {
     #[inline]
     pub fn dock_hwnd(&self) -> isize {
         self.dock_hwnd.load(Ordering::Acquire)
+    }
+
+    /// Publishes the latest Dock hide progress (`0.0 = expanded .. 1.0 = retracted`) from `DockState`.
+    #[inline]
+    pub fn set_dock_hide_progress(&self, progress: f32) {
+        let clamped = if progress.is_finite() {
+            progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.dock_hide_progress_bits
+            .store(clamped.to_bits(), Ordering::Release);
+    }
+
+    /// Returns the latest published Dock hide progress (`0.0 = expanded .. 1.0 = retracted`).
+    #[inline]
+    pub fn dock_hide_progress(&self) -> f32 {
+        f32::from_bits(self.dock_hide_progress_bits.load(Ordering::Acquire))
+    }
+
+    /// Registers a per-monitor `HomeIndicator` overlay `HWND` and includes it in `own_hwnds`.
+    pub fn register_home_indicator_hwnd(&self, monitor_id: isize, hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        self.register_own_hwnd(hwnd);
+        self.home_indicator_hwnds
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(monitor_id, hwnd);
+    }
+
+    /// Unregisters a per-monitor `HomeIndicator` overlay `HWND` from tracking and `own_hwnds`.
+    pub fn unregister_home_indicator_hwnd(&self, monitor_id: isize, hwnd: isize) {
+        let mut guard = self
+            .home_indicator_hwnds
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.get(&monitor_id).copied() == Some(hwnd) || hwnd == 0 {
+            guard.remove(&monitor_id);
+        }
+        drop(guard);
+        if hwnd != 0 {
+            self.unregister_own_hwnd(hwnd);
+        }
+    }
+
+    /// Returns a snapshot of `(monitor_id, hwnd)` for all mounted `HomeIndicator` windows.
+    pub fn all_home_indicator_hwnds_with_monitors(&self) -> Vec<(isize, isize)> {
+        self.home_indicator_hwnds
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(&hmon, &hwnd)| (hmon, hwnd))
+            .collect()
+    }
+
+    /// Publishes the latest physical cursor sample `(x_px, y_px, monotonic_ms)` for velocity checks.
+    pub fn publish_cursor_sample(&self, x_px: i32, y_px: i32, now_ms: u64) {
+        self.last_cursor_sample_x.store(x_px, Ordering::Relaxed);
+        self.last_cursor_sample_y.store(y_px, Ordering::Relaxed);
+        self.last_cursor_sample_ms.store(now_ms, Ordering::Release);
+        self.last_cursor_sample_valid.store(true, Ordering::Release);
+    }
+
+    /// Returns the latest published cursor sample `(x_px, y_px, monotonic_ms)` if initialized.
+    pub fn last_cursor_sample(&self) -> Option<(i32, i32, u64)> {
+        if !self.last_cursor_sample_valid.load(Ordering::Acquire) {
+            return None;
+        }
+        let ms = self.last_cursor_sample_ms.load(Ordering::Acquire);
+        let x = self.last_cursor_sample_x.load(Ordering::Relaxed);
+        let y = self.last_cursor_sample_y.load(Ordering::Relaxed);
+        Some((x, y, ms))
+    }
+
+    /// Queues an immediate Home Indicator Dock wake/cross-monitor recall request and wakes the
+    /// background poller immediately.
+    pub fn request_home_indicator_dock_wake(&self, monitor_id: isize, now_ms: u64) {
+        *self
+            .pending_home_indicator_wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(HomeIndicatorWakeRequest { monitor_id, now_ms });
+        self.notify_autohide_poller();
+    }
+
+    /// Consumes the pending Home Indicator Dock wake/cross-monitor recall request, if any.
+    pub fn take_pending_home_indicator_dock_wake(&self) -> Option<HomeIndicatorWakeRequest> {
+        self.pending_home_indicator_wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    /// Wakes the auto-hide / fullscreen poller early (e.g. on instant `HomeIndicator` hit or shutdown).
+    pub fn notify_autohide_poller(&self) {
+        let (lock, cv) = &*self.autohide_wake;
+        if let Ok(mut woken) = lock.lock() {
+            *woken = true;
+            cv.notify_all();
+        }
+    }
+
+    /// Sleeps up to `timeout` on the auto-hide poller `Condvar` until woken by an instant trigger.
+    pub fn wait_autohide_poller_tick(&self, timeout: Duration) {
+        let (lock, cv) = &*self.autohide_wake;
+        if let Ok(mut woken) = lock.lock() {
+            if !*woken {
+                let (guard, _) = cv
+                    .wait_timeout(woken, timeout)
+                    .unwrap_or_else(|e| e.into_inner());
+                woken = guard;
+            }
+            *woken = false;
+        }
     }
 
 
@@ -1857,4 +2005,11 @@ impl ShellRuntime {
         merge_shortcut_and_uwp_entries(shortcuts, uwp, self.is_zh())
     }
 
+}
+
+/// Pending Home Indicator wake signal emitted on `WM_MOUSEMOVE` or 28 ms seam recheck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HomeIndicatorWakeRequest {
+    pub monitor_id: isize,
+    pub now_ms: u64,
 }

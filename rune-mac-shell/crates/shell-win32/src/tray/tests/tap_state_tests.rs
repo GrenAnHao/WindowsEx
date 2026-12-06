@@ -258,3 +258,100 @@ fn remove_tap_owner_evicts_crashed_app_icons() {
     let after_crash = state.remove_tap_owner(hwnd).expect("crash eviction commits");
     assert!(after_crash.is_empty());
 }
+
+#[test]
+fn tap_delta_tip_modify_preserves_icon_and_keeps_blink_off_intact() {
+    use crate::tray::tap_protocol::{TAP_NIF_ICON, TAP_NIF_TIP};
+
+    let mut state = make_hermetic_state();
+    let hwnd: isize = 0x0066_0001;
+    let uid: u32 = 12;
+    let blue = TapIconRgba {
+        width: 2,
+        height: 2,
+        pixels: vec![
+            0, 122, 255, 255, 0, 122, 255, 255, 0, 122, 255, 255, 0, 122, 255, 255,
+        ],
+    };
+    let add = TapNotifyIcon {
+        dw_message: TAP_NIM_ADD,
+        uid,
+        owner_hwnd: hwnd as i64,
+        u_flags: TAP_NIF_MESSAGE | TAP_NIF_TIP | TAP_NIF_ICON,
+        u_callback_message: 0x0455,
+        dw_state: 0,
+        dw_state_mask: 0,
+        u_timeout_or_version: 0,
+        dw_info_flags: 0,
+        guid_bytes: None,
+        tip: "CPU 10%".into(),
+        info: String::new(),
+        info_title: String::new(),
+        icon_rgba: Some(blue),
+    };
+    let (list1, _) = state.apply_tap_event(&add, r"C:\Apps\Argus.exe".into());
+    let list1 = list1.expect("NIM_ADD commits");
+    let initial_hash = list1[0].frame_hash;
+    let initial_rev = list1[0].frame_revision;
+    assert_ne!(initial_hash, BLANK_FRAME_HASH);
+    assert!(!list1[0].is_blank_frame);
+    assert!(list1[0].icon.is_some());
+
+    // Delta NIM_MODIFY with `NIF_ICON` stripped by `SlotDeduper` (`u_flags = TAP_NIF_TIP`,
+    // `icon_rgba = None`): must update tooltip while preserving pixels, hash, revision, and
+    // straight_icon_rgba for future balloons.
+    let tip_delta = TapNotifyIcon {
+        dw_message: TAP_NIM_MODIFY,
+        uid,
+        owner_hwnd: hwnd as i64,
+        u_flags: TAP_NIF_TIP,
+        u_callback_message: 0,
+        dw_state: 0,
+        dw_state_mask: 0,
+        u_timeout_or_version: 0,
+        dw_info_flags: 0,
+        guid_bytes: None,
+        tip: "CPU 11%".into(),
+        info: String::new(),
+        info_title: String::new(),
+        icon_rgba: None,
+    };
+    let (list2, _) = state.apply_tap_event(&tip_delta, String::new());
+    let list2 = list2.expect("tooltip change commits");
+    assert_eq!(list2[0].tooltip, "CPU 11%");
+    assert_eq!(list2[0].frame_hash, initial_hash);
+    assert_eq!(list2[0].frame_revision, initial_rev);
+    assert!(!list2[0].is_blank_frame);
+    assert!(list2[0].icon.is_some());
+    assert!(
+        state
+            .tap_items
+            .get(&list2[0].id)
+            .and_then(|r| r.straight_icon_rgba.as_ref())
+            .is_some()
+    );
+
+    // Explicit blink-off (`u_flags` retains `TAP_NIF_ICON`, `icon_rgba = None`) MUST still enter
+    // intentional blank state.
+    let blink_off = TapNotifyIcon {
+        dw_message: TAP_NIM_MODIFY,
+        uid,
+        owner_hwnd: hwnd as i64,
+        u_flags: TAP_NIF_ICON,
+        u_callback_message: 0,
+        dw_state: 0,
+        dw_state_mask: 0,
+        u_timeout_or_version: 0,
+        dw_info_flags: 0,
+        guid_bytes: None,
+        tip: String::new(),
+        info: String::new(),
+        info_title: String::new(),
+        icon_rgba: None,
+    };
+    let (list3, _) = state.apply_tap_event(&blink_off, String::new());
+    let list3 = list3.expect("explicit NIF_ICON + None enters blank frame");
+    assert!(list3[0].is_blank_frame);
+    assert!(list3[0].icon.is_none());
+    assert_eq!(list3[0].frame_hash, BLANK_FRAME_HASH);
+}

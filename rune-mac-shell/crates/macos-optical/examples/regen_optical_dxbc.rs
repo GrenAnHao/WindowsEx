@@ -66,6 +66,18 @@ fn main() {
             "conic_wheel.wgsl",
             "CONIC_WHEEL_DXBC_WGSL_BLAKE3",
         ),
+        (
+            macos_optical::OpticalShaderStage::SquircleIcon,
+            "squircle_icon",
+            "squircle_icon.wgsl",
+            "SQUIRCLE_ICON_DXBC_WGSL_BLAKE3",
+        ),
+        (
+            macos_optical::OpticalShaderStage::AnalyticDot,
+            "analytic_dot",
+            "analytic_dot.wgsl",
+            "ANALYTIC_DOT_DXBC_WGSL_BLAKE3",
+        ),
     ];
 
     let mut hash_file = String::from(

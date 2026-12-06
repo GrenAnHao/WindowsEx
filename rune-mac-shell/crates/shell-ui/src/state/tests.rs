@@ -421,10 +421,151 @@ fn dock_drag_threshold_clamping_swap_cancel_and_click_arbitration() {
     assert_eq!(state.items[1].app_id, "p2");
     assert!(reorders.lock().unwrap().is_empty());
 
-    // 4. Unpinned running apps cannot initiate pinned drag.
+    // 4. Unpinned running apps record a drag-to-pin candidate (never a pinned reorder); a plain
+    //    press-release stays a normal click.
     let u0_x = state.slot_anchor_x_dip(3);
-    assert!(!state.on_pointer_down_drag(u0_x, mid_y));
+    assert!(state.on_pointer_down_drag(u0_x, mid_y));
+    assert!(matches!(
+        state.drag.phase,
+        DockDragPhase::Pending {
+            from_unpinned: true,
+            ..
+        }
+    ));
+    assert_eq!(state.on_pointer_up_drag(), DockDragOutcome::NotDragged);
     assert!(!state.is_drag_pending_or_active());
+}
+
+fn drag_to_pin_fixture(
+    pins: Arc<std::sync::Mutex<Vec<(String, usize)>>>,
+    reorders: Arc<std::sync::Mutex<Vec<(usize, usize, String)>>>,
+) -> DockState {
+    let make_item = |id: &str, pinned: bool, running: bool| {
+        let mut it = DockItemState::new(id, id);
+        it.is_pinned = pinned;
+        it.is_running = running;
+        it
+    };
+    DockState::new(
+        vec![
+            make_item("p0", true, true),
+            make_item("p1", true, false),
+            make_item("p2", true, false),
+            make_item("u0", false, true),
+            make_item("u1", false, false),
+        ],
+        DockCallbacks {
+            on_pin_drag_in: Some(Arc::new(move |id, to| {
+                pins.lock().unwrap().push((id.to_string(), to));
+            })),
+            on_reorder_pin: Some(Arc::new(move |from, to, id| {
+                reorders.lock().unwrap().push((from, to, id.to_string()));
+            })),
+            ..Default::default()
+        },
+        (900.0, DOCK_WINDOW_HEIGHT_DIP),
+    )
+}
+
+fn dock_ids(state: &DockState) -> Vec<&str> {
+    state.items.iter().map(|i| i.app_id.as_str()).collect()
+}
+
+#[test]
+fn dock_drag_recent_app_into_pinned_zone_previews_and_pins_at_drop_slot() {
+    use std::sync::Mutex;
+
+    let pins = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let reorders = Arc::new(Mutex::new(Vec::<(usize, usize, String)>::new()));
+    let mut state = drag_to_pin_fixture(Arc::clone(&pins), Arc::clone(&reorders));
+    let mid_y = state.current_resting_bounds().y + 30.0;
+    let p0_x = state.slot_anchor_x_dip(0);
+    let p1_x = state.slot_anchor_x_dip(1);
+    let u1_x = state.slot_anchor_x_dip(4);
+
+    // Activating inside the running/recent zone does not touch the pinned zone yet.
+    assert!(state.on_pointer_down_drag(u1_x, mid_y));
+    assert!(state.on_pointer_move_drag(u1_x - 12.0, mid_y));
+    assert!(state.is_dragging());
+    assert_eq!(dock_ids(&state), vec!["p0", "p1", "p2", "u0", "u1"]);
+    assert_eq!(state.pinned_count(), 3);
+
+    // Crossing the pinned divider previews the icon between p0 and p1; siblings glide apart.
+    let drop_x = 0.5 * (p0_x + p1_x);
+    assert!(state.on_pointer_move_drag(drop_x, mid_y));
+    assert_eq!(dock_ids(&state), vec!["p0", "u1", "p1", "p2", "u0"]);
+    assert!(state.items[1].is_pinned, "dragged recent app previews as pinned");
+    assert_eq!(state.active_drag_slot_index(), Some(1));
+    assert!(state.has_active_drag_slide(), "shifted siblings must glide, not jump");
+
+    // A tracker refresh mid-drag (still reporting the app unpinned) keeps the preview.
+    let mut refreshed: Vec<DockItemState> = ["p0", "p1", "p2", "u0", "u1"]
+        .iter()
+        .map(|id| {
+            let mut it = DockItemState::new(*id, *id);
+            it.is_pinned = id.starts_with('p');
+            it
+        })
+        .collect();
+    refreshed[3].is_running = true;
+    state.set_items(refreshed);
+    assert!(state.is_dragging());
+    assert_eq!(dock_ids(&state), vec!["p0", "u1", "p1", "p2", "u0"]);
+    assert_eq!(state.active_drag_slot_index(), Some(1));
+
+    // Release persists exactly once at live pinned slot 1 and never as a pinned reorder.
+    assert!(pins.lock().unwrap().is_empty(), "zero mid-drag persistence");
+    assert_eq!(
+        state.on_pointer_up_drag(),
+        DockDragOutcome::Pinned {
+            app_id: "u1".to_string(),
+            to_index: 1,
+        }
+    );
+    assert_eq!(*pins.lock().unwrap(), vec![("u1".to_string(), 1)]);
+    assert!(reorders.lock().unwrap().is_empty());
+    assert!(state.take_suppressed_click());
+}
+
+#[test]
+fn dock_drag_running_app_back_out_of_pinned_zone_or_cancel_restores_slot() {
+    use std::sync::Mutex;
+
+    let pins = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let reorders = Arc::new(Mutex::new(Vec::<(usize, usize, String)>::new()));
+    let mut state = drag_to_pin_fixture(Arc::clone(&pins), Arc::clone(&reorders));
+    let mid_y = state.current_resting_bounds().y + 30.0;
+    let p0_x = state.slot_anchor_x_dip(0);
+    let u0_x = state.slot_anchor_x_dip(3);
+    let trash_x = state.slot_anchor_x_dip(5);
+
+    // Into the pinned zone (leftmost slot), then back out past the pinned zone.
+    assert!(state.on_pointer_down_drag(u0_x, mid_y));
+    assert!(state.on_pointer_move_drag(p0_x - 4.0, mid_y));
+    assert_eq!(dock_ids(&state), vec!["u0", "p0", "p1", "p2", "u1"]);
+    assert!(state.on_pointer_move_drag(trash_x, mid_y));
+    assert_eq!(dock_ids(&state), vec!["p0", "p1", "p2", "u0", "u1"]);
+    assert!(!state.items[3].is_pinned);
+    assert_eq!(state.on_pointer_up_drag(), DockDragOutcome::CancelledOrNoOp);
+    assert!(pins.lock().unwrap().is_empty());
+
+    for _ in 0..120 {
+        if !state.step_animations(1.0 / 60.0) {
+            break;
+        }
+    }
+
+    // Cancelling (Escape / capture loss) while previewed restores the original order too.
+    let u0_x = state.slot_anchor_x_dip(3);
+    assert!(state.on_pointer_down_drag(u0_x, mid_y));
+    assert!(state.on_pointer_move_drag(p0_x - 4.0, mid_y));
+    assert!(state.items[0].is_pinned);
+    state.cancel_drag();
+    assert!(!state.is_drag_pending_or_active());
+    assert_eq!(dock_ids(&state), vec!["p0", "p1", "p2", "u0", "u1"]);
+    assert_eq!(state.pinned_count(), 3);
+    assert!(pins.lock().unwrap().is_empty());
+    assert!(reorders.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1265,4 +1406,66 @@ fn win11_dock_suite4_critical_exit_zero_rebound_anchored_fisheye_and_hidden_flas
     // After hop finishes at 0.58s, settles cleanly.
     assert!(state.step_animations_at(dt, 10.60));
     assert!(!state.has_active_bounce() || state.slot_icon_lift_y(1).abs() < 1e-4);
+}
+
+#[test]
+fn patch_4_background_tray_resident_dot_opacity_and_middle_click_callback() {
+    use std::sync::Mutex;
+
+    let mut running = DockItemState::new("app.running", "Running App");
+    running.is_pinned = true;
+    running.is_running = true;
+
+    let mut resident = DockItemState::new("app.wechat", "微信");
+    resident.is_pinned = true;
+    resident.is_running = false;
+    resident.is_background_tray_resident = true;
+
+    let mut idle = DockItemState::new("app.idle", "Idle App");
+    idle.is_pinned = true;
+    idle.is_running = false;
+    idle.is_background_tray_resident = false;
+
+    let middle_hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let middle_cb = Arc::clone(&middle_hits);
+    let callbacks = DockCallbacks {
+        on_middle_click_app: Some(Arc::new(move |id| {
+            middle_cb.lock().unwrap().push(id.to_string());
+        })),
+        ..Default::default()
+    };
+
+    let mut state = DockState::new(
+        vec![running, resident, idle],
+        callbacks,
+        (900.0, DOCK_WINDOW_HEIGHT_DIP),
+    );
+    state.snap_auto_hidden(false);
+    let _ = state.step_animations_at(1.0 / 120.0, 0.0);
+
+    assert!(
+        (state.slot_dot_opacity(0) - 1.0).abs() < 1e-4,
+        "running app indicator dot must stay 1.0, got {}",
+        state.slot_dot_opacity(0)
+    );
+    assert!(
+        (state.slot_dot_opacity(1) - DOCK_BACKGROUND_RESIDENT_DOT_ALPHA).abs() < 1e-4,
+        "background tray-resident pinned app dot must render at 0.55, got {}",
+        state.slot_dot_opacity(1)
+    );
+    assert!(
+        state.slot_dot_opacity(2).abs() < 1e-4,
+        "non-running non-resident app dot must stay 0.0, got {}",
+        state.slot_dot_opacity(2)
+    );
+
+    if let Some(ref cb) = state.callbacks.on_middle_click_app {
+        cb("app.wechat");
+    }
+    assert_eq!(middle_hits.lock().unwrap().as_slice(), &["app.wechat"]);
+    assert_eq!(crate::i18n::ZH_CN_STRINGS.menu_show_main_window, "显示主窗口");
+    assert_eq!(
+        crate::i18n::EN_US_STRINGS.menu_show_main_window,
+        "Show Main Window"
+    );
 }

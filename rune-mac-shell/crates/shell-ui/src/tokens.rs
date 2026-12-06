@@ -685,6 +685,53 @@ pub const TOAST_BANNER_CLOSE_BUTTON_SIZE_DIP: f32 = 20.0;
 pub const TOAST_BANNER_CLOSE_BUTTON_OFFSET_DIP: f32 = -4.0;
 /// Default auto-dismiss lifetime (seconds) for an unhovered desktop toast banner (`5.0 s`).
 pub const TOAST_BANNER_DEFAULT_LIFETIME_SECS: f32 = 5.0;
+
+// ---------------------------------------------------------------------------
+// iPadOS-Style Bottom Home Indicator Tokens
+// ---------------------------------------------------------------------------
+
+/// Resting visual width of the bottom Home Indicator capsule in DIPs (`134.0 DIP`).
+pub const HOME_INDICATOR_WIDTH_DIP: f32 = 134.0;
+/// Visual height of the bottom Home Indicator capsule in DIPs (`5.0 DIP`).
+pub const HOME_INDICATOR_HEIGHT_DIP: f32 = 5.0;
+/// Full pill corner radius of the bottom Home Indicator capsule in DIPs (`2.5 DIP`).
+pub const HOME_INDICATOR_RADIUS_DIP: f32 = 2.5;
+/// Breathing clearance between capsule bottom edge and monitor bottom edge in DIPs (`7.0 DIP`).
+pub const HOME_INDICATOR_BOTTOM_GAP_DIP: f32 = 7.0;
+/// Outer stroke width framing the adaptive Home Indicator capsule in DIPs (`1.0 DIP`).
+pub const HOME_INDICATOR_STROKE_WIDTH_DIP: f32 = 1.0;
+/// Subtle bottom drop-shadow blur radius of the Home Indicator capsule in DIPs (`4.0 DIP`).
+pub const HOME_INDICATOR_SHADOW_BLUR_DIP: f32 = 4.0;
+/// Ergonomic `HTCLIENT` pointer trigger width centered on the capsule in DIPs (`168.0 DIP`).
+pub const HOME_INDICATOR_HIT_WIDTH_DIP: f32 = 168.0;
+/// Ergonomic `HTCLIENT` pointer trigger height flush against monitor bottom in DIPs (`16.0 DIP`).
+pub const HOME_INDICATOR_HIT_HEIGHT_DIP: f32 = 16.0;
+/// Lightweight topmost non-activating `HomeIndicatorWindow` logical width in DIPs (`180.0 DIP`).
+pub const HOME_INDICATOR_WINDOW_WIDTH_DIP: f32 = 180.0;
+/// Lightweight topmost non-activating `HomeIndicatorWindow` logical height in DIPs (`20.0 DIP`).
+pub const HOME_INDICATOR_WINDOW_HEIGHT_DIP: f32 = 20.0;
+/// Initial horizontal capsule width (DIPs) when emerging from screen bottom as Dock retracts.
+pub const HOME_INDICATOR_EMERGE_START_WIDTH_DIP: f32 = 96.0;
+/// Initial vertical downward offset (DIPs) when emerging from screen bottom as Dock retracts.
+pub const HOME_INDICATOR_EMERGE_OFFSET_Y_DIP: f32 = 8.0;
+/// Target expanded width (DIPs) when morphing horizontally into the waking Dock (`90 ms`).
+pub const HOME_INDICATOR_WAKE_EXPAND_WIDTH_DIP: f32 = 184.0;
+/// Initial high-clarity guidance opacity held for `2.5 s` after Dock retracts (`0.80`).
+pub const HOME_INDICATOR_ACTIVE_OPACITY: f32 = 0.80;
+/// Resting non-intrusive opacity under normal / maximized windows (`0.42`).
+pub const HOME_INDICATOR_IDLE_OPACITY: f32 = 0.42;
+/// Resting ultra-subtle opacity under normal `TrueFullscreen` windows with visible cursor (`0.28`).
+pub const HOME_INDICATOR_FULLSCREEN_IDLE_OPACITY: f32 = 0.28;
+/// Initial active hold duration (seconds) at `0.80` opacity before dimming (`2.5 s`).
+pub const HOME_INDICATOR_IDLE_DELAY_SECS: f32 = 2.5;
+/// Smooth dimming duration (seconds) from active `0.80` to idle `0.42`/`0.28` (`300 ms`).
+pub const HOME_INDICATOR_IDLE_FADE_SECS: f32 = 0.30;
+/// Wake morph expand + fade duration (seconds) when pointer triggers Dock reveal (`90 ms`).
+pub const HOME_INDICATOR_WAKE_FADE_SECS: f32 = 0.090;
+/// Soft fade-out duration (seconds) when immersive fullscreen game/video auto-hide engages (`140 ms`).
+pub const HOME_INDICATOR_IMMERSIVE_FADE_SECS: f32 = 0.140;
+/// Dock hide-retraction progress threshold (`60%`) at which the Home Indicator begins emerging.
+pub const HOME_INDICATOR_DOCK_RETRACT_EMERGE_PROGRESS: f32 = 0.60;
 /// Default maximum number of concurrently active desktop toast banners (`3`).
 pub const TOAST_BANNER_DEFAULT_MAX_ACTIVE: usize = 3;
 /// Width of the soft edge fade inside `POPOVER_SHADOW_MARGIN_DIP` for horizontal/top sides.

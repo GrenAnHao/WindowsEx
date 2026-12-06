@@ -85,6 +85,9 @@ impl SpotlightResultItem {
 
 /// Callback receiving a string payload (query text, result id, or calculator value).
 pub type SpotlightStringCallback = Arc<dyn Fn(&str) + Send + Sync>;
+/// Synchronous query callback returning `(ranked_results, optional_calculator_value)` inline on the UI thread.
+pub type SpotlightSyncQueryCallback =
+    Arc<dyn Fn(&str) -> (Vec<SpotlightResultItem>, Option<String>) + Send + Sync>;
 /// Zero-argument Spotlight callback (e.g., dismiss).
 pub type SpotlightSimpleCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -93,6 +96,9 @@ pub type SpotlightSimpleCallback = Arc<dyn Fn() + Send + Sync>;
 pub struct SpotlightCallbacks {
     /// Fired whenever the search query text changes.
     pub on_query_change: Option<SpotlightStringCallback>,
+    /// Optional synchronous query callback updating `results` and `calculator_result` immediately
+    /// on input change before an immediate `Enter` submit can read stale state.
+    pub on_query_change_sync: Option<SpotlightSyncQueryCallback>,
     /// Fired with the activated result's `id` on `Enter` or row click.
     pub on_activate_result: Option<SpotlightStringCallback>,
     /// Fired with the formatted calculator value when copying the calculator banner (click or
@@ -221,8 +227,17 @@ impl SpotlightState {
         self.focus = SpotlightFocus::Result(0);
     }
 
+    fn dispatch_query_change(&mut self) {
+        if let Some(cb) = self.callbacks.on_query_change_sync.clone() {
+            let (items, calc) = cb(&self.query.text);
+            self.set_results(items, calc);
+        } else if let Some(cb) = &self.callbacks.on_query_change {
+            cb(&self.query.text);
+        }
+    }
+
     /// Clears the search query, results, and calculator banner while keeping the input focused
-    /// and firing `callbacks.on_query_change("")`.
+    /// and dispatching query update callbacks.
     pub fn clear_query(&mut self) {
         self.query.clear();
         self.query.focused = true;
@@ -230,9 +245,7 @@ impl SpotlightState {
         self.results.clear();
         self.selected_index = 0;
         self.focus = SpotlightFocus::Result(0);
-        if let Some(cb) = &self.callbacks.on_query_change {
-            cb("");
-        }
+        self.dispatch_query_change();
     }
 
     /// Resets query, selection, focus, bumps `open_generation` so `spotlight-card-{gen}` always
@@ -437,9 +450,7 @@ pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
         })
         .on_input_change(|state: &mut SpotlightState, _tx: &mut Tx| {
             state.selected_index = 0;
-            if let Some(cb) = &state.callbacks.on_query_change {
-                cb(&state.query.text);
-            }
+            state.dispatch_query_change();
         })
         .on_submit(|state: &mut SpotlightState, _tx: &mut Tx| {
             state.activate_selected();
@@ -914,5 +925,35 @@ mod tests {
         assert!(rt.state.calculator_result.is_none());
         assert_eq!(queries.lock().unwrap().as_slice(), &[""]);
         assert!(rt.find("spotlight-clear-btn").is_none());
+    }
+
+    #[test]
+    fn spotlight_sync_query_change_updates_results_before_immediate_enter() {
+        let activated = Arc::new(Mutex::new(Vec::<String>::new()));
+        let act_cb = Arc::clone(&activated);
+
+        let mut st = SpotlightState::new(SpotlightCallbacks {
+            on_query_change_sync: Some(Arc::new(|q| {
+                let items = match q {
+                    "term" => vec![SpotlightResultItem::new("app:terminal", "Terminal", "App")],
+                    _ => vec![SpotlightResultItem::new("win:old", "Old Window", "Open Window")],
+                };
+                (items, None)
+            })),
+            on_activate_result: Some(Arc::new(move |id| {
+                act_cb.lock().unwrap().push(id.to_string());
+            })),
+            ..Default::default()
+        });
+        st.set_results(
+            vec![SpotlightResultItem::new("win:old", "Old Window", "Open Window")],
+            None,
+        );
+        st.query.replace_text("term");
+        st.selected_index = 0;
+        st.dispatch_query_change();
+        st.activate_selected();
+
+        assert_eq!(activated.lock().unwrap().as_slice(), &["app:terminal"]);
     }
 }

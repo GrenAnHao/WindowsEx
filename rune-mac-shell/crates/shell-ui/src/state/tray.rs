@@ -414,6 +414,7 @@ pub enum ShellAction {
     Sleep { skip_confirm: bool },
     Restart { skip_confirm: bool },
     ShutDown { skip_confirm: bool },
+    SignOut { skip_confirm: bool },
 }
 
 impl ShellAction {
@@ -452,6 +453,10 @@ impl ShellAction {
             }),
             "apple:shutdown_direct" => Some(Self::ShutDown { skip_confirm: true }),
             "apple:shutdown" => Some(Self::ShutDown {
+                skip_confirm: option_alt_held,
+            }),
+            "apple:sign_out_direct" => Some(Self::SignOut { skip_confirm: true }),
+            "apple:sign_out" => Some(Self::SignOut {
                 skip_confirm: option_alt_held,
             }),
             "win:close_all" => Some(Self::CloseAllWindows { app_id: None }),

@@ -943,3 +943,130 @@ fn normalize_icons_batch_parallel_preserves_order_and_builds_mipmaps() {
         );
     }
 }
+
+#[test]
+fn ico_decoder_maps_zero_dimension_to_256px_over_32_and_48() {
+    let mk_png = |dim: u32, r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut straight = Vec::with_capacity((dim * dim * 4) as usize);
+        for _ in 0..(dim * dim) {
+            straight.extend_from_slice(&[r, g, b, 255]);
+        }
+        crate::tray::encode_rgba_png_wic(dim, dim, &straight).expect("encode PNG frame")
+    };
+
+    let f32_png = mk_png(32, 230, 30, 30);
+    let f48_png = mk_png(48, 30, 220, 40);
+    let f256_png = mk_png(256, 25, 95, 240);
+
+    let frames: [(u8, &[u8]); 3] = [(32, &f32_png), (48, &f48_png), (0, &f256_png)];
+    let mut ico = Vec::new();
+    // ICONDIR header: reserved=0, type=1, count=3
+    ico.extend_from_slice(&0u16.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&(frames.len() as u16).to_le_bytes());
+
+    let mut offset = 6 + frames.len() * 16;
+    for &(b_dim, payload) in &frames {
+        ico.push(b_dim); // bWidth (0 == 256)
+        ico.push(b_dim); // bHeight (0 == 256)
+        ico.push(0); // bColorCount
+        ico.push(0); // bReserved
+        ico.extend_from_slice(&1u16.to_le_bytes()); // wPlanes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // wBitCount
+        ico.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += payload.len();
+    }
+    for &(_, payload) in &frames {
+        ico.extend_from_slice(payload);
+    }
+
+    let decoded = decode_largest_ico_or_image_bytes(&ico).expect("decode synthetic multi-frame .ico");
+    assert_eq!((decoded.width, decoded.height), (256, 256));
+    let center = pixel_at(&decoded, 128, 128);
+    assert_eq!(center[3], 255);
+    assert!(
+        center[2] > 220 && center[0] < 45 && center[1] < 120,
+        "must select 0x0 (256x256) blue frame over 32x32 and 48x48, got {center:?}"
+    );
+}
+
+fn nearest_upscale(native: &[u8], n: usize, side: usize, half_pixel: bool) -> Vec<u8> {
+    let map = |x: usize| {
+        if half_pixel {
+            ((2 * x + 1) * n) / (2 * side)
+        } else {
+            (x * n) / side
+        }
+    };
+    let mut out = vec![0u8; side * side * 4];
+    for y in 0..side {
+        for x in 0..side {
+            let s = (map(y) * n + map(x)) * 4;
+            let d = (y * side + x) * 4;
+            out[d..d + 4].copy_from_slice(&native[s..s + 4]);
+        }
+    }
+    out
+}
+
+fn legacy_native_icon(n: usize) -> Vec<u8> {
+    // Opaque disc with a 1px transparent margin and a two-tone split so blocks differ.
+    let mut px = vec![0u8; n * n * 4];
+    let c = n as f32 * 0.5;
+    for y in 0..n {
+        for x in 0..n {
+            let dx = x as f32 + 0.5 - c;
+            let dy = y as f32 + 0.5 - c;
+            if dx * dx + dy * dy <= (c - 1.0) * (c - 1.0) {
+                let i = (y * n + x) * 4;
+                let v = if x < n / 2 { [30, 140, 220, 255] } else { [240, 90, 40, 255] };
+                px[i..i + 4].copy_from_slice(&v);
+            }
+        }
+    }
+    px
+}
+
+#[test]
+fn collapse_nearest_upscale_recovers_integer_and_fractional_native_frames() {
+    for (n, half) in [(32usize, false), (48, false), (48, true), (24, true)] {
+        let native = legacy_native_icon(n);
+        let big = nearest_upscale(&native, n, 256, half);
+        let (side, small) =
+            collapse_nearest_upscale(256, 256, &big).expect("nearest blow-up must be detected");
+        assert_eq!(side as usize, n, "half_pixel={half}");
+        assert_eq!(small, native, "native {n}px frame must round-trip exactly");
+    }
+}
+
+#[test]
+fn collapse_nearest_upscale_ignores_antialiased_high_res_icons() {
+    // 256px anti-aliased disc: smooth edge coverage cannot be reproduced from any 16..64 grid.
+    let side = 256usize;
+    let mut px = vec![0u8; side * side * 4];
+    let c = side as f32 * 0.5;
+    for y in 0..side {
+        for x in 0..side {
+            let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+            let a = (110.0 - d + 0.5).clamp(0.0, 1.0);
+            let i = (y * side + x) * 4;
+            let a_u8 = (a * 255.0).round() as u8;
+            px[i..i + 4].copy_from_slice(&[a_u8, a_u8 / 2, a_u8 / 3, a_u8]);
+        }
+    }
+    assert!(collapse_nearest_upscale(256, 256, &px).is_none());
+}
+
+#[test]
+fn normalize_routes_nearest_upscaled_legacy_icon_through_lanczos_branch() {
+    let native = legacy_native_icon(32);
+    let big = nearest_upscale(&native, 32, 256, false);
+    let out = normalize_icon_to_square(256, 256, big);
+    assert_eq!((out.width, out.height), (256, 256));
+    // Branch A would stretch the blue disc edge to x ~= 23; Branch B shrinks the glyph to 148px
+    // on the silver plate, so (40, 128) must be plate, not blue glyph.
+    let i = (128 * 256 + 40) * 4;
+    let (r, g, a) = (out.pixels[i], out.pixels[i + 1], out.pixels[i + 3]);
+    assert!(a > 200 && r > 180 && g > 180, "expected silver plate, got rgba[{i}]={:?}", &out.pixels[i..i + 4]);
+}

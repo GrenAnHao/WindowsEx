@@ -234,6 +234,7 @@ fn genie_snapshot_cache_overwrites_moved_hwnd_and_prunes_dead_windows() {
         pid,
         is_maximized: false,
         seq: 0,
+        normal_rect_px: None,
     };
 
     let mut cache = GenieSnapshotCache::new(4, 1024 * 1024, Some(dir.clone()));
@@ -456,6 +457,7 @@ fn genie_snapshot_cache_rejects_pid_reused_hwnd_in_ram_and_disk() {
         pid: stale_pid,
         is_maximized: false,
         seq: 0,
+        normal_rect_px: None,
     };
 
     let mut cache = GenieSnapshotCache::new(4, 1024 * 1024, Some(dir.clone()));

@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use shell_compositor::GlobalHotkeyGuard;
+use shell_compositor::{GlobalHotkeyGuard, WinXHotkeyGuard};
 use shell_win32::{
     GenieMinimizeHook, GlobalHotkeyListener, InstanceReplaceListener, TrayTracker, WindowTracker,
 };
@@ -94,6 +94,7 @@ pub(crate) struct LiveServices {
     pub(crate) _tray_tracker: Option<Arc<TrayTracker>>,
     pub(crate) _hotkey: Option<GlobalHotkeyListener>,
     pub(crate) _window_cycle_hotkey: Option<GlobalHotkeyGuard>,
+    pub(crate) _win_x_hotkey: Option<WinXHotkeyGuard>,
     pub(crate) _replace_listener: Option<InstanceReplaceListener>,
     pub(crate) _genie_hook: Option<GenieMinimizeHook>,
     pub(crate) _genie_actor: Option<GenieActorGuard>,
@@ -113,6 +114,7 @@ impl LiveServices {
             _tray_tracker: None,
             _hotkey: None,
             _window_cycle_hotkey: None,
+            _win_x_hotkey: None,
             _replace_listener: None,
             _genie_hook: None,
             _genie_actor: None,
@@ -130,6 +132,7 @@ impl Drop for LiveServices {
         if let Some(rt) = self.runtime.take() {
             rt.set_os_services_hub(None);
             rt.notify_status_worker();
+            rt.notify_autohide_poller();
         }
         self._os_services_hub.take();
         if let Some(handle) = self.status_thread.take() {

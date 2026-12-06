@@ -16,11 +16,11 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetClientRect, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
 };
-use windows::core::{BOOL, HSTRING, Interface, PWSTR};
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
 
 use crate::raii::OwnedHandle;
 use crate::{
@@ -87,11 +87,80 @@ pub struct WindowFilterInput<'a> {
     pub class_name: &'a str,
 }
 
+/// Returns `true` when `hwnd` is an empty UWP/immersive shell host frame
+/// (`ApplicationFrameWindow` or `Windows.UI.Core.CoreWindow`) lacking `WS_EX_WINDOWEDGE`.
+#[inline]
+pub fn is_empty_immersive_shell_host(class_name: &str, ex_style: u32) -> bool {
+    matches!(
+        class_name,
+        "ApplicationFrameWindow" | "Windows.UI.Core.CoreWindow"
+    ) && (ex_style & WS_EX_WINDOWEDGE.0) == 0
+}
+
+/// Returns `true` when Win32 marked `hwnd` with the `ITaskList_Deleted` window property (closing
+/// or transitioning to background), matching ManagedShell's ghost-window exclusion rule.
+#[inline]
+pub fn has_tasklist_deleted_prop(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let h = HWND(hwnd as *mut c_void);
+    !unsafe { GetPropW(h, w!("ITaskList_Deleted")) }.is_invalid()
+}
+
+/// Extracts a normalized lowercase MSIX/UWP `PackageFamilyName` (`<Name>_<PublisherId>`) from
+/// either an AUMID (e.g. `Microsoft.WindowsTerminal_8wekyb3d8bbwe!App` or
+/// `shell:AppsFolder\...`) or a `\WindowsApps\<PackageFullName>\...` filesystem path.
+pub fn extract_msix_package_family_name(aumid_or_path: &str) -> Option<String> {
+    let trimmed = aumid_or_path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = if let Some(rest) = trimmed
+        .get(..17)
+        .filter(|p| p.eq_ignore_ascii_case("shell:appsfolder\\"))
+        .map(|_| &trimmed[17..])
+    {
+        rest.trim()
+    } else {
+        trimmed
+    };
+    let lower = stripped.to_ascii_lowercase().replace('/', "\\");
+
+    if let Some((pkg, _)) = lower.split_once('!')
+        && !pkg.contains('\\')
+        && let Some((_, pub_hash)) = pkg.rsplit_once('_')
+        && pub_hash.len() >= 11
+        && pub_hash.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Some(pkg.to_string());
+    }
+
+    if let Some(after) = lower
+        .split_once("\\windowsapps\\")
+        .map(|(_, rest)| rest)
+    {
+        let folder = after.split('\\').next().unwrap_or("");
+        let parts: Vec<&str> = folder.split('_').collect();
+        if parts.len() >= 3
+            && let (Some(name), Some(pub_hash)) = (parts.first(), parts.last())
+            && !name.is_empty()
+            && pub_hash.len() >= 11
+            && pub_hash.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Some(format!("{name}_{pub_hash}"));
+        }
+    }
+
+    None
+}
+
 /// Evaluates the exact Windows Taskbar visibility rules for a top-level window:
 /// - Must be visible (`IsWindowVisible`)
 /// - Must not belong to our own process
 /// - Must not be DWM-cloaked (`DWMWA_CLOAKED != 0`, filters background UWP frames)
 /// - Must not be `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Progman`, or `WorkerW`
+/// - Must not be an empty UWP shell host (`ApplicationFrameWindow` / `CoreWindow` without `WS_EX_WINDOWEDGE`)
 /// - Must not have `WS_EX_TOOLWINDOW`
 /// - Must not have `WS_EX_NOACTIVATE` unless `WS_EX_APPWINDOW` is also set
 /// - Must not have an owner (`GetWindow(GW_OWNER) != 0`) unless `WS_EX_APPWINDOW` is set
@@ -104,6 +173,10 @@ pub fn is_taskbar_eligible_window(input: &WindowFilterInput<'_>) -> bool {
         input.class_name,
         "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW"
     ) {
+        return false;
+    }
+
+    if is_empty_immersive_shell_host(input.class_name, input.ex_style) {
         return false;
     }
 
@@ -122,6 +195,16 @@ pub fn is_taskbar_eligible_window(input: &WindowFilterInput<'_>) -> bool {
     }
 
     true
+}
+
+/// Evaluates [`is_taskbar_eligible_window`] together with ManagedShell's `ITaskList_Deleted`
+/// window-property exclusion so closing/detaching ghost windows are rejected deterministically.
+#[inline]
+pub fn is_taskbar_eligible_window_with_props(
+    input: &WindowFilterInput<'_>,
+    has_tasklist_deleted: bool,
+) -> bool {
+    !has_tasklist_deleted && is_taskbar_eligible_window(input)
 }
 
 /// Parsed pinned taskbar `.lnk` shortcut.
@@ -151,7 +234,7 @@ pub struct RunningWindowInfo {
 }
 
 /// Normalizes a path string for case-insensitive comparison across pinned `.lnk` and running EXEs.
-pub(crate) fn normalize_path_key(path: &Path) -> String {
+pub fn normalize_path_key(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let trimmed = raw.trim();
     let without_ns = if let Some(unc) = trimmed
@@ -436,7 +519,7 @@ fn is_generic_wrapper_stem(stem: &str) -> bool {
     )
 }
 
-pub(crate) fn extract_app_install_dirs(norm_path: &str) -> Vec<String> {
+pub fn extract_app_install_dirs(norm_path: &str) -> Vec<String> {
     let p = Path::new(norm_path);
     let mut dirs = Vec::new();
     for anc in p.ancestors().skip(1).take(3) {
@@ -600,6 +683,27 @@ fn collect_pin_exe_paths<'a>(
     paths
 }
 
+/// Resolved shortcut metadata extracted from an on-disk `.lnk` file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShortcutTargetMeta {
+    pub exe_path: Option<PathBuf>,
+    pub aumid: Option<String>,
+    pub profile_directory: Option<String>,
+    pub squirrel_process_start: Option<String>,
+}
+
+/// Resolves executable target, AUMID, Chromium `--profile-directory`, and Squirrel
+/// `--processStart` metadata from `launch_path` when it points to an on-disk `.lnk`.
+pub fn resolve_shortcut_target_meta(launch_path: &Path) -> ShortcutTargetMeta {
+    let meta = resolve_lnk_if_existing(launch_path);
+    ShortcutTargetMeta {
+        exe_path: meta.exe_path,
+        aumid: meta.aumid,
+        profile_directory: meta.profile_directory,
+        squirrel_process_start: meta.squirrel_process_start,
+    }
+}
+
 fn resolve_lnk_if_existing(launch_path: &Path) -> LnkResolvedMeta {
     let is_lnk = launch_path
         .extension()
@@ -735,19 +839,52 @@ fn fallback_pinned_match_score_with_resolved(
         .or_else(|| normalize_optional_aumid(win.process_aumid.as_deref()))
         .or_else(|| normalize_optional_aumid(Some(&win.app_id)));
 
-    // Fallback tier 3: UWP package family (`pkg!...`).
-    if let Some(ref w_id) = win_effective_aumid
-        && let Some(w_pkg) = aumid_package_family(w_id)
+    // Fallback tier 3: MSIX / UWP package family (`pkg!...` or `\WindowsApps\<Pkg>_...`).
+    let mut win_pfns: Vec<String> = Vec::new();
+    if let Some(ref w_id) = win_effective_aumid {
+        if let Some(w_pkg) = aumid_package_family(w_id) {
+            win_pfns.push(w_pkg.to_string());
+        }
+        if let Some(pfn) = extract_msix_package_family_name(w_id)
+            && !win_pfns.contains(&pfn)
+        {
+            win_pfns.push(pfn);
+        }
+    }
+    if let Some(pfn) = win
+        .exe_path
+        .as_deref()
+        .and_then(|p| extract_msix_package_family_name(&p.to_string_lossy()))
+        && !win_pfns.contains(&pfn)
     {
-        let pin_pkg_matches = normalize_optional_aumid(Some(&pin.app_id))
-            .as_deref()
-            .and_then(aumid_package_family)
-            == Some(w_pkg)
-            || normalize_optional_aumid(resolved.aumid.as_deref())
-                .as_deref()
-                .and_then(aumid_package_family)
-                == Some(w_pkg);
-        if pin_pkg_matches {
+        win_pfns.push(pfn);
+    }
+    if !win_pfns.is_empty() {
+        let mut pin_pfns: Vec<String> = Vec::new();
+        for cand in [
+            normalize_optional_aumid(Some(&pin.app_id)),
+            normalize_optional_aumid(resolved.aumid.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(pkg) = aumid_package_family(&cand) {
+                pin_pfns.push(pkg.to_string());
+            }
+            if let Some(pfn) = extract_msix_package_family_name(&cand)
+                && !pin_pfns.contains(&pfn)
+            {
+                pin_pfns.push(pfn);
+            }
+        }
+        for p in &pin_raw_exes {
+            if let Some(pfn) = extract_msix_package_family_name(&p.to_string_lossy())
+                && !pin_pfns.contains(&pfn)
+            {
+                pin_pfns.push(pfn);
+            }
+        }
+        if pin_pfns.iter().any(|p| win_pfns.contains(p)) {
             return 3;
         }
     }
@@ -1001,6 +1138,7 @@ impl DockOrderTracker {
 
         let mut unpinned_entries: Vec<DockAppEntry> = Vec::new();
         let mut unpinned_id_to_idx: HashMap<String, usize> = HashMap::new();
+        let mut unpinned_pfn_to_idx: HashMap<String, usize> = HashMap::new();
         let mut unpinned_exe_to_idx: HashMap<String, usize> = HashMap::new();
         let mut unpinned_stem_to_idx: HashMap<String, usize> = HashMap::new();
         let mut active_unpinned_keys: HashSet<String> = HashSet::new();
@@ -1075,11 +1213,19 @@ impl DockOrderTracker {
             let win_aumid = normalize_optional_aumid(w.window_aumid.as_deref());
             let proc_aumid = normalize_optional_aumid(w.process_aumid.as_deref());
             let norm_id = win_aumid
-                .or(proc_aumid)
+                .clone()
+                .or_else(|| proc_aumid.clone())
                 .unwrap_or_else(|| normalize_app_id(&w.app_id));
             let win_aumid_fam = aumid_family_stem(&norm_id);
             let norm_exe = effective_exe.as_deref().map(normalize_path_key);
             let raw_norm_exe = w.exe_path.as_deref().map(normalize_path_key);
+            let win_pfn = win_aumid
+                .as_deref()
+                .and_then(extract_msix_package_family_name)
+                .or_else(|| proc_aumid.as_deref().and_then(extract_msix_package_family_name))
+                .or_else(|| extract_msix_package_family_name(&norm_id))
+                .or_else(|| norm_exe.as_deref().and_then(extract_msix_package_family_name))
+                .or_else(|| raw_norm_exe.as_deref().and_then(extract_msix_package_family_name));
             let helper_stem = w.exe_path.as_deref().and_then(helper_base_stem);
             let raw_stem = effective_exe
                 .as_deref()
@@ -1110,6 +1256,11 @@ impl DockOrderTracker {
                         .then(|| unpinned_id_to_idx.get(&norm_id).copied())
                         .flatten()
                         .or_else(|| {
+                            win_pfn
+                                .as_ref()
+                                .and_then(|pfn| unpinned_pfn_to_idx.get(pfn).copied())
+                        })
+                        .or_else(|| {
                             norm_exe
                                 .as_ref()
                                 .and_then(|exe| unpinned_exe_to_idx.get(exe).copied())
@@ -1136,6 +1287,8 @@ impl DockOrderTracker {
                     None => {
                         let canonical_id = if let Some(pk) = profile_key.clone() {
                             pk
+                        } else if !norm_id.is_empty() && (win_aumid.is_some() || proc_aumid.is_some()) {
+                            norm_id.clone()
                         } else if is_helper {
                             norm_exe
                                 .clone()
@@ -1170,6 +1323,11 @@ impl DockOrderTracker {
                         } else {
                             if !norm_id.is_empty() {
                                 unpinned_id_to_idx.entry(norm_id.clone()).or_insert(new_idx);
+                            }
+                            if let Some(ref pfn) = win_pfn
+                                && !pfn.is_empty()
+                            {
+                                unpinned_pfn_to_idx.entry(pfn.clone()).or_insert(new_idx);
                             }
                             if let Some(ref exe) = norm_exe
                                 && !exe.is_empty()
@@ -1448,7 +1606,7 @@ fn query_window_app_identity(hwnd: HWND) -> (Option<String>, Option<String>) {
     (aumid, profile_dir)
 }
 
-pub(super) fn query_window_aumid(hwnd: HWND) -> Option<String> {
+pub(crate) fn query_window_aumid(hwnd: HWND) -> Option<String> {
     query_window_app_identity(hwnd).0
 }
 
@@ -1552,6 +1710,9 @@ pub fn enumerate_taskbar_windows() -> Vec<RunningWindowInfo> {
         let is_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
         let app_hidden = crate::dock_click::is_hwnd_app_hidden(raw);
         if !is_visible && !app_hidden {
+            return BOOL(1);
+        }
+        if has_tasklist_deleted_prop(raw) {
             return BOOL(1);
         }
 

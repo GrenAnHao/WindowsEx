@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use rune::{
-    Color, Drag, El, Icon, Key, KeyEvent, Phase, ScrollFade, ScrollSpec, Shadow, TextStyle, Tx,
-    col, el, icon, row, spacer, text, text_input,
+    Color, Drag, El, Icon, Key, KeyEvent, Phase, ScrollFade, ScrollSpec, Shadow, Spring, TextStyle,
+    Tx, col, el, icon, row, spacer, text, text_input,
 };
 
 use crate::colors::{
@@ -1396,7 +1396,6 @@ pub(super) fn build_sound_sheet_content(
             el().absolute(0.0, 0.0)
                 .size(track_w, track_h)
                 .radius(12.0)
-                .clip_rounded(12.0)
                 .child(
                     el().absolute(0.0, 0.0)
                         .size(track_w, track_h)
@@ -1409,6 +1408,7 @@ pub(super) fn build_sound_sheet_content(
                         .size(fill_w, pointer_thumb_size)
                         .radius(pointer_thumb_size * 0.5)
                         .fill(fill_color)
+                        .motion(Spring::NONE)
                 })),
         )
         .child(build_cc_slider_thumb(

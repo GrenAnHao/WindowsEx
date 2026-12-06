@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use macos_optical::{MipmapIconHandle, MipmapIconPayload};
 use rune::Pixels;
 
 use crate::dock::{DOCK_DOT_LIGHT_LUMA_HIGH, DOCK_DOT_LIGHT_LUMA_LOW};
@@ -91,6 +92,47 @@ pub fn load_straight_rgba(pixels: &Pixels, width: u32, height: u32, rgba: Vec<u8
         return false;
     }
     let (sq_w, sq_h, sq_rgba) = pad_straight_rgba_to_square(width, height, rgba);
+    set_mipmapped_rgba(pixels, sq_w, sq_h, sq_rgba);
+    true
+}
+
+/// Builds the exact square-padded linear-premultiplied mip chain that
+/// [`load_straight_rgba_synced`] feeds a [`MipmapIconHandle`], without touching any UI handle.
+/// Mip generation costs milliseconds per icon, so callers run this on worker threads and later
+/// wrap the cached payload via [`MipmapIconHandle::from_payload`] in O(1).
+pub fn build_straight_rgba_mip_payload(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) -> Option<Arc<MipmapIconPayload>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if width == 0 || height == 0 || expected != Some(rgba.len()) {
+        return None;
+    }
+    let (sq_w, sq_h, sq_rgba) = pad_straight_rgba_to_square(width, height, rgba);
+    MipmapIconHandle::from_straight_rgba(sq_w, sq_h, &sq_rgba).snapshot()
+}
+
+/// Normalizes non-square straight-alpha sRGB `RGBA8` pixels onto a centered `1:1` square canvas
+/// and uploads them into both Rune's [`Pixels`] handle and a GPU linear-premultiplied
+/// [`MipmapIconHandle`].
+pub fn load_straight_rgba_synced(
+    pixels: &Pixels,
+    gpu_icon: &MipmapIconHandle,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) -> bool {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if width == 0 || height == 0 || expected != Some(rgba.len()) {
+        return false;
+    }
+    let (sq_w, sq_h, sq_rgba) = pad_straight_rgba_to_square(width, height, rgba);
+    gpu_icon.set_straight_rgba(sq_w, sq_h, &sq_rgba);
     set_mipmapped_rgba(pixels, sq_w, sq_h, sq_rgba);
     true
 }

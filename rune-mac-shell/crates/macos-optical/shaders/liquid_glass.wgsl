@@ -329,6 +329,55 @@ fn sd_popover_12way(
     return smin_quad(d_body, d_arrow, neck_k);
 }
 
+fn smooth_inner_ring(d: f32, sw: f32) -> f32 {
+    return smoothstep(0.0, -0.70, d) * smoothstep(-sw - 0.70, -sw, d);
+}
+
+// Exact Euclidean SDF for an isosceles triangle with apex `(0, 0)`, base `y = q.y`, and
+// base half-width `q.x` (negative inside, positive outside; `q.x == q.y` yields exact 45° flanks).
+fn sd_isosceles_triangle(p_in: vec2<f32>, q: vec2<f32>) -> f32 {
+    let t = vec2<f32>(abs(p_in.x), p_in.y);
+    let dot_q = max(dot(q, q), 1e-6);
+    let a = t - q * clamp(dot(t, q) / dot_q, 0.0, 1.0);
+    let b = t - q * vec2<f32>(clamp(t.x / max(q.x, 1e-6), 0.0, 1.0), 1.0);
+    let d2 = min(
+        vec2<f32>(dot(a, a), -(t.x * q.y - t.y * q.x)),
+        vec2<f32>(dot(b, b), -(t.y - q.y)),
+    );
+    return -sqrt(max(d2.x, 0.0)) * sign(d2.y);
+}
+
+// Single-pass analytic conjoined SDF (`sd_rounded` capsule/box + 45° rounded-tip pointer +
+// smooth neck fillet) used for compact hover tooltips (`Weixin`).
+fn sd_compact_tooltip(
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    corner_r: f32,
+    edge: u32,
+    arrow_offset: f32,
+    s: f32,
+) -> f32 {
+    let d_body = sd_rounded(p, half_size, vec4<f32>(min(corner_r, min(half_size.x, half_size.y))));
+    var q = vec2<f32>(0.0);
+    if (edge == 0u) {
+        q = vec2<f32>(p.x - arrow_offset, -(p.y + half_size.y));
+    } else if (edge == 1u) {
+        q = vec2<f32>(p.x - arrow_offset, p.y - half_size.y);
+    } else if (edge == 2u) {
+        q = vec2<f32>(p.y - arrow_offset, -(p.x + half_size.x));
+    } else {
+        q = vec2<f32>(p.y - arrow_offset, p.x - half_size.x);
+    }
+    let arrow_h = 6.0 * s;
+    let tip_r = 1.5 * s;
+    let neck_k = 2.0 * s;
+    let h_c = max(arrow_h - tip_r, 1.0);
+    let sink = 4.0 * s;
+    let tri_h = h_c + sink;
+    let d_tri = sd_isosceles_triangle(vec2<f32>(q.x, h_c - q.y), vec2<f32>(tri_h, tri_h)) - tip_r;
+    return smin_quad(d_body, d_tri, neck_k);
+}
+
 fn glass_sdf(p_screen: vec2<f32>) -> f32 {
     let half = u.rect_px.zw * 0.5;
     let center = u.rect_px.xy + half;
@@ -348,11 +397,19 @@ fn glass_sdf(p_screen: vec2<f32>) -> f32 {
     }
 
     if ((flags & 16u) != 0u) {
-        // Unified single-pass 12-way Popover SDF (`sd_squircle` + `sd_rounded_popover_arrow` + `smin_quad`).
+        // Unified single-pass 12-way Popover / Compact Conjoined Tooltip SDF.
         let s = u.shape_params.y;
         let edge = u32(u.stroke_cartouche.z + 0.5);
-        let arrow_side = edge + 1u; // 1u=Top, 2u=Bottom, 3u=Left, 4u=Right
         let corner_r = min(abs(u.radii_px.x), min(half.x, half.y));
+        if ((flags & 2048u) != 0u) {
+            let edge_half = select(half.x, half.y, edge >= 2u);
+            let min_edge_inset = corner_r + 8.5 * s + 2.0 * s;
+            let safe_inset = min(min_edge_inset, edge_half);
+            let max_off = max(edge_half - safe_inset, 0.0);
+            let arrow_off = clamp(u.stroke_cartouche.w * s, -max_off, max_off);
+            return sd_compact_tooltip(rel_eval, half, corner_r, edge, arrow_off, s) * metric;
+        }
+        let arrow_side = edge + 1u; // 1u=Top, 2u=Bottom, 3u=Left, 4u=Right
         let arrow_w = 22.0 * s;
         let arrow_h = 11.0 * s;
         let tip_r = 2.5 * s;
@@ -566,7 +623,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let has_unified_drop_shadow = (flags & 256u) != 0u;
 
     let d = glass_sdf(p);
-    let cov = clamp(0.5 - d, 0.0, 1.0) * u.shape_params.w;
+    let cov = smoothstep(0.70, -0.70, d) * u.shape_params.w;
 
     // Exterior SDF shadow strictly outside the unified contour (`*(1.0 - cov)` -> zero throat seam!):
     // - `has_hollow_shadow` (`MagnifyLens` Layer 1): hollow 1px-stroke Gaussian ring.
@@ -603,7 +660,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         var matte = select(default_matte, u.base_fill0_rgba.rgb, u.base_fill0_rgba.a >= 0.95);
         let matte_a = max(u.base_fill0_rgba.a, 0.96);
         let sw = max(u.stroke_cartouche.x, select(1.0, 1.5, high_contrast)) * s;
-        let ring = clamp(0.5 - abs(d + sw * 0.5) + sw * 0.5, 0.0, 1.0);
+        let ring = smooth_inner_ring(d, sw);
         let matte_luma = dot(matte, vec3<f32>(0.2126, 0.7152, 0.0722));
         let light_surface = matte_luma > 0.65;
         let rim_col = select(vec3<f32>(1.0), vec3<f32>(0.0), light_surface);
@@ -689,7 +746,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             let spec_w = (primary_lobe + opposite_lobe) * rim_band * spec_op;
 
             let stroke_w = 0.5 * s;
-            let inner_rim = clamp(0.5 - abs(d + stroke_w * 0.5) + stroke_w * 0.5, 0.0, 1.0)
+            let inner_rim = smooth_inner_ring(d, stroke_w)
                 * (0.14 + 0.48 * (primary_lobe + opposite_lobe))
                 * spec_op;
 
@@ -706,7 +763,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
             // Crisp 0.5pt edge definition over bright white light-mode paper without touching center pixels.
             if (!dark_mode) {
-                let edge_mask = clamp(0.5 - abs(d + stroke_w * 0.5) + stroke_w * 0.5, 0.0, 1.0);
+                let edge_mask = smooth_inner_ring(d, stroke_w);
                 let dark_edge = edge_mask * 0.11 * spec_op;
                 if (dark_edge > 1e-4) {
                     glass = vec4<f32>(max(glass.rgb - vec3<f32>(dark_edge), vec3<f32>(0.0)), glass.a);
@@ -717,7 +774,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // Optional explicit stroke (used by high contrast or calibrated component bezels).
         let sw_p = u.stroke_cartouche.x * s;
         if (sw_p > 0.0 && u.stroke_cartouche.y > 0.0) {
-            let ring = clamp(0.5 - abs(d + sw_p * 0.5) + sw_p * 0.5, 0.0, 1.0);
+            let ring = smooth_inner_ring(d, sw_p);
             let stroke_col = select(vec3<f32>(0.80), vec3<f32>(0.65), dark_mode);
             glass = apply_blend_srgba(glass, stroke_col, u.stroke_cartouche.y * ring, u.blend_modes.w);
         }
@@ -899,12 +956,32 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Optional inside hairline contour stroke (e.g. MagnifyLens 0.5px #CCCCCC LINEAR_BURN).
+    // Optional inside hairline contour stroke:
+    // - `flags & 1024u`: single-pass top-lit specular clear-coat capsule rim (zero 2x2 fwidth stepping).
+    // - `flags & 2048u`: unified conjoined tooltip hairline sharing the exact union SDF `d`.
+    // - default: legacy 0.5px `#CCCCCC` contour (`MagnifyLens`).
     let sw = u.stroke_cartouche.x * s;
     if (sw > 0.0 && u.stroke_cartouche.y > 0.0) {
-        let ring = clamp(0.5 - abs(d + sw * 0.5) + sw * 0.5, 0.0, 1.0);
-        let stroke_col = select(vec3<f32>(0.80), vec3<f32>(0.65), dark_mode);
-        glass = apply_blend_srgba(glass, stroke_col, u.stroke_cartouche.y * ring, u.blend_modes.w);
+        let ring = smooth_inner_ring(d, sw);
+        if ((flags & 1024u) != 0u) {
+            let half_h = max(u.rect_px.w * 0.5, 1.0);
+            let rel_y = p.y - (u.rect_px.y + half_h);
+            let t_y = clamp((rel_y + half_h) / (2.0 * half_h), 0.0, 1.0);
+            let spec_fall = mix(1.0, select(0.38, 0.32, dark_mode), t_y);
+            let rim_col = select(vec3<f32>(0.96, 0.97, 1.0), vec3<f32>(1.0), dark_mode);
+            glass = apply_blend_srgba(
+                glass,
+                rim_col,
+                clamp(u.stroke_cartouche.y * spec_fall * ring, 0.0, 1.0),
+                u.blend_modes.w,
+            );
+        } else if ((flags & 2048u) != 0u) {
+            let rim_col = select(vec3<f32>(0.0), vec3<f32>(1.0), dark_mode);
+            glass = apply_blend_srgba(glass, rim_col, clamp(u.stroke_cartouche.y * ring, 0.0, 1.0), u.blend_modes.w);
+        } else {
+            let stroke_col = select(vec3<f32>(0.80), vec3<f32>(0.65), dark_mode);
+            glass = apply_blend_srgba(glass, stroke_col, u.stroke_cartouche.y * ring, u.blend_modes.w);
+        }
     }
 
     let out_rgb = select(to_lin3(glass.rgb), glass.rgb, u.viewport_flags.z > 0.5);

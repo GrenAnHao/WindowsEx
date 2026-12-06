@@ -11,12 +11,14 @@ use shell_compositor::{
     RectPx, compute_popover_rect_px, configure_popover_window,
     expand_card_rect_with_shadow_margin_px, get_hwnd_dpi_scale, get_primary_monitor_bounds_px,
     hide_overlay_window, is_alt_key_down, local_dip_rect_to_screen_px,
-    show_popover_window_with_margin, sync_window_click_through_ex_style, sync_window_dpi_scale,
+    show_popover_window_with_margin, show_popover_window_with_regions,
+    sync_window_click_through_ex_style, sync_window_dpi_scale,
 };
 use shell_ui::{
-    DOCK_BOTTOM_MARGIN_DIP, MENUBAR_HEIGHT_DIP, MenuBarTriggerKind, MenuItemHit,
-    NetworkMenuState, POPOVER_SHADOW_MARGIN_DIP, PopoverContent, UiLocale,
-    compute_popover_size_dip, hit_test_menu_item_at,
+    DOCK_BOTTOM_MARGIN_DIP, MENUBAR_HEIGHT_DIP, MenuBarTriggerKind, MenuItemHit, MenuSubmenuSide,
+    NetworkMenuState, POPOVER_SHADOW_MARGIN_DIP, POPOVER_SUBMENU_GAP_DIP, PopoverContent, UiLocale,
+    compute_max_submenu_width_dip, compute_menu_submenu_layout_dip, compute_popover_size_dip,
+    hit_test_menu_item_at, hit_test_menu_with_submenu_at,
     menubar::{menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor},
     popover_corner_radius_dip,
 };
@@ -314,6 +316,7 @@ pub(super) fn build_popover_dismiss_target(
         PopoverDismissTarget {
             popover_hwnd,
             fallback_popover_rect_px,
+            extra_popover_rects_px: Vec::new(),
             trigger_owner_hwnd,
             trigger_local_rects_dip,
             fallback_trigger_rects_px,
@@ -360,6 +363,7 @@ pub(super) fn build_popover_dismiss_target(
         PopoverDismissTarget {
             popover_hwnd,
             fallback_popover_rect_px,
+            extra_popover_rects_px: Vec::new(),
             trigger_owner_hwnd,
             trigger_local_rects_dip,
             fallback_trigger_rects_px,
@@ -397,6 +401,11 @@ pub struct PopoverController {
     pub(super) active_source: Option<ActivePopoverSource>,
     pub(super) active_content: Option<PopoverContent>,
     active_card_rect_px: Option<RectPx>,
+    active_open_submenu: Option<usize>,
+    active_submenu_side: MenuSubmenuSide,
+    active_parent_card_rect_px: Option<RectPx>,
+    active_submenu_card_rect_px: Option<RectPx>,
+    active_dismiss_target: Option<PopoverDismissTarget>,
     last_anchor: Option<PopoverAnchor>,
     last_monitor_ctx: Option<PopoverMonitorContext>,
     dismiss_generation: u64,
@@ -423,6 +432,11 @@ impl PopoverController {
             active_source: None,
             active_content: None,
             active_card_rect_px: None,
+            active_open_submenu: None,
+            active_submenu_side: MenuSubmenuSide::Right,
+            active_parent_card_rect_px: None,
+            active_submenu_card_rect_px: None,
+            active_dismiss_target: None,
             last_anchor: None,
             last_monitor_ctx: None,
             dismiss_generation: 0,
@@ -488,6 +502,19 @@ impl PopoverController {
         self.active_card_rect_px
     }
 
+    /// Returns all active popover card physical screen rectangles (parent + any open cascading
+    /// submenu card, excluding shadow margins).
+    pub fn active_card_rects_px(&self) -> Vec<RectPx> {
+        let mut rects = Vec::with_capacity(2);
+        if let Some(parent) = self.active_parent_card_rect_px.or(self.active_card_rect_px) {
+            rects.push(parent);
+        }
+        if let Some(submenu) = self.active_submenu_card_rect_px {
+            rects.push(submenu);
+        }
+        rects
+    }
+
     /// Returns the currently displayed [`PopoverContent`], if any.
     #[allow(dead_code)]
     pub fn active_content(&self) -> Option<&PopoverContent> {
@@ -495,7 +522,7 @@ impl PopoverController {
     }
 
     /// Returns `true` when `(win_x_dip, win_y_dip)` in Popover-window DIPs falls inside the visible
-    /// inner card bounds (excluding any transparent `20 DIP` shadow margin).
+    /// inner card bounds (excluding any transparent `20 DIP` shadow margin and air gap).
     pub fn is_window_point_in_card_dip(&self, win_x_dip: f32, win_y_dip: f32) -> bool {
         let Some(ref content) = self.active_content else {
             return false;
@@ -503,7 +530,6 @@ impl PopoverController {
         if !win_x_dip.is_finite() || !win_y_dip.is_finite() {
             return false;
         }
-        let (cw, ch) = compute_popover_size_dip(content);
         let m = if self.release_on_close {
             POPOVER_SHADOW_MARGIN_DIP
         } else {
@@ -511,19 +537,43 @@ impl PopoverController {
         };
         let lx = win_x_dip - m;
         let ly = win_y_dip - m;
+        let contains_rect = |r: [f32; 4]| {
+            lx >= r[0] && lx <= r[0] + r[2] && ly >= r[1] && ly <= r[1] + r[3]
+        };
+        if let Some(layout) = compute_menu_submenu_layout_dip(
+            content,
+            self.active_open_submenu,
+            self.active_submenu_side,
+        ) {
+            return contains_rect(layout.parent_rect)
+                || layout.submenu_rect.is_some_and(contains_rect)
+                || layout.bridge_rect.is_some_and(contains_rect);
+        }
+        let (cw, ch) = compute_popover_size_dip(content);
         lx >= 0.0 && lx <= cw && ly >= 0.0 && ly <= ch
     }
 
-    /// Hit-tests the currently displayed menu at Popover-window DIP coordinates `(x_dip, y_dip)`.
+    /// Hit-tests the currently displayed menu at Popover-window DIP coordinates `(x_dip, y_dip)`,
+    /// including any open cascading submenu card.
     pub fn hit_test_active_menu(&self, x_dip: f32, y_dip: f32, alt_held: bool) -> Option<MenuItemHit> {
         let m = if self.release_on_close {
             POPOVER_SHADOW_MARGIN_DIP
         } else {
             0.0
         };
-        self.active_content
-            .as_ref()
-            .and_then(|c| hit_test_menu_item_at(c, x_dip - m, y_dip - m, alt_held))
+        let lx = x_dip - m;
+        let ly = y_dip - m;
+        self.active_content.as_ref().and_then(|c| match c {
+            PopoverContent::Menu { .. } => hit_test_menu_with_submenu_at(
+                c,
+                self.active_open_submenu,
+                self.active_submenu_side,
+                lx,
+                ly,
+                alt_held,
+            ),
+            _ => hit_test_menu_item_at(c, lx, ly, alt_held),
+        })
     }
 
     /// Clones the Rune `WindowHandle` and raw HWND for UI-thread scale resynchronization.
@@ -710,8 +760,12 @@ impl PopoverController {
                         }
                         MenuSurfaceEvent::MouseLeave => {
                             rt_ev.popover_handle.update_if(|st, tx| {
-                                if st.hovered_menu_index.is_some() && !st.active_slider_drag {
+                                if (st.hovered_menu_index.is_some()
+                                    || st.hovered_submenu_item_index.is_some())
+                                    && !st.active_slider_drag
+                                {
                                     st.hovered_menu_index = None;
+                                    st.hovered_submenu_item_index = None;
                                     tx.instant();
                                     true
                                 } else {
@@ -938,6 +992,10 @@ impl PopoverController {
         self.active_source = None;
         self.active_content = None;
         self.active_card_rect_px = None;
+        self.active_open_submenu = None;
+        self.active_submenu_card_rect_px = None;
+        self.active_parent_card_rect_px = None;
+        self.active_dismiss_target = None;
         self.last_monitor_ctx = None;
         *self.slider_rect_win_dip.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.pending_show = None;
@@ -1021,10 +1079,14 @@ impl PopoverController {
     ) {
         self.dismiss_generation = self.dismiss_generation.wrapping_add(1);
         let expected_gen = self.dismiss_generation;
+        let effective_target = self
+            .active_dismiss_target
+            .clone()
+            .unwrap_or(dismiss_target);
         let self_weak = Arc::downgrade(self_arc);
         let runtime_clone = Arc::clone(runtime);
         let rt_alt = Arc::clone(runtime);
-        let rearm_target = dismiss_target.clone();
+        let rearm_target = effective_target.clone();
         let on_dismiss = Arc::new(move || {
             let weak_ui = self_weak.clone();
             let rt_ui = Arc::clone(&runtime_clone);
@@ -1074,7 +1136,7 @@ impl PopoverController {
             })),
         };
         if let Ok(guard) = OutsideClickDismissGuard::start_with_callbacks(
-            dismiss_target,
+            effective_target,
             dismiss_options,
             on_dismiss,
         ) {
@@ -1348,7 +1410,7 @@ impl PopoverController {
 
         let next_content = match &source {
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::AppleMenu) => {
-                build_apple_popover_content(locale, runtime)
+                build_apple_popover_content(locale, &self.launcher_hotkey_label, runtime)
             }
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::WindowMenu) => {
                 build_window_popover_content(locale, runtime)
@@ -1707,6 +1769,29 @@ impl PopoverController {
         } else {
             0.0
         };
+        let (pre_monitor, pre_scale) = monitor_ctx
+            .map(|c| (c.monitor_bounds_px(), c.dpi_scale()))
+            .unwrap_or_else(|| {
+                (
+                    get_primary_monitor_bounds_px(),
+                    (runtime.current_layout().scale as f32).max(0.5),
+                )
+            });
+        let parent_card_rect_px = compute_popover_rect_px(anchor, size_dip, pre_monitor, pre_scale);
+        let max_sub_w = compute_max_submenu_width_dip(&content);
+        let submenu_side = if max_sub_w > 0.0 {
+            let right_avail_dip = (pre_monitor.right - parent_card_rect_px.right) as f32 / pre_scale;
+            let left_avail_dip = (parent_card_rect_px.left - pre_monitor.left) as f32 / pre_scale;
+            if right_avail_dip < max_sub_w + POPOVER_SUBMENU_GAP_DIP + 4.0
+                && left_avail_dip > right_avail_dip
+            {
+                MenuSubmenuSide::Left
+            } else {
+                MenuSubmenuSide::Right
+            }
+        } else {
+            MenuSubmenuSide::Right
+        };
         let cached_content = content.clone();
         if let Some(state) = state {
             state.set_locale(active_locale);
@@ -1715,6 +1800,7 @@ impl PopoverController {
             state.set_reduce_transparency(active_rt);
             state.set_option_alt_held(active_alt);
             state.set_shadow_margin_dip(shadow_margin);
+            state.set_submenu_side(submenu_side);
             if animate_entrance {
                 state.open(content);
             } else {
@@ -1728,6 +1814,7 @@ impl PopoverController {
                 state.set_reduce_transparency(active_rt);
                 state.set_option_alt_held(active_alt);
                 state.set_shadow_margin_dip(shadow_margin);
+                state.set_submenu_side(submenu_side);
                 if animate_entrance {
                     state.open(content);
                 } else {
@@ -1781,6 +1868,10 @@ impl PopoverController {
         }
         self.active_source = Some(source);
         self.active_content = Some(cached_content);
+        self.active_submenu_side = submenu_side;
+        self.active_open_submenu = None;
+        self.active_submenu_card_rect_px = None;
+        self.active_parent_card_rect_px = Some(parent_card_rect_px);
         self.last_anchor = Some(anchor);
         self.last_monitor_ctx = monitor_ctx;
         runtime.set_popover_open(true, is_dock_popover);
@@ -1875,6 +1966,9 @@ impl PopoverController {
         let (outer_rect_px, inner_card_client_rect_px) =
             expand_card_rect_with_shadow_margin_px(card_rect_px, POPOVER_SHADOW_MARGIN_DIP, scale);
         self.active_card_rect_px = Some(card_rect_px);
+        self.active_parent_card_rect_px = Some(card_rect_px);
+        self.active_submenu_card_rect_px = None;
+        self.active_open_submenu = None;
 
         if let Some(ref sub_arc) = self.surface_subclass
             && let Ok(sub) = sub_arc.lock()
@@ -1900,6 +1994,7 @@ impl PopoverController {
             dismiss_layout,
             scale,
         );
+        self.active_dismiss_target = Some(dismiss_target.clone());
 
         let outer_w_dip = (outer_rect_px.width() as f32) / scale;
         let outer_h_dip = (outer_rect_px.height() as f32) / scale;
@@ -1948,6 +2043,10 @@ impl PopoverController {
         ) {
             eprintln!("[shell-app] show_popover_window_with_margin failed: {err}");
             self.active_card_rect_px = None;
+            self.active_parent_card_rect_px = None;
+            self.active_submenu_card_rect_px = None;
+            self.active_open_submenu = None;
+            self.active_dismiss_target = None;
             runtime.set_popover_open(false, false);
             runtime.set_menubar_popover_open(false);
             runtime.set_control_center_open(false);
@@ -2079,6 +2178,10 @@ impl PopoverController {
         self.active_source = None;
         self.active_content = None;
         self.active_card_rect_px = None;
+        self.active_open_submenu = None;
+        self.active_submenu_card_rect_px = None;
+        self.active_parent_card_rect_px = None;
+        self.active_dismiss_target = None;
         self.last_monitor_ctx = None;
         *self
             .slider_rect_win_dip
@@ -2115,6 +2218,159 @@ impl PopoverController {
                 false
             }
         });
+    }
+
+    /// Resizes and repositions the shared `PopoverWindow` (`WM_NCHITTEST` interactive rects, dual
+    /// `HostBackdrop` clip visuals, and `OutsideClickDismissGuard` bounds) when a cascading
+    /// submenu opens or closes, keeping the parent card's screen origin invariant.
+    ///
+    /// Invoked from `PopoverState::on_submenu_changed`; MUST NEVER call `popover_handle.update`.
+    pub fn sync_submenu_geometry(
+        &mut self,
+        open_submenu_index: Option<usize>,
+        runtime: &ShellRuntime,
+    ) {
+        self.active_open_submenu = open_submenu_index;
+        if self.hwnd == 0 {
+            return;
+        }
+        let Some(ref content) = self.active_content else {
+            return;
+        };
+        let Some(parent_screen_px) = self.active_parent_card_rect_px else {
+            return;
+        };
+        let Some(layout) =
+            compute_menu_submenu_layout_dip(content, open_submenu_index, self.active_submenu_side)
+        else {
+            return;
+        };
+
+        let scale = self.dpi_scale.max(0.5);
+        let parent_off_x_px = (layout.parent_rect[0] * scale).round() as i32;
+        let parent_off_y_px = (layout.parent_rect[1] * scale).round() as i32;
+        let group_left = parent_screen_px.left - parent_off_x_px;
+        let group_top = parent_screen_px.top - parent_off_y_px;
+        let group_w_px = (layout.total_size.0 * scale).ceil().max(1.0) as i32;
+        let group_h_px = (layout.total_size.1 * scale).ceil().max(1.0) as i32;
+        let group_rect_px = RectPx::new(
+            group_left,
+            group_top,
+            group_left + group_w_px,
+            group_top + group_h_px,
+        );
+        let m = if self.release_on_close {
+            POPOVER_SHADOW_MARGIN_DIP
+        } else {
+            0.0
+        };
+        let (outer_rect_px, inner_group_client_px) =
+            expand_card_rect_with_shadow_margin_px(group_rect_px, m, scale);
+        let m_dip_x = inner_group_client_px.left as f32 / scale;
+        let m_dip_y = inner_group_client_px.top as f32 / scale;
+
+        let rect_dip_to_client_px = |r: [f32; 4]| -> RectPx {
+            RectPx::new(
+                inner_group_client_px.left + (r[0] * scale).round() as i32,
+                inner_group_client_px.top + (r[1] * scale).round() as i32,
+                inner_group_client_px.left + ((r[0] + r[2]) * scale).ceil() as i32,
+                inner_group_client_px.top + ((r[1] + r[3]) * scale).ceil() as i32,
+            )
+        };
+        let client_to_screen_px = |rc: RectPx| -> RectPx {
+            RectPx::new(
+                outer_rect_px.left + rc.left,
+                outer_rect_px.top + rc.top,
+                outer_rect_px.left + rc.right,
+                outer_rect_px.top + rc.bottom,
+            )
+        };
+
+        let mut interactive_client_rects = Vec::with_capacity(3);
+        let parent_client_px = rect_dip_to_client_px(layout.parent_rect);
+        interactive_client_rects.push(parent_client_px);
+
+        let corner_radius = popover_corner_radius_dip(content);
+        let mut backdrop_regions = Vec::with_capacity(2);
+        backdrop_regions.push((
+            m_dip_x + layout.parent_rect[0],
+            m_dip_y + layout.parent_rect[1],
+            layout.parent_rect[2],
+            layout.parent_rect[3],
+            corner_radius,
+        ));
+
+        let submenu_screen_px = layout.submenu_rect.map(|sr| {
+            let sr_client = rect_dip_to_client_px(sr);
+            interactive_client_rects.push(sr_client);
+            backdrop_regions.push((
+                m_dip_x + sr[0],
+                m_dip_y + sr[1],
+                sr[2],
+                sr[3],
+                corner_radius,
+            ));
+            client_to_screen_px(sr_client)
+        });
+        let bridge_screen_px = layout.bridge_rect.map(|br| {
+            let br_client = rect_dip_to_client_px(br);
+            interactive_client_rects.push(br_client);
+            client_to_screen_px(br_client)
+        });
+
+        self.active_card_rect_px = Some(parent_screen_px);
+        self.active_submenu_card_rect_px = submenu_screen_px;
+
+        if let Some(ref sub_arc) = self.surface_subclass
+            && let Ok(sub) = sub_arc.lock()
+        {
+            sub.set_interactive_client_rects(&interactive_client_rects);
+        }
+
+        let outer_w_dip = (outer_rect_px.width() as f32) / scale;
+        let outer_h_dip = (outer_rect_px.height() as f32) / scale;
+        if let Some(wh) = &self.window_handle {
+            wh.resize_instant((outer_w_dip, outer_h_dip));
+            wh.set_position((outer_rect_px.left, outer_rect_px.top));
+        }
+
+        let mut hidden_backdrop = None;
+        let active_backdrop = if runtime.effective_reduce_transparency() {
+            if let Some(bd) = self.backdrop.as_mut() {
+                let _ = bd.hide();
+            }
+            &mut hidden_backdrop
+        } else {
+            &mut self.backdrop
+        };
+        if let Err(err) = show_popover_window_with_regions(
+            self.hwnd,
+            active_backdrop,
+            outer_rect_px,
+            &backdrop_regions,
+            self.dpi_scale,
+        ) {
+            eprintln!(
+                "[shell-app] sync_submenu_geometry show_popover_window_with_regions failed: {err}"
+            );
+        }
+
+        if let Some(ref mut target) = self.active_dismiss_target {
+            target.fallback_popover_rect_px = parent_screen_px;
+            let mut extras = Vec::with_capacity(2);
+            if let Some(sub_px) = submenu_screen_px {
+                extras.push(sub_px);
+            }
+            if let Some(br_px) = bridge_screen_px {
+                extras.push(br_px);
+            }
+            target.extra_popover_rects_px = extras;
+            if let Some(guard) = self.dismiss_guard.as_ref()
+                && !guard.is_dismissed()
+            {
+                guard.update_target(target.clone());
+            }
+        }
     }
 
     pub fn launcher_hotkey_label(&self) -> &str {

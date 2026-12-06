@@ -14,6 +14,7 @@
 //!   `CoInitializeEx(None, COINIT_MULTITHREADED)` on entry — never on the UI/STA thread.
 //! - Refresh/scan paths are protected by RAII single-flight [`SingleFlightGuard`]s.
 
+pub mod app_activator;
 pub mod app_discovery;
 pub mod audio_endpoint;
 pub mod bluetooth;
@@ -35,6 +36,19 @@ pub mod wpn;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 
+#[allow(unused_imports)]
+pub use app_activator::{
+    ActivationOutcome, AppActivationBackend, AppExemption, AppIdentityKey, AppTargetSpec,
+    HiddenWindowCandidate, MIDDLE_CLICK_DEBOUNCE, MULTI_INSTANCE_IM_BLOCKLIST, MainWindowMemory,
+    MainWindowRecord, MiddleClickDebounceGuard, PENDING_LAUNCH_DEBOUNCE, PendingLaunchGuard,
+    ProcessRecord, ShowWindowCmd, TrayWakeTarget, WindowPlacementInfo,
+    activate_or_launch_from_runtime, canonical_app_identity_key, classify_app_exemption,
+    entry_matches_live_tray_icon, execute_activate_or_launch, is_excluded_auxiliary_exe,
+    is_multi_instance_im_blocklisted, is_safe_hidden_main_window_candidate,
+    is_tray_left_click_non_window_utility, is_verified_main_window_hwnd,
+    launch_new_instance_async, match_running_app_pids, quit_background_resident_app_async,
+    snapshot_current_session_processes, target_lookup_keys,
+};
 #[allow(unused_imports)]
 pub use app_discovery::{
     ActivationCallback, CatalogCandidate, DecodedRgbaLogo, MergedAppEntry, activate_application,
@@ -455,7 +469,7 @@ impl OsServicesHub {
             }))
         };
 
-        // 4. WinRT Bluetooth + Wi-Fi Radio watcher (also hydrates initial paired devices).
+        // 4. WinRT Wi-Fi Radio watcher + initial Bluetooth snapshot (Bluetooth avoids idle StateChanged polling).
         let radio_watcher = {
             let snap_bt = Arc::clone(&snapshot);
             let emit_bt = Arc::clone(&on_event);
@@ -471,10 +485,12 @@ impl OsServicesHub {
                         let snap_dev = Arc::clone(&snap_bt);
                         let emit_dev = Arc::clone(&emit_bt);
                         let _ = bluetooth::refresh_bluetooth_snapshot_async(move |bt_full| {
-                            if let Ok(mut guard) = snap_dev.write() {
-                                guard.bluetooth_devices = bt_full.clone();
-                            }
-                            (emit_dev)(OsServiceEvent::BluetoothDevicesChanged(bt_full));
+                            commit_bluetooth_devices_snapshot(
+                                &snap_dev,
+                                &*emit_dev,
+                                bt_full,
+                                false,
+                            );
                         });
                     }
                 }),
@@ -484,6 +500,17 @@ impl OsServicesHub {
                         guard.network = net.clone();
                     }
                     (emit_wifi)(OsServiceEvent::NetworkChanged(net));
+
+                    let snap_bt_refresh = Arc::clone(&snap_wifi);
+                    let emit_bt_refresh = Arc::clone(&emit_wifi);
+                    let _ = bluetooth::refresh_bluetooth_snapshot_async(move |bt_full| {
+                        commit_bluetooth_devices_snapshot(
+                            &snap_bt_refresh,
+                            &*emit_bt_refresh,
+                            bt_full,
+                            true,
+                        );
+                    });
                 }),
             )
         };
@@ -759,20 +786,7 @@ impl OsServicesHub {
         let snap = Arc::clone(&self.snapshot);
         let emit = Arc::clone(&self.on_event);
         bluetooth::set_bluetooth_enabled_async(enabled, move |_res, bt_full| {
-            let bt_basic = BluetoothStatusSnapshot {
-                available: bt_full.available,
-                enabled: bt_full.enabled,
-                radio_name: bt_full.radio_name.clone(),
-            };
-            if let Ok(mut guard) = snap.write() {
-                guard.bluetooth = bt_basic.clone();
-                guard.bluetooth_devices = bt_full.clone();
-                if !bt_full.enabled {
-                    guard.bluetooth_nearby.clear();
-                }
-            }
-            (emit)(OsServiceEvent::BluetoothChanged(bt_basic));
-            (emit)(OsServiceEvent::BluetoothDevicesChanged(bt_full));
+            commit_bluetooth_devices_snapshot(&snap, &*emit, bt_full, true);
         });
     }
 
@@ -781,17 +795,7 @@ impl OsServicesHub {
         let snap = Arc::clone(&self.snapshot);
         let emit = Arc::clone(&self.on_event);
         let _ = bluetooth::refresh_bluetooth_snapshot_async(move |bt_full| {
-            let bt_basic = BluetoothStatusSnapshot {
-                available: bt_full.available,
-                enabled: bt_full.enabled,
-                radio_name: bt_full.radio_name.clone(),
-            };
-            if let Ok(mut guard) = snap.write() {
-                guard.bluetooth = bt_basic.clone();
-                guard.bluetooth_devices = bt_full.clone();
-            }
-            (emit)(OsServiceEvent::BluetoothChanged(bt_basic));
-            (emit)(OsServiceEvent::BluetoothDevicesChanged(bt_full));
+            commit_bluetooth_devices_snapshot(&snap, &*emit, bt_full, true);
         });
     }
 
@@ -1063,6 +1067,30 @@ impl OsServicesHub {
     pub fn activate_app_async(&self, aumid: String) {
         app_discovery::activate_application_async(aumid, None);
     }
+}
+
+/// Updates cached Bluetooth radio + device state in `snapshot` and emits `BluetoothChanged` and
+/// `BluetoothDevicesChanged` consistently across initial hydration and on-demand refreshes.
+fn commit_bluetooth_devices_snapshot(
+    snapshot: &RwLock<SystemStatusSnapshot>,
+    on_event: &dyn Fn(OsServiceEvent),
+    bt_full: BluetoothDevicesSnapshot,
+    clear_nearby_when_off: bool,
+) {
+    let bt_basic = BluetoothStatusSnapshot {
+        available: bt_full.available,
+        enabled: bt_full.enabled,
+        radio_name: bt_full.radio_name.clone(),
+    };
+    if let Ok(mut guard) = snapshot.write() {
+        guard.bluetooth = bt_basic.clone();
+        guard.bluetooth_devices = bt_full.clone();
+        if clear_nearby_when_off && !bt_full.enabled {
+            guard.bluetooth_nearby.clear();
+        }
+    }
+    on_event(OsServiceEvent::BluetoothChanged(bt_basic));
+    on_event(OsServiceEvent::BluetoothDevicesChanged(bt_full));
 }
 
 #[cfg(test)]

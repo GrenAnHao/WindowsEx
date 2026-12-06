@@ -11,7 +11,7 @@ use shell_compositor::{
     BackdropRegion, BackdropStyle, DisplayChangeKind, HostBackdropController,
     InteractiveHitRegions, MenuDragTarget, MenuSurfaceEvent, MenuSurfaceSubclass, PendingDpiSlot,
     RectPx, ensure_menubar_overlay_topmost_interactive, get_hwnd_dpi_scale,
-    hit_test_menubar_and_popover_with_card_px, is_alt_key_down, set_menubar_fullscreen_hidden,
+    hit_test_menubar_and_popover_with_cards_px, is_alt_key_down, set_menubar_fullscreen_hidden,
 };
 use shell_ui::{
     DockLayoutConfig, MENUBAR_HEIGHT_DIP, MenuBarBackdropMode, MenuBarCallbacks,
@@ -550,7 +550,8 @@ impl MenuBarCompositorState {
                             false
                         });
                     }
-                    if !matches!(msg, 0x0201 | 0x0203) {
+                    let is_right_down = msg == 0x0204;
+                    if !is_right_down && !matches!(msg, 0x0201 | 0x0203) {
                         return;
                     }
                     rt_ev.set_active_focus_monitor(eff_mon_id);
@@ -565,7 +566,77 @@ impl MenuBarCompositorState {
                     let x_dip = client_x as f32 / eff_scale;
                     let y_dip = client_y as f32 / eff_scale;
                     let mb_ctx = current_menubar_ctx();
-                    match hit_test_trigger_for_monitor(eff_mon_id, is_primary, x_dip, y_dip) {
+                    let hit_trig = hit_test_trigger_for_monitor(eff_mon_id, is_primary, x_dip, y_dip);
+                    if is_right_down {
+                        if let Some(trig @ MenuBarPopoverTrigger::AppleMenu { .. }) = hit_trig {
+                            let sp_open = sp_ev.lock().is_ok_and(|sp| sp.is_open());
+                            if sp_open {
+                                SpotlightController::close_arc(&sp_ev, &rt_ev);
+                            }
+                            shell_win32::cancel_previous_tray_menu_owner();
+                            let already_apple = pop_ev.lock().is_ok_and(|p| {
+                                p.active_menubar_trigger() == Some(MenuBarTriggerKind::AppleMenu)
+                            });
+                            if already_apple {
+                                if let Ok(mut p) = pop_ev.lock() {
+                                    p.close(&rt_ev);
+                                }
+                                return;
+                            }
+                            if let Some((_, fsm_trig)) = menubar_trigger_to_session(trig) {
+                                let action = rt_ev.handle_menu_session(
+                                    MenuSessionEvent::PressMenuBarTrigger { trigger: fsm_trig },
+                                );
+                                match action {
+                                    MenuSessionAction::OpenPopover { .. } => {
+                                        handle_menubar_trigger_on_monitor(
+                                            trig,
+                                            Some(mb_ctx),
+                                            &rt_ev,
+                                            &pop_ev,
+                                            &sp_ev,
+                                        );
+                                        let _ = rt_ev.handle_menu_session(
+                                            MenuSessionEvent::ReleasePointer {
+                                                on_menubar_trigger: Some(fsm_trig),
+                                                in_menubar: true,
+                                                popover_hit: None,
+                                            },
+                                        );
+                                        if let Ok(p) = pop_ev.lock() {
+                                            p.sync_dismiss_guard_paused(&rt_ev);
+                                        }
+                                    }
+                                    MenuSessionAction::SwitchPopover { .. } => {
+                                        switch_menubar_menu_in_place_on_monitor(
+                                            trig,
+                                            Some(mb_ctx),
+                                            &rt_ev,
+                                            &pop_ev,
+                                        );
+                                        let _ = rt_ev.handle_menu_session(
+                                            MenuSessionEvent::ReleasePointer {
+                                                on_menubar_trigger: Some(fsm_trig),
+                                                in_menubar: true,
+                                                popover_hit: None,
+                                            },
+                                        );
+                                        if let Ok(p) = pop_ev.lock() {
+                                            p.sync_dismiss_guard_paused(&rt_ev);
+                                        }
+                                    }
+                                    MenuSessionAction::ClosePopover => {
+                                        if let Ok(mut p) = pop_ev.lock() {
+                                            p.close(&rt_ev);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    match hit_trig {
                         Some(MenuBarPopoverTrigger::Clock { .. }) if alt_down => {
                             let _ = rt_ev.toggle_do_not_disturb();
                             if rt_ev.is_notification_center_open()
@@ -655,14 +726,16 @@ impl MenuBarCompositorState {
                             return;
                         }
                         let pop_hwnd = rt_ev.popover_hwnd();
-                        let pop_card_rect =
-                            pop_ev.lock().ok().and_then(|p| p.active_card_rect_px());
-                        match hit_test_menubar_and_popover_with_card_px(
+                        let pop_card_rects = pop_ev
+                            .lock()
+                            .map(|p| p.active_card_rects_px())
+                            .unwrap_or_default();
+                        match hit_test_menubar_and_popover_with_cards_px(
                             screen_x,
                             screen_y,
                             hwnd,
                             pop_hwnd,
-                            pop_card_rect,
+                            &pop_card_rects,
                         ) {
                             MenuDragTarget::MenuBar { client_dip, .. } => {
                                 let fsm_opt = hit_test_trigger_for_monitor(
@@ -753,15 +826,18 @@ impl MenuBarCompositorState {
                         return;
                     }
                     let pop_hwnd = rt_ev.popover_hwnd();
-                    let pop_card_rect = pop_ev.lock().ok().and_then(|p| p.active_card_rect_px());
+                    let pop_card_rects = pop_ev
+                        .lock()
+                        .map(|p| p.active_card_rects_px())
+                        .unwrap_or_default();
                     let alt_held = rt_ev.is_option_alt_held();
                     let (on_menubar_trigger, in_menubar, popover_hit, pop_dip) =
-                        match hit_test_menubar_and_popover_with_card_px(
+                        match hit_test_menubar_and_popover_with_cards_px(
                             screen_x,
                             screen_y,
                             hwnd,
                             pop_hwnd,
-                            pop_card_rect,
+                            &pop_card_rects,
                         ) {
                             MenuDragTarget::MenuBar { client_dip, .. } => {
                                 let on_trig = hit_test_trigger_for_monitor(

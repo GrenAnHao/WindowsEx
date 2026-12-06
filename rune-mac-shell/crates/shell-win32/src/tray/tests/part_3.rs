@@ -1661,68 +1661,6 @@ fn tray_overflow_uia_tunables_are_bounded() {
     const { assert!(TRAY_UIA_OVERFLOW_FAST_POLL_MS < TRAY_UIA_OVERFLOW_POLL_MS) };
 }
 
-#[test]
-fn zz_probe_live_hidden_overflow() {
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW};
-    let primary = find_explorer_primary_tray_hwnd().expect("explorer tray");
-    let ov = || unsafe { FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null()) }.unwrap_or_default();
-    let workarea = || { let mut rc = RECT::default(); unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA, 0, Some(&mut rc as *mut RECT as *mut c_void), windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); } (rc.left, rc.top, rc.right, rc.bottom) };
-    eprintln!("PROBE start: taskbar visible={} ex=0x{:x} workarea={:?} gemini_hwnd_alive={} xg_hwnd_alive={}", unsafe { IsWindowVisible(primary) }.as_bool(), unsafe { GetWindowLongPtrW(primary, GWL_EXSTYLE) }, workarea(), unsafe { IsWindow(Some(HWND(0x1b0d52isize as *mut c_void))) }.as_bool(), unsafe { IsWindow(Some(HWND(0x10716isize as *mut c_void))) }.as_bool());
-    let menubar = ScreenRectPx::new(0, 0, 2560, 42);
-    let icon = ScreenRectPx::new(1812, 0, 1844, 42);
-    let anchor = compute_tray_click_anchor_pt_phys(icon, Some(menubar));
-    let cases: Vec<(&str, isize, u32, &str, &str, u32, u32)> = vec![
-        ("Gemini", 0x1b0d52, 1, r"C:\Users\41688\AppData\Local\Google\Gemini\app-1.21.1\GeminiAppLauncher.exe", "Gemini", 0x8000, 4),
-        ("xgTrayIcon", 0x10716, 0, r"E:\Program Files (x86)\IncrediBuild\xgTrayIcon.exe", "xgTrayIcon", 0, 0),
-    ];
-    let stop = AtomicBool::new(false);
-    let wa_stop = Arc::new(stop);
-    let wa_stop2 = Arc::clone(&wa_stop);
-    let primary_raw = primary.0 as isize;
-    let wa_thread = thread::spawn(move || {
-        let primary_t = HWND(primary_raw as *mut c_void);
-        let mut last = workarea(); let mut changes = 0; let mut vis = 0;
-        while !wa_stop2.load(Ordering::Acquire) {
-            let now = workarea();
-            if now != last { changes += 1; eprintln!("PROBE workarea change #{changes}: {last:?} -> {now:?}"); last = now; }
-            if unsafe { IsWindowVisible(primary_t) }.as_bool() { vis += 1; }
-            thread::sleep(Duration::from_millis(5));
-        }
-        eprintln!("PROBE workarea monitor: changes={changes} visible_polls={vis}");
-    });
-    for (name, hwnd_raw, uid, exe, tip, cb, ver) in cases {
-        if name == "xgTrayIcon" {
-            // Mimic the shell's steady state: taskbar hidden long enough for XAML to unload.
-            unsafe { let _ = ShowWindow(primary, SW_HIDE); }
-            thread::sleep(Duration::from_millis(1500));
-            eprintln!("PROBE taskbar hidden: visible={} overflow_visible={}", unsafe { IsWindowVisible(primary) }.as_bool(), unsafe { IsWindowVisible(ov()) }.as_bool());
-        } else {
-            record_verified_tray_callback(&format!("hwnd:0x{hwnd_raw:x}:uid:{uid}"), hwnd_raw, uid, cb, ver, true);
-        }
-        let entry = TrayIconEntry { id: format!("hwnd:0x{hwnd_raw:x}:uid:{uid}"), hwnd: hwnd_raw, uid, callback_message: cb, version: ver, exe_name: exe.into(), tooltip: tip.into(), is_visible: true, ..Default::default() };
-        let tree_pids = collect_tray_entry_tree_pids(&entry);
-        let t0 = Instant::now();
-        let outcome = forward_tray_click_at_anchor(&entry, TrayClickKind::RightClick, anchor.0, anchor.1, Some(menubar), Some(icon));
-        eprintln!("PROBE {name}: outcome={:?} after {}ms", outcome.map(|o| format!("{o:?}")), t0.elapsed().as_millis());
-        let mut alive = 0;
-        for i in 0..12 {
-            thread::sleep(Duration::from_millis(100));
-            let popups = enumerate_live_tray_popups_filtered(&tree_pids, true, None);
-            if tray_owner_thread_in_menu_mode(hwnd_raw) || !popups.is_empty() { alive += 1; }
-            if i == 11 { eprintln!("PROBE {name}: menu alive {alive}/12 (popups={:?})", popups.iter().map(|p| (p.hwnd, p.is_win32_menu, p.rect.top)).collect::<Vec<_>>()); }
-        }
-        eprintln!("PROBE {name}: after click taskbar visible={} ex=0x{:x} overflow visible={}", unsafe { IsWindowVisible(primary) }.as_bool(), unsafe { GetWindowLongPtrW(primary, GWL_EXSTYLE) }, unsafe { IsWindowVisible(ov()) }.as_bool());
-        let _ = cancel_active_tray_popup_guard();
-        force_dismiss_lingering_tray_popups(hwnd_raw, &tree_pids, &[], &HashSet::new(), u64::MAX);
-        unsafe { let _ = SendMessageTimeoutW(HWND(hwnd_raw as *mut c_void), WM_CANCELMODE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 40, None); }
-        thread::sleep(Duration::from_millis(1200));
-    }
-    wa_stop.store(true, Ordering::Release);
-    let _ = wa_thread.join();
-    eprintln!("PROBE end (before restore): taskbar visible={} overflow visible={} ex=0x{:x} workarea={:?}", unsafe { IsWindowVisible(primary) }.as_bool(), unsafe { IsWindowVisible(ov()) }.as_bool(), unsafe { GetWindowLongPtrW(primary, GWL_EXSTYLE) }, workarea());
-    unsafe { let _ = ShowWindow(primary, SW_SHOW); }
-    if let Ok(mut t) = verified_tray_callbacks().write() { t.remove("hwnd:0x1b0d52:uid:1"); }
-}
 /// Order matching between the flyout's elements and our committed overflow entries, with the
 /// realistic 2026-12-02 layouts observed live.
 #[test]

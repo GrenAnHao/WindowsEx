@@ -18,8 +18,10 @@ use crate::tokens::{
     VOLUME_HUD_CORNER_RADIUS_DIP, WINDOW_FAN_CORNER_RADIUS_DIP, WINDOW_FAN_MAX_CARDS,
 };
 
-use super::hit_test::{hit_test_menu_item_at, hit_test_window_fan_card_at};
-use super::layout::{compute_popover_size_dip, default_cc_sheet_origin_rect};
+use super::hit_test::{hit_test_menu_with_submenu_at, hit_test_window_fan_card_at};
+use super::layout::{
+    compute_menu_submenu_layout_dip, compute_popover_size_dip, default_cc_sheet_origin_rect,
+};
 use super::notification::{NotificationCenterState, group_notification_items};
 use super::window_fan::{
     WINDOW_FAN_SELECT_PREFIX, WindowFanCard, WindowFanCardHit, WindowFanSelectCallback,
@@ -54,6 +56,12 @@ pub enum PopoverMenuItem {
         alt_label: Option<String>,
         alt_destructive: Option<bool>,
     },
+    Submenu {
+        id: String,
+        label: String,
+        items: Vec<PopoverMenuItem>,
+        enabled: bool,
+    },
     Header(String),
     Separator,
 }
@@ -71,6 +79,20 @@ impl PopoverMenuItem {
             alt_id: None,
             alt_label: None,
             alt_destructive: None,
+        }
+    }
+
+    /// Creates an enabled cascading submenu trigger row owning child `items`.
+    pub fn submenu(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        items: Vec<PopoverMenuItem>,
+    ) -> Self {
+        Self::Submenu {
+            id: id.into(),
+            label: label.into(),
+            items,
+            enabled: true,
         }
     }
 
@@ -109,13 +131,11 @@ impl PopoverMenuItem {
         self
     }
 
-    /// Sets whether an [`Action`](Self::Action) is enabled.
+    /// Sets whether an [`Action`](Self::Action) or [`Submenu`](Self::Submenu) item is enabled.
     pub fn enabled(mut self, enabled: bool) -> Self {
-        if let Self::Action {
-            enabled: ref mut e, ..
-        } = self
-        {
-            *e = enabled;
+        match &mut self {
+            Self::Action { enabled: e, .. } | Self::Submenu { enabled: e, .. } => *e = enabled,
+            Self::Header(_) | Self::Separator => {}
         }
         self
     }
@@ -146,7 +166,7 @@ impl PopoverMenuItem {
         self
     }
 
-    /// Resolves the active action ID for `option_alt_held`.
+    /// Resolves the active action/submenu ID for `option_alt_held`.
     pub fn effective_id(&self, option_alt_held: bool) -> Option<&str> {
         match self {
             Self::Action { id, alt_id, .. } => Some(if option_alt_held {
@@ -154,6 +174,7 @@ impl PopoverMenuItem {
             } else {
                 id.as_str()
             }),
+            Self::Submenu { id, .. } => Some(id.as_str()),
             Self::Header(_) | Self::Separator => None,
         }
     }
@@ -168,6 +189,7 @@ impl PopoverMenuItem {
             } else {
                 label.as_str()
             }),
+            Self::Submenu { label, .. } => Some(label.as_str()),
             Self::Header(_) | Self::Separator => None,
         }
     }
@@ -186,9 +208,28 @@ impl PopoverMenuItem {
                     *destructive
                 }
             }
-            Self::Header(_) | Self::Separator => false,
+            Self::Submenu { .. } | Self::Header(_) | Self::Separator => false,
         }
     }
+}
+
+/// Preferred horizontal expansion direction for cascading submenus inside [`PopoverContent::Menu`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MenuSubmenuSide {
+    #[default]
+    Right,
+    Left,
+}
+
+/// Card-local DIP layout geometry for a dropdown menu and its optional open cascading submenu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuSubmenuLayoutDip {
+    pub parent_rect: [f32; 4],
+    pub submenu_rect: Option<[f32; 4]>,
+    pub bridge_rect: Option<[f32; 4]>,
+    pub total_size: (f32, f32),
+    pub trigger_row_y: f32,
+    pub side: MenuSubmenuSide,
 }
 
 /// Maximum number of active playback devices displayed inline in the expanded Sound card.
@@ -782,7 +823,13 @@ pub struct MenuItemHit {
     pub enabled: bool,
     pub destructive: bool,
     pub rect_dip: [f32; 4],
+    pub is_submenu: bool,
+    pub submenu_parent_index: Option<usize>,
 }
+
+/// Callback invoked whenever a cascading [`PopoverMenuItem::Submenu`] expands (`Some(idx)`) or
+/// collapses (`None`) inside [`PopoverContent::Menu`].
+pub type PopoverSubmenuChangedCallback = Arc<dyn Fn(Option<usize>) + Send + Sync>;
 
 /// Active visual phase of a clicked menu item's macOS confirmation flash
 /// (`45ms off -> 45ms on -> 100ms fadeout`).
@@ -822,6 +869,9 @@ pub struct PopoverState {
     pub option_alt_held: bool,
     pub motion_config: MotionConfig,
     pub hovered_menu_index: Option<usize>,
+    pub open_submenu_index: Option<usize>,
+    pub hovered_submenu_item_index: Option<usize>,
+    pub submenu_side: MenuSubmenuSide,
     pub shadow_margin_dip: f32,
     pub active_slider_drag: bool,
     pub volume_slider_card_rect_dip: Option<(f32, f32, f32, f32)>,
@@ -831,6 +881,7 @@ pub struct PopoverState {
     pub(crate) sheet_render_kind: Option<ControlCenterSheetKind>,
     pub(crate) sheet_origin_rect_dip: [f32; 4],
     pub(crate) sheet_anim: AnalyticSpring1D,
+    pub(crate) sheet_last_step_now: f64,
     pub(crate) sheet_push_up_dy: f32,
     pub(crate) cc_row_rects_dip: HashMap<ControlCenterSheetKind, [f32; 4]>,
     pub(crate) cc_hovered_circle: Option<ControlCenterSheetKind>,
@@ -856,6 +907,7 @@ pub struct PopoverState {
     pub(crate) content_opacity: Live<f32>,
     pub(crate) on_downloads_stack_action: Option<PopoverMenuActionCallback>,
     pub(crate) on_window_fan_select: Option<WindowFanSelectCallback>,
+    pub(crate) on_submenu_changed: Option<PopoverSubmenuChangedCallback>,
     pub(crate) window_fan_thumbs: HashMap<isize, Pixels>,
     pub(crate) window_fan_icons: HashMap<isize, Pixels>,
     pub(crate) notification_icons: HashMap<String, Pixels>,
@@ -899,6 +951,9 @@ impl PopoverState {
             option_alt_held: false,
             motion_config: MotionConfig::default(),
             hovered_menu_index: None,
+            open_submenu_index: None,
+            hovered_submenu_item_index: None,
+            submenu_side: MenuSubmenuSide::Right,
             shadow_margin_dip: 0.0,
             active_slider_drag: false,
             volume_slider_card_rect_dip: None,
@@ -906,7 +961,8 @@ impl PopoverState {
             active_floating_sheet: None,
             sheet_render_kind: None,
             sheet_origin_rect_dip: [14.0, 14.0, 138.0, 54.0],
-            sheet_anim: AnalyticSpring1D::normalized(0.0),
+            sheet_anim: AnalyticSpring1D::with_tolerance(0.0, 0.005, 0.05),
+            sheet_last_step_now: 0.0,
             sheet_push_up_dy: 0.0,
             cc_row_rects_dip: HashMap::new(),
             cc_hovered_circle: None,
@@ -932,6 +988,7 @@ impl PopoverState {
             content_opacity: Live::new(1.0),
             on_downloads_stack_action: None,
             on_window_fan_select: None,
+            on_submenu_changed: None,
             window_fan_thumbs: HashMap::new(),
             window_fan_icons: HashMap::new(),
             notification_icons: HashMap::new(),
@@ -954,6 +1011,63 @@ impl PopoverState {
     /// with `"window_fan:select:<hwnd>:<0|1>"` when unset).
     pub fn set_on_window_fan_select(&mut self, cb: Option<WindowFanSelectCallback>) {
         self.on_window_fan_select = cb;
+    }
+
+    /// Registers an optional callback notified whenever a cascading menu submenu opens or closes.
+    pub fn set_on_submenu_changed(&mut self, cb: Option<PopoverSubmenuChangedCallback>) {
+        self.on_submenu_changed = cb;
+    }
+
+    /// Sets the preferred horizontal cascade side (`Right` / `Left`) for [`PopoverContent::Menu`]
+    /// submenus so screens near the right monitor edge expand cleanly leftward.
+    pub fn set_submenu_side(&mut self, side: MenuSubmenuSide) {
+        self.submenu_side = side;
+    }
+
+    /// Returns the active parent + optional cascading submenu card layout geometry in card-local DIPs.
+    pub fn active_menu_layout_dip(&self) -> Option<MenuSubmenuLayoutDip> {
+        compute_menu_submenu_layout_dip(&self.content, self.open_submenu_index, self.submenu_side)
+    }
+
+    /// Expands the enabled [`PopoverMenuItem::Submenu`] at `index`, notifying `on_submenu_changed`
+    /// only when the active submenu actually changes.
+    pub fn open_submenu(&mut self, index: usize) {
+        let valid = matches!(
+            &self.content,
+            PopoverContent::Menu { items, .. }
+                if matches!(
+                    items.get(index),
+                    Some(PopoverMenuItem::Submenu { items: sub, enabled: true, .. }) if !sub.is_empty()
+                )
+        );
+        if !valid {
+            self.close_submenu();
+            return;
+        }
+        if self.open_submenu_index != Some(index) {
+            self.open_submenu_index = Some(index);
+            self.hovered_submenu_item_index = None;
+            if let Some(cb) = &self.on_submenu_changed {
+                cb(Some(index));
+            }
+        }
+    }
+
+    /// Collapses any currently open cascading submenu, notifying `on_submenu_changed(None)`.
+    pub fn close_submenu(&mut self) {
+        if self.open_submenu_index.take().is_some() {
+            self.hovered_submenu_item_index = None;
+            if let Some(cb) = &self.on_submenu_changed {
+                cb(None);
+            }
+        }
+    }
+
+    /// Deterministically snaps the menu settled open with submenu `index` expanded (for headless
+    /// visual snapshot tests and deterministic UI specs).
+    pub fn snap_submenu_open(&mut self, index: usize) {
+        self.snap_open_settled();
+        self.open_submenu(index);
     }
 
     pub(crate) fn emit_downloads_stack_action(&self, action_id: &str) {
@@ -1145,6 +1259,8 @@ impl PopoverState {
         self.hover_switch_instant = false;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
         self.active_slider_drag = false;
         self.active_slider_target = None;
         self.volume_slider_card_rect_dip = None;
@@ -1197,6 +1313,8 @@ impl PopoverState {
         self.hover_switch_instant = true;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
         self.active_slider_drag = false;
         self.active_slider_target = None;
         if !matches!(content, PopoverContent::ControlCenter(_)) {
@@ -1218,6 +1336,8 @@ impl PopoverState {
         self.hover_switch_instant = false;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
         self.active_slider_drag = false;
         self.active_slider_target = None;
         self.volume_slider_card_rect_dip = None;
@@ -1244,6 +1364,8 @@ impl PopoverState {
         self.hover_switch_instant = false;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
         self.active_slider_drag = false;
         self.active_slider_target = None;
         self.volume_slider_card_rect_dip = None;
@@ -1270,6 +1392,8 @@ impl PopoverState {
         self.is_open = true;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
         self.active_slider_drag = false;
         self.active_slider_target = None;
         self.enter_scale.snap(1.0);
@@ -1278,28 +1402,55 @@ impl PopoverState {
     }
 
     /// Hit-tests `(local_x_dip, local_y_dip)` in popover-window DIPs against the active menu items
-    /// after subtracting any configured [`Self::shadow_margin_dip`].
+    /// (including any open cascading submenu card) after subtracting [`Self::shadow_margin_dip`].
     pub fn hit_test_menu_item_at(&self, local_x_dip: f32, local_y_dip: f32) -> Option<MenuItemHit> {
         let m = self.shadow_margin_dip.max(0.0);
-        hit_test_menu_item_at(
+        hit_test_menu_with_submenu_at(
             &self.content,
+            self.open_submenu_index,
+            self.submenu_side,
             local_x_dip - m,
             local_y_dip - m,
             self.option_alt_held,
         )
     }
 
-    /// Updates live pointer-drag hover state for Press-Drag-Release, highlighting ONLY enabled
-    /// action items and returning the hit item (if any).
+    /// Updates live pointer-drag hover state for Press-Drag-Release, automatically expanding/closing
+    /// cascading submenus and highlighting ONLY enabled action or submenu items.
     pub fn set_drag_hover_point(&mut self, point_dip: Option<(f32, f32)>) -> Option<MenuItemHit> {
         let hit = point_dip.and_then(|(x, y)| self.hit_test_menu_item_at(x, y));
-        self.hovered_menu_index = hit.as_ref().filter(|h| h.enabled).map(|h| h.index);
+        match hit.as_ref() {
+            Some(h) if h.submenu_parent_index.is_some() => {
+                self.hovered_menu_index = None;
+                self.hovered_submenu_item_index = h.enabled.then_some(h.index);
+            }
+            Some(h) => {
+                self.hovered_submenu_item_index = None;
+                self.hovered_menu_index = h.enabled.then_some(h.index);
+                if h.enabled {
+                    if h.is_submenu {
+                        self.open_submenu(h.index);
+                    } else {
+                        self.close_submenu();
+                    }
+                }
+            }
+            None => {
+                self.hovered_menu_index = None;
+                self.hovered_submenu_item_index = None;
+            }
+        }
         hit
     }
 
-    /// Begins the menu confirmation flash for a hit-tested enabled item (returns `false` for disabled items).
+    /// Begins the menu confirmation flash for a hit-tested enabled item (expanding a submenu row
+    /// in-place and returning `false` so parent triggers never close the menu).
     pub fn execute_menu_hit_with_flash(&mut self, hit: &MenuItemHit) -> bool {
         if !hit.enabled {
+            return false;
+        }
+        if hit.is_submenu {
+            self.open_submenu(hit.index);
             return false;
         }
         self.begin_menu_confirm_flash(hit.id.clone());
@@ -1310,6 +1461,7 @@ impl PopoverState {
     /// pure `<= 80ms` fade under Reduce Motion) for `action_id`.
     pub fn begin_menu_confirm_flash(&mut self, action_id: impl Into<String>) {
         self.hovered_menu_index = None;
+        self.hovered_submenu_item_index = None;
         let initial_phase =
             if self.reduce_motion || self.motion_config.tunables.menu_confirm_flash_pulses == 0 {
                 MenuConfirmFlashPhase::FadeOut
@@ -1501,6 +1653,9 @@ impl PopoverState {
 
     /// Returns the logical `(width_dip, height_dip)` of the popover glass card itself.
     pub fn card_size_dip(&self) -> (f32, f32) {
+        if let Some(layout) = self.active_menu_layout_dip() {
+            return layout.total_size;
+        }
         compute_popover_size_dip(&self.content)
     }
 
@@ -1518,15 +1673,25 @@ impl PopoverState {
     }
 
     /// Returns `true` when `(window_x_dip, window_y_dip)` in Popover-window DIPs falls inside
-    /// the inner card bounds (excluding any transparent [`Self::shadow_margin_dip`] border).
+    /// the inner card bounds (or open cascading submenu/bridge rects, excluding transparent margins).
     pub fn is_point_in_card_dip(&self, window_x_dip: f32, window_y_dip: f32) -> bool {
         if !window_x_dip.is_finite() || !window_y_dip.is_finite() {
             return false;
         }
-        let (cw, ch) = self.card_size_dip();
         let m = self.shadow_margin_dip.max(0.0);
         let lx = window_x_dip - m;
         let ly = window_y_dip - m;
+        if let Some(layout) = self.active_menu_layout_dip()
+            && let Some(sr) = layout.submenu_rect
+        {
+            let in_r = |r: [f32; 4]| {
+                lx >= r[0] && lx <= r[0] + r[2] && ly >= r[1] && ly <= r[1] + r[3]
+            };
+            return in_r(layout.parent_rect)
+                || in_r(sr)
+                || layout.bridge_rect.is_some_and(in_r);
+        }
+        let (cw, ch) = self.card_size_dip();
         lx >= 0.0 && lx <= cw && ly >= 0.0 && ly <= ch
     }
 
@@ -1608,6 +1773,7 @@ impl PopoverState {
         self.active_floating_sheet = None;
         self.sheet_render_kind = None;
         self.sheet_anim.snap_to(0.0);
+        self.sheet_last_step_now = 0.0;
         self.sheet_push_up_dy = 0.0;
         self.cc_hovered_circle = None;
         self.cc_hovered_outer = None;
@@ -1659,8 +1825,10 @@ impl PopoverState {
             self.close_wifi_password(true);
         }
         self.sheet_anim.retarget(1.0);
+        self.sheet_last_step_now = 0.0;
         if let Some(t) = tx {
-            t.wake_after(Duration::from_millis(8));
+            t.instant();
+            t.wake_after(Duration::from_millis(16));
         }
         if prev != Some(kind)
             && let Some(cb) = &self.callbacks.on_cc_sheet_changed
@@ -1719,8 +1887,10 @@ impl PopoverState {
         self.sheet_push_up_dy = 0.0;
         self.cc_pull_preview = None;
         self.sheet_anim.retarget(0.0);
+        self.sheet_last_step_now = 0.0;
         if let Some(t) = tx {
-            t.wake_after(Duration::from_millis(8));
+            t.instant();
+            t.wake_after(Duration::from_millis(16));
         }
         if prev.is_some()
             && let Some(cb) = &self.callbacks.on_cc_sheet_changed
@@ -1741,6 +1911,7 @@ impl PopoverState {
         self.sheet_render_kind = Some(kind);
         self.sheet_push_up_dy = 0.0;
         self.sheet_anim.snap_to(1.0);
+        self.sheet_last_step_now = 0.0;
     }
 
     /// Opens the inline Wi-Fi password input drawer beneath `ssid`.
@@ -1837,11 +2008,21 @@ impl PopoverState {
         self.close_wifi_password(true);
     }
 
-    /// Handles `Escape` inside Control Center or MenuBar Network Switcher with strict layered priority:
-    /// 1. If inline Wi-Fi password drawer is open -> close password drawer (returns `true`).
-    /// 2. Else if a Control Center iOS floating sheet is open -> collapse floating sheet back to Bento grid (returns `true`).
-    /// 3. Else -> returns `false` so caller dismisses the entire popover.
+    /// Handles `Escape` with strict layered priority:
+    /// 1. Open cascading menu submenu -> collapse submenu first (`true`).
+    /// 2. Control Center / NetworkMenu inline Wi-Fi password drawer -> close drawer (`true`).
+    /// 3. Control Center iOS floating sheet -> collapse back to Bento grid (`true`).
+    /// 4. Otherwise returns `false` so caller dismisses the entire popover.
     pub fn handle_escape_key(&mut self, tx: Option<&mut Tx>) -> bool {
+        if matches!(self.content, PopoverContent::Menu { .. })
+            && self.open_submenu_index.is_some()
+        {
+            self.close_submenu();
+            if let Some(t) = tx {
+                t.instant();
+            }
+            return true;
+        }
         if matches!(
             self.content,
             PopoverContent::ControlCenter(_) | PopoverContent::NetworkMenu(_)

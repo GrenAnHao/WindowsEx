@@ -280,9 +280,8 @@ fn dock_internal_hide_translates_downward_and_clips_0px_past_canvas_bottom() {
     state.set_recycle_bin(RecycleBinViewState {
         is_empty: true,
         item_count: 0,
-        icon: rune::Pixels::new(),
-        has_icon: false,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     });
 
     let mut rt = Runtime::new(

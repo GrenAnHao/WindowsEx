@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use shell_win32::icons::{
-    DOCK_ICON_SIZE, IconRgba, apply_squircle_tile, normalize_icon_to_square,
+    DOCK_ICON_SIZE, IconRgba, apply_squircle_tile_bleed, normalize_icon_to_square,
 };
 use windows::ApplicationModel::Core::AppListEntry;
 use windows::ApplicationModel::Package;
@@ -299,7 +299,7 @@ pub fn extract_uwp_logo_from_entry(entry: &AppListEntry, out_px: u32) -> Option<
     let _ = stream.Close();
     let raw_icon = decoded?;
     let normalized = normalize_icon_to_square(raw_icon.width, raw_icon.height, raw_icon.pixels);
-    let tiled = apply_squircle_tile(&normalized, out_px.max(16));
+    let tiled = apply_squircle_tile_bleed(&normalized, out_px.max(16));
     Some((tiled.width, tiled.height, tiled.pixels))
 }
 

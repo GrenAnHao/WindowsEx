@@ -368,15 +368,12 @@ pub fn split_clock_date_time(clock_text: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Applies the subtle macOS 27 `15pt` frosted blur onto an active MenuBar selection capsule
-/// (`T3-P0-11`), strictly skipped when `Reduce Transparency` is enabled.
+/// Active MenuBar selection capsules rely on DirectComposition `HostBackdrop` behind the bar;
+/// an in-window `backdrop_blur` pass blurs only a uniform scrim over a 6-pass mip pyramid and
+/// forces `Renderer::redraws_in_place` to reject partial damage across every monitor.
 #[inline]
-fn apply_menubar_active_capsule_blur(el: El, active: bool, reduce_transparency: bool) -> El {
-    if active && !reduce_transparency {
-        el.backdrop_blur(MENUBAR_ACTIVE_CAPSULE_BLUR_DIP)
-    } else {
-        el
-    }
+fn apply_menubar_active_capsule_blur(el: El, _active: bool, _reduce_transparency: bool) -> El {
+    el
 }
 
 /// Crisp readable MenuBar text helper adding a `1px` vertical micro-shadow in `TahoeTransparent`
@@ -543,9 +540,10 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
                     press_bg
                 })
                 .press_motion(press_motion.0, press_motion.1)
-                .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
                     state.anchors.apple_x = rect[0] + rect[2] * 0.5;
                     record_trigger_rect_for(state.monitor_id, |r| r.apple = rect);
+                    tx.live_only();
                 }),
         ),
         shell_active,
@@ -607,9 +605,10 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
                     press_bg
                 })
                 .press_motion(press_motion.0, press_motion.1)
-                .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
                     state.anchors.window_x = rect[0] + rect[2] * 0.5;
                     record_trigger_rect_for(state.monitor_id, |r| r.window = rect);
+                    tx.live_only();
                 }),
         ),
         window_active,
@@ -659,9 +658,10 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
                     press_bg
                 })
                 .press_motion(press_motion.0, press_motion.1)
-                .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
                     state.anchors.workspace_x = rect[0] + rect[2] * 0.5;
                     record_trigger_rect_for(state.monitor_id, |r| r.workspace = rect);
+                    tx.live_only();
                 }),
         ),
         workspace_active,
@@ -916,10 +916,12 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
                 } else {
                     press_bg
                 })
+                .motion(Spring::NONE)
                 .press_motion(press_motion.0, press_motion.1)
-                .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
                     state.anchors.network_x = rect[0] + rect[2] * 0.5;
                     record_trigger_rect_for(state.monitor_id, |r| r.network = rect);
+                    tx.live_only();
                 })
                 .on_hover_change(|state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
                     tx.live_only();
@@ -981,10 +983,12 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
                 } else {
                     press_bg
                 })
+                .motion(Spring::NONE)
                 .press_motion(press_motion.0, press_motion.1)
-                .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
                     state.anchors.control_center_x = rect[0] + rect[2] * 0.5;
                     record_trigger_rect_for(state.monitor_id, |r| r.control_center = rect);
+                    tx.live_only();
                 }),
         ),
         cc_active,
@@ -1040,11 +1044,13 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
             )
             .hover(if clock_active { Color::TRANSPARENT } else { hover_bg })
             .press(if clock_active { Color::TRANSPARENT } else { press_bg })
+            .motion(Spring::NONE)
             .press_motion(press_motion.0, press_motion.1)
-            .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+            .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
                 state.anchors.clock_x = rect[0] + rect[2] * 0.5;
                 state.clock_rect_dip = rect;
                 record_trigger_rect_for(state.monitor_id, |r| r.clock = rect);
+                tx.live_only();
             }),
         clock_active,
         reduce_transparency,
@@ -1142,12 +1148,15 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
         )
         .gradient(bg_top, bg_bot);
     root_surface
-        .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+        .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
             if rect[2] > 0.0 && (state.window_width_dip - rect[2]).abs() > 0.25 {
                 state.window_width_dip = rect[2];
+            } else {
+                tx.live_only();
             }
         })
-        .on_hover_change(|state: &mut MenuBarState, hovered: bool, _tx: &mut Tx| {
+        .on_hover_change(|state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
+            tx.live_only();
             if !hovered {
                 if let Some(move_cb) = &state.callbacks.on_tray_pointer_move {
                     move_cb(None);
@@ -1317,10 +1326,11 @@ fn system_tray_strip(
         .min_w(total_w)
         .h(MENUBAR_TRAY_ITEM_H_DIP)
         .instant_changes()
-        .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+        .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
             if rect[2] > 0.0 {
                 state.tray_strip_rect = Some(rect);
             }
+            tx.live_only();
         })
         .on_hover_change(|state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
             tx.live_only();
@@ -1367,13 +1377,14 @@ fn system_tray_strip(
             })
             .press_motion(press_motion.0, press_motion.1)
             .no_focus_ring()
-            .on_layout(|state: &mut MenuBarState, rect: [f32; 4]| {
+            .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
                 if rect[2] > 0.0 {
                     state.tray_chevron_rect = Some(rect);
                     if let Some(cb) = &state.callbacks.on_tray_rect {
                         cb(None, rect);
                     }
                 }
+                tx.live_only();
             })
             .on_press_tx(|state: &mut MenuBarState, tx: &mut Tx| {
                 if state.is_tray_dragging() {
@@ -1385,7 +1396,8 @@ fn system_tray_strip(
                 tx.instant();
                 tx.wake_after(std::time::Duration::ZERO);
             })
-            .on_hover_change(|state: &mut MenuBarState, hovered: bool, _tx: &mut Tx| {
+            .on_hover_change(|state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
+                tx.live_only();
                 if hovered && !state.is_tray_dragging() {
                     if let Some(move_cb) = &state.callbacks.on_tray_pointer_move {
                         move_cb(None);
@@ -1751,7 +1763,7 @@ fn tray_item_button(
         })
         .press_motion(press_motion.0, press_motion.1)
         .no_focus_ring()
-        .on_layout(move |state: &mut MenuBarState, rect: [f32; 4]| {
+        .on_layout_tx(move |state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
             if rect[2] > 0.0 && !state.is_tray_item_dragged(&id_layout) {
                 state
                     .tray_anchors
@@ -1761,6 +1773,7 @@ fn tray_item_button(
                     cb(Some(id_layout.as_str()), rect);
                 }
             }
+            tx.live_only();
         })
         .on_hover_change(move |state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
             tx.live_only();

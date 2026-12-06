@@ -555,6 +555,7 @@ pub fn liquid_glass_spec_for_density_tier(
             dark_mode: theme.dark,
             lip_bezel: false,
             physical: None,
+            directional_specular_rim: false,
         };
     }
 
@@ -598,6 +599,7 @@ pub fn liquid_glass_spec_for_density_tier(
             dark_mode: theme.dark,
             lip_bezel: false,
             physical: Some(phys),
+            directional_specular_rim: false,
         };
     }
 
@@ -671,6 +673,7 @@ pub fn liquid_glass_spec_for_density_tier(
         dark_mode: theme.dark,
         lip_bezel: false,
         physical: None,
+        directional_specular_rim: false,
     }
 }
 
@@ -775,6 +778,7 @@ pub fn liquid_glass_spec_for_input(state: InputSurfaceState, theme: &MacTheme) -
             dark_mode: theme.dark,
             lip_bezel: false,
             physical: None,
+            directional_specular_rim: false,
         };
     }
 
@@ -824,6 +828,7 @@ pub fn liquid_glass_spec_for_input(state: InputSurfaceState, theme: &MacTheme) -
         dark_mode: theme.dark,
         lip_bezel: false,
         physical: None,
+        directional_specular_rim: false,
     }
 }
 
@@ -917,6 +922,7 @@ pub fn liquid_glass_spec_for_preset(
             dark_mode: theme.dark,
             lip_bezel: false,
             physical: None,
+            directional_specular_rim: false,
         };
     }
 
@@ -1096,6 +1102,7 @@ pub fn liquid_glass_spec_for_preset(
         dark_mode: theme.dark,
         lip_bezel: false,
         physical: phys_opt.map(|(phys, _)| scale_physical_by_presence(phys, p)),
+        directional_specular_rim: false,
     }
 }
 

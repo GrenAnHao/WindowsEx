@@ -47,7 +47,7 @@ use windows::Win32::System::WinRT::{
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBackdropBrush, CompositionBrush, CompositionEffectFactory,
+    CompositionBackdropBrush, CompositionBorderMode, CompositionBrush, CompositionEffectFactory,
     CompositionEffectSourceParameter, CompositionGeometricClip, CompositionPath,
     CompositionPathGeometry, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual,
     SpriteVisual,
@@ -1463,6 +1463,10 @@ impl HostBackdropController {
         let root = compositor
             .CreateContainerVisual()
             .map_err(|e| CompositorError::win32("CreateContainerVisual", e.to_string()))?;
+        // DComp defaults an all-`Inherit` tree to aliased clips; `Soft` antialiases every child
+        // backdrop `GeometricClip` so its edge matches Rune's SDF coverage instead of stair-stepping.
+        root.SetBorderMode(CompositionBorderMode::Soft)
+            .map_err(|e| CompositorError::win32("ContainerVisual::SetBorderMode", e.to_string()))?;
         target_ref
             .SetRoot(&root)
             .map_err(|e| CompositorError::win32("DesktopWindowTarget::SetRoot", e.to_string()))?;

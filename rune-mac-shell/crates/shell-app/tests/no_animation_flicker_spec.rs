@@ -156,6 +156,7 @@ fn sample_snapshot(hwnd_w: i32, hwnd_h: i32, is_maximized: bool) -> WindowBgraSn
         pid: 4242,
         is_maximized,
         seq: 1,
+        normal_rect_px: None,
     }
 }
 

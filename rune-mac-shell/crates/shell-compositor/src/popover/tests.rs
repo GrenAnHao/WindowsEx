@@ -689,6 +689,7 @@ fn live_hwnd_dismiss_target_resolves_physical_window_rects() {
     let target = PopoverDismissTarget {
         popover_hwnd: popover_hwnd.0 as isize,
         fallback_popover_rect_px: RectPx::default(),
+        extra_popover_rects_px: Vec::new(),
         trigger_owner_hwnd: menubar_hwnd.0 as isize,
         trigger_local_rects_dip: vec![[100.0, 3.0, 52.0, 22.0]],
         fallback_trigger_rects_px: Vec::new(),
@@ -949,4 +950,134 @@ fn popover_and_spotlight_placement_survive_extreme_dpi_shadow_and_negative_monit
     let (outer, inner) = expand_card_rect_with_shadow_margin_px(card, 36.0, 1.5);
     assert_eq!(outer, RectPx::new(-1824, -1083, -1296, -645));
     assert_eq!(inner, RectPx::new(54, 54, 474, 384));
+}
+
+#[test]
+fn win_x_key_state_intercepts_clean_chord_and_passes_unrelated_or_injected_events() {
+    let mut state = WinXKeyState::default();
+    let vk_lwin = u32::from(VK_LWIN.0);
+    let vk_x = b'X' as u32;
+    let vk_e = b'E' as u32;
+
+    // 1. Plain `X` without Win passes through untouched.
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, false, false, false, false, false),
+        WinXKeyDecision::PassThrough
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYUP, vk_x, false, false, false, false, false),
+        WinXKeyDecision::PassThrough
+    );
+
+    // 2. Clean `Win + X`: Win down passes through, first X triggers, repeat X swallows silently,
+    //    X up swallows silently even if Win already came up first.
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_lwin, false, false, false, false, true),
+        WinXKeyDecision::PassThrough
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_e, false, false, false, false, true),
+        WinXKeyDecision::PassThrough
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, false, false, false, false, true),
+        WinXKeyDecision::SwallowAndTrigger
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, false, false, false, false, true),
+        WinXKeyDecision::SwallowSilent
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYUP, vk_lwin, false, false, false, false, false),
+        WinXKeyDecision::PassThrough
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYUP, vk_x, false, false, false, false, false),
+        WinXKeyDecision::SwallowSilent
+    );
+
+    // 3. Pressing `Win + Ctrl + X` or `Win + Shift + X` or `Win + Alt + X` passes through.
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_lwin, false, false, false, false, true),
+        WinXKeyDecision::PassThrough
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, false, true, false, false, true),
+        WinXKeyDecision::PassThrough
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, false, false, true, false, true),
+        WinXKeyDecision::PassThrough
+    );
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, false, false, false, true, true),
+        WinXKeyDecision::PassThrough
+    );
+
+    // 4. Injected `Win + X` always passes through.
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, true, false, false, false, true),
+        WinXKeyDecision::PassThrough
+    );
+
+    // 5. Subsequent clean `Win + X` triggers again.
+    assert_eq!(
+        state.evaluate(WM_KEYDOWN, vk_x, false, false, false, false, true),
+        WinXKeyDecision::SwallowAndTrigger
+    );
+}
+
+#[test]
+fn multi_rect_outside_dismiss_keeps_open_inside_submenu_card_and_dismisses_in_air() {
+    let parent_rect = RectPx::new(8, 34, 288, 459);
+    let submenu_rect = RectPx::new(292, 160, 492, 370);
+    let bridge_rect = RectPx::new(288, 160, 292, 370);
+
+    let mut tracker = PopoverDismissTracker::new(false, false);
+    // Sync initial release
+    assert_eq!(
+        tracker.evaluate_multi(
+            false,
+            false,
+            None,
+            &[parent_rect, submenu_rect, bridge_rect],
+            &[],
+        ),
+        PopoverDismissAction::KeepOpen
+    );
+
+    // Clicking inside submenu card stays open
+    assert_eq!(
+        tracker.evaluate_multi(
+            true,
+            false,
+            Some((350, 220)),
+            &[parent_rect, submenu_rect, bridge_rect],
+            &[],
+        ),
+        PopoverDismissAction::KeepOpen
+    );
+    assert_eq!(
+        tracker.evaluate_multi(
+            false,
+            false,
+            Some((350, 220)),
+            &[parent_rect, submenu_rect, bridge_rect],
+            &[],
+        ),
+        PopoverDismissAction::KeepOpen
+    );
+
+    // Clicking transparent air above the submenu card (inside combined bounding box, outside both cards)
+    // MUST dismiss!
+    assert_eq!(
+        tracker.evaluate_multi(
+            true,
+            false,
+            Some((350, 60)),
+            &[parent_rect, submenu_rect, bridge_rect],
+            &[],
+        ),
+        PopoverDismissAction::Dismiss
+    );
 }

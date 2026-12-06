@@ -421,6 +421,14 @@ impl DockMigrationController {
         self.active_dock_monitor
     }
 
+    /// Synchronizes the active Dock monitor immediately after an external recall trigger (e.g.
+    /// touching a non-active monitor's Home Indicator) and clears any in-flight migration state.
+    pub fn set_active_dock_monitor(&mut self, hmonitor: isize) {
+        self.active_dock_monitor = hmonitor;
+        self.phase = DockMigrationPhase::Idle;
+        self.dwell = None;
+    }
+
     #[inline]
     pub const fn phase(&self) -> DockMigrationPhase {
         self.phase

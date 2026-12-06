@@ -8,6 +8,7 @@ mod compositor;
 mod dxbc;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod dxbc_hash;
+pub mod mip_icon;
 mod offscreen;
 mod pyramid;
 mod spec;
@@ -17,12 +18,18 @@ pub use compositor::{
     evict_device_cache, prewarm_optical_pipelines,
 };
 pub use dxbc::precompiled_misses;
+pub use mip_icon::{
+    MipLevel, MipmapIconHandle, MipmapIconPayload, build_linear_premul_mipmaps, linear_to_srgb,
+    srgb_to_linear,
+};
 pub use offscreen::render_runtime_to_offscreen;
 pub use spec::{
-    CartoucheSpec, ConicWheelSpec, ConicWheelUniform, FigmaBlendMode, InnerShadowSpec,
-    LiquidGlassSpec, LiquidGlassUniform, MARK_CONIC_WHEEL, MARK_LIQUID_GLASS,
-    MARK_PROGRESSIVE_BLUR, MARK_VIBRANT_BLEND, MacosOpticalElExt, PhysicalOpticalParams,
-    ProgressiveBlurMode, ProgressiveBlurSpec, ProgressiveBlurUniform, is_optical_effect_mark,
+    AnalyticDotSpec, AnalyticDotUniform, CartoucheSpec, ConicWheelSpec, ConicWheelUniform,
+    FigmaBlendMode, InnerShadowSpec, LiquidGlassSpec, LiquidGlassUniform, MARK_ANALYTIC_DOT,
+    MARK_CONIC_WHEEL, MARK_LIQUID_GLASS, MARK_PROGRESSIVE_BLUR, MARK_SQUIRCLE_ICON,
+    MARK_VIBRANT_BLEND, MacosOpticalElExt, PhysicalOpticalParams, ProgressiveBlurMode,
+    ProgressiveBlurSpec, ProgressiveBlurUniform, SquircleIconSpec, SquircleIconUniform,
+    eval_conjoined_tooltip_sdf, is_optical_effect_mark,
 };
 
 #[cfg(test)]

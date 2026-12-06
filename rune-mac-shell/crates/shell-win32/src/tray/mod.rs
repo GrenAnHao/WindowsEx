@@ -96,6 +96,7 @@ pub use click::{
     pinned_cursor_pos_for_tray_click,
     request_tray_apps_reregister_via_proxy,
     resolve_tray_hover_owner_context,
+    send_tray_wake_click,
     tray_click_event_sequence,
     tray_effective_callback_message,
     tray_icon_center_pt_phys,

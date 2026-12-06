@@ -7,14 +7,15 @@ mod menubar;
 mod tray;
 
 pub use common::{
-    MENUBAR_LIGHT_LUMA_HIGH, MENUBAR_LIGHT_LUMA_LOW, load_straight_rgba,
-    next_dark_running_dots_for_luma, next_light_wallpaper_top_for_luma,
-    pad_straight_rgba_to_square,
+    MENUBAR_LIGHT_LUMA_HIGH, MENUBAR_LIGHT_LUMA_LOW, build_straight_rgba_mip_payload,
+    load_straight_rgba, load_straight_rgba_synced, next_dark_running_dots_for_luma,
+    next_light_wallpaper_top_for_luma, pad_straight_rgba_to_square,
 };
 pub use dock::{
-    AppClickCallback, AppSecondaryClickCallback, DockAnimationActiveCallback, DockBoundsCallback,
-    DockBoundsDip, DockCallbacks, DockDragCaptureCallback, DockDragOutcome, DockDragPhase,
-    DockDragState, DockFrameTickResult, DockItemState, DockPinReorderCallback,
+    AppClickCallback, AppSecondaryClickCallback, DOCK_BACKGROUND_RESIDENT_DOT_ALPHA,
+    DockAnimationActiveCallback, DockBoundsCallback, DockBoundsDip, DockCallbacks, DockDragCaptureCallback, DockDragOutcome, DockDragPhase,
+    DockDragState, DockFrameTickResult, DockItemState, DockPinDragInCallback,
+    DockPinReorderCallback,
     DockPinUnpinCallback, DockState, DownloadsStackClickCallback, DownloadsStackViewState,
     RecycleBinClickCallback, RecycleBinViewState, is_virtual_apps_launcher_id,
 };

@@ -47,12 +47,15 @@ pub use crate::tokens::{
     WINDOW_FAN_TITLE_HEIGHT_DIP,
 };
 
-pub use hit_test::{hit_test_menu_item_at, hit_test_window_fan_card_at};
+pub use hit_test::{hit_test_menu_item_at, hit_test_menu_with_submenu_at, hit_test_window_fan_card_at};
 pub use icons::{
     ETHERNET_RJ45_ICON, WIFI_BARS_1_ICON, WIFI_BARS_2_ICON, WIFI_BARS_3_ICON, WIFI_OFF_SLASH_ICON,
     wifi_signal_icon_for_bars,
 };
-pub use layout::compute_popover_size_dip;
+pub use layout::{
+    POPOVER_SUBMENU_GAP_DIP, compute_max_submenu_width_dip, compute_menu_submenu_layout_dip,
+    compute_popover_size_dip,
+};
 pub use model::{
     AboutPcState, AudioOutputDeviceItem, BluetoothDeviceViewItem, CC_SLIDER_LENS_H_DIP,
     CC_SLIDER_LENS_W_DIP, CC_SLIDER_THUMB_REST_H_DIP, CC_SLIDER_THUMB_REST_W_DIP,
@@ -60,11 +63,11 @@ pub use model::{
     ControlCenterNetworkKind, ControlCenterSheetKind, ControlCenterState,
     DOWNLOADS_STACK_OPEN_FOLDER_PREFIX, DOWNLOADS_STACK_OPEN_ITEM_PREFIX, DownloadsStackAction,
     DownloadsStackItem, EthernetAdapterViewItem, MenuConfirmFlashPhase, MenuItemHit,
-    NetworkMenuState, NetworkMenuTab, PopoverBoolCallback, PopoverBtToggleDeviceCallback,
-    PopoverCallbacks, PopoverContent, PopoverLocaleCallback, PopoverMenuActionCallback,
-    PopoverMenuItem, PopoverNotificationIdCallback, PopoverSheetChangedCallback,
-    PopoverSimpleCallback, PopoverState, PopoverVolumeCallback,
-    PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback,
+    MenuSubmenuLayoutDip, MenuSubmenuSide, NetworkMenuState, NetworkMenuTab, PopoverBoolCallback,
+    PopoverBtToggleDeviceCallback, PopoverCallbacks, PopoverContent, PopoverLocaleCallback,
+    PopoverMenuActionCallback, PopoverMenuItem, PopoverNotificationIdCallback,
+    PopoverSheetChangedCallback, PopoverSimpleCallback, PopoverState, PopoverSubmenuChangedCallback,
+    PopoverVolumeCallback, PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback,
     PopoverWiredToggleCallback, RgbaImage, WifiNetworkViewItem,
     control_center_sound_outputs_extra_height_dip, format_bluetooth_subtitle,
     format_wifi_subtitle, format_wired_subtitle, parse_downloads_stack_action,

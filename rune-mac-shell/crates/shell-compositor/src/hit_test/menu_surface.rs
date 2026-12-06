@@ -218,6 +218,7 @@ pub(super) struct MenuSurfaceState {
     capture_on_left_down: AtomicBool,
     capture_regions: RwLock<Option<InteractiveHitRegions>>,
     interactive_client_rect: AtomicOptionalRectPx,
+    extra_interactive_client_rects: RwLock<Vec<RectPx>>,
     menubar_full_client_hit_test: AtomicBool,
     drag_capturing: AtomicBool,
     last_alt_down: AtomicBool,
@@ -340,6 +341,7 @@ impl MenuSurfaceSubclass {
             capture_on_left_down: AtomicBool::new(false),
             capture_regions: RwLock::new(None),
             interactive_client_rect: AtomicOptionalRectPx::new(),
+            extra_interactive_client_rects: RwLock::new(Vec::new()),
             menubar_full_client_hit_test: AtomicBool::new(false),
             drag_capturing: AtomicBool::new(false),
             last_alt_down: AtomicBool::new(is_alt_key_down()),
@@ -421,6 +423,28 @@ impl MenuSurfaceSubclass {
     pub fn set_interactive_client_rect(&self, rect: Option<RectPx>) {
         let normalized = rect.map(|r| normalize_client_rect_for_hwnd(self.hwnd, r));
         self.state.interactive_client_rect.store(normalized);
+        if let Ok(mut extra) = self.state.extra_interactive_client_rects.write() {
+            extra.clear();
+        }
+    }
+
+    /// Sets multiple interactive `WM_NCHITTEST` `HTCLIENT` rectangles in local client physical
+    /// pixels (e.g., parent menu card + cascading submenu card + pointer bridge corridor),
+    /// returning `HTTRANSPARENT` everywhere outside their union.
+    pub fn set_interactive_client_rects(&self, rects: &[RectPx]) {
+        if rects.is_empty() {
+            self.set_interactive_client_rect(None);
+            return;
+        }
+        let mut normalized: Vec<RectPx> = rects
+            .iter()
+            .map(|r| normalize_client_rect_for_hwnd(self.hwnd, *r))
+            .collect();
+        let primary = normalized.remove(0);
+        self.state.interactive_client_rect.store(Some(primary));
+        if let Ok(mut extra) = self.state.extra_interactive_client_rects.write() {
+            *extra = normalized;
+        }
     }
 
     /// Convenience helper setting the interactive `WM_NCHITTEST` hit-rect to local client bounds
@@ -430,6 +454,9 @@ impl MenuSurfaceSubclass {
         self.state
             .interactive_client_rect
             .store(Some(RectPx::new(0, 0, width_px.max(0), height_px.max(0))));
+        if let Ok(mut extra) = self.state.extra_interactive_client_rects.write() {
+            extra.clear();
+        }
     }
 
     /// Returns the currently installed local client interactive hit-rect, if any.
@@ -695,17 +722,30 @@ unsafe extern "system" fn menu_surface_subclass_proc(
                     if !mapped {
                         return LRESULT(HTTRANSPARENT as isize);
                     }
+                    let has_extra = state
+                        .extra_interactive_client_rects
+                        .try_read()
+                        .is_ok_and(|extra| !extra.is_empty());
                     // Origin-anchored MenuBar bar rects (`left == 0 && top == 0`, unlike inset
                     // shadow-margin Popover/Spotlight cards where `left > 0 || top > 0`) union
                     // with live `GetClientRect` so a temporarily stale or un-synced width/height
                     // never causes click-through inside `(0 <= cx < client_w && 0 <= cy < client_h)`.
-                    let effective = if rect.left == 0 && rect.top == 0 && client_w > 0 && client_h > 0
+                    let effective = if !has_extra
+                        && rect.left == 0
+                        && rect.top == 0
+                        && client_w > 0
+                        && client_h > 0
                     {
                         RectPx::new(0, 0, rect.right.max(client_w), rect.bottom.max(client_h))
                     } else {
                         rect
                     };
                     if effective.contains(pt.x, pt.y) {
+                        return LRESULT(HTCLIENT as isize);
+                    }
+                    if let Ok(extra) = state.extra_interactive_client_rects.try_read()
+                        && extra.iter().any(|r| r.contains(pt.x, pt.y))
+                    {
                         return LRESULT(HTCLIENT as isize);
                     }
                     return LRESULT(HTTRANSPARENT as isize);

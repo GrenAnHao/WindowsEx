@@ -7,6 +7,7 @@
 pub mod apps_launcher;
 pub mod colors;
 pub mod dock;
+pub mod home_indicator;
 pub mod i18n;
 pub mod menubar;
 pub mod motion;
@@ -19,6 +20,7 @@ pub mod toast_banner;
 pub mod tokens;
 pub mod tray_strip;
 
+pub use macos_optical::{MipmapIconHandle, MipmapIconPayload};
 pub use apps_launcher::{
     APPS_LAUNCHER_CHIPS_HEIGHT_DIP, APPS_LAUNCHER_CORNER_RADIUS_DIP, APPS_LAUNCHER_GRID_COLUMNS,
     APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_INNER_RADIUS_DIP, APPS_LAUNCHER_MAX_RECENT,
@@ -28,7 +30,7 @@ pub use apps_launcher::{
     APPS_LAUNCHER_TILE_WIDTH_DIP, APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCallbacks,
     AppsLauncherCategory, AppsLauncherItem, AppsLauncherPinCallback, AppsLauncherQueryCallback,
     AppsLauncherSimpleCallback, AppsLauncherState, AppsLauncherStringCallback,
-    AppsLauncherVisibleStartCallback, apps_launcher_view,
+    AppsLauncherSyncQueryCallback, AppsLauncherVisibleStartCallback, apps_launcher_view,
 };
 pub use dock::{
     DOCK_APPS_LAUNCHER_APP_ID, DOCK_ATTENTION_BOUNCE_CYCLE_SECS, DOCK_ATTENTION_BOUNCE_HOP_SECS,
@@ -63,9 +65,9 @@ pub use dock::{
 };
 pub use i18n::{
     EN_US_STRINGS, I18nStrings, UiLocale, ZH_CN_STRINGS, build_apple_menu_items,
-    build_apps_launcher_dock_menu, build_dock_settings_menu, build_dock_settings_menu_full,
-    build_downloads_stack_menu, build_trash_menu, build_window_menu_items,
-    build_workspace_menu_items, format_localized_clock,
+    build_apple_menu_items_with_search_hotkey, build_apps_launcher_dock_menu,
+    build_dock_settings_menu, build_dock_settings_menu_full, build_downloads_stack_menu,
+    build_trash_menu, build_window_menu_items, build_workspace_menu_items, format_localized_clock,
 };
 pub use menubar::{
     MENUBAR_HEIGHT_DIP, MENUBAR_SAFE_MARGIN_X_DIP, MENUBAR_TRAY_COLLAPSED_MAX,
@@ -84,7 +86,8 @@ pub use motion::{
     SPRING_CC_FLOATING_SHEET, SPRING_DOCK_AUTOHIDE,
     SPRING_DOCK_ENTER, SPRING_DOCK_ENVELOPE, SPRING_DOCK_ENVELOPE_ENTER, SPRING_DOCK_ENVELOPE_EXIT,
     SPRING_DOCK_EXIT, SPRING_DOCK_MIGRATE_PRESENT,
-    SPRING_DOCK_MIGRATE_RETRACT, SPRING_DOCK_TOOLTIP_GLIDE, SPRING_FULLSCREEN_SLIDE,
+    SPRING_DOCK_MIGRATE_RETRACT, SPRING_DOCK_TOOLTIP_GLIDE, SPRING_DOCK_WAKE_FROM_INDICATOR,
+    SPRING_FULLSCREEN_SLIDE, SPRING_HOME_INDICATOR_EMERGE,
     SPRING_GLASS_PRESS_DOWN, SPRING_GLASS_PRESS_RELEASE, SPRING_MENUBAR_FOCUS,
     SPRING_MENUBAR_POLARITY, SPRING_PANEL_POP, SPRING_POPOVER_CONTENT_FADE_IN,
     SPRING_TOAST_ENTER, SPRING_TOAST_EXIT, SPRING_TOAST_REFLOW, SPRING_TRAY_EXPAND,
@@ -131,34 +134,37 @@ pub use popover::{
     WINDOW_FAN_TITLE_HEIGHT_DIP, AboutPcState, AudioOutputDeviceItem, BluetoothDeviceViewItem,
     ControlCenterHitZone, ControlCenterNetworkKind, ControlCenterSheetKind, ControlCenterState,
     DownloadsStackAction, DownloadsStackItem, ETHERNET_RJ45_ICON, EthernetAdapterViewItem,
-    MenuConfirmFlashPhase, MenuItemHit, NetworkMenuState, NetworkMenuTab, NotificationCenterState,
-    NotificationGroup, NotificationItemView,
-    PopoverBoolCallback, PopoverBtToggleDeviceCallback, PopoverCallbacks, PopoverContent,
-    PopoverLocaleCallback, PopoverMenuActionCallback, PopoverMenuItem,
+    MenuConfirmFlashPhase, MenuItemHit, MenuSubmenuLayoutDip, MenuSubmenuSide, NetworkMenuState,
+    NetworkMenuTab, NotificationCenterState, NotificationGroup, NotificationItemView,
+    POPOVER_SUBMENU_GAP_DIP, PopoverBoolCallback, PopoverBtToggleDeviceCallback, PopoverCallbacks,
+    PopoverContent, PopoverLocaleCallback, PopoverMenuActionCallback, PopoverMenuItem,
     PopoverNotificationIdCallback, PopoverSheetChangedCallback, PopoverSimpleCallback,
-    PopoverState, PopoverVolumeCallback, PopoverWifiConnectPasswordCallback,
-    PopoverWifiConnectSavedCallback, PopoverWiredToggleCallback, RgbaImage, WIFI_BARS_1_ICON,
-    WIFI_BARS_2_ICON, WIFI_BARS_3_ICON, WIFI_OFF_SLASH_ICON, WifiNetworkViewItem, WindowFanCard,
-    WindowFanCardHit, WindowFanSelectAction, WindowFanSelectCallback, build_volume_hud_tree,
-    compute_notification_center_list_height_dip, compute_popover_size_dip,
-    compute_window_fan_card_width_dip, control_center_sound_outputs_extra_height_dip,
-    format_bluetooth_subtitle, format_wifi_subtitle, format_wired_subtitle,
-    group_notification_items, hit_test_menu_item_at, hit_test_window_fan_card_at,
-    parse_downloads_stack_action, parse_window_fan_action, popover_corner_radius_dip,
-    popover_poll, popover_view, wifi_signal_icon_for_bars,
+    PopoverState, PopoverSubmenuChangedCallback, PopoverVolumeCallback,
+    PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback, PopoverWiredToggleCallback,
+    RgbaImage, WIFI_BARS_1_ICON, WIFI_BARS_2_ICON, WIFI_BARS_3_ICON, WIFI_OFF_SLASH_ICON,
+    WifiNetworkViewItem, WindowFanCard, WindowFanCardHit, WindowFanSelectAction,
+    WindowFanSelectCallback, build_volume_hud_tree, compute_max_submenu_width_dip,
+    compute_menu_submenu_layout_dip, compute_notification_center_list_height_dip,
+    compute_popover_size_dip, compute_window_fan_card_width_dip,
+    control_center_sound_outputs_extra_height_dip, format_bluetooth_subtitle, format_wifi_subtitle,
+    format_wired_subtitle, group_notification_items, hit_test_menu_item_at,
+    hit_test_menu_with_submenu_at, hit_test_window_fan_card_at, parse_downloads_stack_action,
+    parse_window_fan_action, popover_corner_radius_dip, popover_poll, popover_view,
+    wifi_signal_icon_for_bars,
 };
 pub use spotlight::{
     SPOTLIGHT_CALC_ROW_HEIGHT_DIP, SPOTLIGHT_CORNER_RADIUS_DIP, SPOTLIGHT_LIST_PADDING_DIP,
     SPOTLIGHT_MAX_VISIBLE_RESULTS, SPOTLIGHT_RESULT_ROW_HEIGHT_DIP,
     SPOTLIGHT_RESULTS_ROW_GAP_DIP, SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP, SPOTLIGHT_TOP_RATIO,
     SPOTLIGHT_WIDTH_DIP, SpotlightCallbacks, SpotlightFocus, SpotlightResultItem,
-    SpotlightSimpleCallback, SpotlightState, SpotlightStringCallback, compute_spotlight_height_dip,
-    spotlight_view,
+    SpotlightSimpleCallback, SpotlightState, SpotlightStringCallback, SpotlightSyncQueryCallback,
+    compute_spotlight_height_dip, spotlight_view,
 };
 pub use state::{
-    AppClickCallback, AppSecondaryClickCallback, BLANK_FRAME_HASH, DockAnimationActiveCallback,
-    DockBoundsCallback, DockBoundsDip, DockCallbacks, DockDragCaptureCallback, DockDragOutcome,
-    DockDragPhase, DockDragState, DockFrameTickResult, DockItemState, DockPinReorderCallback,
+    AppClickCallback, AppSecondaryClickCallback, BLANK_FRAME_HASH,
+    DOCK_BACKGROUND_RESIDENT_DOT_ALPHA, DockAnimationActiveCallback, DockBoundsCallback, DockBoundsDip, DockCallbacks, DockDragCaptureCallback, DockDragOutcome,
+    DockDragPhase, DockDragState, DockFrameTickResult, DockItemState, DockPinDragInCallback,
+    DockPinReorderCallback,
     DockPinUnpinCallback, DockState, DownloadsStackClickCallback, DownloadsStackViewState,
     MENUBAR_LIGHT_LUMA_HIGH, MENUBAR_LIGHT_LUMA_LOW, MenuActionCallback, MenuBarBackdropMode,
     MenuBarCallbacks, MenuBarNetworkIconState, MenuBarPopoverTrigger, MenuBarState,
@@ -168,7 +174,9 @@ pub use state::{
     TrayExpandCallback, TrayHoverCallback, TrayIconViewItem, TrayPixelCache,
     TrayPointerMoveCallback, TrayRectCallback, TrayReorderCallback, TrayRuntimeKey,
     TraySlotCacheKey, TrayTooltipHardHideCallback, VolumeHudState, VolumeScrollCallback, dock_poll,
-    dock_poll_with_cursor, is_virtual_apps_launcher_id, load_straight_rgba, menubar_poll,
+    build_straight_rgba_mip_payload, dock_poll_with_cursor, is_virtual_apps_launcher_id,
+    load_straight_rgba,
+    load_straight_rgba_synced, menubar_poll,
     next_dark_running_dots_for_luma, next_light_wallpaper_top_for_luma,
     pad_straight_rgba_to_square, resolve_menubar_network_icon,
 };
@@ -199,6 +207,15 @@ pub use tokens::{
     TOAST_BANNER_MIN_HEIGHT_DIP, TOAST_BANNER_PAD_BOTTOM_DIP, TOAST_BANNER_PAD_LEFT_DIP,
     TOAST_BANNER_PAD_RIGHT_DIP, TOAST_BANNER_PAD_TOP_DIP, TOAST_BANNER_SLIDE_X_DIP,
     TOAST_BANNER_STACK_GAP_DIP, TOAST_BANNER_TOP_GAP_DIP, TOAST_BANNER_WIDTH_DIP,
+    HOME_INDICATOR_ACTIVE_OPACITY, HOME_INDICATOR_BOTTOM_GAP_DIP,
+    HOME_INDICATOR_DOCK_RETRACT_EMERGE_PROGRESS, HOME_INDICATOR_EMERGE_OFFSET_Y_DIP,
+    HOME_INDICATOR_EMERGE_START_WIDTH_DIP, HOME_INDICATOR_FULLSCREEN_IDLE_OPACITY,
+    HOME_INDICATOR_HEIGHT_DIP, HOME_INDICATOR_HIT_HEIGHT_DIP, HOME_INDICATOR_HIT_WIDTH_DIP,
+    HOME_INDICATOR_IDLE_DELAY_SECS, HOME_INDICATOR_IDLE_FADE_SECS, HOME_INDICATOR_IDLE_OPACITY,
+    HOME_INDICATOR_IMMERSIVE_FADE_SECS, HOME_INDICATOR_RADIUS_DIP, HOME_INDICATOR_SHADOW_BLUR_DIP,
+    HOME_INDICATOR_STROKE_WIDTH_DIP, HOME_INDICATOR_WAKE_EXPAND_WIDTH_DIP,
+    HOME_INDICATOR_WAKE_FADE_SECS, HOME_INDICATOR_WIDTH_DIP, HOME_INDICATOR_WINDOW_HEIGHT_DIP,
+    HOME_INDICATOR_WINDOW_WIDTH_DIP,
 };
 pub use colors::{
     FloatingElevation, GlassMaterialVariant, adaptive_running_dot_color, apply_bento_card_border,
@@ -211,6 +228,12 @@ pub use colors::{
     menubar_tray_press_border, menubar_tray_press_fill, popover_card_press_energize_border,
     popover_card_press_energize_fill, toast_banner_body_hover_fill, toast_banner_close_pill_border,
     toast_banner_close_pill_fill, toast_banner_close_pill_hover_fill,
+    home_indicator_core_fill, home_indicator_drop_shadow, home_indicator_outer_stroke,
+    home_indicator_preview_dark_bg, home_indicator_preview_white_bg,
+};
+pub use home_indicator::{
+    HomeIndicatorPhase, HomeIndicatorState, HomeIndicatorTickResult, home_indicator_poll,
+    home_indicator_view,
 };
 pub use toast_banner::{
     QUNS_PRESENTATION_MODE_RAW, QUNS_RUNNING_D3D_FULL_SCREEN_RAW, ToastBannerCallbacks,

@@ -581,177 +581,260 @@ fn wait_for_overlapped_connect(
     }
 }
 
-fn read_exact_interruptible(
+const PIPE_READ_CHUNK_BYTES: usize = 8_192;
+const PIPE_READ_MAX_RETAINED_CAP: usize = 32_768;
+
+#[derive(Clone, Copy)]
+struct PipeIoHandles {
     pipe: HANDLE,
     io_event: HANDLE,
     stop_event: HANDLE,
-    buf: &mut [u8],
-    deadline: Option<Instant>,
-    mut owner_tracker: Option<&mut OwnerProcessTracker>,
-    on_owner_exited: Option<&mut dyn FnMut(isize, u32)>,
-) -> Result<(), PipeReadError> {
-    let mut on_exited = on_owner_exited;
-    let mut filled = 0usize;
-    let mut wait_handles = Vec::with_capacity(MAX_WAIT_HANDLES);
-
-    while filled < buf.len() {
-        let mut ov = OVERLAPPED {
-            hEvent: io_event,
-            ..Default::default()
-        };
-        unsafe {
-            let _ = ResetEvent(io_event);
-        }
-
-        let mut immediate_read: u32 = 0;
-        let read_res = unsafe {
-            ReadFile(
-                pipe,
-                Some(&mut buf[filled..]),
-                Some(&mut immediate_read),
-                Some(&mut ov),
-            )
-        };
-
-        let bytes_read = match read_res {
-            Ok(()) => {
-                if immediate_read > 0 {
-                    immediate_read as usize
-                } else {
-                    let mut transferred: u32 = 0;
-                    if unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, false) }.is_ok() {
-                        transferred as usize
-                    } else {
-                        return Err(PipeReadError::Eof);
-                    }
-                }
-            }
-            Err(_) => {
-                let err = unsafe { GetLastError() };
-                if err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED {
-                    return Err(PipeReadError::Eof);
-                }
-                if err != ERROR_IO_PENDING {
-                    return Err(PipeReadError::IoFailed);
-                }
-
-                // Wait for pipe completion, stop_event, or (when idle at frame boundary)
-                // any monitored owner process exiting.
-                loop {
-                    let timeout_ms = match deadline {
-                        Some(dl) => {
-                            let rem = dl.saturating_duration_since(Instant::now());
-                            if rem.is_zero() {
-                                cancel_and_drain_overlapped(pipe, &ov);
-                                return Err(PipeReadError::TimedOut);
-                            }
-                            rem.as_millis().min(u32::MAX as u128) as u32
-                        }
-                        None => INFINITE,
-                    };
-
-                    wait_handles.clear();
-                    wait_handles.push(stop_event);
-                    wait_handles.push(io_event);
-                    let monitoring_owners = filled == 0 && owner_tracker.is_some();
-                    if monitoring_owners && let Some(tracker) = owner_tracker.as_deref() {
-                        tracker.fill_wait_handles(&mut wait_handles, MAX_WAIT_HANDLES - 2);
-                    }
-
-                    let wait = unsafe { WaitForMultipleObjects(&wait_handles, false, timeout_ms) };
-                    if wait == WAIT_OBJECT_0 {
-                        cancel_and_drain_overlapped(pipe, &ov);
-                        return Err(PipeReadError::Stopped);
-                    } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
-                        let mut transferred: u32 = 0;
-                        match unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, false) } {
-                            Ok(()) => break transferred as usize,
-                            Err(_) => {
-                                let ov_err = unsafe { GetLastError() };
-                                if ov_err == ERROR_BROKEN_PIPE || ov_err == ERROR_PIPE_NOT_CONNECTED
-                                {
-                                    return Err(PipeReadError::Eof);
-                                }
-                                return Err(PipeReadError::IoFailed);
-                            }
-                        }
-                    } else if wait == WAIT_TIMEOUT {
-                        cancel_and_drain_overlapped(pipe, &ov);
-                        return Err(PipeReadError::TimedOut);
-                    } else if wait == WAIT_FAILED {
-                        cancel_and_drain_overlapped(pipe, &ov);
-                        return Err(PipeReadError::IoFailed);
-                    } else if monitoring_owners {
-                        // One of the tracked owner process handles became signaled while the
-                        // pipe read remains pending — reap exited owners and keep waiting.
-                        if let Some(tracker) = owner_tracker.as_deref_mut() {
-                            let dead = tracker.reap_dead_owners();
-                            if let Some(cb) = on_exited.as_deref_mut() {
-                                for (hwnd, pid) in dead {
-                                    cb(hwnd, pid);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-
-        if bytes_read == 0 {
-            return Err(PipeReadError::Eof);
-        }
-        filled += bytes_read;
-    }
-
-    Ok(())
 }
 
-fn read_frame_interruptible(
-    pipe: HANDLE,
-    io_event: HANDLE,
-    stop_event: HANDLE,
+fn read_some_interruptible<'cb>(
+    handles: PipeIoHandles,
+    dst: &mut [u8],
     deadline: Option<Instant>,
-    owner_tracker: Option<&mut OwnerProcessTracker>,
-    on_owner_exited: Option<&mut dyn FnMut(isize, u32)>,
-) -> Result<(TapFrameHeader, TapFrame), PipeReadError> {
-    let mut header_buf = [0u8; TAP_FRAME_HEADER_LEN];
-    read_exact_interruptible(
-        pipe,
-        io_event,
-        stop_event,
-        &mut header_buf,
-        deadline,
-        owner_tracker,
-        on_owner_exited,
-    )?;
-
-    let header = match decode_tap_frame_header(&header_buf) {
-        Ok(h) => h,
-        Err(err) => {
-            crate::logger::log_warn(format!("tray-tap: rejected malformed IPC header: {err}"));
-            return Err(PipeReadError::IoFailed);
-        }
-    };
-
-    let mut payload_buf = vec![0u8; header.payload_len as usize];
-    if !payload_buf.is_empty() {
-        read_exact_interruptible(
-            pipe,
-            io_event,
-            stop_event,
-            &mut payload_buf,
-            deadline,
-            None,
-            None,
-        )?;
+    mut owner_tracker: Option<&mut OwnerProcessTracker>,
+    mut on_owner_exited: Option<&mut (dyn FnMut(isize, u32) + 'cb)>,
+    wait_handles: &mut Vec<HANDLE>,
+) -> Result<usize, PipeReadError> {
+    if dst.is_empty() {
+        return Ok(0);
     }
 
-    match decode_tap_frame_payload(&header, &payload_buf) {
-        Ok(frame) => Ok((header, frame)),
-        Err(err) => {
-            crate::logger::log_warn(format!("tray-tap: rejected malformed IPC payload: {err}"));
-            Err(PipeReadError::IoFailed)
+    let mut ov = OVERLAPPED {
+        hEvent: handles.io_event,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = ResetEvent(handles.io_event);
+    }
+
+    let mut immediate_read: u32 = 0;
+    let read_res = unsafe {
+        ReadFile(
+            handles.pipe,
+            Some(dst),
+            Some(&mut immediate_read),
+            Some(&mut ov),
+        )
+    };
+
+    match read_res {
+        Ok(()) => {
+            if immediate_read > 0 {
+                Ok(immediate_read as usize)
+            } else {
+                let mut transferred: u32 = 0;
+                if unsafe { GetOverlappedResult(handles.pipe, &ov, &mut transferred, false) }.is_ok()
+                {
+                    Ok(transferred as usize)
+                } else {
+                    Err(PipeReadError::Eof)
+                }
+            }
         }
+        Err(_) => {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED {
+                return Err(PipeReadError::Eof);
+            }
+            if err != ERROR_IO_PENDING {
+                return Err(PipeReadError::IoFailed);
+            }
+
+            // Wait for pipe completion, stop_event, or (when idle at frame boundary with empty
+            // unread buffer) any monitored owner process exiting.
+            loop {
+                let timeout_ms = match deadline {
+                    Some(dl) => {
+                        let rem = dl.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            cancel_and_drain_overlapped(handles.pipe, &ov);
+                            return Err(PipeReadError::TimedOut);
+                        }
+                        rem.as_millis().min(u32::MAX as u128) as u32
+                    }
+                    None => INFINITE,
+                };
+
+                wait_handles.clear();
+                wait_handles.push(handles.stop_event);
+                wait_handles.push(handles.io_event);
+                if let Some(tracker) = owner_tracker.as_deref() {
+                    tracker.fill_wait_handles(wait_handles, MAX_WAIT_HANDLES - 2);
+                }
+
+                let wait = unsafe { WaitForMultipleObjects(wait_handles, false, timeout_ms) };
+                if wait == WAIT_OBJECT_0 {
+                    cancel_and_drain_overlapped(handles.pipe, &ov);
+                    return Err(PipeReadError::Stopped);
+                } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
+                    let mut transferred: u32 = 0;
+                    match unsafe { GetOverlappedResult(handles.pipe, &ov, &mut transferred, false) } {
+                        Ok(()) => return Ok(transferred as usize),
+                        Err(_) => {
+                            let ov_err = unsafe { GetLastError() };
+                            if ov_err == ERROR_BROKEN_PIPE || ov_err == ERROR_PIPE_NOT_CONNECTED {
+                                return Err(PipeReadError::Eof);
+                            }
+                            return Err(PipeReadError::IoFailed);
+                        }
+                    }
+                } else if wait == WAIT_TIMEOUT {
+                    cancel_and_drain_overlapped(handles.pipe, &ov);
+                    return Err(PipeReadError::TimedOut);
+                } else if wait == WAIT_FAILED {
+                    cancel_and_drain_overlapped(handles.pipe, &ov);
+                    return Err(PipeReadError::IoFailed);
+                } else if let Some(tracker) = owner_tracker.as_deref_mut() {
+                    // One of the tracked owner process handles became signaled while the
+                    // pipe read remains pending — reap exited owners and keep waiting.
+                    let dead = tracker.reap_dead_owners();
+                    if let Some(cb) = on_owner_exited.as_deref_mut() {
+                        for (hwnd, pid) in dead {
+                            cb(hwnd, pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Buffered reader reducing normal NamedPipe IPC frame reads from 2 `ReadFile` syscalls to 1.
+struct PipeFrameReader {
+    buf: Vec<u8>,
+    read_pos: usize,
+}
+
+impl PipeFrameReader {
+    fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(PIPE_READ_CHUNK_BYTES),
+            read_pos: 0,
+        }
+    }
+
+    #[inline]
+    fn unread_slice(&self) -> &[u8] {
+        &self.buf[self.read_pos..]
+    }
+
+    fn compact(&mut self) {
+        if self.read_pos == 0 {
+            return;
+        }
+        let rem = self.unread_slice().len();
+        if rem > 0 {
+            self.buf.copy_within(self.read_pos.., 0);
+        }
+        self.buf.truncate(rem);
+        self.read_pos = 0;
+    }
+
+    fn consume(&mut self, len: usize) {
+        self.read_pos = self.read_pos.saturating_add(len).min(self.buf.len());
+        if self.read_pos >= self.buf.len() {
+            self.buf.clear();
+            self.read_pos = 0;
+            if self.buf.capacity() > PIPE_READ_MAX_RETAINED_CAP {
+                self.buf.shrink_to(PIPE_READ_CHUNK_BYTES);
+            }
+        }
+    }
+
+    fn ensure_buffered<F>(&mut self, min_bytes: usize, mut read_chunk: F) -> Result<(), PipeReadError>
+    where
+        F: FnMut(&mut [u8], bool) -> Result<usize, PipeReadError>,
+    {
+        while self.unread_slice().len() < min_bytes {
+            if self.read_pos > 0 {
+                self.compact();
+            }
+            let prev_len = self.buf.len();
+            let needed = min_bytes.saturating_sub(prev_len);
+            let grow = needed.max(PIPE_READ_CHUNK_BYTES);
+            self.buf.resize(prev_len + grow, 0);
+            let allow_owner_watch = prev_len == 0;
+            let got = match read_chunk(&mut self.buf[prev_len..], allow_owner_watch) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.buf.truncate(prev_len);
+                    return Err(e);
+                }
+            };
+            if got == 0 {
+                self.buf.truncate(prev_len);
+                return Err(PipeReadError::Eof);
+            }
+            self.buf.truncate(prev_len + got);
+        }
+        Ok(())
+    }
+
+    fn read_frame_with<F>(
+        &mut self,
+        mut read_chunk: F,
+    ) -> Result<(TapFrameHeader, TapFrame), PipeReadError>
+    where
+        F: FnMut(&mut [u8], bool) -> Result<usize, PipeReadError>,
+    {
+        self.ensure_buffered(TAP_FRAME_HEADER_LEN, &mut read_chunk)?;
+        let header = match decode_tap_frame_header(&self.unread_slice()[..TAP_FRAME_HEADER_LEN]) {
+            Ok(h) => h,
+            Err(err) => {
+                crate::logger::log_warn(format!("tray-tap: rejected malformed IPC header: {err}"));
+                return Err(PipeReadError::IoFailed);
+            }
+        };
+
+        let total_len = TAP_FRAME_HEADER_LEN + (header.payload_len as usize);
+        self.ensure_buffered(total_len, &mut read_chunk)?;
+
+        let frame_res = decode_tap_frame_payload(
+            &header,
+            &self.unread_slice()[TAP_FRAME_HEADER_LEN..total_len],
+        );
+        self.consume(total_len);
+        match frame_res {
+            Ok(frame) => Ok((header, frame)),
+            Err(err) => {
+                crate::logger::log_warn(format!("tray-tap: rejected malformed IPC payload: {err}"));
+                Err(PipeReadError::IoFailed)
+            }
+        }
+    }
+
+    fn read_frame<'cb>(
+        &mut self,
+        handles: PipeIoHandles,
+        deadline: Option<Instant>,
+        mut owner_tracker: Option<&mut OwnerProcessTracker>,
+        mut on_owner_exited: Option<&mut (dyn FnMut(isize, u32) + 'cb)>,
+    ) -> Result<(TapFrameHeader, TapFrame), PipeReadError> {
+        let mut wait_handles = Vec::with_capacity(MAX_WAIT_HANDLES);
+        self.read_frame_with(|dst, allow_owner_watch| {
+            let tracker_ref = if allow_owner_watch {
+                owner_tracker.as_deref_mut()
+            } else {
+                None
+            };
+            let exited_cb = if allow_owner_watch {
+                on_owner_exited.as_deref_mut()
+            } else {
+                None
+            };
+            read_some_interruptible(
+                handles,
+                dst,
+                deadline,
+                tracker_ref,
+                exited_cb,
+                &mut wait_handles,
+            )
+        })
     }
 }
 
@@ -1060,10 +1143,14 @@ fn run_single_tap_session(
         return AttachAttemptResult::HardDegrade("unauthorized pipe client PID rejected");
     }
 
-    let hello = match read_frame_interruptible(
-        pipe.0,
+    let io_handles = PipeIoHandles {
+        pipe: pipe.0,
         io_event,
         stop_event,
+    };
+    let mut pipe_reader = PipeFrameReader::new();
+    let hello = match pipe_reader.read_frame(
+        io_handles,
         Some(handshake_deadline),
         None,
         None,
@@ -1144,10 +1231,8 @@ fn run_single_tap_session(
             on_event(TapClientEvent::OwnerProcessExited { owner_hwnd, pid });
         };
 
-        match read_frame_interruptible(
-            pipe.0,
-            io_event,
-            stop_event,
+        match pipe_reader.read_frame(
+            io_handles,
             None,
             Some(&mut owner_tracker),
             Some(&mut emit_owner_exit),
@@ -1288,5 +1373,92 @@ mod tests {
         emergency_stop_tray_tap();
         emergency_stop_tray_tap();
         drop(client);
+    }
+
+    #[test]
+    fn pipe_frame_reader_handles_coalesced_and_fragmented_frames_with_owner_watch_gating() {
+        use super::super::tap_protocol::{TAP_NIM_MODIFY, encode_tap_frame};
+
+        let mut stream = Vec::new();
+        stream.extend(
+            encode_tap_frame(
+                1,
+                &TapFrame::Hello(TapHello {
+                    explorer_pid: 4242,
+                    tray_tid: 8484,
+                    tray_hwnd: 0x1234,
+                    dll_abi_flags: 0x3,
+                }),
+            )
+            .unwrap(),
+        );
+        stream.extend(
+            encode_tap_frame(
+                2,
+                &TapFrame::NotifyIcon(TapNotifyIcon {
+                    dw_message: TAP_NIM_MODIFY,
+                    uid: 9,
+                    owner_hwnd: 0x5678,
+                    u_flags: super::super::tap_protocol::TAP_NIF_TIP,
+                    u_callback_message: 0,
+                    dw_state: 0,
+                    dw_state_mask: 0,
+                    u_timeout_or_version: 0,
+                    dw_info_flags: 0,
+                    guid_bytes: None,
+                    tip: "Coalesced Tip".to_string(),
+                    info: String::new(),
+                    info_title: String::new(),
+                    icon_rgba: None,
+                }),
+            )
+            .unwrap(),
+        );
+
+        // Coalesced delivery in 1 chunk: 2 frames read with only 1 underlying read call.
+        let mut reader = PipeFrameReader::new();
+        let mut cursor = 0usize;
+        let mut reads = 0usize;
+        let mut watch_flags = Vec::new();
+        let mut pump = |dst: &mut [u8], allow_watch: bool| -> Result<usize, PipeReadError> {
+            reads += 1;
+            watch_flags.push(allow_watch);
+            let n = dst.len().min(stream.len() - cursor);
+            if n == 0 {
+                return Err(PipeReadError::Eof);
+            }
+            dst[..n].copy_from_slice(&stream[cursor..cursor + n]);
+            cursor += n;
+            Ok(n)
+        };
+
+        let (_, f1) = reader.read_frame_with(&mut pump).expect("Hello frame");
+        let (_, f2) = reader.read_frame_with(&mut pump).expect("coalesced NotifyIcon");
+        assert!(matches!(f1, TapFrame::Hello(_)));
+        assert!(matches!(f2, TapFrame::NotifyIcon(ref ev) if ev.tip == "Coalesced Tip"));
+        assert_eq!(reads, 1);
+        assert_eq!(watch_flags, vec![true]);
+        assert!(reader.unread_slice().is_empty());
+
+        // Fragmented 5-byte chunks: owner watch allowed ONLY on first chunk of frame (`prev_len == 0`).
+        let mut reader = PipeFrameReader::new();
+        let mut cursor = 0usize;
+        let mut frag_watch_flags = Vec::new();
+        let mut frag_pump = |dst: &mut [u8], allow_watch: bool| -> Result<usize, PipeReadError> {
+            frag_watch_flags.push(allow_watch);
+            let n = dst.len().min(5).min(stream.len() - cursor);
+            if n == 0 {
+                return Err(PipeReadError::Eof);
+            }
+            dst[..n].copy_from_slice(&stream[cursor..cursor + n]);
+            cursor += n;
+            Ok(n)
+        };
+        let (_, hf) = reader.read_frame_with(&mut frag_pump).expect("fragmented Hello");
+        let (_, nf) = reader.read_frame_with(&mut frag_pump).expect("fragmented NotifyIcon");
+        assert!(matches!(hf, TapFrame::Hello(_)));
+        assert!(matches!(nf, TapFrame::NotifyIcon(ref ev) if ev.tip == "Coalesced Tip"));
+        assert_eq!(frag_watch_flags.first().copied(), Some(true));
+        assert!(frag_watch_flags[1..].iter().any(|&w| !w));
     }
 }

@@ -3,6 +3,7 @@ name = "shell-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Pure declarative Rune UI for macOS-inspired Liquid Glass MenuBar and Dock."
 
 [dependencies]

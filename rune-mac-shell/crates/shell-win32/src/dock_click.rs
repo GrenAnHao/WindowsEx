@@ -13,7 +13,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::UI::Shell::{SEE_MASK_DEFAULT, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GetWindowThreadProcessId, HWND_TOP, IsHungAppWindow,
     IsIconic, IsWindow, IsWindowVisible, PostMessageW, SC_RESTORE, SW_HIDE, SW_RESTORE, SW_SHOW,
@@ -1284,12 +1286,23 @@ pub fn format_launch_file_arguments(files: &[PathBuf]) -> String {
     parts.join(" ")
 }
 
+fn should_override_working_dir(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::trim)
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("com")
+                || ext.eq_ignore_ascii_case("bat")
+                || ext.eq_ignore_ascii_case("cmd")
+        })
+}
+
 fn launch_path_shell_execute(path: &Path, params: Option<&str>) -> Result<()> {
     let _com = ComGuard::init_sta();
     let wide_file = HSTRING::from(path.as_os_str());
     let wide_params = params.map(HSTRING::from);
-    let wide_dir = path
-        .is_absolute()
+    let wide_dir = (path.is_absolute() && should_override_working_dir(path) && path.is_file())
         .then(|| path.parent())
         .flatten()
         .filter(|dir| dir.is_dir())
@@ -1297,7 +1310,7 @@ fn launch_path_shell_execute(path: &Path, params: Option<&str>) -> Result<()> {
 
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_DEFAULT,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: PCWSTR::null(),
         lpFile: PCWSTR(wide_file.as_ptr()),
         lpParameters: wide_params

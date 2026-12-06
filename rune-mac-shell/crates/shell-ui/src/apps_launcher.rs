@@ -16,6 +16,7 @@ use macos_kit::icons::MacIcon;
 use macos_kit::tokens::sizes::{
     CAPSULE_RADIUS_DIP, SCROLLBAR_INSET_DIP, SCROLLBAR_THUMB_REST_WIDTH_DIP,
 };
+use macos_optical::{MacosOpticalElExt, MipmapIconHandle, SquircleIconSpec};
 use rune::{
     Align, Anim, Color, Cx, Drag, El, Icon, Key, KeyEvent, Live, Phase, Pixels, ScrollFade,
     ScrollPos, ScrollSpec, Shadow, Spring, SurfaceFit, TextEdit, TextStyle, Tx, col, el, icon, row,
@@ -32,7 +33,7 @@ use crate::colors::{
 use crate::i18n::UiLocale;
 use crate::motion::{PANEL_POP_INITIAL_SCALE, SPRING_PANEL_POP, ShellMotionProfile};
 use crate::motion_config::MotionConfig;
-use crate::state::load_straight_rgba;
+use crate::state::load_straight_rgba_synced;
 pub use crate::tokens::{
     APPS_LAUNCHER_CHIPS_HEIGHT_DIP, APPS_LAUNCHER_CORNER_RADIUS_DIP, APPS_LAUNCHER_GRID_COLUMNS,
     APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_INNER_RADIUS_DIP, APPS_LAUNCHER_MAX_RECENT,
@@ -136,6 +137,7 @@ pub struct AppsLauncherItem {
     pub category: AppsLauncherCategory,
     pub is_pinned: bool,
     pub icon: Pixels,
+    pub gpu_icon: MipmapIconHandle,
     pub has_icon: bool,
 }
 
@@ -154,6 +156,7 @@ impl AppsLauncherItem {
             category,
             is_pinned: false,
             icon: Pixels::new(),
+            gpu_icon: MipmapIconHandle::new(),
             has_icon: false,
         }
     }
@@ -178,9 +181,24 @@ impl AppsLauncherItem {
 
     /// Loads straight-alpha sRGB RGBA8 icon pixels into this item's [`Pixels`] handle.
     pub fn set_straight_rgba(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
-        if load_straight_rgba(&self.icon, width, height, rgba) {
+        if load_straight_rgba_synced(&self.icon, &self.gpu_icon, width, height, rgba) {
             self.has_icon = true;
         }
+    }
+
+    /// Adopts an already-mipmapped GPU icon handle in O(1) (no CPU mip generation on the UI
+    /// thread). Empty handles (`generation() == 0`) are ignored so the monogram tile stays.
+    pub fn set_gpu_icon(&mut self, gpu_icon: MipmapIconHandle) {
+        if gpu_icon.generation() > 0 {
+            self.gpu_icon = gpu_icon;
+            self.has_icon = true;
+        }
+    }
+
+    /// Builder form of [`Self::set_gpu_icon`].
+    pub fn with_gpu_icon(mut self, gpu_icon: MipmapIconHandle) -> Self {
+        self.set_gpu_icon(gpu_icon);
+        self
     }
 
     /// Creates an application item pre-populated with straight-alpha RGBA8 icon pixels.
@@ -202,6 +220,9 @@ impl AppsLauncherItem {
 pub type AppsLauncherStringCallback = Arc<dyn Fn(&str) + Send + Sync>;
 /// Callback invoked when the search query or selected category changes.
 pub type AppsLauncherQueryCallback = Arc<dyn Fn(&str, AppsLauncherCategory) + Send + Sync>;
+/// Synchronous query/category callback returning updated launcher items inline on the UI thread.
+pub type AppsLauncherSyncQueryCallback =
+    Arc<dyn Fn(&str, AppsLauncherCategory) -> Vec<AppsLauncherItem> + Send + Sync>;
 /// Callback invoked with `(app_id, should_pin)` when toggling Pin/Unpin from a tile context menu.
 pub type AppsLauncherPinCallback = Arc<dyn Fn(&str, bool) + Send + Sync>;
 /// Zero-argument Apps Launcher callback (e.g. dismiss).
@@ -214,6 +235,9 @@ pub type AppsLauncherVisibleStartCallback = Arc<dyn Fn(usize) + Send + Sync>;
 pub struct AppsLauncherCallbacks {
     /// Fired whenever search text or active category changes (for `SpotlightIndexer` integration).
     pub on_query_or_category_change: Option<AppsLauncherQueryCallback>,
+    /// Optional synchronous filter callback updating `filtered_apps` inline on the UI thread before
+    /// an immediate `Enter` submit can read stale results.
+    pub on_query_or_category_change_sync: Option<AppsLauncherSyncQueryCallback>,
     /// Fired with the activated application's `id` on click or `Enter`.
     pub on_launch_app: Option<AppsLauncherStringCallback>,
     /// Fired with `(app_id, should_pin)` when choosing "Pin to Dock" (`true`) or "Unpin from Dock"
@@ -450,6 +474,31 @@ impl AppsLauncherState {
         applied
     }
 
+    /// Hydrates prebuilt GPU icon handles (mipmaps generated off the UI thread) into every
+    /// matching tile across `all_apps`, `filtered_apps`, and `recent_apps` in O(tiles).
+    /// Returns the number of updates that matched at least one tile.
+    pub fn update_app_icon_handles_batch(&mut self, updates: Vec<(String, MipmapIconHandle)>) -> usize {
+        let mut applied = 0usize;
+        for (app_id, handle) in updates {
+            let mut matched = false;
+            let mut adopt = |items: &mut [AppsLauncherItem]| {
+                for item in items.iter_mut().filter(|item| item.id == app_id) {
+                    item.set_gpu_icon(handle.clone());
+                    matched = true;
+                }
+            };
+            adopt(&mut self.all_apps);
+            if let Some(ref mut filtered) = self.filtered_apps {
+                adopt(filtered);
+            }
+            adopt(&mut self.recent_apps);
+            if matched {
+                applied += 1;
+            }
+        }
+        applied
+    }
+
     /// Returns the 0-based index of the first grid item currently visible in the scrolled viewport.
     #[inline]
     pub fn first_visible_item_index(&self) -> usize {
@@ -588,31 +637,36 @@ impl AppsLauncherState {
         self.sync_scrollbar_visuals(true);
     }
 
+    fn dispatch_query_or_category_change(&mut self) {
+        if let Some(cb) = self.callbacks.on_query_or_category_change_sync.clone() {
+            let items = cb(&self.query.text, self.selected_category);
+            self.set_filtered_apps(items);
+        } else if let Some(cb) = &self.callbacks.on_query_or_category_change {
+            cb(&self.query.text, self.selected_category);
+        }
+    }
+
     /// Updates the search query, resets scroll & selection, dismisses any tile context menu, and
-    /// notifies `on_query_or_category_change`.
+    /// notifies `on_query_or_category_change_sync` / `on_query_or_category_change`.
     pub fn set_query(&mut self, value: impl Into<String>) {
         self.query.replace_text(value);
         self.query.focused = true;
         self.selected_index = 0;
         self.context_menu_app_id = None;
         self.reset_scroll_tracking();
-        if let Some(cb) = &self.callbacks.on_query_or_category_change {
-            cb(&self.query.text, self.selected_category);
-        }
+        self.dispatch_query_or_category_change();
     }
 
     /// Switches the active category filter chip, resets scroll & selection, dismisses any tile
     /// context menu, keeps search focus active for immediate typing/Escape, and notifies
-    /// `on_query_or_category_change`.
+    /// `on_query_or_category_change_sync` / `on_query_or_category_change`.
     pub fn set_category(&mut self, category: AppsLauncherCategory) {
         self.selected_category = category;
         self.query.focused = true;
         self.selected_index = 0;
         self.context_menu_app_id = None;
         self.reset_scroll_tracking();
-        if let Some(cb) = &self.callbacks.on_query_or_category_change {
-            cb(&self.query.text, self.selected_category);
-        }
+        self.dispatch_query_or_category_change();
     }
 
     /// Returns `true` when the dedicated Recently Launched row is visible (empty query, `All`
@@ -949,10 +1003,16 @@ fn launcher_tile_icon(item: &AppsLauncherItem, size_dip: f32, key_prefix: &str) 
     let visual_sq = (size_dip * 0.88).round();
     let radius = (visual_sq * 10.0 / 44.0).clamp(6.0, 12.0);
     let base = if item.has_icon {
-        el().key(format!("{key_prefix}-img-{}", item.id))
-            .size(size_dip, size_dip)
-            .pixels_fit(&item.icon, SurfaceFit::Fit)
-            .surface_anchor(Align::Center, Align::Center)
+        let icon_el = el().key(format!("{key_prefix}-img-{}", item.id)).size(size_dip, size_dip);
+        if item.gpu_icon.generation() > 0 {
+            icon_el.squircle_icon(
+                SquircleIconSpec::new(item.gpu_icon.clone()).with_squircle_mask(true),
+            )
+        } else {
+            icon_el
+                .pixels_fit(&item.icon, SurfaceFit::Fit)
+                .surface_anchor(Align::Center, Align::Center)
+        }
     } else {
         let (top, bottom) = fallback_tile_gradient(&item.id);
         let letter = fallback_monogram(&item.title, &item.id);
@@ -1062,9 +1122,7 @@ pub fn apps_launcher_view(s: &AppsLauncherState, cx: &mut Cx<AppsLauncherState>)
         state.context_menu_app_id = None;
         state.reset_scroll_tracking();
         tx.scroll_to_instant(APPS_LAUNCHER_SCROLL_KEY, 0.0, 0.0);
-        if let Some(cb) = &state.callbacks.on_query_or_category_change {
-            cb(&state.query.text, state.selected_category);
-        }
+        state.dispatch_query_or_category_change();
     })
     .on_submit(|state: &mut AppsLauncherState, _tx: &mut Tx| {
         state.activate_selected();

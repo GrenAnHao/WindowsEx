@@ -22,6 +22,7 @@
 pub mod backdrop;
 pub mod genie;
 pub mod hit_test;
+pub mod home_indicator;
 pub mod hotkey;
 pub mod popover;
 pub mod toast_banner;
@@ -51,10 +52,11 @@ pub use hit_test::{
     PendingDpiReposition, PendingDpiSlot, PendingGeometryChange, PointerModifiers, RectPx,
     RepositionGuard, SettingChangeEvent, SettingChangeKind, WM_APP_STATE_UPDATED,
     current_pointer_modifiers, decode_lparam_screen_xy, is_alt_key_down, is_any_mouse_button_down,
-    is_client_area_animation_enabled, is_repositioning_hwnd, post_wm_app_state_updated,
-    sample_cursor_client_dip, sample_cursor_client_px, set_drag_accept_files,
-    sync_cursor_screen_point,
+    is_client_area_animation_enabled, is_left_mouse_button_down, is_repositioning_hwnd,
+    post_wm_app_state_updated, sample_cursor_client_dip, sample_cursor_client_px,
+    set_drag_accept_files, sync_cursor_screen_point,
 };
+pub use home_indicator::{HomeIndicatorSurfaceAction, HomeIndicatorSurfaceController};
 pub use hotkey::{
     CompositorHotkeySpec, GlobalHotkeyGuard, HOTKEY_MOD_ALT, HOTKEY_MOD_CONTROL,
     HOTKEY_MOD_NOREPEAT, HOTKEY_MOD_SHIFT, HOTKEY_MOD_WIN, VK_OEM_3_U32, WINDOW_CYCLE_HOTKEY_ID,
@@ -63,14 +65,17 @@ pub use hotkey::{
 pub use popover::{
     FocusDismissSubclass, MenuDragTarget, MonitorBoundsPx, OutsideClickDismissGuard,
     OutsideClickDismissOptions, POPOVER_ANCHOR_GAP_DIP, POPOVER_EDGE_MARGIN_DIP, PopoverAnchor,
-    PopoverDismissAction, PopoverDismissTarget, PopoverDismissTracker, compute_popover_rect_px,
-    compute_spotlight_rect_px, compute_volume_hud_rect_px,
-    expand_card_rect_with_shadow_margin_px, get_primary_monitor_bounds_px, get_window_rect_px,
-    hide_overlay_window, hide_volume_hud_window, hit_test_menubar_and_popover_rects,
+    PopoverDismissAction, PopoverDismissTarget, PopoverDismissTracker, WinXHotkeyGuard,
+    WinXKeyDecision, WinXKeyState, compute_popover_rect_px, compute_spotlight_rect_px,
+    compute_volume_hud_rect_px, expand_card_rect_with_shadow_margin_px,
+    get_primary_monitor_bounds_px, get_window_rect_px, hide_overlay_window,
+    hide_volume_hud_window, hit_test_menubar_and_popover_rects,
     hit_test_menubar_and_popover_screen_pt, hit_test_menubar_and_popover_with_card_px,
-    local_dip_rect_to_screen_px, should_dismiss_outside_click, should_dismiss_outside_click_rects,
-    show_popover_window, show_popover_window_with_margin, show_spotlight_window,
-    show_spotlight_window_with_margin, show_volume_hud_window, show_volume_hud_window_with_margin,
+    hit_test_menubar_and_popover_with_cards_px, local_dip_rect_to_screen_px,
+    should_dismiss_outside_click, should_dismiss_outside_click_any_rect,
+    should_dismiss_outside_click_rects, show_popover_window, show_popover_window_with_margin,
+    show_popover_window_with_regions, show_spotlight_window, show_spotlight_window_with_margin,
+    show_volume_hud_window, show_volume_hud_window_with_margin,
 };
 pub use toast_banner::{
     CursorMonitorInfo, TOAST_BANNER_DEFAULT_CORNER_RADIUS_DIP,
@@ -83,19 +88,19 @@ pub use toast_banner::{
 pub use window_style::{
     MAX_SAFE_WINDOW_EXTENT_PX, MAX_TOPMOST_ZORDER_WALK_STEPS, TopmostZOrderOps,
     WIN11_22H2_BUILD_MIN, WIN11_BUILD_MIN, WS_EX_TOPMOST_FLAG, Win32TopmostZOrderOps,
-    configure_hud_overlay_window, configure_menubar_overlay_window, configure_popover_window,
-    configure_shell_overlay_window, configure_spotlight_window, current_os_version,
-    dock_set_window_pos_count, ensure_menubar_overlay_topmost_interactive,
-    ensure_shell_overlay_topmost, ensure_shell_overlay_topmost_with, get_hwnd_dpi_scale,
-    has_window_no_activate_ex_style, has_window_transparent_ex_style,
-    is_os_version_win11_22h2_or_newer, is_os_version_win11_or_newer, is_win11_22h2_or_newer,
-    is_win11_or_newer, is_window_topmost, needs_topmost_raise, needs_topmost_raise_with,
-    notify_window_geometry_sync, notify_window_geometry_sync_at, position_window_px,
-    position_window_px_no_zorder, register_tracked_dock_hwnd, reposition_window_px_atomic,
-    reset_dock_set_window_pos_count, set_menubar_fullscreen_hidden,
-    set_shell_overlay_fullscreen_hidden, should_reconcile_post_dpi_rect,
-    strip_window_transparent_ex_style, sync_window_click_through_ex_style, sync_window_dpi_scale,
-    total_set_window_pos_count,
+    configure_home_indicator_window, configure_hud_overlay_window,
+    configure_menubar_overlay_window, configure_popover_window, configure_shell_overlay_window,
+    configure_spotlight_window, current_os_version, dock_set_window_pos_count,
+    ensure_menubar_overlay_topmost_interactive, ensure_shell_overlay_topmost,
+    ensure_shell_overlay_topmost_with, get_hwnd_dpi_scale, has_window_no_activate_ex_style,
+    has_window_transparent_ex_style, hide_home_indicator_window, is_os_version_win11_22h2_or_newer,
+    is_os_version_win11_or_newer, is_win11_22h2_or_newer, is_win11_or_newer, is_window_topmost,
+    needs_topmost_raise, needs_topmost_raise_with, notify_window_geometry_sync,
+    notify_window_geometry_sync_at, position_window_px, position_window_px_no_zorder,
+    register_tracked_dock_hwnd, reposition_window_px_atomic, reset_dock_set_window_pos_count,
+    set_menubar_fullscreen_hidden, set_shell_overlay_fullscreen_hidden,
+    should_reconcile_post_dpi_rect, show_home_indicator_window, strip_window_transparent_ex_style,
+    sync_window_click_through_ex_style, sync_window_dpi_scale, total_set_window_pos_count,
 };
 pub use windows_version::OsVersion;
 

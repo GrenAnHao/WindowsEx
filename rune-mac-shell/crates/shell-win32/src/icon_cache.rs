@@ -29,10 +29,11 @@ use windows::core::HSTRING;
 
 use crate::dock_store::{APPS_LAUNCHER_APP_ID, extract_recycle_bin_icon};
 use crate::icons::{
-    DEFAULT_ICON_SIZE, IconRgba, StraightIconRgba, apply_squircle_tile, build_apps_launcher_icon,
-    default_placeholder_app_icon_straight, default_placeholder_folder_icon_straight,
-    default_placeholder_recycle_bin_icon_straight, extract_icon_for_app, extract_icon_from_path,
-    load_custom_icon_from_path, looks_like_aumid, normalize_shell_parsing_path,
+    DEFAULT_ICON_SIZE, IconRgba, StraightIconRgba, apply_squircle_tile_bleed,
+    build_apps_launcher_icon_bleed, default_placeholder_app_icon_straight,
+    default_placeholder_folder_icon_straight, default_placeholder_recycle_bin_icon_straight,
+    extract_icon_for_app, extract_icon_from_path, load_custom_icon_from_path, looks_like_aumid,
+    normalize_icon_to_square, normalize_shell_parsing_path,
 };
 use crate::window_tracker::DockAppEntry;
 use crate::{ComGuard, Result, ShellWin32Error, is_process_shutting_down};
@@ -40,7 +41,7 @@ use crate::{ComGuard, Result, ShellWin32Error, is_process_shutting_down};
 /// 8-byte binary header magic identifying a `rune-mac-shell` straight-alpha icon cache file.
 pub const ICON_CACHE_MAGIC: [u8; 8] = *b"RNICON01";
 /// Binary cache schema version (bump whenever header layout or normalization changes).
-pub const ICON_CACHE_VERSION: u32 = 2;
+pub const ICON_CACHE_VERSION: u32 = 5;
 /// Fixed header size in bytes: `magic(8) + version(4) + width(4) + height(4)`.
 pub const ICON_CACHE_HEADER_BYTES: usize = 20;
 /// Maximum accepted cached icon dimension per side (defensive sanity bound against corrupt files).
@@ -788,7 +789,7 @@ fn execute_icon_job(cache: &DiskIconCache, job: IconLoaderJob) -> (DockIconReady
                 .trim()
                 .eq_ignore_ascii_case(APPS_LAUNCHER_APP_ID)
             {
-                Some(build_apps_launcher_icon(target_px))
+                Some(build_apps_launcher_icon_bleed(target_px))
             } else {
                 let extract_px = if icon_tiles {
                     DEFAULT_ICON_SIZE.max(target_px)
@@ -797,7 +798,7 @@ fn execute_icon_job(cache: &DiskIconCache, job: IconLoaderJob) -> (DockIconReady
                 };
                 extract_icon_for_app(&entry, extract_px).ok().map(|raw| {
                     if icon_tiles {
-                        apply_squircle_tile(&raw, target_px)
+                        apply_squircle_tile_bleed(&raw, target_px)
                     } else {
                         raw
                     }
@@ -827,7 +828,15 @@ fn execute_icon_job(cache: &DiskIconCache, job: IconLoaderJob) -> (DockIconReady
                 cache_key,
             };
             let straight = extract_recycle_bin_icon(is_empty)
-                .map(|pm| crate::icons::downscale_icon_rgba_fast(pm, target_px))
+                .map(|pm| {
+                    if pm.width == target_px && pm.height == target_px {
+                        pm
+                    } else if target_px == DEFAULT_ICON_SIZE {
+                        normalize_icon_to_square(pm.width, pm.height, pm.pixels)
+                    } else {
+                        crate::icons::downscale_icon_rgba_fast(pm, target_px)
+                    }
+                })
                 .map(|pm| StraightIconRgba::from_premultiplied(&pm));
             if let Some(ref ic) = straight {
                 let _ = cache.write_straight(cache_key, ic);

@@ -57,13 +57,14 @@ use macos_kit::tokens::typography::{
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::{Align, Color, Cx, El, Env, Orientation, Runtime, TextEdit, col, el, icon, row, spacer, text};
 
-const DEFAULT_QA_DIR: &str =
-    r"C:\Users\41688\.gemini\antigravity\brain\52fe8371-432e-489b-907b-26e483d3bc57";
-
 fn qa_output_dir() -> PathBuf {
     std::env::var("MACOS_KIT_QA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(DEFAULT_QA_DIR))
+        .unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join("windowsex-test-artifacts")
+                .join("macos-kit-visual-qa")
+        })
 }
 
 fn save_png(name: &str, width: u32, height: u32, rgba: &[u8]) -> PathBuf {

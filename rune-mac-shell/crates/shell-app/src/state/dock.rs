@@ -43,6 +43,7 @@ pub fn is_dock_popover_open_global() -> bool {
 
 /// Computes the physical screen-space expanded interactive bounding box for keeping a peeked Dock
 /// open using [`DockBoundsDip`] coordinates.
+#[allow(dead_code)]
 #[inline]
 pub fn compute_expanded_dock_keep_open_rect_px(
     dock_window_origin_px: (i32, i32),
@@ -874,6 +875,51 @@ impl ShellRuntime {
         }
     }
 
+    /// Commits a running/recent Dock icon dropped into the pinned zone: inserts it into
+    /// [`PinStore`] at live pinned slot `to_idx` (the same rank space as
+    /// [`Self::reorder_pinned_dock_app`]), prunes it from Recents, and pushes the refreshed Dock.
+    /// On any failure the Dock is re-pushed from persistent state so the drag preview never sticks.
+    ///
+    /// Returns `true` when a new pin was persisted.
+    pub fn pin_dock_app_from_drag(&self, app_id: &str, to_idx: usize) -> bool {
+        let shortcut = self.find_dock_entry_by_app_id(app_id).and_then(|entry| {
+            let launch_path = entry.launch_path.clone().or(entry.exe_path.clone())?;
+            Some(PinnedShortcut {
+                app_id: entry.app_id,
+                title: entry.title,
+                exe_path: entry.exe_path,
+                launch_path,
+                profile_directory: None,
+            })
+        });
+        let Some(shortcut) = shortcut else {
+            shell_win32::log_warn(format!(
+                "dock drag-to-pin skipped: no launch path for app_id='{app_id}'"
+            ));
+            self.rebuild_and_push_dock_items();
+            return false;
+        };
+        let result = self
+            .pin_store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pin_app_at(shortcut, to_idx);
+        let pinned = match result {
+            Ok(changed) => changed,
+            Err(err) => {
+                eprintln!("[shell-app] PinStore::pin_app_at({app_id}, {to_idx}) failed: {err}");
+                false
+            }
+        };
+        if pinned {
+            self.prune_recents_matching_pins();
+            self.sync_raw_apps_from_pins();
+        }
+        self.rebuild_and_push_dock_items();
+        self.request_tracker_refresh(true);
+        pinned
+    }
+
     /// Replaces the backing [`RecentAppStore`] (useful for temp-dir isolation in unit/integration tests).
     #[allow(dead_code)]
     pub fn set_recent_store(&self, store: RecentAppStore) {
@@ -1106,15 +1152,34 @@ impl ShellRuntime {
         .normalized()
     }
 
-    /// Builds [`DockItemState`] items honoring the live `icon_tiles` flag and [`IconOverrideStore`].
+    /// Builds [`DockItemState`] items honoring the live `icon_tiles`, [`IconOverrideStore`],
+    /// and in-memory AppsLauncher `.lnk` / UWP catalog matching for running windows.
     pub fn build_dock_items_for_entries(&self, entries: &[DockAppEntry]) -> Vec<DockItemState> {
         let icon_tiles = self.icon_tiles_enabled();
+        let catalog = self
+            .spotlight_indexer
+            .as_ref()
+            .filter(|idx| idx.is_ready())
+            .map(|idx| self.merged_launcher_catalog(idx.list_launcher_apps_snapshot()))
+            .unwrap_or_default();
         let overrides = self
             .icon_override_store
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.icon_store
-            .build_dock_items_with_options(entries, icon_tiles, Some(&overrides))
+        let mut items = self.icon_store.build_dock_items_with_options_and_catalog(
+            entries,
+            icon_tiles,
+            Some(&overrides),
+            &catalog,
+        );
+        let trays = self.tray_entries_snapshot();
+        if !trays.is_empty() {
+            for (entry, item) in entries.iter().zip(items.iter_mut()) {
+                item.is_background_tray_resident =
+                    Self::is_entry_background_tray_resident_with_trays(entry, &trays);
+            }
+        }
+        items
     }
 
     /// Builds the live [`DownloadsStackViewState`] matching `downloads_stack` / `downloads_folder`
@@ -1857,6 +1922,7 @@ impl ShellRuntime {
     /// has a visible window so `DockState::stop_bounce(idx)` can complete smoothly.
     #[allow(dead_code)]
     pub fn reconcile_dock_snapshot(&self, snap: &DockSnapshot) -> Vec<usize> {
+        self.record_visible_main_windows_from_snapshot(snap);
         if let Ok(mut tracker) = self.window_seq_tracker.lock() {
             tracker.observe_snapshot(snap);
         }
@@ -1883,6 +1949,7 @@ impl ShellRuntime {
     /// Tombstone-safe variant of [`Self::reconcile_dock_snapshot`] returning stable `app_id`s so
     /// callers resolve live visual indices via `DockState::find_live_app_index(&app_id)`.
     pub fn reconcile_dock_snapshot_app_ids(&self, snap: &DockSnapshot) -> Vec<String> {
+        self.record_visible_main_windows_from_snapshot(snap);
         if let Ok(mut tracker) = self.window_seq_tracker.lock() {
             tracker.observe_snapshot(snap);
         }
@@ -1904,6 +1971,224 @@ impl ShellRuntime {
             }
         }
         stop_app_ids
+    }
+
+    /// Returns a cloned snapshot of all current live tray entries without holding the `RwLock`.
+    pub fn tray_entries_snapshot(&self) -> Vec<shell_win32::TrayIconEntry> {
+        self.tray_entries
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Looks up the most recently verified visible main window `(hwnd, pid)` matching `keys`.
+    pub fn lookup_last_known_main_window(
+        &self,
+        keys: &[String],
+    ) -> Option<crate::os_services::app_activator::MainWindowRecord> {
+        self.last_known_main_windows
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .lookup(keys)
+    }
+
+    /// Evicts any cached `last_known_main_windows` entries referring to destroyed `hwnd`.
+    pub fn invalidate_last_known_main_window(&self, hwnd: isize) {
+        self.last_known_main_windows
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate_hwnd(hwnd);
+    }
+
+    /// Attempts to acquire the `2.5 s` cold-start single-flight lock for `keys`.
+    pub fn try_acquire_pending_launch(&self, keys: &[String], now: Instant) -> bool {
+        self.pending_launch_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_acquire_any(keys, now)
+    }
+
+    /// Snapshots active cold-start debounce keys matching `keys` without holding the lock across Win32 calls.
+    pub fn snapshot_pending_launch_for_keys(
+        &self,
+        keys: &[String],
+        now: Instant,
+    ) -> crate::os_services::app_activator::PendingLaunchGuard {
+        self.pending_launch_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot_for_keys(keys, now)
+    }
+
+    /// Releases any cold-start debounce entries matching `keys` early once the window appears.
+    pub fn clear_pending_launch_keys(&self, keys: &[String]) {
+        self.pending_launch_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_keys(keys);
+    }
+
+    /// Snapshots all canonical identity keys known to pop a native tray menu on left-click.
+    pub fn snapshot_tray_single_click_hijacked(&self) -> HashSet<String> {
+        self.tray_single_click_hijacked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Marks `keys` as having triggered a native popup menu on single left-click so later
+    /// wake attempts escalate straight to double-click without re-triggering the menu.
+    pub fn mark_tray_single_click_hijacked(&self, keys: &[String]) {
+        let mut guard = self
+            .tray_single_click_hijacked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for k in keys {
+            if !k.is_empty() {
+                guard.insert(k.clone());
+            }
+        }
+    }
+
+    /// Enforces `300 ms` scroll-wheel middle-click debounce before spawning a new instance.
+    pub fn accept_middle_click_for_app(&self, keys: &[String], now: Instant) -> bool {
+        self.middle_click_debounce
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_accept(keys, now)
+    }
+
+    /// Pure check for whether `entry` is a pinned app with 0 open desktop windows whose process
+    /// currently exposes a visible live tray icon inside `tray_entries`.
+    pub fn is_entry_background_tray_resident_with_trays(
+        entry: &DockAppEntry,
+        tray_entries: &[shell_win32::TrayIconEntry],
+    ) -> bool {
+        if !entry.is_pinned
+            || entry.is_running
+            || !entry.windows.is_empty()
+            || is_virtual_apps_launcher_id(&entry.app_id)
+            || tray_entries.is_empty()
+        {
+            return false;
+        }
+        let spec = crate::os_services::app_activator::AppTargetSpec::from_dock_fields(
+            entry.app_id.clone(),
+            entry.title.clone(),
+            entry.exe_path.clone(),
+            entry.launch_path.clone(),
+            None,
+        );
+        crate::os_services::app_activator::entry_matches_live_tray_icon(&spec, tray_entries)
+    }
+
+    /// Returns `true` when `entry` is currently running solely in the system tray / background.
+    pub fn is_entry_background_tray_resident(&self, entry: &DockAppEntry) -> bool {
+        if !entry.is_pinned
+            || entry.is_running
+            || !entry.windows.is_empty()
+            || is_virtual_apps_launcher_id(&entry.app_id)
+        {
+            return false;
+        }
+        let trays = self.tray_entries_snapshot();
+        Self::is_entry_background_tray_resident_with_trays(entry, &trays)
+    }
+
+    /// Snapshots canonical lowercase `app_id`s of all pinned non-running Dock slots currently
+    /// backed by a live tray icon (locks `dock_entries` and `tray_entries` sequentially, never nested).
+    pub fn pinned_background_resident_app_ids(&self) -> Vec<String> {
+        let entries = self
+            .dock_entries
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let trays = self.tray_entries_snapshot();
+        if trays.is_empty() {
+            return Vec::new();
+        }
+        entries
+            .iter()
+            .filter(|e| Self::is_entry_background_tray_resident_with_trays(e, &trays))
+            .map(|e| e.app_id.trim().to_ascii_lowercase())
+            .collect()
+    }
+
+    /// Updates `last_known_main_windows` with verified visible main windows and clears cold-start
+    /// debounce locks once an application's window renders on screen.
+    pub fn record_visible_main_windows_from_snapshot(&self, snap: &DockSnapshot) {
+        use crate::os_services::app_activator::{
+            AppTargetSpec, is_verified_main_window_hwnd, target_lookup_keys,
+        };
+
+        let mut verified_records: Vec<(Vec<String>, isize, u32)> = Vec::new();
+        let mut keys_to_clear: Vec<String> = Vec::new();
+
+        for app in &snap.apps {
+            let spec = AppTargetSpec {
+                app_id: app.app_id.clone(),
+                title: app.title.clone(),
+                exe_path: app.exe_path.clone(),
+                launch_path: app
+                    .launch_path
+                    .as_deref()
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                    })
+                    .map(Path::to_path_buf),
+                ..Default::default()
+            };
+            let keys = target_lookup_keys(&spec);
+            if keys.is_empty() {
+                continue;
+            }
+            let has_visible = app.is_running
+                && (!app.windows.is_empty() || !app.hwnds.is_empty())
+                && (app.windows.is_empty() || app.windows.iter().any(|w| !w.is_minimized));
+            if !has_visible {
+                continue;
+            }
+            keys_to_clear.extend(keys.iter().cloned());
+
+            let candidate_hwnds: Vec<isize> = if !app.windows.is_empty() {
+                app.windows
+                    .iter()
+                    .filter(|w| !w.is_minimized && w.hwnd != 0)
+                    .map(|w| w.hwnd)
+                    .collect()
+            } else {
+                app.hwnds.iter().copied().filter(|&h| h != 0).collect()
+            };
+
+            let mut recorded = None;
+            for hwnd in candidate_hwnds {
+                if self.is_headless {
+                    recorded = Some((hwnd, 1));
+                    break;
+                } else if let Some(pid) = is_verified_main_window_hwnd(hwnd) {
+                    recorded = Some((hwnd, pid));
+                    break;
+                }
+            }
+            if let Some((hwnd, pid)) = recorded {
+                verified_records.push((keys, hwnd, pid));
+            }
+        }
+
+        if !keys_to_clear.is_empty() {
+            self.clear_pending_launch_keys(&keys_to_clear);
+        }
+        if !verified_records.is_empty() {
+            let mut memory = self
+                .last_known_main_windows
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for (keys, hwnd, pid) in verified_records {
+                memory.record_visible_main_window(&keys, hwnd, pid);
+            }
+        }
     }
 
     /// Captures foreground window/app ownership synchronously at `WM_LBUTTONDOWN` (`PointerDown`)

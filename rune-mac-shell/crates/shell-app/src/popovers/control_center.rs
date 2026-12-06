@@ -440,6 +440,7 @@ pub(super) fn kickoff_control_center_async_probes(
     if let Some(hub) = runtime.os_services_hub() {
         hub.refresh_audio_outputs_async();
         hub.refresh_night_light_and_power_mode_async();
+        hub.refresh_bluetooth_devices_async();
     }
     let rt_br = Arc::clone(runtime);
     let pop_br = Arc::clone(popovers);

@@ -3,7 +3,7 @@
 //!   UserDesktop strict Depth=1, PublicDesktop strict Depth=1)
 //! - `.lnk`, Desktop `.exe`, `.appref-ms`, and local-protocol `.url` collection + web/uninstaller/doc/script/folder blacklist
 //! - Cross-source smart deduplication (Desktop priority for title/custom icon; distinct `--app-id` preserved)
-//! - `ICON_CACHE_VERSION == 2` and stale v1 invalidation
+//! - `ICON_CACHE_VERSION == 3` and stale v1/v2 invalidation
 //! - 4-tier High-DPI icon extraction pipeline (`.url` `IconFile`/`IconIndex` + `ExpandEnvironmentStringsW` + largest `.ico` 256px PNG frame,
 //!   `.lnk` `GetIconLocation` + negative resource ID + Squirrel `Update.exe --processStart` penetration,
 //!   native PE `PrivateExtractIconsW(256, 256)`, and `IShellItemImageFactory` `SIIGBF_ICONONLY`)
@@ -630,13 +630,13 @@ fn icon_url_tier1_expands_env_and_picks_256px_png_ico_frame_over_16px_frame0() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. ICON_CACHE_VERSION == 2 Verification
+// 5. ICON_CACHE_VERSION == 5 Verification
 // ---------------------------------------------------------------------------
 
 #[test]
-fn icon_cache_version_is_bumped_to_2_and_invalidates_v1() {
-    assert_eq!(ICON_CACHE_VERSION, 2);
-    let tmp = TempDirGuard::new("cache-v2");
+fn icon_cache_version_is_bumped_and_invalidates_older_files() {
+    assert_eq!(ICON_CACHE_VERSION, 5);
+    let tmp = TempDirGuard::new("cache-v3");
     let cache = DiskIconCache::new(tmp.path().to_path_buf());
     let key = IconCacheKey::from_file_parts(r"C:\Apps\Demo.exe", 42, 1024, 256, true);
     let icon = StraightIconRgba {
@@ -644,12 +644,18 @@ fn icon_cache_version_is_bumped_to_2_and_invalidates_v1() {
         height: 16,
         pixels: vec![0xEE; 16 * 16 * 4],
     };
-    cache.write_straight(key, &icon).expect("write v2 cache");
+    cache.write_straight(key, &icon).expect("write v3 cache");
     assert_eq!(cache.read_straight(key), Some(icon));
 
-    // Downgrade version header to v1 -> must invalidate automatically.
+    // Downgrade version header to v2 or v1 -> must invalidate automatically.
     let path = cache.entry_path(key);
     let mut bytes = fs::read(&path).unwrap();
+    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+    assert!(cache.read_straight(key).is_none());
+    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+    assert!(cache.read_straight(key).is_none());
     bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
     fs::write(&path, &bytes).unwrap();
     assert!(cache.read_straight(key).is_none());
@@ -716,7 +722,8 @@ fn icon_normalize_defeats_shil_jumbo_32px_top_left_stamp_and_avoids_double_white
     let g_cy = (g_min_y + g_max_y) as f32 * 0.5;
     assert!((g_cx - 127.5).abs() <= 2.0 && (g_cy - 127.5).abs() <= 2.0);
 
-    // Verify macOS pale silver-mist gradient plate (#F6F7FA -> #E5E8F0) around the centered glyph.
+    // At `(12,12)` outside the +3px bleed around `[16..240]`, alpha stays 0; `(14,14)` is also outside the superellipse bleed.
+    // Wait: let's verify plate_top/plate_bot and glyph size below.
     let plate_top = pixel_at(&normalized, 128, 28);
     let plate_bot = pixel_at(&normalized, 128, 228);
     assert_eq!(plate_top[3], 255);

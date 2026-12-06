@@ -8,6 +8,7 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -30,9 +31,10 @@ use shell_win32::{
     AppCategory, CMD_EMPTY_RECYCLE_BIN, CMD_LOCK_SCREEN, CMD_QUIT_SHELL, CMD_SLEEP,
     CMD_SYSTEM_SETTINGS, CMD_TASK_MANAGER, CMD_TOGGLE_DOCK_AUTOHIDE, CMD_TOGGLE_LANGUAGE, ComGuard,
     DisplayDescriptor, MonitorMetrics, MonitorTopology, SpotlightEntry, SpotlightItemKind,
-    copy_text_to_clipboard, empty_recycle_bin, evaluate_calculator, filter_and_rank_apps,
-    focus_specific_hwnd, get_cursor_pos_px, lock_workstation, open_settings_uri,
-    open_system_settings, open_task_manager, sleep_system,
+    allow_set_foreground_window_any, builtin_commands_localized, copy_text_to_clipboard,
+    empty_recycle_bin, evaluate_calculator, filter_and_rank_apps, get_cursor_pos_px,
+    lock_workstation, log_warn, open_system_settings, open_task_manager, restore_or_reopen_hwnd,
+    sleep_system,
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{
@@ -40,12 +42,14 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::layout::ShellWindowLayout;
 use crate::popovers::{PopoverController, apply_locale_everywhere};
 use crate::state::{
-    ShellRuntime, merge_shortcut_and_uwp_entries, resolve_uwp_aumid, should_load_uwp_logo_on_mta,
+    ShellRuntime, launch_app_entry_async, merge_shortcut_and_uwp_entries,
+    should_load_uwp_logo_on_mta,
 };
 use crate::watchdog::{UiStage, enter_ui_stage};
 
@@ -720,6 +724,7 @@ impl SpotlightController {
 
     fn spawn_miss_icon_loader(
         &self,
+        expected_gen: u64,
         entries: Vec<SpotlightEntry>,
         misses: Vec<(String, SpotlightEntry)>,
         calc: Option<String>,
@@ -728,7 +733,6 @@ impl SpotlightController {
         if misses.is_empty() {
             return;
         }
-        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let mut uwp_misses = Vec::new();
         let mut sta_misses = Vec::new();
         for (cache_key, entry) in misses {
@@ -1093,6 +1097,7 @@ impl SpotlightController {
         let query = self.last_query.clone();
         let (entries, calc) = compute_ranked_entries(&query, runtime);
         let new_height_dip = exact_spotlight_height_dip(calc.is_some(), entries.len());
+        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let (ui_items, misses) = runtime.icon_store.build_spotlight_items_cached_only(&entries);
         self.last_calc = calc.clone();
         self.current_entries = entries.clone();
@@ -1103,7 +1108,7 @@ impl SpotlightController {
             state.set_results(ui_items, calc_for_ui);
         });
         if !misses.is_empty() {
-            self.spawn_miss_icon_loader(entries, misses, calc, runtime);
+            self.spawn_miss_icon_loader(expected_gen, entries, misses, calc, runtime);
         }
 
         if self.hwnd != 0 && (new_height_dip - self.last_height_dip).abs() > 0.5 {
@@ -1350,6 +1355,7 @@ impl SpotlightController {
         self.last_query.clear();
         let (entries, calc) = compute_ranked_entries("", runtime);
         let height_dip = exact_spotlight_height_dip(calc.is_some(), entries.len());
+        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let (ui_items, misses) = runtime.icon_store.build_spotlight_items_cached_only(&entries);
         self.last_calc = calc.clone();
         self.current_entries = entries.clone();
@@ -1369,7 +1375,7 @@ impl SpotlightController {
         state.set_results(ui_items, calc.clone());
 
         if !misses.is_empty() {
-            self.spawn_miss_icon_loader(entries, misses, calc, runtime);
+            self.spawn_miss_icon_loader(expected_gen, entries, misses, calc, runtime);
         }
 
         self.prepare_show_or_pending(target, height_dip)
@@ -1408,6 +1414,7 @@ impl SpotlightController {
         let locale = runtime.locale();
         let (entries, calc) = compute_ranked_entries("", runtime);
         let height_dip = exact_spotlight_height_dip(calc.is_some(), entries.len());
+        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let (ui_items, misses) = runtime.icon_store.build_spotlight_items_cached_only(&entries);
         self.last_calc = calc.clone();
         self.current_entries = entries.clone();
@@ -1429,7 +1436,7 @@ impl SpotlightController {
             state.set_results(ui_items, calc_for_ui);
         });
         if !misses.is_empty() {
-            self.spawn_miss_icon_loader(entries, misses, calc, runtime);
+            self.spawn_miss_icon_loader(expected_gen, entries, misses, calc, runtime);
         }
 
         self.prepare_show_or_pending(target, height_dip)
@@ -1733,8 +1740,33 @@ impl SpotlightController {
         }
     }
 
+    /// Synchronous lock-free query update used inline inside `SpotlightCallbacks::on_query_change_sync`:
+    /// updates controller entries & resizes the open window, returning `(items, calc)` directly to
+    /// `SpotlightState` so typing + immediate `Enter` activates the fresh query result immediately.
+    pub fn handle_query_change_sync_arc(
+        spotlight: &Arc<Mutex<Self>>,
+        query: &str,
+        runtime: &Arc<ShellRuntime>,
+    ) -> (Vec<shell_ui::SpotlightResultItem>, Option<String>) {
+        let _stage = enter_ui_stage(UiStage::SpotlightQuery);
+        let (ui_items, calc, plan_opt) = {
+            let Ok(mut ctrl) = spotlight.lock() else {
+                return (Vec::new(), None);
+            };
+            ctrl.prepare_query_change_inner(query, runtime)
+        };
+        if let Some(plan) = plan_opt {
+            let (plan_hwnd, backdrop, ok) = execute_present_plan(plan);
+            if let Ok(mut ctrl) = spotlight.lock() {
+                ctrl.finish_present_plan(plan_hwnd, backdrop, ok, false);
+            }
+        }
+        (ui_items, calc)
+    }
+
     /// Lock-free query update: resizes an open Spotlight window in-place on its active monitor
     /// strictly outside `Mutex<SpotlightController>`.
+    #[allow(dead_code)]
     pub fn handle_query_change_arc(
         spotlight: &Arc<Mutex<Self>>,
         query: &str,
@@ -1755,47 +1787,63 @@ impl SpotlightController {
         }
     }
 
+    fn prepare_query_change_inner(
+        &mut self,
+        query: &str,
+        runtime: &Arc<ShellRuntime>,
+    ) -> (
+        Vec<shell_ui::SpotlightResultItem>,
+        Option<String>,
+        Option<SpotlightPresentPlan>,
+    ) {
+        self.last_query = query.to_string();
+        let (entries, calc) = compute_ranked_entries(query, runtime);
+        let new_height_dip = exact_spotlight_height_dip(calc.is_some(), entries.len());
+        let expected_gen = self.query_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let (ui_items, misses) = runtime.icon_store.build_spotlight_items_cached_only(&entries);
+        self.last_calc = calc.clone();
+        self.current_entries = entries.clone();
+
+        if !misses.is_empty() {
+            self.spawn_miss_icon_loader(expected_gen, entries, misses, calc.clone(), runtime);
+        }
+
+        let mut plan_opt = None;
+        if self.is_open && (new_height_dip - self.last_height_dip).abs() > 0.5 {
+            let target = self.resolved_active_descriptor(runtime);
+            if self.hwnd != 0 {
+                plan_opt = self.prepare_present_plan(
+                    target,
+                    new_height_dip,
+                    "Spotlight resize show_spotlight_window failed",
+                );
+            } else {
+                let placement = compute_spotlight_placement_for_monitor(
+                    (SPOTLIGHT_WIDTH_DIP, new_height_dip),
+                    self.shadow_margin_dip(),
+                    target,
+                );
+                self.last_height_dip = new_height_dip;
+                self.last_placement = Some(placement);
+                if self.pending_open_height_dip.is_some() {
+                    self.pending_open_height_dip = Some(new_height_dip);
+                }
+            }
+        }
+        (ui_items, calc, plan_opt)
+    }
+
+    #[allow(dead_code)]
     fn prepare_query_change(
         &mut self,
         query: &str,
         runtime: &Arc<ShellRuntime>,
     ) -> Option<SpotlightPresentPlan> {
-        self.last_query = query.to_string();
-        let (entries, calc) = compute_ranked_entries(query, runtime);
-        let new_height_dip = exact_spotlight_height_dip(calc.is_some(), entries.len());
-        let (ui_items, misses) = runtime.icon_store.build_spotlight_items_cached_only(&entries);
-        self.last_calc = calc.clone();
-        self.current_entries = entries.clone();
-
-        let calc_for_ui = calc.clone();
+        let (ui_items, calc, plan_opt) = self.prepare_query_change_inner(query, runtime);
         runtime.spotlight_handle.update(move |state, _| {
-            state.set_results(ui_items, calc_for_ui);
+            state.set_results(ui_items, calc);
         });
-        if !misses.is_empty() {
-            self.spawn_miss_icon_loader(entries, misses, calc, runtime);
-        }
-
-        if self.is_open && (new_height_dip - self.last_height_dip).abs() > 0.5 {
-            let target = self.resolved_active_descriptor(runtime);
-            if self.hwnd != 0 {
-                return self.prepare_present_plan(
-                    target,
-                    new_height_dip,
-                    "Spotlight resize show_spotlight_window failed",
-                );
-            }
-            let placement = compute_spotlight_placement_for_monitor(
-                (SPOTLIGHT_WIDTH_DIP, new_height_dip),
-                self.shadow_margin_dip(),
-                target,
-            );
-            self.last_height_dip = new_height_dip;
-            self.last_placement = Some(placement);
-            if self.pending_open_height_dip.is_some() {
-                self.pending_open_height_dip = Some(new_height_dip);
-            }
-        }
-        None
+        plan_opt
     }
 
     /// Updates ranked results, live calculator, icons, and dynamic window height on every keystroke.
@@ -1808,6 +1856,93 @@ impl SpotlightController {
         }
     }
 
+    /// Resolves a Spotlight result `id` from `current_entries`, falling back to live Dock windows,
+    /// built-in commands, indexed shortcuts/UWP catalog, or direct `uwp:<AUMID>` synthesis.
+    pub fn resolve_entry_by_id(&self, id: &str, runtime: &ShellRuntime) -> Option<SpotlightEntry> {
+        if let Some(found) = self.current_entries.iter().find(|e| e.id == id).cloned() {
+            return Some(found);
+        }
+        if let Some(raw_hex) = id.strip_prefix("win:") {
+            let trimmed = raw_hex.trim();
+            let hex = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+                .unwrap_or(trimmed);
+            if let Ok(hwnd) = isize::from_str_radix(hex, 16) {
+                let dock_apps = runtime
+                    .dock_entries
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
+                for app in dock_apps.iter() {
+                    let has_hwnd = app.hwnds.contains(&hwnd)
+                        || app.windows.iter().any(|w| w.hwnd == hwnd);
+                    if has_hwnd {
+                        let win_title = app
+                            .windows
+                            .iter()
+                            .find(|w| w.hwnd == hwnd)
+                            .map(|w| w.title.clone())
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or_else(|| app.title.clone());
+                        return Some(SpotlightEntry {
+                            id: id.to_string(),
+                            title: win_title,
+                            subtitle: app.title.clone(),
+                            kind: SpotlightItemKind::OpenWindow,
+                            category: AppCategory::Utilities,
+                            launch_path: app.launch_path.clone().or_else(|| app.exe_path.clone()),
+                            hwnd: Some(hwnd),
+                            command_id: None,
+                            icon_path: app.exe_path.clone(),
+                            aumid: None,
+                        });
+                    }
+                }
+            }
+        }
+        if id.starts_with("cmd:")
+            && let Some(cmd) = builtin_commands_localized(runtime.is_zh())
+                .into_iter()
+                .find(|c| c.id == id)
+        {
+            return Some(cmd);
+        }
+        if let Some(ref idx) = runtime.spotlight_indexer {
+            let apps_snap = idx.list_apps_snapshot();
+            if let Some(found) = apps_snap.iter().find(|e| e.id == id).cloned() {
+                return Some(found);
+            }
+            let merged = runtime.merged_launcher_catalog(apps_snap);
+            if let Some(found) = merged.into_iter().find(|e| e.id == id) {
+                return Some(found);
+            }
+        } else {
+            let merged = runtime.merged_launcher_catalog(Vec::new());
+            if let Some(found) = merged.into_iter().find(|e| e.id == id) {
+                return Some(found);
+            }
+        }
+        if let Some(aumid) = id
+            .strip_prefix("uwp:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(SpotlightEntry {
+                id: id.to_string(),
+                title: aumid.to_string(),
+                subtitle: String::new(),
+                kind: SpotlightItemKind::Application,
+                category: AppCategory::Utilities,
+                launch_path: Some(PathBuf::from(format!(r"shell:AppsFolder\{aumid}"))),
+                hwnd: None,
+                command_id: None,
+                icon_path: None,
+                aumid: Some(aumid.to_string()),
+            });
+        }
+        None
+    }
+
     /// Activates the selected Spotlight result by `id`, closes Spotlight, and returns the entry.
     #[allow(dead_code)]
     pub fn handle_activate_result(
@@ -1815,7 +1950,7 @@ impl SpotlightController {
         id: &str,
         runtime: &Arc<ShellRuntime>,
     ) -> Option<SpotlightEntry> {
-        let entry = self.current_entries.iter().find(|e| e.id == id).cloned();
+        let entry = self.resolve_entry_by_id(id, runtime);
         self.close(runtime);
         entry
     }
@@ -1829,8 +1964,8 @@ pub fn build_spotlight_callbacks(
 ) -> SpotlightCallbacks {
     let rt_q = Arc::clone(&runtime);
     let sp_q = Arc::clone(&spotlight);
-    let on_query_change = Arc::new(move |query: &str| {
-        SpotlightController::handle_query_change_arc(&sp_q, query, &rt_q);
+    let on_query_change_sync = Arc::new(move |query: &str| {
+        SpotlightController::handle_query_change_sync_arc(&sp_q, query, &rt_q)
     });
 
     let rt_act = Arc::clone(&runtime);
@@ -1840,10 +1975,15 @@ pub fn build_spotlight_callbacks(
         let entry_opt = sp_act
             .lock()
             .ok()
-            .and_then(|ctrl| ctrl.current_entries.iter().find(|e| e.id == id).cloned());
+            .and_then(|ctrl| ctrl.resolve_entry_by_id(id, &rt_act));
+        allow_set_foreground_window_any();
         SpotlightController::close_arc(&sp_act, &rt_act);
         if let Some(entry) = entry_opt {
             dispatch_activated_spotlight_entry(entry, &rt_act, &pop_act, &sp_act);
+        } else {
+            let msg = format!("Spotlight on_activate_result unresolved id='{id}'");
+            log_warn(&msg);
+            eprintln!("[shell-app] {msg}");
         }
     });
 
@@ -1863,7 +2003,8 @@ pub fn build_spotlight_callbacks(
     });
 
     SpotlightCallbacks {
-        on_query_change: Some(on_query_change),
+        on_query_change: None,
+        on_query_change_sync: Some(on_query_change_sync),
         on_activate_result: Some(on_activate_result),
         on_copy_calculator: Some(on_copy_calculator),
         on_dismiss: Some(on_dismiss),
@@ -1884,36 +2025,50 @@ fn dispatch_activated_spotlight_entry(
         }
         SpotlightItemKind::OpenWindow => {
             if let Some(hwnd) = entry.hwnd {
-                crate::os_services::thread_pool::submit_mta(move || {
-                    if let Err(err) = focus_specific_hwnd(hwnd) {
-                        eprintln!("[shell-app] Spotlight focus_specific_hwnd failed: {err}");
-                    }
-                });
+                let fallback_path = entry.launch_path.clone();
+                let fallback_aumid = entry.aumid.clone();
+                let spawn_res = thread::Builder::new()
+                    .name("shell-spotlight-focus".into())
+                    .spawn(move || {
+                        if let Err(err) = restore_or_reopen_hwnd(hwnd, fallback_path.as_deref()) {
+                            let msg = format!(
+                                "Spotlight restore_or_reopen_hwnd(0x{hwnd:x}) failed: {err}"
+                            );
+                            log_warn(&msg);
+                            eprintln!("[shell-app] {msg}");
+                            if fallback_aumid.is_some() {
+                                launch_app_entry_async(
+                                    "Spotlight-OpenWindow",
+                                    None,
+                                    fallback_aumid,
+                                );
+                            }
+                        }
+                    });
+                if let Err(err) = spawn_res {
+                    let msg = format!("Spotlight spawn shell-spotlight-focus failed: {err}");
+                    log_warn(&msg);
+                    eprintln!("[shell-app] {msg}");
+                }
             }
         }
         SpotlightItemKind::Application => {
-            if let Some(aumid) =
-                resolve_uwp_aumid(entry.aumid.as_deref(), entry.launch_path.as_deref())
-            {
-                let aumid_log = aumid.clone();
-                crate::os_services::activate_application_async(
-                    aumid,
-                    Some(Box::new(move |res| {
-                        if let Err(err) = res {
-                            eprintln!(
-                                "[shell-app] Spotlight activate_application('{aumid_log}') failed: {err}"
-                            );
-                        }
-                    })),
-                );
-            } else if let Some(path) = entry.launch_path {
-                let path_str = path.to_string_lossy().to_string();
-                thread::spawn(move || {
-                    if let Err(err) = open_settings_uri(&path_str) {
-                        eprintln!("[shell-app] Spotlight launch '{path_str}' failed: {err}");
-                    }
-                });
-            }
+            let shift_held = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 };
+            let target = crate::os_services::AppTargetSpec {
+                app_id: entry.id,
+                title: entry.title,
+                exe_path: None,
+                launch_path: entry.launch_path,
+                aumid: entry.aumid,
+                ..Default::default()
+            };
+            crate::os_services::activate_or_launch_from_runtime(
+                "Spotlight",
+                Arc::clone(runtime),
+                target,
+                shift_held,
+                None,
+            );
         }
         SpotlightItemKind::Command => {
             if let Some(cmd) = entry.command_id {
@@ -1925,8 +2080,9 @@ fn dispatch_activated_spotlight_entry(
 
 fn compute_ranked_entries(
     query: &str,
-    runtime: &ShellRuntime,
+    runtime: &Arc<ShellRuntime>,
 ) -> (Vec<SpotlightEntry>, Option<String>) {
+    runtime.ensure_uwp_discovery_started();
     let calc = evaluate_calculator(query);
     let is_zh = runtime.is_zh();
     let mut entries: Vec<SpotlightEntry> = if let Some(ref indexer) = runtime.spotlight_indexer {
@@ -2202,5 +2358,124 @@ mod tests {
             decide_spotlight_trigger_action(true, Some(left.hmonitor), left.hmonitor),
             SpotlightTriggerAction::Close
         );
+    }
+
+    #[test]
+    fn spotlight_zero_miss_query_increments_query_gen_and_resolves_fallback_entries() {
+        use shell_ui::{DockState, MenuBarState, PopoverState, SpotlightState};
+        use shell_win32::{PinStore, ShellSettingsStore, SpotlightIndexer};
+
+        let pid = std::process::id();
+        let base = std::env::temp_dir().join(format!("rune_sp_test_{pid}"));
+        let pin_path = base.with_extension("pins.json");
+        let settings_path = base.with_extension("settings.json");
+        let _ = std::fs::remove_file(&pin_path);
+        let _ = std::fs::remove_file(&settings_path);
+
+        let layout = crate::layout::compute_shell_layout_from_metrics(MonitorMetrics::from_raw(
+            0, 0, 1920, 1080, 96,
+        ));
+        let mb_app = rune::App::new(rune::AppSpec::new(
+            "Test MB",
+            layout.menubar_size_dip,
+            MenuBarState::default,
+            shell_ui::menubar_view,
+        ));
+        let dock_app = rune::App::new(rune::AppSpec::new(
+            "Test Dock",
+            layout.dock_size_dip,
+            DockState::default,
+            shell_ui::dock_view,
+        ));
+        let pop_app = rune::App::new(rune::AppSpec::new(
+            "Test Pop",
+            (320.0, 240.0),
+            PopoverState::default,
+            shell_ui::popover_view,
+        ));
+        let sp_app = rune::App::new(rune::AppSpec::new(
+            "Test Spotlight",
+            (640.0, 64.0),
+            SpotlightState::default,
+            shell_ui::spotlight_view,
+        ));
+
+        let preloaded = SpotlightEntry {
+            id: "app:c:\\apps\\demo.exe".into(),
+            title: "DemoApp".into(),
+            subtitle: "Application".into(),
+            kind: SpotlightItemKind::Application,
+            category: AppCategory::Utilities,
+            launch_path: Some(PathBuf::from(r"C:\Apps\demo.exe")),
+            hwnd: None,
+            command_id: None,
+            icon_path: None,
+            aumid: None,
+        };
+        let indexer = SpotlightIndexer::with_preloaded_apps(vec![preloaded.clone()]);
+        let runtime = Arc::new(ShellRuntime::new(
+            layout,
+            true,
+            Arc::new(crate::state::UiIconStore::default()),
+            mb_app.handle(),
+            dock_app.handle(),
+            pop_app.handle(),
+            sp_app.handle(),
+            Vec::new(),
+            PinStore::load_or_seed_at(pin_path.clone(), Vec::new),
+            ShellSettingsStore::load_or_default_at(settings_path.clone()),
+            UiLocale::EnUs,
+            false,
+            Some(indexer),
+        ));
+
+        let sp = Arc::new(Mutex::new(SpotlightController::new(true)));
+        let gen_before = sp.lock().unwrap().query_gen.load(Ordering::Acquire);
+        let (items, calc) = SpotlightController::handle_query_change_sync_arc(&sp, "1+2", &runtime);
+        let gen_after_1 = sp.lock().unwrap().query_gen.load(Ordering::Acquire);
+        assert_eq!(calc.as_deref(), Some("3"));
+        assert!(items.is_empty());
+        assert!(
+            gen_after_1 > gen_before,
+            "even a 0-miss calculator query must increment query_gen"
+        );
+
+        let (items_demo, _) =
+            SpotlightController::handle_query_change_sync_arc(&sp, "demo", &runtime);
+        let gen_after_2 = sp.lock().unwrap().query_gen.load(Ordering::Acquire);
+        assert!(gen_after_2 > gen_after_1);
+        assert_eq!(items_demo.len(), 1);
+        assert_eq!(items_demo[0].id, preloaded.id);
+
+        // Even after clearing current_entries (e.g. stale state), resolve_entry_by_id recovers
+        // indexed apps, built-in commands, and `uwp:<AUMID>` entries.
+        let mut ctrl = sp.lock().unwrap();
+        ctrl.current_entries.clear();
+        assert_eq!(
+            ctrl.resolve_entry_by_id(&preloaded.id, &runtime)
+                .map(|e| e.id),
+            Some(preloaded.id)
+        );
+        assert_eq!(
+            ctrl.resolve_entry_by_id("cmd:task_manager", &runtime)
+                .and_then(|e| e.command_id),
+            Some(CMD_TASK_MANAGER.to_string())
+        );
+        let uwp_entry = ctrl
+            .resolve_entry_by_id("uwp:Microsoft.WindowsStore_8wekyb3d8bbwe!App", &runtime)
+            .expect("synthesized uwp entry");
+        assert_eq!(
+            uwp_entry.aumid.as_deref(),
+            Some("Microsoft.WindowsStore_8wekyb3d8bbwe!App")
+        );
+        assert_eq!(
+            uwp_entry.launch_path.as_deref(),
+            Some(std::path::Path::new(
+                r"shell:AppsFolder\Microsoft.WindowsStore_8wekyb3d8bbwe!App"
+            ))
+        );
+
+        let _ = std::fs::remove_file(pin_path);
+        let _ = std::fs::remove_file(settings_path);
     }
 }

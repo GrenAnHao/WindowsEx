@@ -303,6 +303,66 @@ fn next_actor_deadline_picks_earliest_and_returns_none_when_idle() {
     );
 }
 
+#[test]
+fn moved_window_recapture_inside_throttle_is_deferred_not_dropped() {
+    let t0 = Instant::now();
+    let drag_end = t0 + Duration::from_millis(800);
+    // Regression: a drag ending 0.8 s after the focus capture was dropped, so the cache kept the
+    // old rect and the next Dock restore landed there before jumping to the real window.
+    assert_eq!(
+        pre_capture_gate(true, Some(t0), drag_end),
+        PreCaptureGate::DeferUntil(t0 + PRE_CAPTURE_MOVE_THROTTLE)
+    );
+    // Plain focus re-captures keep the leading-edge throttle.
+    assert_eq!(
+        pre_capture_gate(false, Some(t0), drag_end),
+        PreCaptureGate::Skip
+    );
+    assert_eq!(
+        pre_capture_gate(true, None, drag_end),
+        PreCaptureGate::CaptureNow
+    );
+    assert_eq!(
+        pre_capture_gate(true, Some(t0), t0 + PRE_CAPTURE_MOVE_THROTTLE),
+        PreCaptureGate::CaptureNow
+    );
+    assert_eq!(
+        pre_capture_gate(false, Some(t0), t0 + PRE_CAPTURE_THROTTLE),
+        PreCaptureGate::CaptureNow
+    );
+}
+
+#[test]
+fn genie_sheet_follows_window_placement_changed_after_capture() {
+    // Frame rect (invisible ~7 px border stripped) vs. normal placement (border kept).
+    let snap = GenieRect {
+        x: 107.0,
+        y: 200.0,
+        w: 800.0,
+        h: 600.0,
+    };
+    let at_capture = Some((100, 200, 814, 607));
+
+    // Unchanged placement, or no sample (captured maximized / snapped), keeps the cached rect.
+    assert_eq!(reanchor_to_placement(snap, at_capture, at_capture), snap);
+    assert_eq!(
+        reanchor_to_placement(snap, None, Some((400, 260, 814, 607))),
+        snap
+    );
+    assert_eq!(reanchor_to_placement(snap, at_capture, None), snap);
+
+    // Moved and resized after the capture: the sheet lands on the new frame.
+    assert_eq!(
+        reanchor_to_placement(snap, at_capture, Some((400, 260, 914, 657))),
+        GenieRect {
+            x: 407.0,
+            y: 260.0,
+            w: 900.0,
+            h: 650.0,
+        }
+    );
+}
+
 // -----------------------------------------------------------------------
 // Dual-Path Routing, Path B Zero-Flash HandoffHoldFsm & Safety Guard Tests
 // -----------------------------------------------------------------------

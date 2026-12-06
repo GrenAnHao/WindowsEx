@@ -22,11 +22,14 @@ use shell_ui::{
     popover_view, spotlight_view,
 };
 
-const REGRESSION_ARTIFACT_DIR: &str =
-    r"C:\Users\41688\.gemini\antigravity\brain\ace0c789-5054-405f-9691-2a042eb18fdc";
-
 fn save_artifact_png(name: &str, width: u32, height: u32, rgba: &[u8]) -> PathBuf {
-    let dir = PathBuf::from(REGRESSION_ARTIFACT_DIR);
+    let dir = std::env::var("SHELL_UI_REGRESSION_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join("windowsex-test-artifacts")
+                .join("ui-regression-fixes")
+        });
     std::fs::create_dir_all(&dir).expect("create artifact dir");
     let path = dir.join(name);
     let file = File::create(&path).expect("create png");
@@ -206,9 +209,9 @@ fn dock_pointer_leave_300ms_and_pixel_identity() {
     state.set_recycle_bin(RecycleBinViewState {
         is_empty: true,
         item_count: 0,
-        icon: rune::Pixels::new(),
         has_icon: true,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     });
     state
         .recycle_bin
@@ -525,5 +528,51 @@ fn menubar_single_channel_triggers_and_hit_test_distinguishes_clock_and_cc() {
     assert!(triggers.lock().unwrap().is_empty());
     assert!(hover_triggers.lock().unwrap().is_empty());
     assert!(hit_test_menubar_trigger_dip(20.0, MENUBAR_HEIGHT_DIP + 4.0).is_none());
+}
+
+#[test]
+fn apple_menu_cascading_submenu_snapshots_and_perimeter_invariants() {
+    let gpu = Gpu::headless();
+    let mut renderer = Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+    let scale = 1.5_f32;
+
+    for (tag, sub_id, dark, reduce_transparency, locale) in [
+        ("apple_menu_tools_dark", "apple:sub:system_tools", true, false, UiLocale::ZhCn),
+        ("apple_menu_tools_light", "apple:sub:system_tools", false, false, UiLocale::EnUs),
+        ("apple_menu_power_rt", "apple:sub:power", true, true, UiLocale::ZhCn),
+    ] {
+        let items = build_apple_menu_items(locale, true);
+        let sub_idx = items
+            .iter()
+            .position(|it| matches!(it, shell_ui::PopoverMenuItem::Submenu { id, .. } if id == sub_id))
+            .expect("submenu index");
+        let mut st = PopoverState::new(
+            PopoverContent::Menu { title: None, items },
+            PopoverCallbacks::default(),
+        );
+        st.dark = dark;
+        st.set_reduce_transparency(reduce_transparency);
+        st.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
+        st.snap_submenu_open(sub_idx);
+
+        let (ww, wh) = st.window_size_dip();
+        let mut rt = Runtime::new(st, popover_view, (ww, wh), Env::new(dark, scale));
+        rt.set_transparent(true);
+        rt.frame(0.0);
+
+        let pw = (ww * scale).round() as u32;
+        let ph = (wh * scale).round() as u32;
+        let target = Offscreen::new(&gpu.device, pw, ph);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
+        let px = target.read(&gpu.device);
+        assert_outer_1px_alpha_zero(&px, pw, ph, tag);
+        save_artifact_png(&format!("{tag}.png"), pw, ph, &px);
+    }
 }
 

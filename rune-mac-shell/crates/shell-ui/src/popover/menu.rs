@@ -6,8 +6,8 @@ use macos_kit::tokens::typography::{FONT_WEIGHT_BOLD, FONT_WEIGHT_MEDIUM};
 use rune::{Anim, Color, El, Spring, TextStyle, Tx, col, el, icon, row, spacer, text};
 
 use crate::colors::{
-    destructive_red_for, fg_disabled, fg_muted, fg_primary, fg_secondary, popover_separator,
-    popover_shortcut_fg, srgb_rgba,
+    destructive_red_for, fg_disabled, fg_muted, fg_primary, fg_secondary,
+    menu_submenu_parent_active_bg, popover_separator, popover_shortcut_fg, srgb_rgba,
 };
 use crate::tokens::{
     POPOVER_MENU_FONT_SIZE_DIP, POPOVER_MENU_HEADER_HEIGHT_DIP, POPOVER_MENU_ICON_SLOT_WIDTH_DIP,
@@ -33,6 +33,18 @@ fn menu_hover_key_blue() -> Color {
         (MENU_HOVER_KEY_BLUE_HEX & 0xFF) as u8,
         1.0,
     )
+}
+
+#[derive(Clone, Copy)]
+enum MenuCardTarget {
+    Parent {
+        open_submenu_index: Option<usize>,
+        hovered_index: Option<usize>,
+        reduce_transparency: bool,
+    },
+    Submenu {
+        hovered_index: Option<usize>,
+    },
 }
 
 /// Renders a macOS 27 fixed-cell monospace keycap shortcut grid (`T3-P1-14`).
@@ -88,6 +100,7 @@ fn render_menu_shortcut_grid(shortcut: &str, color: Color) -> El {
     grid
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn menu_body(
     title: Option<&str>,
     items: &[PopoverMenuItem],
@@ -95,6 +108,52 @@ pub(super) fn menu_body(
     flash: Option<(&str, MenuConfirmFlashPhase)>,
     option_alt_held: bool,
     hovered_menu_index: Option<usize>,
+    open_submenu_index: Option<usize>,
+    reduce_transparency: bool,
+) -> El {
+    render_menu_list(
+        title,
+        items,
+        dark,
+        flash,
+        option_alt_held,
+        MenuCardTarget::Parent {
+            open_submenu_index,
+            hovered_index: hovered_menu_index,
+            reduce_transparency,
+        },
+        "popover-menu-list",
+    )
+}
+
+pub(super) fn submenu_body(
+    items: &[PopoverMenuItem],
+    dark: bool,
+    flash: Option<(&str, MenuConfirmFlashPhase)>,
+    option_alt_held: bool,
+    hovered_submenu_item_index: Option<usize>,
+) -> El {
+    render_menu_list(
+        None,
+        items,
+        dark,
+        flash,
+        option_alt_held,
+        MenuCardTarget::Submenu {
+            hovered_index: hovered_submenu_item_index,
+        },
+        "popover-submenu-list",
+    )
+}
+
+fn render_menu_list(
+    title: Option<&str>,
+    items: &[PopoverMenuItem],
+    dark: bool,
+    flash: Option<(&str, MenuConfirmFlashPhase)>,
+    option_alt_held: bool,
+    target: MenuCardTarget,
+    list_key: &'static str,
 ) -> El {
     let primary = fg_primary(dark);
     let secondary = fg_secondary(dark);
@@ -104,8 +163,22 @@ pub(super) fn menu_body(
     let hover_key_blue = menu_hover_key_blue();
     let sep_color = popover_separator(dark);
 
+    let (is_submenu_card, hovered_index, open_submenu_index, reduce_transparency) = match target {
+        MenuCardTarget::Parent {
+            open_submenu_index,
+            hovered_index,
+            reduce_transparency,
+        } => (false, hovered_index, open_submenu_index, reduce_transparency),
+        MenuCardTarget::Submenu { hovered_index } => (true, hovered_index, None, false),
+    };
+    let key_prefix = if is_submenu_card {
+        "popover-subitem-"
+    } else {
+        "popover-item-"
+    };
+
     let mut list = col()
-        .key("popover-menu-list")
+        .key(list_key)
         .w_full()
         .h_full()
         .padding(POPOVER_MENU_PADDING_DIP)
@@ -131,9 +204,14 @@ pub(super) fn menu_body(
     for (idx, item) in items.iter().enumerate() {
         match item {
             PopoverMenuItem::Header(header) => {
+                let hdr_prefix = if is_submenu_card {
+                    "popover-subhdr-"
+                } else {
+                    "popover-header-"
+                };
                 list = list.child(
                     row()
-                        .key(format!("popover-header-{idx}"))
+                        .key(format!("{hdr_prefix}{idx}"))
                         .w_full()
                         .h(POPOVER_MENU_HEADER_HEIGHT_DIP)
                         .px(8.0)
@@ -149,9 +227,14 @@ pub(super) fn menu_body(
                 );
             }
             PopoverMenuItem::Separator => {
+                let sep_prefix = if is_submenu_card {
+                    "popover-subsep-"
+                } else {
+                    "popover-sep-"
+                };
                 list = list.child(
                     row()
-                        .key(format!("popover-sep-{idx}"))
+                        .key(format!("{sep_prefix}{idx}"))
                         .w_full()
                         .h(POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP)
                         .px(MENU_SEPARATOR_INSET_X_DIP)
@@ -189,7 +272,7 @@ pub(super) fn menu_body(
                 let flash_match = flash
                     .filter(|(fid, _)| *fid == effective_id || *fid == id.as_str())
                     .map(|(_, p)| p);
-                let drag_hovered = *enabled && flash.is_none() && hovered_menu_index == Some(idx);
+                let drag_hovered = *enabled && flash.is_none() && hovered_index == Some(idx);
                 let row_highlighted = matches!(
                     flash_match,
                     Some(MenuConfirmFlashPhase::On | MenuConfirmFlashPhase::FadeOut)
@@ -219,7 +302,7 @@ pub(super) fn menu_body(
 
                 let safe_key_id = id.replace('/', "_");
                 let mut item_row = row()
-                    .key(format!("popover-item-{safe_key_id}"))
+                    .key(format!("{key_prefix}{safe_key_id}"))
                     .role("menuitem")
                     .label(effective_label.to_string())
                     .w_full()
@@ -237,9 +320,30 @@ pub(super) fn menu_body(
                     item_row = item_row
                         .hit()
                         .on_hover_change(move |state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
-                            if hovered {
-                                if state.hovered_menu_index != Some(idx) {
+                            if is_submenu_card {
+                                if hovered {
+                                    if state.hovered_submenu_item_index != Some(idx)
+                                        || state.hovered_menu_index.is_some()
+                                    {
+                                        state.hovered_submenu_item_index = Some(idx);
+                                        state.hovered_menu_index = None;
+                                        tx.instant();
+                                    }
+                                } else if state.hovered_submenu_item_index == Some(idx) {
+                                    state.hovered_submenu_item_index = None;
+                                    tx.instant();
+                                }
+                            } else if hovered {
+                                let closed_sub = state.open_submenu_index.is_some();
+                                if state.hovered_menu_index != Some(idx)
+                                    || state.hovered_submenu_item_index.is_some()
+                                    || closed_sub
+                                {
                                     state.hovered_menu_index = Some(idx);
+                                    state.hovered_submenu_item_index = None;
+                                    if closed_sub {
+                                        state.close_submenu();
+                                    }
                                     tx.instant();
                                 }
                             } else if state.hovered_menu_index == Some(idx) {
@@ -282,6 +386,106 @@ pub(super) fn menu_body(
                 if let Some(sc) = shortcut {
                     item_row = item_row.child(render_menu_shortcut_grid(sc.as_str(), shortcut_ink));
                 }
+
+                list = list.child(item_row);
+            }
+            PopoverMenuItem::Submenu {
+                id, label, enabled, ..
+            } => {
+                let is_open_parent =
+                    !is_submenu_card && open_submenu_index == Some(idx);
+                let drag_hovered = *enabled && flash.is_none() && hovered_index == Some(idx);
+                let row_fill = if drag_hovered {
+                    hover_key_blue
+                } else if is_open_parent {
+                    menu_submenu_parent_active_bg(dark, reduce_transparency)
+                } else {
+                    Color::TRANSPARENT
+                };
+
+                let ink = if !enabled {
+                    disabled_fg
+                } else if drag_hovered {
+                    Color::WHITE
+                } else {
+                    primary
+                };
+                let chevron_ink = if !enabled {
+                    disabled_fg
+                } else if drag_hovered {
+                    Color::WHITE
+                } else {
+                    shortcut_fg
+                };
+
+                let safe_key_id = id.replace('/', "_");
+                let mut item_row = row()
+                    .key(format!("{key_prefix}{safe_key_id}"))
+                    .role("menuitem")
+                    .label(label.clone())
+                    .w_full()
+                    .h(POPOVER_MENU_ROW_HEIGHT_DIP)
+                    .px(6.0)
+                    .gap(4.0)
+                    .center_y()
+                    .radius(POPOVER_MENU_ROW_RADIUS_DIP)
+                    .continuous_corners()
+                    .motion(Spring::NONE)
+                    .fill(row_fill);
+
+                if *enabled && flash.is_none() && !is_submenu_card {
+                    item_row = item_row
+                        .hit()
+                        .on_hover_change(move |state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
+                            if hovered {
+                                let need_open = state.open_submenu_index != Some(idx);
+                                if state.hovered_menu_index != Some(idx)
+                                    || state.hovered_submenu_item_index.is_some()
+                                    || need_open
+                                {
+                                    state.hovered_menu_index = Some(idx);
+                                    state.hovered_submenu_item_index = None;
+                                    if need_open {
+                                        state.open_submenu(idx);
+                                    }
+                                    tx.instant();
+                                }
+                            } else if state.hovered_menu_index == Some(idx) {
+                                state.hovered_menu_index = None;
+                                tx.instant();
+                            }
+                        })
+                        .on_press_tx(move |state: &mut PopoverState, tx: &mut Tx| {
+                            state.hovered_menu_index = Some(idx);
+                            state.open_submenu(idx);
+                            tx.instant();
+                        });
+                }
+
+                let check_slot = el().w(POPOVER_MENU_ICON_SLOT_WIDTH_DIP).h(14.0).center();
+                item_row = item_row
+                    .child(check_slot)
+                    .child(
+                        text(label.as_str())
+                            .font(TextStyle::new(
+                                POPOVER_MENU_FONT_SIZE_DIP,
+                                FONT_WEIGHT_MEDIUM,
+                            ))
+                            .color(ink)
+                            .motion(Spring::NONE)
+                            .truncate()
+                            .shrink(),
+                    )
+                    .child(spacer())
+                    .child(
+                        el().size(MENU_SHORTCUT_KEYCAP_W_DIP, MENU_SHORTCUT_KEYCAP_H_DIP)
+                            .center()
+                            .child(
+                                icon(&MacIcon::CHEVRON_RIGHT, 11.0)
+                                    .color(chevron_ink)
+                                    .motion(Spring::NONE),
+                            ),
+                    );
 
                 list = list.child(item_row);
             }

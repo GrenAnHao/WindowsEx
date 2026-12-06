@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
 use std::thread;
 use std::thread::JoinHandle;
@@ -303,6 +303,8 @@ pub(super) struct TrayProxyWindowData {
     pub(super) pending: Arc<Mutex<Vec<PendingProxyEvent>>>,
     /// Tracker thread woken with [`WM_TRAY_DRAIN_PROXY`] after queueing into `pending`.
     pub(super) tracker_tid: u32,
+    /// Shared active flag for the read-only `tray_tap.dll` channel (`true` -> forward & let tap drive state).
+    pub(super) tap_active: Arc<AtomicBool>,
 }
 
 /// A parsed `Shell_NotifyIconW` call captured by the proxy (icon already decoded via 3-state
@@ -591,14 +593,20 @@ pub(super) fn explorer_copydata_timeout_ms(dw_data: usize) -> u32 {
     }
 }
 
-unsafe fn forward_copydata_to_explorer(wparam: WPARAM, cds: &COPYDATASTRUCT) -> LRESULT {
+unsafe fn forward_copydata_to_explorer_detailed(
+    wparam: WPARAM,
+    cds: &COPYDATASTRUCT,
+) -> (LRESULT, bool) {
     let Some(explorer_hwnd) = find_explorer_primary_tray_hwnd() else {
         // Per Win11 `shell32!Shell_NotifyIconGetRect`, `0` denotes `E_FAIL` (not found).
-        return LRESULT(if cds.dwData == COPYDATA_TRAY_NOTIFY {
-            1
-        } else {
-            0
-        });
+        return (
+            LRESULT(if cds.dwData == COPYDATA_TRAY_NOTIFY {
+                1
+            } else {
+                0
+            }),
+            false,
+        );
     };
     // `TABDMC_APPBAR` (`dwData == 0`, i.e. `SHAppBarMessage`) triggers multi-monitor AppBar /
     // XAML taskbar layout inside `explorer.exe` (`1000 ms`); `COPYDATA_TRAY_NOTIFY` (`dwData == 1`,
@@ -618,10 +626,56 @@ unsafe fn forward_copydata_to_explorer(wparam: WPARAM, cds: &COPYDATASTRUCT) -> 
         )
     };
     if sent.0 != 0 {
-        LRESULT(fwd_res as isize)
+        (LRESULT(fwd_res as isize), true)
     } else {
-        LRESULT(0)
+        (LRESULT(0), false)
     }
+}
+
+unsafe fn forward_copydata_to_explorer(wparam: WPARAM, cds: &COPYDATASTRUCT) -> LRESULT {
+    unsafe { forward_copydata_to_explorer_detailed(wparam, cds).0 }
+}
+
+/// Applies the standard Explorer reply compatibility fixups (`NIM_MODIFY` unknown-to-Explorer
+/// icon adoption and `NIM_ADD` -> `NIM_MODIFY` fallback after `TaskbarCreated`) and returns
+/// `(effective_lresult, any_explorer_delivery)`.
+unsafe fn fixup_explorer_tray_reply(
+    wparam: WPARAM,
+    cds: &COPYDATASTRUCT,
+    bytes: &[u8],
+    ev: &ParsedShellTrayEvent,
+    mut explorer_res: LRESULT,
+    mut delivered: bool,
+) -> (LRESULT, bool) {
+    let caller_window_valid =
+        ev.hwnd != 0 && unsafe { IsWindow(Some(HWND(ev.hwnd as *mut c_void))) }.as_bool();
+    if ev.dw_message == NIM_MODIFY.0
+        && explorer_res.0 == 0
+        && caller_window_valid
+        && (ev.flags & NIF_ICON_FLAG) != 0
+        && ev.hicon != 0
+    {
+        // Unknown to Explorer but a decodable icon from a live caller: report success
+        // so the application keeps its registration (we adopt it as the live record).
+        explorer_res = LRESULT(1);
+    }
+    if ev.dw_message == NIM_ADD.0 && explorer_res.0 == 0 && bytes.len() >= 8 {
+        let mut mod_bytes = bytes.to_vec();
+        mod_bytes[4..8].copy_from_slice(&NIM_MODIFY.0.to_le_bytes());
+        let mod_cds = COPYDATASTRUCT {
+            dwData: cds.dwData,
+            cbData: mod_bytes.len() as u32,
+            lpData: mod_bytes.as_mut_ptr() as *mut c_void,
+        };
+        let (mod_res, mod_delivered) =
+            unsafe { forward_copydata_to_explorer_detailed(wparam, &mod_cds) };
+        delivered |= mod_delivered;
+        let caller_valid = caller_window_valid || ev.guid.is_some();
+        if mod_res.0 != 0 || caller_valid {
+            explorer_res = LRESULT(1);
+        }
+    }
+    (explorer_res, delivered)
 }
 
 pub(super) unsafe extern "system" fn tray_proxy_wnd_proc(
@@ -724,6 +778,23 @@ pub(super) unsafe extern "system" fn tray_proxy_wnd_proc(
                 && let Some(ev) = parse_shell_tray_copydata(bytes)
             {
                 PROXY_NOTIFY_SEQ.fetch_add(1, Ordering::AcqRel);
+
+                let mut pre_forwarded_reply: Option<LRESULT> = None;
+                if data.tap_active.load(Ordering::Acquire) {
+                    let (fwd_res, fwd_delivered) =
+                        unsafe { forward_copydata_to_explorer_detailed(wparam, cds) };
+                    let (fixed_res, delivered) = unsafe {
+                        fixup_explorer_tray_reply(wparam, cds, bytes, &ev, fwd_res, fwd_delivered)
+                    };
+                    if delivered {
+                        // `tray_tap.dll` inside `explorer.exe` observes this exact `WM_COPYDATA`
+                        // synchronously, so skip duplicate exe resolution, GDI decode, and
+                        // `TrayState` locking on the proxy path.
+                        return fixed_res;
+                    }
+                    pre_forwarded_reply = Some(fixed_res);
+                }
+
                 let exe_name = resolve_exe_path_for_hwnd(ev.hwnd);
                 let ev_guid_str = ev.guid.as_ref().and_then(format_guid);
                 // Decode HICON synchronously via 3-state decoder while caller's `Shell_NotifyIconW`
@@ -743,41 +814,15 @@ pub(super) unsafe extern "system" fn tray_proxy_wnd_proc(
                 } else {
                     None
                 };
-                let mut explorer_res = unsafe { forward_copydata_to_explorer(wparam, cds) };
-                // When an already-running app responds to our `TaskbarCreated` broadcast with
-                // `Shell_NotifyIconW(NIM_ADD)`, Explorer's internal tray table ALREADY holds that
-                // `(hWnd, uID)` and returns `0` (`FALSE`). Forward a `NIM_MODIFY` copy so Explorer
-                // refreshes its HICON/tip, and return `LRESULT(1)` (`TRUE`) when valid so Qt6,
-                // SDL3, Wallpaper Engine, and Sciter proceed with `NIM_SETVERSION(4)` and keep
-                // their tray icon marked installed.
-                let caller_window_valid = ev.hwnd != 0
-                    && unsafe { IsWindow(Some(HWND(ev.hwnd as *mut c_void))) }.as_bool();
-                if ev.dw_message == NIM_MODIFY.0
-                    && explorer_res.0 == 0
-                    && caller_window_valid
-                    && (ev.flags & NIF_ICON_FLAG) != 0
-                    && ev.hicon != 0
-                {
-                    // Unknown to Explorer but a decodable icon from a live caller: report success
-                    // so the application keeps its registration (we adopt it as the live record).
-                    explorer_res = LRESULT(1);
-                }
-                if ev.dw_message == NIM_ADD.0 && explorer_res.0 == 0 && bytes.len() >= 8 {
-                    let mut mod_bytes = bytes.to_vec();
-                    mod_bytes[4..8].copy_from_slice(&NIM_MODIFY.0.to_le_bytes());
-                    let mod_cds = COPYDATASTRUCT {
-                        dwData: cds.dwData,
-                        cbData: mod_bytes.len() as u32,
-                        lpData: mod_bytes.as_mut_ptr() as *mut c_void,
-                    };
-                    let mod_res = unsafe { forward_copydata_to_explorer(wparam, &mod_cds) };
-                    let caller_valid = (ev.hwnd != 0
-                        && unsafe { IsWindow(Some(HWND(ev.hwnd as *mut c_void))) }.as_bool())
-                        || ev.guid.is_some();
-                    if mod_res.0 != 0 || caller_valid {
-                        explorer_res = LRESULT(1);
+                let mut explorer_res = if let Some(prev) = pre_forwarded_reply {
+                    prev
+                } else {
+                    let (fwd_res, fwd_delivered) =
+                        unsafe { forward_copydata_to_explorer_detailed(wparam, cds) };
+                    unsafe {
+                        fixup_explorer_tray_reply(wparam, cds, bytes, &ev, fwd_res, fwd_delivered).0
                     }
-                }
+                };
                 if exe_name.is_empty() || !is_excluded_proxy_exe(&exe_name, ev_guid_str.as_deref()) {
                     let explorer_accepted = explorer_res.0 != 0;
                     let (dw_message, ev_hwnd, ev_uid) = (ev.dw_message, ev.hwnd, ev.uid);
@@ -850,6 +895,7 @@ fn create_tray_proxy_window(
     icon_target_px: u32,
     pending: Arc<Mutex<Vec<PendingProxyEvent>>>,
     tracker_tid: u32,
+    tap_active: Arc<AtomicBool>,
 ) -> Option<HWND> {
     let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let wc = WNDCLASSEXW {
@@ -900,6 +946,7 @@ fn create_tray_proxy_window(
         icon_target_px,
         pending,
         tracker_tid,
+        tap_active,
     });
     unsafe {
         store_tray_proxy_data(hwnd, data);
@@ -941,6 +988,7 @@ impl TrayProxyThread {
         proxy_identities: Arc<RwLock<Vec<ProxyRectIdentity>>>,
         icon_target_px: u32,
         pending: Arc<Mutex<Vec<PendingProxyEvent>>>,
+        tap_active: Arc<AtomicBool>,
     ) -> Option<Self> {
         let tracker_tid = unsafe { GetCurrentThreadId() };
         let (tx, rx) = mpsc::sync_channel::<Option<isize>>(1);
@@ -956,6 +1004,7 @@ impl TrayProxyThread {
                     icon_target_px,
                     pending,
                     tracker_tid,
+                    tap_active,
                 );
                 let _ = tx.send(created.map(|h| h.0 as isize));
                 let Some(hwnd) = created else {

@@ -1127,7 +1127,7 @@ fn tray_bidirectional_sync_with_windows_reconciles_stale_layout_and_rewrites_ui_
             r"c:\apps\offline-pinned.exe#1".into(),
         ],
         collapsible_keys: vec![
-            r"c:\users\41688\appdata\local\jetbrains\toolbox\bin\jetbrains-toolbox.exe#0".into(),
+            r"c:\users\demo\appdata\local\jetbrains\toolbox\bin\jetbrains-toolbox.exe#0".into(),
             r"e:\soda music\3.9.0\sodamusic.exe#3".into(),
             r"c:\program files\huorong\sysdiag\bin\hipstray.exe#421".into(),
         ],
@@ -1148,7 +1148,7 @@ fn tray_bidirectional_sync_with_windows_reconciles_stale_layout_and_rewrites_ui_
             "jetbrains",
             0x3,
             0,
-            r"C:\Users\41688\AppData\Local\JetBrains\Toolbox\bin\jetbrains-toolbox.exe",
+            r"C:\Users\Demo\AppData\Local\JetBrains\Toolbox\bin\jetbrains-toolbox.exe",
             None,
             true,
         ),
@@ -1297,7 +1297,7 @@ fn tray_explorer_bluetooth_vs_usb_guid_separation_popblock_and_no_explorer_launc
     let ordered_live = vec![
         make_entry("soda", 0x10, 3, r"E:\Soda Music\3.9.0\SodaMusic.exe", None, false),
         make_entry("hips", 0x11, 421, r"C:\Program Files\Huorong\Sysdiag\bin\HipsTray.exe", None, false),
-        make_entry("antigravity", 0x12, 3, r"C:\Users\41688\AppData\Local\Programs\antigravity\Antigravity.exe", None, false),
+        make_entry("antigravity", 0x12, 3, r"C:\Users\Demo\AppData\Local\Programs\antigravity\Antigravity.exe", None, false),
         make_entry("popblock", 0x13, 421, r"C:\Program Files\Huorong\Sysdiag\bin\PopBlock.exe", None, false),
         make_entry("wallpaper64", 0x14, 1000, r"E:\Steam\wallpaper64.exe", None, false),
         make_entry("rav", 0x15, 128, r"C:\Program Files\Realtek\Audio\HDA\RAVCpl64.exe", None, false),

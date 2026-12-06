@@ -743,6 +743,62 @@ pub fn toast_banner_close_pill_border(dark: bool, reduce_transparency: bool) -> 
     }
 }
 
+/// Core luminous glass fill for the iPadOS-style bottom Home Indicator capsule.
+///
+/// Never uses an unbordered flat white fill (which would vanish on `#FFFFFF` documents/browsers):
+/// pairs `rgba(255, 255, 255, 0.82)` (subtle cool-gray tint shift over light content) with
+/// [`home_indicator_outer_stroke`] and [`home_indicator_drop_shadow`].
+pub fn home_indicator_core_fill(
+    light_background: bool,
+    reduce_transparency: bool,
+    opacity: f32,
+) -> Color {
+    let a = opacity.clamp(0.0, 1.0);
+    if reduce_transparency {
+        if light_background {
+            srgb_rgba(232, 237, 244, 0.96 * a)
+        } else {
+            srgb_rgba(248, 250, 255, 0.96 * a)
+        }
+    } else if light_background {
+        srgb_rgba(236, 241, 247, 0.84 * a)
+    } else {
+        srgb_rgba(255, 255, 255, 0.82 * a)
+    }
+}
+
+/// Soft `1.0 DIP` dark contrast outer stroke (`rgba(0, 0, 0, 0.30)`) ensuring legibility on `#FFFFFF`.
+pub fn home_indicator_outer_stroke(
+    light_background: bool,
+    reduce_transparency: bool,
+    opacity: f32,
+) -> Color {
+    let a = opacity.clamp(0.0, 1.0);
+    let base_alpha = if reduce_transparency {
+        0.44
+    } else if light_background {
+        0.34
+    } else {
+        0.30
+    };
+    srgb_rgba(0, 0, 0, base_alpha * a)
+}
+
+/// Subtle bottom drop shadow (`blur = 4.0 DIP`, `rgba(0, 0, 0, 0.22)`) under the Home Indicator.
+pub fn home_indicator_drop_shadow(opacity: f32) -> Color {
+    srgb_rgba(0, 0, 0, 0.22 * opacity.clamp(0.0, 1.0))
+}
+
+/// Solid `#FFFFFF` backdrop used exclusively by headless `--snap` verification scenes.
+pub fn home_indicator_preview_white_bg() -> Color {
+    srgb_rgba(0xFF, 0xFF, 0xFF, 1.0)
+}
+
+/// Solid `#0D0F14` dark backdrop used exclusively by headless `--snap` verification scenes.
+pub fn home_indicator_preview_dark_bg() -> Color {
+    srgb_rgba(0x0D, 0x0F, 0x14, 1.0)
+}
+
 /// Soft translucent tint applied when hovering a desktop toast banner body.
 pub fn toast_banner_body_hover_fill(dark: bool, reduce_transparency: bool) -> Color {
     if reduce_transparency {
@@ -848,6 +904,22 @@ pub fn fg_disabled(dark: bool) -> Color {
         Color::WHITE.alpha(0.32)
     } else {
         srgb_rgba(18, 18, 22, 0.30)
+    }
+}
+
+/// Neutral highlighted row fill for an open cascading submenu's parent row when pointer focus has
+/// moved into the submenu card (distinct from active key-blue cursor selection).
+pub fn menu_submenu_parent_active_bg(dark: bool, reduce_transparency: bool) -> Color {
+    if reduce_transparency {
+        if dark {
+            srgb_rgba(255, 255, 255, 0.16)
+        } else {
+            srgb_rgba(0, 0, 0, 0.12)
+        }
+    } else if dark {
+        Color::WHITE.alpha(0.11)
+    } else {
+        srgb_rgba(0, 0, 0, 0.08)
     }
 }
 

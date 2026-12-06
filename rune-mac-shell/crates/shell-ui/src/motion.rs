@@ -3,7 +3,7 @@
 //! All motion curves in `shell-ui` reference these constants so physical timing and damping
 //! stay uniform across the MenuBar, Floating Dock, Popovers, Control Center, and Spotlight.
 
-use rune::{Anim, Live, Spring};
+use rune::{Anim, Curve, Easing, Live, Spring};
 
 use crate::motion_config::MotionConfig;
 
@@ -36,6 +36,13 @@ pub const SPRING_DOCK_MIGRATE_PRESENT: Spring = Spring::new(0.21, 0.14);
 
 /// Legacy Dock Smart Auto-Hide slide spring alias (`T = 0.24s`, `zeta = 1.00`, critically damped).
 pub const SPRING_DOCK_AUTOHIDE: Spring = SPRING_DOCK_EXIT;
+
+/// Critically damped bottom Home Indicator emergence spring (`response = 0.20s`, `zeta = 1.00`).
+pub const SPRING_HOME_INDICATOR_EMERGE: Spring = Spring::new(0.20, 0.0);
+
+/// Responsive spring driving the Dock upward from the Home Indicator center on wake
+/// (`response = 0.22s`, `zeta = 0.94`).
+pub const SPRING_DOCK_WAKE_FROM_INDICATOR: Spring = Spring::new(0.22, 0.06);
 
 /// Dock TooltipPill glide between hovered icons (`T = 0.14s`, `zeta = 1.00`, critically damped).
 pub const SPRING_DOCK_TOOLTIP_GLIDE: Spring = Spring::new(0.14, 0.0);
@@ -72,6 +79,12 @@ pub const SPRING_CC_FLOATING_SHEET: Spring = Spring::new(0.22, 0.06);
 
 /// Control Center `CircleToggleZone` press rebound spring (`T = 0.11s`, `zeta = 1.00`, critically damped).
 pub const SPRING_CC_CIRCLE_PRESS: Spring = Spring::new(0.11, 0.0);
+
+/// Control Center slider thumb glide & `MagnifyLens` morph spring (`T = 0.10s`, `zeta = 1.00`).
+pub const SPRING_CC_SLIDER_THUMB: Spring = Spring::new(0.10, 0.0);
+
+/// Control Center Bento toggle tile active fill transition spring (`T = 0.055s`, `zeta = 1.00`).
+pub const SPRING_CC_TOGGLE_FILL: Spring = Spring::new(0.055, 0.0);
 
 /// Control Center `CircleToggleZone` press scale (`0.92 -> 1.0`).
 pub const CC_CIRCLE_PRESS_SCALE: f32 = 0.92;
@@ -419,6 +432,21 @@ pub fn glass_press_motion_pair(profile: ShellMotionProfile) -> (Anim, Anim) {
     }
 }
 
+/// Finite-duration `(down, up)` `Anim` pair for Control Center rapid interactive tiles/buttons.
+/// Matches tactile ease-out press feel while landing cleanly in `65ms` / `85ms` with zero
+/// asymptotic sub-1-LSB spring tail at high display refresh rates.
+#[inline]
+pub fn cc_press_motion_pair(profile: ShellMotionProfile) -> (Anim, Anim) {
+    if profile.reduce_motion {
+        (Anim::INSTANT, Anim::INSTANT)
+    } else {
+        (
+            Curve::tween(0.065, Easing::EASE_OUT).into(),
+            Curve::tween(0.085, Easing::EASE_OUT).into(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +485,10 @@ mod tests {
         assert!((SPRING_TRAY_REORDER.zeta() - 0.95).abs() < 1e-5);
         assert!((TRANSITION_MENU_OPEN.duration - 0.08).abs() < 1e-6);
         assert_eq!(TRANSITION_MENU_HOVER_SWITCH, Spring::NONE);
+        assert!((SPRING_HOME_INDICATOR_EMERGE.duration - 0.20).abs() < 1e-6);
+        assert!((SPRING_HOME_INDICATOR_EMERGE.zeta() - 1.00).abs() < 1e-5);
+        assert!((SPRING_DOCK_WAKE_FROM_INDICATOR.duration - 0.22).abs() < 1e-6);
+        assert!((SPRING_DOCK_WAKE_FROM_INDICATOR.zeta() - 0.94).abs() < 1e-5);
     }
 
     #[test]

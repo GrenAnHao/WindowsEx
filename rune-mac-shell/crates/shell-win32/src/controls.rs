@@ -6,13 +6,15 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 use windows_version::OsVersion;
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_CANCELLED, ERROR_SUCCESS, HANDLE, HWND, LPARAM, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
@@ -26,7 +28,10 @@ use windows::Win32::NetworkManagement::WiFi::{
     wlan_interface_state_not_ready, wlan_intf_opcode_current_connection,
 };
 use windows::Win32::System::Power::SetSuspendState;
-use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::Shutdown::{
+    EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN, ExitWindowsEx, LockWorkStation,
+    SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER,
+};
 use windows::Win32::System::SystemInformation::{
     GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
 };
@@ -36,15 +41,16 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::{
     ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_EXECUTABLE, AssocQueryStringW, ILCreateFromPathW,
-    SEE_MASK_DEFAULT, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems, ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
+    ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ANIMATIONINFO, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
-    IsZoomed, PostMessageW, SC_MINIMIZE, SPI_GETANIMATION, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SPI_GETWORKAREA, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, ShowWindowAsync,
+    ANIMATIONINFO, ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, PostMessageW, SC_MINIMIZE, SPI_GETANIMATION,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SPI_GETWORKAREA, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, ShowWindowAsync,
     SystemParametersInfoW, WM_SYSCOMMAND, WS_EX_TOPMOST, WS_SYSMENU,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
@@ -132,6 +138,44 @@ pub fn has_file_association(path: &Path) -> bool {
     (hr.is_ok() || hr.0 == 1) && cch > 1
 }
 
+/// Grants foreground activation permission to spawned child processes before closing a shell
+/// launcher overlay (`AllowSetForegroundWindow(ASFW_ANY)`).
+pub fn allow_set_foreground_window_any() {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+/// Returns `true` when `path` is a direct executable/script whose working directory should default
+/// to its own parent directory (never overriding `.lnk` / `.url` / `.appref-ms` / URI shells).
+fn should_use_parent_working_dir(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()).map(str::trim) else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("exe")
+        || ext.eq_ignore_ascii_case("com")
+        || ext.eq_ignore_ascii_case("bat")
+        || ext.eq_ignore_ascii_case("cmd")
+}
+
+fn resolve_shell_execute_working_dir(file: &str) -> Option<PathBuf> {
+    let candidate = Path::new(file);
+    if candidate.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("WindowsApps"))
+    }) {
+        return None;
+    }
+    if candidate.is_absolute() && should_use_parent_working_dir(candidate) && candidate.is_file() {
+        return candidate
+            .parent()
+            .filter(|dir| dir.is_dir())
+            .map(Path::to_path_buf);
+    }
+    None
+}
+
 /// Opens a file, directory, or URI safely via `ShellExecuteExW`, pre-checking regular files with
 /// [`has_file_association`] and falling back to `notepad.exe` when no association exists.
 pub fn open_path_safely(path: &Path) -> Result<()> {
@@ -146,31 +190,57 @@ pub fn open_path_safely(path: &Path) -> Result<()> {
 }
 
 fn shell_execute(file: &str, params: Option<&str>) -> Result<()> {
-    if params.is_none() && !file.eq_ignore_ascii_case("notepad.exe") {
+    shell_execute_with_verb(None, file, params)
+}
+
+fn shell_execute_with_verb(verb: Option<&str>, file: &str, params: Option<&str>) -> Result<()> {
+    if verb.is_none() && params.is_none() && !file.eq_ignore_ascii_case("notepad.exe") {
         let candidate = Path::new(file);
         if candidate.is_file() && !has_file_association(candidate) {
             let quoted = format!("\"{}\"", candidate.display());
-            return shell_execute("notepad.exe", Some(&quoted));
+            return shell_execute_with_verb(None, "notepad.exe", Some(&quoted));
         }
     }
     let _com = ComGuard::init_sta();
+    let wide_verb = verb.map(HSTRING::from);
     let wide_file = HSTRING::from(file);
     let wide_params = params.map(HSTRING::from);
+    let wide_dir = resolve_shell_execute_working_dir(file).map(|dir| HSTRING::from(dir.as_os_str()));
 
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_DEFAULT,
-        lpVerb: w!("open"),
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: wide_verb
+            .as_ref()
+            .map(|v| PCWSTR(v.as_ptr()))
+            .unwrap_or(PCWSTR::null()),
         lpFile: PCWSTR(wide_file.as_ptr()),
         lpParameters: wide_params
             .as_ref()
             .map(|p| PCWSTR(p.as_ptr()))
             .unwrap_or(PCWSTR::null()),
+        lpDirectory: wide_dir
+            .as_ref()
+            .map(|d| PCWSTR(d.as_ptr()))
+            .unwrap_or(PCWSTR::null()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    unsafe { ShellExecuteExW(&mut sei) }
-        .map_err(|e| ShellWin32Error::win32("ShellExecuteExW", e))
+    if let Err(err) = unsafe { ShellExecuteExW(&mut sei) } {
+        if let Some(explicit_verb) = verb {
+            // Never retry after an explicit `runas` UAC refusal (`ERROR_CANCELLED`).
+            if explicit_verb.eq_ignore_ascii_case("runas")
+                && err.code() == ERROR_CANCELLED.to_hresult()
+            {
+                return Ok(());
+            }
+            return Err(ShellWin32Error::win32("ShellExecuteExW", err));
+        }
+        sei.lpVerb = w!("open");
+        unsafe { ShellExecuteExW(&mut sei) }
+            .map_err(|e| ShellWin32Error::win32("ShellExecuteExW", e))?;
+    }
+    Ok(())
 }
 
 /// Opens Windows Settings (`ms-settings:`).
@@ -197,6 +267,129 @@ pub fn open_task_manager() -> Result<()> {
 /// Launches Windows System Information (`msinfo32.exe`) for `Option/Alt + About This Mac`.
 pub fn open_system_information() -> Result<()> {
     shell_execute("msinfo32.exe", None)
+}
+
+/// Opens Windows Settings -> Apps -> Installed apps (`ms-settings:appsfeatures`).
+pub fn open_installed_apps() -> Result<()> {
+    open_settings_uri("ms-settings:appsfeatures")
+}
+
+/// Opens Windows Settings -> System -> Power & sleep (`ms-settings:powersleep`).
+pub fn open_power_options() -> Result<()> {
+    open_settings_uri("ms-settings:powersleep")
+}
+
+/// Opens Windows Settings -> System -> About (`ms-settings:about`).
+pub fn open_system_about_settings() -> Result<()> {
+    open_settings_uri("ms-settings:about")
+}
+
+/// Opens Windows Settings -> Network & internet (`ms-settings:network-status`).
+pub fn open_network_connections() -> Result<()> {
+    open_settings_uri("ms-settings:network-status")
+}
+
+/// Opens the classic Network Connections Control Panel applet (`ncpa.cpl`).
+pub fn open_network_adapters_cpl() -> Result<()> {
+    shell_execute("ncpa.cpl", None)
+}
+
+/// Launches Windows Event Viewer (`eventvwr.exe`, falling back to `eventvwr.msc`).
+pub fn open_event_viewer() -> Result<()> {
+    shell_execute("eventvwr.exe", None).or_else(|_| shell_execute("eventvwr.msc", None))
+}
+
+/// Launches Windows Device Manager (`devmgmt.msc`, falling back to `control.exe /name Microsoft.DeviceManager`).
+pub fn open_device_manager() -> Result<()> {
+    shell_execute("devmgmt.msc", None)
+        .or_else(|_| shell_execute("control.exe", Some("/name Microsoft.DeviceManager")))
+}
+
+/// Launches Windows Disk Management (`diskmgmt.msc`).
+pub fn open_disk_management() -> Result<()> {
+    shell_execute("diskmgmt.msc", None)
+}
+
+/// Launches Windows Computer Management (`compmgmt.msc`).
+pub fn open_computer_management() -> Result<()> {
+    shell_execute("compmgmt.msc", None)
+}
+
+/// Pure resolver choosing Windows Terminal (`wt.exe` under `%LOCALAPPDATA%\Microsoft\WindowsApps`
+/// or on `PATH`) when installed, falling back cleanly to `powershell.exe`.
+pub fn resolve_terminal_executable_with<F>(
+    local_app_data: Option<&Path>,
+    path_env: Option<&std::ffi::OsStr>,
+    path_exists: F,
+) -> String
+where
+    F: Fn(&Path) -> bool,
+{
+    if let Some(lad) = local_app_data {
+        let candidate = lad.join("Microsoft").join("WindowsApps").join("wt.exe");
+        if path_exists(&candidate) {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join("wt.exe");
+            if path_exists(&candidate) {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "powershell.exe".to_string()
+}
+
+/// Resolves the preferred system terminal executable (`wt.exe` when installed, else `powershell.exe`).
+///
+/// Uses `std::fs::symlink_metadata` so 0-byte `WindowsApps` `AppExecLink` stubs are detected reliably.
+pub fn resolve_terminal_executable() -> String {
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let path_env = std::env::var_os("PATH");
+    resolve_terminal_executable_with(local_app_data.as_deref(), path_env.as_deref(), |p| {
+        std::fs::symlink_metadata(p).is_ok()
+    })
+}
+
+/// Launches Windows Terminal (or `powershell.exe` fallback), optionally elevated via `"runas"`.
+pub fn open_terminal(elevated: bool) -> Result<()> {
+    let exe = resolve_terminal_executable();
+    let verb = if elevated { "runas" } else { "open" };
+    shell_execute_with_verb(Some(verb), &exe, None)
+}
+
+/// Opens a new File Explorer window (matching Windows `Win+X` File Explorer CLSID).
+pub fn open_file_explorer() -> Result<()> {
+    shell_execute(
+        "explorer.exe",
+        Some("shell:::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"),
+    )
+}
+
+/// Opens native Windows Search (`shell:::{2559a1f8-21d7-11d4-bdaf-00c04f60b9f0}`).
+pub fn open_windows_search() -> Result<()> {
+    shell_execute(
+        "explorer.exe",
+        Some("shell:::{2559a1f8-21d7-11d4-bdaf-00c04f60b9f0}"),
+    )
+}
+
+/// Opens the native Windows Run dialog (`Win+R` / `shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}`).
+pub fn open_run_dialog() -> Result<()> {
+    shell_execute(
+        "explorer.exe",
+        Some("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"),
+    )
+}
+
+/// Toggles "Show Desktop" (`Win+D` / `shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}`).
+pub fn toggle_show_desktop() -> Result<()> {
+    shell_execute(
+        "explorer.exe",
+        Some("shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"),
+    )
 }
 
 /// Queries the Windows OS "Animation effects" / client area animation setting via
@@ -354,6 +547,47 @@ pub fn sleep_system() -> Result<()> {
             "SetSuspendState returned FALSE".into(),
         ))
     }
+}
+
+/// Restores taskbar/WorkArea/WPN state via [`crate::emergency_restore_all`] and signs out the
+/// current Windows user session (`ExitWindowsEx(EWX_LOGOFF, ...)`).
+pub fn sign_out_user() -> Result<()> {
+    crate::emergency_restore_all();
+    unsafe {
+        ExitWindowsEx(
+            EWX_LOGOFF,
+            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
+        )
+    }
+    .map_err(|e| ShellWin32Error::win32("ExitWindowsEx(EWX_LOGOFF)", e))
+}
+
+/// Restores taskbar/WorkArea/WPN state, enables `SE_SHUTDOWN_NAME`, and restarts Windows
+/// (`ExitWindowsEx(EWX_REBOOT, ...)`).
+pub fn restart_system() -> Result<()> {
+    crate::emergency_restore_all();
+    crate::raii::enable_current_process_shutdown_privilege()?;
+    unsafe {
+        ExitWindowsEx(
+            EWX_REBOOT,
+            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
+        )
+    }
+    .map_err(|e| ShellWin32Error::win32("ExitWindowsEx(EWX_REBOOT)", e))
+}
+
+/// Restores taskbar/WorkArea/WPN state, enables `SE_SHUTDOWN_NAME`, and powers off Windows
+/// (`ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, ...)`).
+pub fn shutdown_system() -> Result<()> {
+    crate::emergency_restore_all();
+    crate::raii::enable_current_process_shutdown_privilege()?;
+    unsafe {
+        ExitWindowsEx(
+            EWX_SHUTDOWN | EWX_POWEROFF,
+            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
+        )
+    }
+    .map_err(|e| ShellWin32Error::win32("ExitWindowsEx(EWX_SHUTDOWN)", e))
 }
 
 /// Reveals `path` selected inside File Explorer using `ILCreateFromPathW` +
@@ -1077,6 +1311,29 @@ mod tests {
     }
 
     #[test]
+    fn should_use_parent_working_dir_only_for_direct_executables_and_scripts() {
+        assert!(should_use_parent_working_dir(Path::new(r"C:\Apps\tool.exe")));
+        assert!(should_use_parent_working_dir(Path::new(r"C:\Apps\tool.EXE")));
+        assert!(should_use_parent_working_dir(Path::new(r"C:\Apps\run.bat")));
+        assert!(should_use_parent_working_dir(Path::new(r"C:\Apps\run.cmd")));
+        assert!(should_use_parent_working_dir(Path::new(r"C:\Apps\dos.com")));
+
+        assert!(!should_use_parent_working_dir(Path::new(
+            r"C:\StartMenu\Code.lnk"
+        )));
+        assert!(!should_use_parent_working_dir(Path::new(
+            r"C:\StartMenu\Game.url"
+        )));
+        assert!(!should_use_parent_working_dir(Path::new(
+            r"C:\StartMenu\ClickOnce.appref-ms"
+        )));
+        assert!(!should_use_parent_working_dir(Path::new(
+            r"shell:AppsFolder\Microsoft.WindowsStore_8wekyb3d8bbwe!App"
+        )));
+        assert!(!should_use_parent_working_dir(Path::new("ms-settings:")));
+    }
+
+    #[test]
     fn assoc_query_and_ssid_decoding_handle_edge_cases() {
         assert!(has_file_association(Path::new("notes.txt")));
         assert!(has_file_association(Path::new("app.exe")));
@@ -1129,5 +1386,42 @@ mod tests {
             query_system_window_animations_disabled(),
             resolve_system_window_animations_disabled(reduce_motion, min_anim)
         );
+    }
+
+    #[test]
+    fn terminal_executable_resolver_prefers_windows_terminal_and_falls_back_cleanly() {
+        let local_app = PathBuf::from(r"C:\Users\Tester\AppData\Local");
+        let expected_wt = local_app
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+
+        // 1. Installed in %LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe
+        let resolved_lad = resolve_terminal_executable_with(Some(&local_app), None, |p| {
+            p == expected_wt.as_path()
+        });
+        assert_eq!(resolved_lad, expected_wt.to_string_lossy());
+
+        // 2. Installed on custom PATH directory
+        let custom_dir = PathBuf::from(r"D:\Tools\Terminal");
+        let custom_wt = custom_dir.join("wt.exe");
+        let joined_path = std::env::join_paths([&custom_dir]).expect("join_paths");
+        let resolved_path = resolve_terminal_executable_with(
+            Some(&local_app),
+            Some(joined_path.as_os_str()),
+            |p| p == custom_wt.as_path(),
+        );
+        assert_eq!(resolved_path, custom_wt.to_string_lossy());
+
+        // 3. Absent everywhere -> powershell.exe fallback
+        let fallback = resolve_terminal_executable_with(
+            Some(&local_app),
+            Some(joined_path.as_os_str()),
+            |_| false,
+        );
+        assert_eq!(fallback, "powershell.exe");
+
+        // 4. Live resolver never returns empty string
+        assert!(!resolve_terminal_executable().is_empty());
     }
 }
