@@ -1,0 +1,676 @@
+#[test]
+fn window_tracker_starts_scans_and_drops_cleanly() {
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(!is_manageable_foreground_window(0));
+    assert!(is_shell_desktop_or_taskbar_class("Progman"));
+    assert!(is_shell_desktop_or_taskbar_class("WorkerW"));
+    assert!(is_shell_desktop_or_taskbar_class(
+        "TopLevelWindowForOverflowXamlIsland"
+    ));
+    assert!(!is_shell_desktop_or_taskbar_class("Chrome_WidgetWin_1"));
+
+    let tracker = WindowTracker::start().expect("WindowTracker should start");
+    let snap = tracker.snapshot();
+    assert!(snap.revision >= 1);
+    if snap.foreground.hwnd != 0 {
+        assert!(!snap.foreground.app_name.is_empty());
+    } else {
+        assert!(snap.foreground.app_name.is_empty());
+    }
+    drop(tracker);
+}
+
+
+#[test]
+fn window_tracker_start_with_callbacks_invokes_geometry_callback_and_drops_cleanly() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let change_hits = Arc::new(AtomicUsize::new(0));
+    let geo_hits = Arc::new(AtomicUsize::new(0));
+    let (geo_tx, geo_rx) = mpsc::channel::<usize>();
+
+    let change_hits_cb = Arc::clone(&change_hits);
+    let geo_hits_cb = Arc::clone(&geo_hits);
+    let tracker = WindowTracker::start_with_callbacks(
+        move |_snap| {
+            change_hits_cb.fetch_add(1, Ordering::AcqRel);
+        },
+        move || {
+            let n = geo_hits_cb.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = geo_tx.send(n);
+        },
+    )
+    .expect("WindowTracker::start_with_callbacks should start");
+
+    assert!(tracker.hwnd != 0);
+    let snap = tracker.snapshot();
+    assert!(snap.revision >= 1);
+
+    // 1) Pure EVENT_OBJECT_LOCATIONCHANGE route (WM_TRACKER_GEOMETRY) invokes leading edge.
+    let before_loc = geo_hits.load(Ordering::Acquire);
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(tracker.hwnd as *mut c_void)),
+            WM_TRACKER_GEOMETRY,
+            WPARAM(EVENT_OBJECT_LOCATIONCHANGE as usize),
+            LPARAM(0),
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut after_loc = geo_hits.load(Ordering::Acquire);
+    while after_loc <= before_loc {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for leading geometry callback on WM_TRACKER_GEOMETRY"
+        );
+        let _ = geo_rx.recv_timeout(remaining);
+        after_loc = geo_hits.load(Ordering::Acquire);
+    }
+
+    // 2) Rapid burst within coalesce window produces a trailing-edge callback.
+    let before_burst = geo_hits.load(Ordering::Acquire);
+    for _ in 0..3 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(tracker.hwnd as *mut c_void)),
+                WM_TRACKER_GEOMETRY,
+                WPARAM(EVENT_OBJECT_LOCATIONCHANGE as usize),
+                LPARAM(0),
+            );
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut after_burst = geo_hits.load(Ordering::Acquire);
+    while after_burst <= before_burst {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for trailing coalesced geometry callback"
+        );
+        let _ = geo_rx.recv_timeout(remaining);
+        after_burst = geo_hits.load(Ordering::Acquire);
+    }
+
+    // 3) EVENT_SYSTEM_MOVESIZEEND on WM_TRACKER_WINEVENT ALSO triggers geometry callback
+    //    even when the dock snapshot has not changed.
+    thread::sleep(Duration::from_millis(GEOMETRY_COALESCE_MS as u64 + 25));
+    let before_movesize = geo_hits.load(Ordering::Acquire);
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(tracker.hwnd as *mut c_void)),
+            WM_TRACKER_WINEVENT,
+            WPARAM(EVENT_SYSTEM_MOVESIZEEND as usize),
+            LPARAM(0),
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut after_movesize = geo_hits.load(Ordering::Acquire);
+    while after_movesize <= before_movesize {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for geometry callback on EVENT_SYSTEM_MOVESIZEEND"
+        );
+        let _ = geo_rx.recv_timeout(remaining);
+        after_movesize = geo_hits.load(Ordering::Acquire);
+    }
+
+    drop(tracker);
+    assert_eq!(
+        *tracker_hwnd_slot().lock().unwrap_or_else(|e| e.into_inner()),
+        0,
+        "tracker HWND slot must clear cleanly on drop"
+    );
+}
+
+
+#[test]
+fn window_tracker_shell_change_callback_fires_and_followups_cleanly() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_cb = Arc::clone(&hits);
+    let tracker = WindowTracker::start_with_all_callbacks(
+        |_| {},
+        || {},
+        move || {
+            hits_cb.fetch_add(1, Ordering::AcqRel);
+        },
+    )
+    .expect("WindowTracker::start_with_all_callbacks should succeed");
+    assert_ne!(tracker.hwnd, 0);
+
+    unsafe {
+        PostMessageW(
+            Some(HWND(tracker.hwnd as *mut c_void)),
+            WM_TRACKER_SHELL_CHANGE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+        .expect("post synthetic WM_TRACKER_SHELL_CHANGE");
+    }
+
+    // Expect both the initial ~80ms coalesced notification AND the ~300ms follow-up pass.
+    let mut count = 0;
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(25));
+        count = hits.load(Ordering::Acquire);
+        if count >= 2 {
+            break;
+        }
+    }
+    assert!(
+        count >= 2,
+        "expected coalesced + 300ms follow-up Recycle Bin shell change callbacks, got {count}"
+    );
+    drop(tracker);
+    assert_eq!(
+        Arc::strong_count(&hits),
+        1,
+        "TrackerWindowState and its callback Arcs must be freed when WindowTracker drops"
+    );
+}
+
+
+#[test]
+fn cached_audio_endpoint_retains_sta_when_outer_sta_guard_drops_early() {
+    use windows::Win32::System::Com::{
+        APTTYPE, APTTYPE_MAINSTA, APTTYPE_STA, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA,
+        CoGetApartmentType,
+    };
+
+    let explicit_apt = || -> Option<APTTYPE> {
+        let mut apt = APTTYPE::default();
+        let mut qual = APTTYPEQUALIFIER::default();
+        unsafe { CoGetApartmentType(&mut apt, &mut qual) }.ok()?;
+        (qual != APTTYPEQUALIFIER_IMPLICIT_MTA).then_some(apt)
+    };
+
+    thread::spawn(move || {
+        assert_eq!(explicit_apt(), None);
+        let retained_guard;
+        {
+            let _outer_sta = ComGuard::init_sta();
+            retained_guard = ComGuard::init_mta_or_retain();
+        }
+        let retained = explicit_apt()
+            .expect("STA refcount must be retained after scoped outer ComGuard::init_sta drops");
+        assert!(retained == APTTYPE_STA || retained == APTTYPE_MAINSTA);
+
+        drop(retained_guard);
+        assert_eq!(
+            explicit_apt(),
+            None,
+            "STA refcount must drop to zero once inner retained ComGuard drops"
+        );
+    })
+    .join()
+    .expect("scoped STA retention test panicked");
+}
+
+
+#[test]
+fn needs_liveness_rescan_detects_closed_window_immediately() {
+    let dead_snap = RwLock::new(DockSnapshot {
+        apps: vec![DockAppEntry {
+            app_id: "ghost.exe".into(),
+            title: "Ghost".into(),
+            exe_path: None,
+            launch_path: None,
+            hwnds: vec![0x7FFF_DEAD],
+            windows: vec![DockWindowItem {
+                hwnd: 0x7FFF_DEAD,
+                title: "Closed Window".into(),
+                is_active: false,
+                is_minimized: false,
+            }],
+            is_pinned: false,
+            is_running: true,
+            is_active: false,
+            is_flashing: false,
+            unread_count: 0,
+            first_seen_seq: 1,
+        }],
+        foreground: ForegroundInfo::default(),
+        revision: 1,
+    });
+    assert!(
+        needs_liveness_rescan(&dead_snap),
+        "needs_liveness_rescan must flag dead tracked HWND immediately"
+    );
+}
+
+
+#[test]
+fn tracker_wnd_proc_survives_reentrant_destroy_and_callback_panic_without_uaf() {
+    use std::sync::atomic::{AtomicIsize, AtomicUsize};
+
+    struct DropCanary(Arc<AtomicUsize>);
+    impl Drop for DropCanary {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let class_name = w!("RuneMacShellWindowTracker");
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(tracker_wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = RegisterClassExW(&wc);
+    }
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name,
+            w!("TrackerReentrantDestroyTest"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW(TrackerReentrantDestroyTest)")
+    };
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let geom_canary = DropCanary(Arc::clone(&drops));
+    let shell_canary = DropCanary(Arc::clone(&drops));
+    let geom_panics = Arc::new(AtomicUsize::new(0));
+    let geom_panics_cb = Arc::clone(&geom_panics);
+    let target_hwnd = Arc::new(AtomicIsize::new(hwnd.0 as isize));
+    let target_hwnd_cb = Arc::clone(&target_hwnd);
+
+    let state = Rc::new(TrackerWindowState {
+        wm_shellhook: 0,
+        snapshot: Arc::new(RwLock::new(DockSnapshot::default())),
+        on_change: None,
+        on_geometry_change: Some(Arc::new(move || {
+            let _ = &geom_canary;
+            geom_panics_cb.fetch_add(1, Ordering::AcqRel);
+            panic!("synthetic geometry callback panic across tracker_wnd_proc FFI");
+        })),
+        on_shell_change: Some(Arc::new(move || {
+            let _ = &shell_canary;
+            let raw = target_hwnd_cb.load(Ordering::Acquire);
+            // Re-entrantly send another message AND destroy `hwnd` inside callback while
+            // `WM_TRACKER_SHELL_CHANGE` is still on the stack!
+            unsafe {
+                let h = HWND(raw as *mut c_void);
+                let _ = tracker_wnd_proc(h, WM_PAINT, WPARAM(0), LPARAM(0));
+                let _ = DestroyWindow(h);
+            }
+        })),
+        on_flash: None,
+        refresh_pending: Arc::new(AtomicBool::new(false)),
+        inner: RefCell::new(TrackerMutableState {
+            pinned: Vec::new(),
+            order_tracker: DockOrderTracker::new(),
+            flashing_hwnds: HashSet::new(),
+            timer_armed: false,
+            shell_change_timer_armed: false,
+            lifecycle_timer_armed: false,
+            lifecycle_trailing_dirty: false,
+            frame_coalescer: WinEventFrameCoalescer::default(),
+            geometry_coalescer: GeometryCoalescer::default(),
+            last_geometry_rects: HashMap::new(),
+        }),
+    });
+    unsafe {
+        store_tracker_state(hwnd, state);
+    }
+
+    // 1. Panicking `on_geometry_change` inside `extern "system" fn tracker_wnd_proc` must be
+    //    caught cleanly without aborting or leaking borrows.
+    unsafe {
+        let _ = tracker_wnd_proc(hwnd, WM_TRACKER_GEOMETRY, WPARAM(0), LPARAM(0));
+        let _ = KillTimer(Some(hwnd), GEOMETRY_TIMER_ID);
+    }
+    assert_eq!(geom_panics.load(Ordering::Acquire), 1);
+    assert_eq!(drops.load(Ordering::Acquire), 0);
+
+    // 2. Re-entrant `DestroyWindow(hwnd)` inside `on_shell_change` must NOT UAF or double-free
+    //    when `WM_TRACKER_SHELL_CHANGE` resumes after the callback!
+    unsafe {
+        let _ = tracker_wnd_proc(hwnd, WM_TRACKER_SHELL_CHANGE, WPARAM(0), LPARAM(0));
+        let mut msg = MSG::default();
+        while windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
+            &mut msg,
+            None,
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+        )
+        .as_bool()
+        {}
+    }
+    assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+    assert_eq!(
+        drops.load(Ordering::Acquire),
+        2,
+        "both callback DropCanaries in TrackerWindowState must drop once after reentrant DestroyWindow"
+    );
+}
+
+
+#[test]
+fn hshell_flash_distinguishes_0x8006_from_plain_redraw_and_emits_on_flash_callback() {
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert_eq!(HSHELL_FLASH_CODE, 0x8006);
+    assert!(is_shell_flash_code(0x8006));
+    assert!(!is_shell_flash_code(HSHELL_REDRAW));
+    assert!(!is_shell_flash_code(HSHELL_WINDOWACTIVATED));
+    assert!(!is_shell_flash_code(HSHELL_RUDEAPPACTIVATED));
+
+    let snap = DockSnapshot {
+        apps: vec![
+            DockAppEntry {
+                app_id: "chat.app".into(),
+                title: "Chat".into(),
+                exe_path: Some(PathBuf::from(r"C:\Apps\Chat\chat.exe")),
+                launch_path: None,
+                hwnds: vec![0x1111],
+                windows: vec![DockWindowItem {
+                    hwnd: 0x1111,
+                    title: "Chat".into(),
+                    is_active: false,
+                    is_minimized: false,
+                }],
+                is_pinned: true,
+                is_running: true,
+                is_active: false,
+                is_flashing: false,
+                unread_count: 0,
+                first_seen_seq: 0,
+            },
+            DockAppEntry {
+                app_id: "active.app".into(),
+                title: "Active".into(),
+                exe_path: Some(PathBuf::from(r"C:\Apps\Active\active.exe")),
+                launch_path: None,
+                hwnds: vec![0x2222, 0x2223],
+                windows: vec![],
+                is_pinned: false,
+                is_running: true,
+                is_active: true,
+                is_flashing: false,
+                unread_count: 0,
+                first_seen_seq: 1,
+            },
+        ],
+        foreground: ForegroundInfo {
+            app_name: "Active".into(),
+            window_title: "Active".into(),
+            process_name: "active.exe".into(),
+            hwnd: 0x2222,
+        },
+        revision: 1,
+    };
+
+    // Background app resolves cleanly with app_id.
+    assert_eq!(
+        resolve_flash_event_for_snapshot(&snap, 0x1111),
+        Some(WindowFlashEvent {
+            hwnd: 0x1111,
+            app_id: Some("chat.app".into()),
+        })
+    );
+    // Foreground window and sibling window of active app are suppressed.
+    assert_eq!(resolve_flash_event_for_snapshot(&snap, 0x2222), None);
+    assert_eq!(resolve_flash_event_for_snapshot(&snap, 0x2223), None);
+    assert_eq!(resolve_flash_event_for_snapshot(&snap, 0), None);
+
+    // Exercise live `tracker_wnd_proc` dispatch with synthetic `WM_SHELLHOOK`:
+    // `HSHELL_REDRAW` (0x0006) must NOT fire `on_flash`, while `HSHELL_FLASH` (0x8006) MUST
+    // fire `on_flash` repeatedly even on subsequent pulses while already in `flashing_hwnds`.
+    let class_name = w!("RuneMacShellFlashHookTest");
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(tracker_wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = RegisterClassExW(&wc);
+    }
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name,
+            w!("FlashHookTest"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW(FlashHookTest)")
+    };
+
+    let received = Arc::new(Mutex::new(Vec::<WindowFlashEvent>::new()));
+    let received_cb = Arc::clone(&received);
+    let synthetic_shellhook = WM_USER + 0x555;
+
+    let state = Rc::new(TrackerWindowState {
+        wm_shellhook: synthetic_shellhook,
+        snapshot: Arc::new(RwLock::new(snap)),
+        on_change: None,
+        on_geometry_change: None,
+        on_shell_change: None,
+        on_flash: Some(Arc::new(move |ev: &WindowFlashEvent| {
+            received_cb.lock().unwrap().push(ev.clone());
+        })),
+        refresh_pending: Arc::new(AtomicBool::new(false)),
+        inner: RefCell::new(TrackerMutableState {
+            pinned: Vec::new(),
+            order_tracker: DockOrderTracker::new(),
+            flashing_hwnds: HashSet::new(),
+            timer_armed: false,
+            shell_change_timer_armed: false,
+            lifecycle_timer_armed: false,
+            lifecycle_trailing_dirty: false,
+            frame_coalescer: WinEventFrameCoalescer::default(),
+            geometry_coalescer: GeometryCoalescer::default(),
+            last_geometry_rects: HashMap::new(),
+        }),
+    });
+    unsafe {
+        store_tracker_state(hwnd, Rc::clone(&state));
+        // 1. Plain `HSHELL_REDRAW` (0x0006): must NOT fire `on_flash` or mark flashing.
+        let _ = tracker_wnd_proc(
+            hwnd,
+            synthetic_shellhook,
+            WPARAM(HSHELL_REDRAW as usize),
+            LPARAM(0x1111),
+        );
+        assert!(received.lock().unwrap().is_empty());
+        assert!(!state.inner.borrow().flashing_hwnds.contains(&0x1111));
+
+        // 2. Exact `HSHELL_FLASH` (0x8006) on background window: fires `on_flash` with app_id!
+        let _ = tracker_wnd_proc(
+            hwnd,
+            synthetic_shellhook,
+            WPARAM(HSHELL_FLASH_CODE as usize),
+            LPARAM(0x1111),
+        );
+        assert_eq!(received.lock().unwrap().len(), 1);
+        assert_eq!(
+            received.lock().unwrap()[0],
+            WindowFlashEvent {
+                hwnd: 0x1111,
+                app_id: Some("chat.app".into()),
+            }
+        );
+        assert!(state.inner.borrow().flashing_hwnds.contains(&0x1111));
+
+        // 3. Second `HSHELL_FLASH` pulse for the same already-flashing window still notifies
+        //    `on_flash` so `shell-app` can evaluate its 5.0s debounce window!
+        let _ = tracker_wnd_proc(
+            hwnd,
+            synthetic_shellhook,
+            WPARAM(HSHELL_FLASH_CODE as usize),
+            LPARAM(0x1111),
+        );
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        // 4. `HSHELL_FLASH` on foreground/active app is suppressed.
+        let _ = tracker_wnd_proc(
+            hwnd,
+            synthetic_shellhook,
+            WPARAM(HSHELL_FLASH_CODE as usize),
+            LPARAM(0x2222),
+        );
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        let _ = KillTimer(Some(hwnd), REFRESH_TIMER_ID);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+
+#[test]
+fn win_event_frame_coalescer_merges_same_frame_focus_and_minimize_bursts() {
+    assert_eq!(WINEVENT_FRAME_COALESCE_MS, 16);
+    assert!(is_focus_or_minimize_win_event(EVENT_SYSTEM_MINIMIZESTART));
+    assert!(is_focus_or_minimize_win_event(EVENT_SYSTEM_MINIMIZEEND));
+    assert!(is_focus_or_minimize_win_event(EVENT_SYSTEM_FOREGROUND));
+    assert!(!is_focus_or_minimize_win_event(EVENT_OBJECT_LOCATIONCHANGE));
+    assert!(!is_focus_or_minimize_win_event(EVENT_SYSTEM_MOVESIZEEND));
+
+    let mut coalescer = WinEventFrameCoalescer::default();
+    assert!(!coalescer.is_timer_armed());
+    assert!(!coalescer.has_pending());
+    assert_eq!(coalescer.poll_flush(100), None);
+
+    // Same-frame (< 16 ms) burst: MINIMIZESTART @ 100ms, FOREGROUND @ 104ms, MINIMIZEEND @ 111ms,
+    // FOREGROUND @ 114ms -> must coalesce into ONE trailing-edge evaluation at >= 116ms without
+    // losing final foreground HWND.
+    assert!(coalescer.record_event(EVENT_SYSTEM_MINIMIZESTART, 0xA001, 100));
+    assert!(coalescer.is_timer_armed());
+    assert!(!coalescer.record_event(EVENT_SYSTEM_FOREGROUND, 0xB001, 104));
+    assert!(!coalescer.record_event(EVENT_SYSTEM_MINIMIZEEND, 0xA001, 111));
+    assert!(!coalescer.record_event(EVENT_SYSTEM_FOREGROUND, 0xB002, 114));
+
+    // Still < 16 ms since frame start (100ms): no premature evaluation yet.
+    assert_eq!(coalescer.poll_flush(115), None);
+
+    // Frame boundary reached (116ms): flushes exactly once with all merged flags & final HWND.
+    let batch = coalescer
+        .poll_flush(116)
+        .expect("single trailing-edge batch at 16ms boundary");
+    assert_eq!(
+        batch,
+        CoalescedWinEventBatch {
+            foreground: true,
+            minimize_start: true,
+            minimize_end: true,
+            last_foreground_hwnd: 0xB002,
+            merged_event_count: 4,
+        }
+    );
+    assert!(batch.has_minimize_transition());
+    assert!(!coalescer.is_timer_armed());
+    assert_eq!(coalescer.poll_flush(120), None);
+
+    // Next frame event starts cleanly and flushes its final state without loss.
+    assert!(coalescer.record_event(EVENT_SYSTEM_FOREGROUND, 0xC003, 120));
+    assert_eq!(coalescer.poll_flush(135), None);
+    let next = coalescer.poll_flush(136).expect("second frame flush");
+    assert!(next.foreground);
+    assert!(!next.has_minimize_transition());
+    assert_eq!(next.last_foreground_hwnd, 0xC003);
+    assert_eq!(next.merged_event_count, 1);
+}
+
+
+#[test]
+fn tracker_merges_rapid_minimize_and_foreground_winevents_into_single_callback() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let geo_hits = Arc::new(AtomicUsize::new(0));
+    let (geo_tx, geo_rx) = mpsc::channel::<usize>();
+    let geo_hits_cb = Arc::clone(&geo_hits);
+
+    let tracker = WindowTracker::start_with_callbacks(
+        move |_snap| {},
+        move || {
+            let n = geo_hits_cb.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = geo_tx.send(n);
+        },
+    )
+    .expect("start tracker");
+
+    let before = geo_hits.load(Ordering::Acquire);
+    // Post a rapid < 16ms burst of MINIMIZESTART + FOREGROUND + MINIMIZEEND directly to the
+    // tracker host window.
+    unsafe {
+        let h = Some(HWND(tracker.hwnd as *mut c_void));
+        let _ = PostMessageW(
+            h,
+            WM_TRACKER_WINEVENT,
+            WPARAM(EVENT_SYSTEM_MINIMIZESTART as usize),
+            LPARAM(0x101),
+        );
+        let _ = PostMessageW(
+            h,
+            WM_TRACKER_WINEVENT,
+            WPARAM(EVENT_SYSTEM_FOREGROUND as usize),
+            LPARAM(0x102),
+        );
+        let _ = PostMessageW(
+            h,
+            WM_TRACKER_WINEVENT,
+            WPARAM(EVENT_SYSTEM_MINIMIZEEND as usize),
+            LPARAM(0x101),
+        );
+    }
+
+    // Wait for the coalesced trailing-edge evaluation.
+    let first = geo_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("expected one coalesced geometry callback");
+    assert_eq!(first, before + 1);
+
+    // Confirm no redundant second evaluation fires for the same burst.
+    assert!(
+        geo_rx.recv_timeout(Duration::from_millis(80)).is_err(),
+        "same-frame MINIMIZESTART + FOREGROUND + MINIMIZEEND burst must merge into 1 callback"
+    );
+    assert_eq!(geo_hits.load(Ordering::Acquire), before + 1);
+    drop(tracker);
+}
+
