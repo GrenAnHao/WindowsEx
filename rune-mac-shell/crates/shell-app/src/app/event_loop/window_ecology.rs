@@ -1,0 +1,254 @@
+//! Discrete window ecology tracking, per-monitor fullscreen/maximized mode caching,
+//! coalesced topmost reassertion, and immersive-hide probing.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use shell_ui::{MenuBarBackdropMode, MotionConfig};
+use shell_win32::{
+    ImmersiveHideInput, MonitorWindowMode, evaluate_immersive_hide,
+    is_foreground_location_dirty, probe_foreground_window_mode, query_active_focus_monitor,
+    query_immersive_hide_snapshot, query_monitor_window_modes,
+    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
+};
+
+use crate::multi_monitor::{
+    ForegroundLocationTracker, ForegroundLocationUpdate, resolve_menubar_backdrop_mode,
+};
+use crate::state::{ShellRuntime, TopmostReassertCoalescer};
+
+use super::super::dock_compositor::{
+    keep_open_popover_above_dock, reassert_non_fullscreen_menubars_topmost,
+    reassert_visible_home_indicators_topmost,
+};
+use super::super::menubar_compositor::MenuBarCompositorState;
+
+const FOREGROUND_LOCATION_COOLDOWN_MS: u64 = 120;
+
+pub(super) struct WindowEcologyState {
+    pub(super) initial_modes_seeded: bool,
+    pub(super) last_fg_location_probe_ms: Option<u64>,
+    pub(super) fg_location_tracker: ForegroundLocationTracker,
+    pub(super) topmost_coalescer: TopmostReassertCoalescer,
+    pub(super) cached_monitor_modes: BTreeMap<isize, MonitorWindowMode>,
+    pub(super) cached_primary_mode: MonitorWindowMode,
+    pub(super) cached_dock_mode: MonitorWindowMode,
+    pub(super) cached_primary_fs: bool,
+    pub(super) cached_dock_fs: bool,
+    pub(super) cached_fs_vec: Vec<isize>,
+    pub(super) cached_fs_monitors: HashSet<isize>,
+    pub(super) cached_menubar_mode: MenuBarBackdropMode,
+    pub(super) cached_immersive_snap: Option<ImmersiveHideInput>,
+    pub(super) last_immersive_probe_ms: Option<u64>,
+    pub(super) cached_should_dodge: bool,
+}
+
+impl WindowEcologyState {
+    pub(super) fn new() -> Self {
+        Self {
+            initial_modes_seeded: false,
+            last_fg_location_probe_ms: None,
+            fg_location_tracker: ForegroundLocationTracker::new(),
+            topmost_coalescer: TopmostReassertCoalescer::new(),
+            cached_monitor_modes: BTreeMap::new(),
+            cached_primary_mode: MonitorWindowMode::NormalFloating,
+            cached_dock_mode: MonitorWindowMode::NormalFloating,
+            cached_primary_fs: false,
+            cached_dock_fs: false,
+            cached_fs_vec: Vec::new(),
+            cached_fs_monitors: HashSet::new(),
+            cached_menubar_mode: MenuBarBackdropMode::TahoeTransparent,
+            cached_immersive_snap: None,
+            last_immersive_probe_ms: None,
+            cached_should_dodge: false,
+        }
+    }
+
+    pub(super) fn refresh_modes_tick(
+        &mut self,
+        runtime: &ShellRuntime,
+        now_ms: u64,
+        cursor_opt: Option<(i32, i32)>,
+        discrete_due: bool,
+        menubar_compositor: &Arc<Mutex<MenuBarCompositorState>>,
+    ) -> bool {
+        let mut modes_refreshed = false;
+        if discrete_due {
+            self.initial_modes_seeded = true;
+            self.last_fg_location_probe_ms = Some(now_ms);
+            let _ = take_foreground_location_dirty();
+            let own_hwnds = runtime.own_hwnds_vec();
+            self.query_and_cache_all_modes(runtime, &own_hwnds);
+            let focus_hmon = query_active_focus_monitor(&own_hwnds, cursor_opt);
+            if focus_hmon != 0 {
+                runtime.set_active_focus_monitor(focus_hmon);
+            }
+            self.fg_location_tracker.seed_focus_monitor(focus_hmon);
+            modes_refreshed = true;
+        } else if is_foreground_location_dirty()
+            && self
+                .last_fg_location_probe_ms
+                .is_none_or(|prev| now_ms.saturating_sub(prev) >= FOREGROUND_LOCATION_COOLDOWN_MS)
+            && take_foreground_location_dirty()
+        {
+            modes_refreshed = self.probe_foreground_location_mode(runtime, now_ms);
+        }
+
+        if modes_refreshed {
+            self.sync_primary_modes_and_menubar_backdrop(runtime, menubar_compositor);
+        }
+        modes_refreshed
+    }
+
+    fn query_and_cache_all_modes(&mut self, runtime: &ShellRuntime, own_hwnds: &[isize]) {
+        let mode_map = query_monitor_window_modes(own_hwnds);
+        let fs_vec: Vec<isize> = mode_map
+            .iter()
+            .filter_map(|(&hmon, &mode)| mode.is_fullscreen().then_some(hmon))
+            .collect();
+        self.cached_fs_monitors = fs_vec.iter().copied().collect();
+        runtime.set_fullscreen_monitors(fs_vec.clone());
+        runtime.set_monitor_window_modes(&mode_map);
+        self.cached_fs_vec = fs_vec;
+        self.cached_monitor_modes = mode_map;
+    }
+
+    fn probe_foreground_location_mode(&mut self, runtime: &ShellRuntime, now_ms: u64) -> bool {
+        self.last_fg_location_probe_ms = Some(now_ms);
+        let own_hwnds = runtime.own_hwnds_vec();
+        let Some((fg_hwnd, fg_hmon, next_mode)) = probe_foreground_window_mode(&own_hwnds) else {
+            return false;
+        };
+        runtime.set_active_focus_monitor(fg_hmon);
+        match self
+            .fg_location_tracker
+            .on_probe(fg_hwnd, fg_hmon, next_mode)
+        {
+            ForegroundLocationUpdate::SingleMonitor { hmonitor, mode } => {
+                if self.cached_monitor_modes.get(&hmonitor).copied() == Some(mode) {
+                    return false;
+                }
+                self.cached_monitor_modes.insert(hmonitor, mode);
+                if mode.is_fullscreen() {
+                    self.cached_fs_monitors.insert(hmonitor);
+                    if !self.cached_fs_vec.contains(&hmonitor) {
+                        self.cached_fs_vec.push(hmonitor);
+                    }
+                } else {
+                    self.cached_fs_monitors.remove(&hmonitor);
+                    self.cached_fs_vec.retain(|&m| m != hmonitor);
+                }
+                runtime.update_single_monitor_window_mode(hmonitor, mode);
+                true
+            }
+            ForegroundLocationUpdate::RelocatedAcrossMonitors { .. } => {
+                self.query_and_cache_all_modes(runtime, &own_hwnds);
+                true
+            }
+        }
+    }
+
+    fn sync_primary_modes_and_menubar_backdrop(
+        &mut self,
+        runtime: &ShellRuntime,
+        menubar_compositor: &Arc<Mutex<MenuBarCompositorState>>,
+    ) {
+        let primary_hmon = runtime.primary_monitor_id();
+        let dock_hmon = runtime.active_dock_monitor();
+        let primary_mode = self
+            .cached_monitor_modes
+            .get(&primary_hmon)
+            .copied()
+            .unwrap_or_else(|| {
+                if primary_hmon == 0 {
+                    self.cached_monitor_modes
+                        .values()
+                        .copied()
+                        .find(|m| m.is_fullscreen())
+                        .unwrap_or(MonitorWindowMode::NormalFloating)
+                } else {
+                    MonitorWindowMode::NormalFloating
+                }
+            });
+        self.cached_primary_mode = primary_mode;
+        self.cached_dock_mode = self
+            .cached_monitor_modes
+            .get(&dock_hmon)
+            .copied()
+            .unwrap_or(primary_mode);
+        self.cached_primary_fs = primary_mode.is_fullscreen();
+        self.cached_dock_fs = self.cached_dock_mode.is_fullscreen();
+
+        let desired_menubar_mode = resolve_menubar_backdrop_mode(
+            primary_mode,
+            primary_mode,
+            runtime.effective_reduce_transparency(),
+        );
+        if desired_menubar_mode != self.cached_menubar_mode {
+            self.cached_menubar_mode = desired_menubar_mode;
+            runtime.menubar_handle.update_if(move |state, _| {
+                if state.backdrop_mode != desired_menubar_mode {
+                    state.backdrop_mode = desired_menubar_mode;
+                    true
+                } else {
+                    false
+                }
+            });
+            if let Ok(comp) = menubar_compositor.lock() {
+                let _ = comp.post_state_updated();
+            }
+        }
+    }
+
+    pub(super) fn update_topmost_and_immersive(
+        &mut self,
+        runtime: &ShellRuntime,
+        now_ms: u64,
+        dirty: bool,
+        discrete_due: bool,
+        cursor_moved: bool,
+    ) -> bool {
+        // Coalesce bursts of `EVENT_SYSTEM_FOREGROUND` / `EVENT_SYSTEM_MINIMIZESTART` /
+        // `EVENT_SYSTEM_MINIMIZEEND` arriving within `< 16 ms` into a single topmost check.
+        // Each call passes through `shell_compositor::needs_topmost_raise` (`0` SetWindowPos
+        // when already above all non-Topmost external windows).
+        if take_external_foreground_zorder_dirty() || dirty {
+            self.topmost_coalescer.note_event(now_ms);
+        }
+        if self.topmost_coalescer.take_due(now_ms) {
+            reassert_non_fullscreen_menubars_topmost(runtime);
+            reassert_visible_home_indicators_topmost(runtime);
+            keep_open_popover_above_dock(runtime);
+        }
+
+        let immersive_probe_due = self.cached_immersive_snap.is_none()
+            || discrete_due
+            || self
+                .last_immersive_probe_ms
+                .is_none_or(|prev| now_ms.saturating_sub(prev) >= 180)
+            || (cursor_moved
+                && self
+                    .cached_immersive_snap
+                    .is_some_and(evaluate_immersive_hide));
+        if immersive_probe_due {
+            let own_hwnds = runtime.own_hwnds_vec();
+            self.cached_immersive_snap = Some(query_immersive_hide_snapshot(&own_hwnds));
+            self.last_immersive_probe_ms = Some(now_ms);
+        }
+        self.cached_immersive_snap
+            .is_some_and(evaluate_immersive_hide)
+    }
+
+    pub(super) fn update_dock_dodge(&mut self, runtime: &ShellRuntime, motion_cfg: &MotionConfig) {
+        let effective_smart_dodge = runtime.dodge_maximized_enabled.load(Ordering::Acquire)
+            && motion_cfg.tunables.dock_maximized_policy
+                == shell_ui::MaximizedDockPolicy::SmartDodge;
+        self.cached_should_dodge = self.cached_dock_fs
+            || (effective_smart_dodge
+                && self.cached_dock_mode == MonitorWindowMode::Win11MaximizedOrBottomSnap);
+        runtime
+            .dock_dodge_active
+            .store(self.cached_should_dodge, Ordering::Release);
+    }
+}

@@ -2,6 +2,3 @@
 # Entries may only be removed or lowered. After shrinking a legacy item, tighten with:
 #   $env:UPDATE_SIZE_BASELINE='1'; cargo gc test -p shell-app --test architecture_lints size_budget
 # Format: <kind> <value> <path-or-crate>
-src 2186 crates/shell-app/src/app/event_loop.rs
-src 1412 crates/shell-app/src/app/tray_hover.rs
-long-fn-allows 3 shell-app
