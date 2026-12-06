@@ -2,7 +2,6 @@
 # Entries may only be removed or lowered. After shrinking a legacy item, tighten with:
 #   $env:UPDATE_SIZE_BASELINE='1'; cargo gc test -p shell-app --test architecture_lints size_budget
 # Format: <kind> <value> <path-or-crate>
-src 1562 crates/macos-kit-studio/src/bench.rs
 src 1467 crates/macos-kit-studio/src/main.rs
 src 2320 crates/macos-kit-studio/src/state.rs
 src 2046 crates/shell-app/src/app/dock_compositor.rs
@@ -22,5 +21,5 @@ inline-test 278 crates/shell-app/src/popovers/toast_banner.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
-long-fn-allows 7 macos-kit-studio
+long-fn-allows 4 macos-kit-studio
 long-fn-allows 20 shell-app
