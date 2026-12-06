@@ -4,5 +4,4 @@
 # Format: <kind> <value> <path-or-crate>
 src 2186 crates/shell-app/src/app/event_loop.rs
 src 1412 crates/shell-app/src/app/tray_hover.rs
-src 2625 crates/shell-app/src/main.rs
-long-fn-allows 4 shell-app
+long-fn-allows 3 shell-app
