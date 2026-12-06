@@ -16,13 +16,99 @@ use crate::state::runtime::ShellRuntime;
 
 pub(in crate::state) type WorkAreaTopologySig = Vec<(isize, (i32, i32, i32, i32), u32, isize)>;
 
+enum WorkareaPassControl {
+    Continue,
+    Break,
+    AbortThread,
+}
+
+fn run_workarea_setup_pass<R>(
+    rt: &ShellRuntime,
+    stop_flag: &Option<Arc<AtomicBool>>,
+    runner: &R,
+) -> WorkareaPassControl
+where
+    R: Fn(
+        u64,
+        &[(isize, isize)],
+        u32,
+        bool,
+        Option<&AtomicBool>,
+    ) -> shell_win32::SetupMonitorWorkAreasReport,
+{
+    let eff_stop = stop_flag
+        .clone()
+        .or_else(|| rt.workarea_stop_flag())
+        .unwrap_or_else(|| Arc::clone(&rt.shell_quitting));
+    if rt.shell_quitting.load(Ordering::Acquire) || eff_stop.load(Ordering::Acquire) {
+        return WorkareaPassControl::AbortThread;
+    }
+    let Some((cur_sig, mb_hwnds)) = rt.complete_workarea_topology_snapshot() else {
+        return WorkareaPassControl::Break;
+    };
+    let prev_sig_opt = {
+        let mut guard = rt
+            .workarea_state
+            .last_applied_workarea_sig
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref() == Some(&cur_sig) {
+            return WorkareaPassControl::Continue;
+        }
+        guard.replace(cur_sig.clone())
+    };
+    let epoch = rt
+        .workarea_state
+        .workarea_topology_epoch
+        .fetch_add(1, Ordering::AcqRel)
+        + 1;
+    let hide_trays = rt
+        .workarea_state
+        .hide_native_taskbars
+        .load(Ordering::Acquire);
+    let rep = runner(
+        epoch,
+        &mb_hwnds,
+        shell_win32::DEFAULT_MENUBAR_HEIGHT_DIP,
+        hide_trays,
+        Some(eff_stop.as_ref()),
+    );
+    if rep.aborted {
+        let mut guard = rt
+            .workarea_state
+            .last_applied_workarea_sig
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref() == Some(&cur_sig) {
+            *guard = prev_sig_opt;
+        }
+    }
+    shell_win32::log_info(format!(
+        "setup_monitor_workareas_once epoch={} aborted={} appbars={} fallback_spi={} zoomed_aligned={} floating_aligned={}",
+        rep.topology_epoch,
+        rep.aborted,
+        rep.registered_appbars,
+        rep.fallback_spi_monitors,
+        rep.realigned_zoomed_windows,
+        rep.realigned_floating_windows
+    ));
+    if !rep.aborted {
+        // Trigger a single clean read-only window-mode refresh so any monitor
+        // temporarily misclassified during Frame-0 boot before Step 4 realigned
+        // pre-existing maximized windows immediately returns to normal mode.
+        rt.mark_window_event_dirty();
+    }
+    WorkareaPassControl::Continue
+}
+
 impl ShellRuntime {
     /// Configures whether multi-monitor top MenuBar WorkArea enforcement & Explorer reset guarding
     /// are enabled in this session (`false` in headless or `--keep-workarea` safe soak modes).
     #[allow(dead_code)]
     #[inline]
     pub fn set_enforce_menubar_workarea(&self, enabled: bool) {
-        self.enforce_menubar_workarea
+        self.workarea_state
+            .enforce_menubar_workarea
             .store(enabled, Ordering::Release);
     }
 
@@ -31,7 +117,10 @@ impl ShellRuntime {
     #[inline]
     pub fn should_enforce_menubar_workarea(&self) -> bool {
         !self.is_headless
-            && self.enforce_menubar_workarea.load(Ordering::Acquire)
+            && self
+                .workarea_state
+                .enforce_menubar_workarea
+                .load(Ordering::Acquire)
             && !self.shell_quitting.load(Ordering::Acquire)
     }
 
@@ -40,21 +129,27 @@ impl ShellRuntime {
     #[allow(dead_code)]
     #[inline]
     pub fn set_hide_native_taskbars(&self, enabled: bool) {
-        self.hide_native_taskbars.store(enabled, Ordering::Release);
+        self.workarea_state
+            .hide_native_taskbars
+            .store(enabled, Ordering::Release);
     }
 
     /// Records that Dock Frame 0 has presented and native Windows taskbars have been hidden.
     #[allow(dead_code)]
     #[inline]
     pub fn mark_post_frame0_handoff_done(&self) {
-        self.post_frame0_handoff_done.store(true, Ordering::Release);
+        self.workarea_state
+            .post_frame0_handoff_done
+            .store(true, Ordering::Release);
     }
 
     /// Returns `true` after Dock Frame 0 handoff has hidden native taskbars.
     #[allow(dead_code)]
     #[inline]
     pub fn is_post_frame0_handoff_done(&self) -> bool {
-        self.post_frame0_handoff_done.load(Ordering::Acquire)
+        self.workarea_state
+            .post_frame0_handoff_done
+            .load(Ordering::Acquire)
     }
 
     /// Builds `(topology_signature, menubar_hwnds_by_monitor)` once every monitor in the active
@@ -104,6 +199,7 @@ impl ShellRuntime {
     #[allow(dead_code)]
     pub fn set_workarea_stop_flag(&self, flag: Arc<AtomicBool>) {
         *self
+            .workarea_state
             .workarea_stop_flag
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(flag);
@@ -112,7 +208,8 @@ impl ShellRuntime {
     /// Returns the registered session-wide WorkArea `stop_flag`, if any.
     #[allow(dead_code)]
     pub fn workarea_stop_flag(&self) -> Option<Arc<AtomicBool>> {
-        self.workarea_stop_flag
+        self.workarea_state
+            .workarea_stop_flag
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -123,11 +220,14 @@ impl ShellRuntime {
     #[allow(dead_code)]
     pub fn stop_and_join_workarea_setup(&self) {
         self.shell_quitting.store(true, Ordering::SeqCst);
-        self.enforce_menubar_workarea.store(false, Ordering::SeqCst);
+        self.workarea_state
+            .enforce_menubar_workarea
+            .store(false, Ordering::SeqCst);
         if let Some(flag) = self.workarea_stop_flag() {
             flag.store(true, Ordering::SeqCst);
         }
         let handle_opt = self
+            .workarea_state
             .workarea_setup_thread
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -173,7 +273,10 @@ impl ShellRuntime {
             + 'static,
     {
         let enforce_ok = (allow_headless_for_test || !self.is_headless)
-            && self.enforce_menubar_workarea.load(Ordering::Acquire)
+            && self
+                .workarea_state
+                .enforce_menubar_workarea
+                .load(Ordering::Acquire)
             && !self.shell_quitting.load(Ordering::Acquire);
         if !enforce_ok || !self.is_post_frame0_handoff_done() {
             return;
@@ -183,6 +286,7 @@ impl ShellRuntime {
                 return;
             }
             let mut slot = self
+                .workarea_state
                 .workarea_stop_flag
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -195,6 +299,7 @@ impl ShellRuntime {
         };
         {
             let prev = self
+                .workarea_state
                 .last_applied_workarea_sig
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -213,11 +318,15 @@ impl ShellRuntime {
         }
 
         let mut thread_slot = self
+            .workarea_state
             .workarea_setup_thread
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if self.shell_quitting.load(Ordering::SeqCst)
-            || !self.enforce_menubar_workarea.load(Ordering::SeqCst)
+            || !self
+                .workarea_state
+                .enforce_menubar_workarea
+                .load(Ordering::SeqCst)
         {
             self.workarea_setup_in_flight.store(false, Ordering::SeqCst);
             return;
@@ -245,61 +354,10 @@ impl ShellRuntime {
 
                 loop {
                     while rt.workarea_setup_dirty.swap(false, Ordering::SeqCst) {
-                        let eff_stop = stop_flag
-                            .clone()
-                            .or_else(|| rt.workarea_stop_flag())
-                            .unwrap_or_else(|| Arc::clone(&rt.shell_quitting));
-                        if rt.shell_quitting.load(Ordering::Acquire)
-                            || eff_stop.load(Ordering::Acquire)
-                        {
-                            return;
-                        }
-                        let Some((cur_sig, mb_hwnds)) = rt.complete_workarea_topology_snapshot()
-                        else {
-                            break;
-                        };
-                        let prev_sig_opt = {
-                            let mut guard = rt
-                                .last_applied_workarea_sig
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if guard.as_ref() == Some(&cur_sig) {
-                                continue;
-                            }
-                            guard.replace(cur_sig.clone())
-                        };
-                        let epoch = rt.workarea_topology_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-                        let hide_trays = rt.hide_native_taskbars.load(Ordering::Acquire);
-                        let rep = runner(
-                            epoch,
-                            &mb_hwnds,
-                            shell_win32::DEFAULT_MENUBAR_HEIGHT_DIP,
-                            hide_trays,
-                            Some(eff_stop.as_ref()),
-                        );
-                        if rep.aborted {
-                            let mut guard = rt
-                                .last_applied_workarea_sig
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if guard.as_ref() == Some(&cur_sig) {
-                                *guard = prev_sig_opt;
-                            }
-                        }
-                        shell_win32::log_info(format!(
-                            "setup_monitor_workareas_once epoch={} aborted={} appbars={} fallback_spi={} zoomed_aligned={} floating_aligned={}",
-                            rep.topology_epoch,
-                            rep.aborted,
-                            rep.registered_appbars,
-                            rep.fallback_spi_monitors,
-                            rep.realigned_zoomed_windows,
-                            rep.realigned_floating_windows
-                        ));
-                        if !rep.aborted {
-                            // Trigger a single clean read-only window-mode refresh so any monitor
-                            // temporarily misclassified during Frame-0 boot before Step 4 realigned
-                            // pre-existing maximized windows immediately returns to normal mode.
-                            rt.mark_window_event_dirty();
+                        match run_workarea_setup_pass(&rt, &stop_flag, &runner) {
+                            WorkareaPassControl::Continue => continue,
+                            WorkareaPassControl::Break => break,
+                            WorkareaPassControl::AbortThread => return,
                         }
                     }
 

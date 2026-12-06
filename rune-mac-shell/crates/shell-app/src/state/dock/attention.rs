@@ -31,14 +31,16 @@ impl ShellRuntime {
     /// Deterministic timestamped variant of [`Self::peek_dock_for_ms`] for unit tests.
     pub fn peek_dock_for_ms_at(&self, now_ms: u64, duration_ms: u64) {
         let deadline = now_ms.saturating_add(duration_ms).max(1);
-        let mut prev = self.dock_attention_peek_until_ms.load(Ordering::Acquire);
+        let mut prev = self
+            .dock_attention
+            .dock_attention_peek_until_ms
+            .load(Ordering::Acquire);
         while deadline > prev {
-            match self.dock_attention_peek_until_ms.compare_exchange_weak(
-                prev,
-                deadline,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
+            match self
+                .dock_attention
+                .dock_attention_peek_until_ms
+                .compare_exchange_weak(prev, deadline, Ordering::AcqRel, Ordering::Acquire)
+            {
                 Ok(_) => break,
                 Err(actual) => prev = actual,
             }
@@ -49,7 +51,10 @@ impl ShellRuntime {
     #[inline]
     #[allow(dead_code)]
     pub fn is_dock_attention_peek_active(&self, now_ms: u64) -> bool {
-        let until = self.dock_attention_peek_until_ms.load(Ordering::Acquire);
+        let until = self
+            .dock_attention
+            .dock_attention_peek_until_ms
+            .load(Ordering::Acquire);
         until != 0 && now_ms < until
     }
 
@@ -101,6 +106,7 @@ impl ShellRuntime {
         }
         {
             let mut debounce = self
+                .dock_attention
                 .flash_debounce_ms
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -128,6 +134,7 @@ impl ShellRuntime {
             return;
         }
         let mut guard = self
+            .dock_attention
             .pending_bounce_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -148,6 +155,7 @@ impl ShellRuntime {
         }
         let mut stop_indices = Vec::new();
         let mut guard = self
+            .dock_attention
             .pending_bounce_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -175,6 +183,7 @@ impl ShellRuntime {
         }
         let mut stop_app_ids = Vec::new();
         let mut guard = self
+            .dock_attention
             .pending_bounce_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner());

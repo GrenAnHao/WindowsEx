@@ -190,7 +190,8 @@ impl WindowFanHoverMachine {
 impl ShellRuntime {
     /// Allocates a new monotonically increasing Window Fan thumbnail request ID.
     pub fn next_fan_request_id(&self) -> u64 {
-        self.fan_request_id
+        self.window_fan
+            .fan_request_id
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1)
     }
@@ -203,13 +204,14 @@ impl ShellRuntime {
     /// Returns the latest active Window Fan thumbnail request ID.
     #[inline]
     pub fn current_fan_request_id(&self) -> u64 {
-        self.fan_request_id.load(Ordering::Acquire)
+        self.window_fan.fan_request_id.load(Ordering::Acquire)
     }
 
     /// Advances the Window Fan hover-dwell & seam-crossing state machine.
     #[allow(dead_code)]
     pub fn tick_window_fan(&self, input: WindowFanTickInput) -> WindowFanAction {
-        self.window_fan_machine
+        self.window_fan
+            .window_fan_machine
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .tick(input)
@@ -217,7 +219,8 @@ impl ShellRuntime {
 
     /// Records that a Window Fan has opened for `(monitor_hmonitor, app_id)`.
     pub fn mark_window_fan_opened(&self, monitor_hmonitor: isize, app_id: String) {
-        self.window_fan_machine
+        self.window_fan
+            .window_fan_machine
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .mark_opened(monitor_hmonitor, app_id);
@@ -227,7 +230,8 @@ impl ShellRuntime {
     /// thumbnail jobs, and suppresses reopening while the pointer stays stationary on that icon.
     pub fn dismiss_window_fan_visit(&self) {
         let _ = self.invalidate_fan_requests();
-        self.window_fan_machine
+        self.window_fan
+            .window_fan_machine
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .dismiss_and_suppress_visit();
@@ -236,7 +240,8 @@ impl ShellRuntime {
     /// Returns `(monitor_hmonitor, app_id)` if a Window Fan is currently active.
     #[allow(dead_code)]
     pub fn active_window_fan_target(&self) -> Option<(isize, String)> {
-        self.window_fan_machine
+        self.window_fan
+            .window_fan_machine
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .active_fan()

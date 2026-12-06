@@ -138,7 +138,8 @@ impl ShellRuntime {
         &self,
         keys: &[String],
     ) -> Option<crate::os_services::app_activator::MainWindowRecord> {
-        self.last_known_main_windows
+        self.click_guards
+            .last_known_main_windows
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .lookup(keys)
@@ -146,7 +147,8 @@ impl ShellRuntime {
 
     /// Evicts any cached `last_known_main_windows` entries referring to destroyed `hwnd`.
     pub fn invalidate_last_known_main_window(&self, hwnd: isize) {
-        self.last_known_main_windows
+        self.click_guards
+            .last_known_main_windows
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .invalidate_hwnd(hwnd);
@@ -154,7 +156,8 @@ impl ShellRuntime {
 
     /// Attempts to acquire the `2.5 s` cold-start single-flight lock for `keys`.
     pub fn try_acquire_pending_launch(&self, keys: &[String], now: Instant) -> bool {
-        self.pending_launch_guard
+        self.click_guards
+            .pending_launch_guard
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .try_acquire_any(keys, now)
@@ -166,7 +169,8 @@ impl ShellRuntime {
         keys: &[String],
         now: Instant,
     ) -> crate::os_services::app_activator::PendingLaunchGuard {
-        self.pending_launch_guard
+        self.click_guards
+            .pending_launch_guard
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .snapshot_for_keys(keys, now)
@@ -174,7 +178,8 @@ impl ShellRuntime {
 
     /// Releases any cold-start debounce entries matching `keys` early once the window appears.
     pub fn clear_pending_launch_keys(&self, keys: &[String]) {
-        self.pending_launch_guard
+        self.click_guards
+            .pending_launch_guard
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_keys(keys);
@@ -182,7 +187,8 @@ impl ShellRuntime {
 
     /// Snapshots all canonical identity keys known to pop a native tray menu on left-click.
     pub fn snapshot_tray_single_click_hijacked(&self) -> HashSet<String> {
-        self.tray_single_click_hijacked
+        self.click_guards
+            .tray_single_click_hijacked
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -192,6 +198,7 @@ impl ShellRuntime {
     /// wake attempts escalate straight to double-click without re-triggering the menu.
     pub fn mark_tray_single_click_hijacked(&self, keys: &[String]) {
         let mut guard = self
+            .click_guards
             .tray_single_click_hijacked
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -204,7 +211,8 @@ impl ShellRuntime {
 
     /// Enforces `300 ms` scroll-wheel middle-click debounce before spawning a new instance.
     pub fn accept_middle_click_for_app(&self, keys: &[String], now: Instant) -> bool {
-        self.middle_click_debounce
+        self.click_guards
+            .middle_click_debounce
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .try_accept(keys, now)
@@ -334,6 +342,7 @@ impl ShellRuntime {
         }
         if !verified_records.is_empty() {
             let mut memory = self
+                .click_guards
                 .last_known_main_windows
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
@@ -382,6 +391,7 @@ impl ShellRuntime {
             .map(|e| e.app_id.clone())
             .collect();
         let remembered_dock_fg = self
+            .click_guards
             .last_dock_activated_app
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -396,6 +406,7 @@ impl ShellRuntime {
             released_at: None,
         };
         *self
+            .click_guards
             .pending_dock_press
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
@@ -412,6 +423,7 @@ impl ShellRuntime {
     /// Deterministic testable variant of [`Self::mark_dock_press_released`].
     pub fn mark_dock_press_released_at(&self, now: Instant) {
         if let Some(ref mut snap) = *self
+            .click_guards
             .pending_dock_press
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -424,6 +436,7 @@ impl ShellRuntime {
     /// long-press context menu, or right-click).
     pub fn clear_dock_press_snapshot(&self) {
         *self
+            .click_guards
             .pending_dock_press
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
@@ -436,7 +449,8 @@ impl ShellRuntime {
 
     /// Deterministic testable variant of [`Self::take_dock_press_snapshot`].
     pub fn take_dock_press_snapshot_at(&self, now: Instant) -> Option<DockPressSnapshot> {
-        self.pending_dock_press
+        self.click_guards
+            .pending_dock_press
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
@@ -544,6 +558,7 @@ impl ShellRuntime {
                                 || e.windows.iter().any(|w| w.hwnd == fg_hwnd))
                     });
                 let remembered = self
+                    .click_guards
                     .last_dock_activated_app
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -596,6 +611,7 @@ impl ShellRuntime {
     /// reliably even before `WindowTracker`'s next asynchronous foreground scan.
     pub fn set_last_dock_activated_app(&self, app_id: Option<&str>) {
         let mut guard = self
+            .click_guards
             .last_dock_activated_app
             .lock()
             .unwrap_or_else(|e| e.into_inner());

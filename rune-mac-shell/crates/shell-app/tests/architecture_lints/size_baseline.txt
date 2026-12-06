@@ -48,7 +48,6 @@ src 1548 crates/shell-app/src/popovers/callbacks.rs
 src 2383 crates/shell-app/src/popovers/controller.rs
 src 1046 crates/shell-app/src/popovers/menu.rs
 src 2219 crates/shell-app/src/spotlight.rs
-src 2016 crates/shell-app/src/state/runtime.rs
 src 1945 crates/shell-compositor/src/backdrop.rs
 src 2332 crates/shell-compositor/src/genie.rs
 src 1639 crates/shell-compositor/src/hit_test/dock_subclass.rs
@@ -138,7 +137,7 @@ name 0 crates/shell-win32/src/tray/tests/part_3.rs
 long-fn-allows 31 macos-kit
 long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
-long-fn-allows 25 shell-app
+long-fn-allows 24 shell-app
 long-fn-allows 4 shell-compositor
 long-fn-allows 27 shell-ui
 long-fn-allows 25 shell-win32

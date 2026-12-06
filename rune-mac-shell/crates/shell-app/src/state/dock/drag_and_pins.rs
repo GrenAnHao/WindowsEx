@@ -60,19 +60,23 @@ pub fn sync_apps_launcher_pin(
 impl ShellRuntime {
     #[inline]
     pub fn set_dock_long_press_consumed(&self, consumed: bool) {
-        self.dock_long_press_consumed
+        self.dock_drag
+            .dock_long_press_consumed
             .store(consumed, Ordering::Release);
     }
 
     #[inline]
     pub fn take_dock_long_press_consumed(&self) -> bool {
-        self.dock_long_press_consumed.swap(false, Ordering::AcqRel)
+        self.dock_drag
+            .dock_long_press_consumed
+            .swap(false, Ordering::AcqRel)
     }
 
     /// Registers or clears the lock-free [`DockDragCaptureHandle`] obtained from the Dock window's
     /// [`shell_compositor::ClickThroughSubclass`].
     pub fn set_dock_drag_capture_handle(&self, handle: Option<DockDragCaptureHandle>) {
         *self
+            .dock_drag
             .dock_drag_capture_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = handle;
@@ -81,7 +85,8 @@ impl ShellRuntime {
     /// Returns a cloned [`DockDragCaptureHandle`] for controlling Win32 `SetCapture` /
     /// `ReleaseCapture` and cancelling pending `450ms` long-press timers during Dock drags.
     pub fn dock_drag_capture_handle(&self) -> Option<DockDragCaptureHandle> {
-        self.dock_drag_capture_handle
+        self.dock_drag
+            .dock_drag_capture_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -89,23 +94,27 @@ impl ShellRuntime {
 
     #[inline]
     pub fn set_dock_drag_active(&self, active: bool) {
-        self.dock_drag_active.store(active, Ordering::Release);
+        self.dock_drag
+            .dock_drag_active
+            .store(active, Ordering::Release);
     }
 
     #[inline]
     pub fn is_dock_drag_active(&self) -> bool {
-        self.dock_drag_active.load(Ordering::Acquire)
+        self.dock_drag.dock_drag_active.load(Ordering::Acquire)
     }
 
     #[inline]
     pub fn set_dock_drag_click_suppressed(&self, suppressed: bool) {
-        self.dock_drag_click_suppressed
+        self.dock_drag
+            .dock_drag_click_suppressed
             .store(suppressed, Ordering::Release);
     }
 
     #[inline]
     pub fn take_dock_drag_click_suppressed(&self) -> bool {
-        self.dock_drag_click_suppressed
+        self.dock_drag
+            .dock_drag_click_suppressed
             .swap(false, Ordering::AcqRel)
     }
 

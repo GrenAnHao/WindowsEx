@@ -86,6 +86,7 @@ impl ShellRuntime {
             );
         }
         *self
+            .monitor_tracking
             .monitor_topology
             .write()
             .unwrap_or_else(|e| e.into_inner()) = topo.clone();
@@ -94,7 +95,8 @@ impl ShellRuntime {
 
     /// Returns a cloned snapshot of the current [`MonitorTopology`].
     pub fn current_monitor_topology(&self) -> MonitorTopology {
-        self.monitor_topology
+        self.monitor_tracking
+            .monitor_topology
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -108,6 +110,7 @@ impl ShellRuntime {
             shell_win32::set_appbar_fullscreen_monitors(&monitors);
         }
         *self
+            .monitor_tracking
             .fullscreen_monitors
             .write()
             .unwrap_or_else(|e| e.into_inner()) = monitors;
@@ -116,7 +119,8 @@ impl ShellRuntime {
     /// Returns the latest known fullscreen `HMONITOR` list.
     #[allow(dead_code)]
     pub fn current_fullscreen_monitors(&self) -> Vec<isize> {
-        self.fullscreen_monitors
+        self.monitor_tracking
+            .fullscreen_monitors
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -128,7 +132,8 @@ impl ShellRuntime {
         if hmonitor == 0 {
             return false;
         }
-        self.fullscreen_monitors
+        self.monitor_tracking
+            .fullscreen_monitors
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&hmonitor)
@@ -140,6 +145,7 @@ impl ShellRuntime {
     #[allow(dead_code)]
     pub fn set_monitor_window_modes(&self, modes: &BTreeMap<isize, MonitorWindowMode>) {
         let mut guard = self
+            .monitor_tracking
             .monitor_window_modes
             .write()
             .unwrap_or_else(|e| e.into_inner());
@@ -152,7 +158,8 @@ impl ShellRuntime {
     /// Returns the latest known [`MonitorWindowMode`] for `hmonitor` (defaults to `NormalFloating`).
     #[allow(dead_code)]
     pub fn monitor_window_mode(&self, hmonitor: isize) -> MonitorWindowMode {
-        self.monitor_window_modes
+        self.monitor_tracking
+            .monitor_window_modes
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&hmonitor)
@@ -169,12 +176,14 @@ impl ShellRuntime {
         }
         {
             let mut guard = self
+                .monitor_tracking
                 .monitor_window_modes
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
             guard.insert(hmonitor, mode);
         }
         let mut fs = self
+            .monitor_tracking
             .fullscreen_monitors
             .write()
             .unwrap_or_else(|e| e.into_inner());
@@ -194,6 +203,7 @@ impl ShellRuntime {
     #[allow(dead_code)]
     pub fn set_raw_mouse_dy_handle(&self, handle: Option<Arc<AtomicI32>>) {
         *self
+            .monitor_tracking
             .raw_mouse_dy_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = handle;
@@ -202,6 +212,7 @@ impl ShellRuntime {
     /// Atomically drains accumulated downward/upward raw mouse delta (pixels) since the previous tick.
     pub fn take_raw_mouse_dy_px(&self) -> i32 {
         let guard = self
+            .monitor_tracking
             .raw_mouse_dy_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -214,6 +225,7 @@ impl ShellRuntime {
     #[allow(dead_code)]
     pub fn set_raw_mouse_abs_handle(&self, handle: Option<Arc<AtomicBool>>) {
         *self
+            .monitor_tracking
             .raw_mouse_abs_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = handle;
@@ -222,6 +234,7 @@ impl ShellRuntime {
     /// Returns `true` when the latest `WM_INPUT` pointer packet reported `MOUSE_MOVE_ABSOLUTE`.
     pub fn raw_mouse_is_absolute(&self) -> bool {
         let guard = self
+            .monitor_tracking
             .raw_mouse_abs_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -359,7 +372,8 @@ impl ShellRuntime {
         let due = now_ms
             .saturating_add(crate::multi_monitor::MULTI_MONITOR_RECONCILE_DEBOUNCE_MS)
             .max(1);
-        self.multi_monitor_reconcile_due_ms
+        self.monitor_tracking
+            .multi_monitor_reconcile_due_ms
             .store(due, Ordering::Release);
         self.dock_handle.wake();
         self.wake_dock_surface();
@@ -367,7 +381,8 @@ impl ShellRuntime {
 
     /// Schedules an immediate multi-monitor reconciliation on the STA UI thread.
     pub fn schedule_multi_monitor_reconcile_immediate(&self) {
-        self.multi_monitor_reconcile_due_ms
+        self.monitor_tracking
+            .multi_monitor_reconcile_due_ms
             .store(1, Ordering::Release);
         self.dock_handle.wake();
         self.wake_dock_surface();
@@ -377,7 +392,10 @@ impl ShellRuntime {
     #[allow(dead_code)]
     #[inline]
     pub fn has_pending_multi_monitor_reconcile(&self) -> bool {
-        self.multi_monitor_reconcile_due_ms.load(Ordering::Acquire) != 0
+        self.monitor_tracking
+            .multi_monitor_reconcile_due_ms
+            .load(Ordering::Acquire)
+            != 0
     }
 
     /// Non-consuming check returning `true` once a scheduled multi-monitor reconciliation deadline
@@ -385,18 +403,25 @@ impl ShellRuntime {
     #[allow(dead_code)]
     #[inline]
     pub fn has_due_multi_monitor_reconcile(&self, now_ms: u64) -> bool {
-        let due = self.multi_monitor_reconcile_due_ms.load(Ordering::Acquire);
+        let due = self
+            .monitor_tracking
+            .multi_monitor_reconcile_due_ms
+            .load(Ordering::Acquire);
         due != 0 && now_ms >= due
     }
 
     /// Atomically consumes a due multi-monitor reconciliation deadline at `now_ms`.
     #[allow(dead_code)]
     pub fn take_due_multi_monitor_reconcile(&self, now_ms: u64) -> bool {
-        let due = self.multi_monitor_reconcile_due_ms.load(Ordering::Acquire);
+        let due = self
+            .monitor_tracking
+            .multi_monitor_reconcile_due_ms
+            .load(Ordering::Acquire);
         if due == 0 || now_ms < due {
             return false;
         }
-        self.multi_monitor_reconcile_due_ms
+        self.monitor_tracking
+            .multi_monitor_reconcile_due_ms
             .compare_exchange(due, 0, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }

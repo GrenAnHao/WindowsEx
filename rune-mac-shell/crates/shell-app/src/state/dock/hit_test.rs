@@ -146,8 +146,8 @@ impl ShellRuntime {
         let top_y_dip = f64::from(rest.y + metrics.pad_top_dip);
         let size_dip = f64::from(metrics.effective_icon_dip);
         let scale = layout.scale.max(0.5);
-        let win_x = f64::from(self.dock_window_pos_x_px.load(Ordering::Acquire));
-        let win_y = f64::from(self.dock_window_pos_y_px.load(Ordering::Acquire));
+        let win_x = f64::from(self.dock_surface.dock_window_pos_x_px.load(Ordering::Acquire));
+        let win_y = f64::from(self.dock_surface.dock_window_pos_y_px.load(Ordering::Acquire));
         // When the Dock is hidden (AutoHide / SmartDodge), Genie funnels directly toward
         // `(slot_x, monitor_bottom)` off-screen without popping the Dock pill into view.
         let slot_y_px = if self.dock_currently_hidden.load(Ordering::Acquire) {
@@ -167,34 +167,50 @@ impl ShellRuntime {
     /// Lock-free Dock compositor position & animated horizontal span updates for the autohide poller.
     #[inline]
     pub fn publish_dock_window_pos(&self, pos_px: (i32, i32)) {
-        self.dock_window_pos_x_px.store(pos_px.0, Ordering::Relaxed);
-        self.dock_window_pos_y_px.store(pos_px.1, Ordering::Relaxed);
+        self.dock_surface
+            .dock_window_pos_x_px
+            .store(pos_px.0, Ordering::Relaxed);
+        self.dock_surface
+            .dock_window_pos_y_px
+            .store(pos_px.1, Ordering::Relaxed);
     }
 
     #[inline]
     pub fn dock_window_pos_px(&self) -> (i32, i32) {
         (
-            self.dock_window_pos_x_px.load(Ordering::Relaxed),
-            self.dock_window_pos_y_px.load(Ordering::Relaxed),
+            self.dock_surface.dock_window_pos_x_px.load(Ordering::Relaxed),
+            self.dock_surface.dock_window_pos_y_px.load(Ordering::Relaxed),
         )
     }
 
     #[inline]
     pub fn publish_dock_anim_x_span(&self, min_x: f32, max_x: f32) {
-        self.dock_anim_x_min_bits
+        self.dock_surface
+            .dock_anim_x_min_bits
             .store(min_x.to_bits(), Ordering::Relaxed);
-        self.dock_anim_x_max_bits
+        self.dock_surface
+            .dock_anim_x_max_bits
             .store(max_x.to_bits(), Ordering::Relaxed);
-        self.dock_anim_valid.store(true, Ordering::Release);
+        self.dock_surface
+            .dock_anim_valid
+            .store(true, Ordering::Release);
     }
 
     #[inline]
     pub fn dock_anim_x_span_dip(&self, fallback: DockBoundsDip) -> (f32, f32) {
-        if !self.dock_anim_valid.load(Ordering::Acquire) {
+        if !self.dock_surface.dock_anim_valid.load(Ordering::Acquire) {
             return (fallback.x, fallback.x + fallback.width);
         }
-        let min_x = f32::from_bits(self.dock_anim_x_min_bits.load(Ordering::Relaxed));
-        let max_x = f32::from_bits(self.dock_anim_x_max_bits.load(Ordering::Relaxed));
+        let min_x = f32::from_bits(
+            self.dock_surface
+                .dock_anim_x_min_bits
+                .load(Ordering::Relaxed),
+        );
+        let max_x = f32::from_bits(
+            self.dock_surface
+                .dock_anim_x_max_bits
+                .load(Ordering::Relaxed),
+        );
         if min_x.is_finite() && max_x.is_finite() && max_x >= min_x {
             (min_x, max_x)
         } else {
@@ -213,7 +229,8 @@ impl ShellRuntime {
     /// state and records the new state.
     #[inline]
     pub fn should_apply_dock_click_through(&self, desired_click_through: bool) -> bool {
-        self.dock_click_through_applied
+        self.dock_surface
+            .dock_click_through_applied
             .swap(desired_click_through, Ordering::AcqRel)
             != desired_click_through
     }
