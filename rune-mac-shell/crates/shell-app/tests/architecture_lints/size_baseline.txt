@@ -71,7 +71,6 @@ inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
 inline-test 201 crates/shell-ui/src/spotlight.rs
 inline-test 265 crates/shell-win32/src/tray/tap_protocol.rs
-inline-test 203 crates/tray-tap-dll/src/subclass.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
 test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
