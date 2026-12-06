@@ -251,105 +251,30 @@ impl MacNotificationBanner {
         self
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let palette = theme.palette();
         let layers = notification_stack_layers(self.presentation);
         let has_stack_rear = layers.len() >= 2;
-        let child_key = |suffix: &str| match &self.key_prefix {
-            Some(p) => format!("{p}-{suffix}"),
-            None => format!("mac-notification-{suffix}"),
-        };
+        let prefix = self.key_prefix.as_deref();
 
-        // Official `32×32` (`r = 8pt`) app icon centered inside a `40pt`-wide slot (`T5-P1-04`).
-        let badge_inner = if let Some(custom) = self.app_badge {
-            custom
-        } else {
-            let glyph = self.app_icon.unwrap_or(&MacIcon::BELL);
-            let c0 = self.badge_accent.color(theme.dark, theme.high_contrast);
-            let c1 = self.badge_accent.vibrant(theme.dark, theme.high_contrast);
-            el().key(child_key("badge"))
-                .size(NOTIFICATION_ICON_SIZE_DIP, NOTIFICATION_ICON_SIZE_DIP)
-                .radius(NOTIFICATION_ICON_RADIUS_DIP)
-                .continuous_corners()
-                .center()
-                .gradient(c0, c1)
-                .border_gradient(
-                    theme.hairline_dip(),
-                    Color::WHITE.alpha(0.32),
-                    Color::WHITE.alpha(0.08),
-                )
-                .child(icon(glyph, 16.0).color(Color::WHITE))
-        };
-        let icon_slot = row()
-            .key(child_key("icon-slot"))
-            .w(NOTIFICATION_ICON_SLOT_W_DIP)
-            .h(NOTIFICATION_ICON_SIZE_DIP)
-            .px(4.0)
-            .center()
-            .child(badge_inner);
-
-        // Official typography & Vibrant foreground hierarchy (`T5-P1-04`, `T5-P2-05`):
-        // - Title: `13pt Bold (700) lh 16`, `ls = -2%` (`-0.26`), Vibrant Primary.
-        // - Body: `13pt Regular (400) lh 16`, `ls = -0.8%` (`-0.104`), Vibrant Primary.
-        // - Timestamp: `11pt Regular (400) lh 14` tabular, Vibrant Tertiary.
-        let title_style = TextStyle {
-            weight: FONT_WEIGHT_BOLD,
-            ..MacTypography::style(MacTextRole::Body, true)
-        }
-        .tracking(-0.26);
-        let body_style = TextStyle {
-            weight: FONT_WEIGHT_REGULAR,
-            ..MacTypography::style(MacTextRole::Body, false)
-        }
-        .tracking(-0.104);
-        let ts_style = MacTypography::style(MacTextRole::Subheadline, false).tabular_nums();
-
-        let primary_fg = if theme.reduce_transparency || theme.high_contrast {
-            palette.label_primary
-        } else {
-            palette.label_vibrant_primary
-        };
-        let ts_fg = if theme.reduce_transparency || theme.high_contrast {
-            palette.label_secondary
-        } else if theme.dark {
-            Color::WHITE.alpha(0.56)
-        } else {
-            palette.label_secondary
-        };
-
-        let header = row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(self.title.clone())
-                    .font(title_style)
-                    .color(primary_fg)
-                    .truncate()
-                    .grow(1.0)
-                    .shrink(),
-            )
-            .child(text(self.timestamp).font(ts_style).color(ts_fg));
-
-        let text_col = col()
-            .key(child_key("copy"))
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(0.0)
-            .child(header)
-            .child(
-                text(self.body.clone())
-                    .font(body_style)
-                    .color(primary_fg)
-                    .wrap()
-                    .w_full(),
-            );
+        let icon_slot = build_notification_icon_slot(
+            prefix,
+            self.app_badge,
+            self.app_icon,
+            self.badge_accent,
+            theme,
+        );
+        let text_col = build_notification_text_column(
+            prefix,
+            &self.title,
+            &self.body,
+            self.timestamp,
+            theme,
+        );
 
         // Dynamic `V = HUG` (`56 / 72 / 77pt` natural height based on line count & attachment).
         let mut content_row = row()
-            .key(child_key("content"))
+            .key(notification_child_key(prefix, "content"))
             .w_full()
             .pl(NOTIFICATION_PAD_LEFT_DIP)
             .pt(NOTIFICATION_PAD_TOP_DIP)
@@ -363,67 +288,23 @@ impl MacNotificationBanner {
             .child(icon_slot)
             .child(text_col);
 
-        if let Some(thumb) = self.attachment {
-            content_row = content_row.child(thumb);
-        } else if let Some((glyph, accent)) = self.attachment_thumb_spec {
-            let thumb = el()
-                .key(child_key("attachment"))
-                .size(
-                    NOTIFICATION_ATTACHMENT_SIZE_DIP,
-                    NOTIFICATION_ATTACHMENT_SIZE_DIP,
-                )
-                .radius(NOTIFICATION_ATTACHMENT_RADIUS_DIP)
-                .continuous_corners()
-                .clip_rounded(NOTIFICATION_ATTACHMENT_RADIUS_DIP)
-                .center()
-                .gradient(accent.color(false, false), accent.vibrant(true, false))
-                .border(0.5, Color::WHITE.alpha(0.28))
-                .a11y_hidden()
-                .child(icon(glyph, 16.0).color(Color::WHITE));
+        if let Some(thumb) = build_notification_attachment(
+            prefix,
+            self.attachment,
+            self.attachment_thumb_spec,
+        ) {
             content_row = content_row.child(thumb);
         }
 
         if let Some(act) = self.action {
-            let spec = theme.control_bg(ControlBgRole::Bordered, ControlState::Rest, false, true);
-            let mut action_btn = row()
-                .key(child_key("action"))
-                .role("button")
-                .label(act.label.clone())
-                .h(24.0)
-                .px(9.0)
-                .w_fit()
-                .max_w(84.0)
-                .shrink()
-                .center()
-                .radius(CAPSULE_RADIUS_DIP);
-            action_btn = apply_control_bg(
-                action_btn,
-                ControlBgRole::Bordered,
-                ControlState::Rest,
-                false,
-                true,
-                theme,
-            )
-            .radius(CAPSULE_RADIUS_DIP);
-            action_btn = apply_glass_press_energize(action_btn, GLASS_PRESS_BUTTON_SCALE, theme)
-                .hit()
-                .child(
-                    text(act.label)
-                        .font(MacTypography::control_label(ControlSize::Small, true))
-                        .color(spec.fg)
-                        .truncate(),
-                );
-            if let Some(bind) = act.binder {
-                action_btn = bind(action_btn);
-            }
-            content_row = content_row.child(action_btn);
+            content_row = content_row.child(build_notification_action_button(prefix, act, theme));
         }
 
         // Keep `.clip_rounded` on inner `content_row` so outer `box_shadow` stays unclipped.
         // Tier 3 `ModalPanelAndSheet`: fixed 36px blur sigma, Dark rgba(36,36,42,0.88) /
         // Light rgba(248,248,250,0.91) at 100% density from Frame 0.
         let mut front_card = el()
-            .key(child_key("front"))
+            .key(notification_child_key(prefix, "front"))
             .role("region")
             .label(self.title)
             .description(self.body)
@@ -444,68 +325,20 @@ impl MacNotificationBanner {
         };
         front_card = apply_elevation_shadow(front_card, elevation, theme.dark).child(content_row);
 
-        let close_bg = if theme.dark {
-            srgb_rgba(48, 50, 58, 0.94)
-        } else {
-            srgb_rgba(248, 249, 252, 0.96)
-        };
-        let close_border = if theme.dark {
-            Color::WHITE.alpha(0.24)
-        } else {
-            Color::BLACK.alpha(0.16)
-        };
-        let mut close_pill = row()
-            .key(child_key("close"))
-            .role("button")
-            .label(theme.tr("Close Notification", "关闭通知"))
-            .absolute(-3.0, -3.0)
-            .size(
-                NOTIFICATION_CLOSE_PILL_SIZE_DIP,
-                NOTIFICATION_CLOSE_PILL_SIZE_DIP,
-            )
-            .radius(NOTIFICATION_CLOSE_PILL_SIZE_DIP * 0.5)
-            .center()
-            .fill(close_bg)
-            .border(theme.hairline_dip(), close_border)
-            .box_shadow(rune::Shadow::core_animation(
-                0.0,
-                2.0,
-                4.0,
-                Color::BLACK.alpha(0.24),
-            ))
-            .hit()
-            .group_opacity(if self.force_close_visible { 1.0 } else { 0.0 }, 1.0)
-            .child(icon(&MacIcon::XMARK, 9.5).color(palette.label_primary));
-
-        if let Some(on_close) = self.on_close {
-            close_pill = on_close(close_pill);
-        }
+        let close_pill = build_notification_close_pill(
+            prefix,
+            self.force_close_visible,
+            self.on_close,
+            theme,
+            palette.label_primary,
+        );
 
         let mut stack_col = col().w(NOTIFICATION_W_DIP).gap(0.0).child(front_card);
 
         // Official `Stack` (`4358:11439`, `T5-P0-06`): ONE unshadowed `312×68` rear card clipped
         // strictly inside a bottom `344×8` strip beneath the front banner.
         if has_stack_rear {
-            let rear_card = apply_density_glass(
-                el().key(child_key("stack-1"))
-                    .absolute(
-                        NOTIFICATION_STACK_INSET_X_DIP,
-                        -(NOTIFICATION_STACK_CARD_H_DIP - NOTIFICATION_STACK_STRIP_H_DIP),
-                    )
-                    .size(NOTIFICATION_STACK_CARD_W_DIP, NOTIFICATION_STACK_CARD_H_DIP)
-                    .a11y_hidden(),
-                OpticalDensityTier::ModalPanelAndSheet,
-                NOTIFICATION_CORNER_RADIUS_DIP,
-                None,
-                theme,
-            );
-            let clip_strip = el()
-                .key(child_key("stack-strip"))
-                .size(NOTIFICATION_W_DIP, NOTIFICATION_STACK_STRIP_H_DIP)
-                .clip_rounded(0.0)
-                .a11y_hidden()
-                .child(rear_card);
-            stack_col = stack_col.child(clip_strip);
+            stack_col = stack_col.child(build_notification_stack_strip(prefix, theme));
         }
 
         let mut host = el()
@@ -534,6 +367,249 @@ impl MacNotificationBanner {
             host
         }
     }
+}
+
+fn notification_child_key(prefix: Option<&str>, suffix: &str) -> String {
+    match prefix {
+        Some(p) => format!("{p}-{suffix}"),
+        None => format!("mac-notification-{suffix}"),
+    }
+}
+
+fn build_notification_icon_slot(
+    prefix: Option<&str>,
+    app_badge: Option<El>,
+    app_icon: Option<&'static Icon>,
+    badge_accent: MacAccent,
+    theme: &MacTheme,
+) -> El {
+    // Official `32×32` (`r = 8pt`) app icon centered inside a `40pt`-wide slot (`T5-P1-04`).
+    let badge_inner = if let Some(custom) = app_badge {
+        custom
+    } else {
+        let glyph = app_icon.unwrap_or(&MacIcon::BELL);
+        let c0 = badge_accent.color(theme.dark, theme.high_contrast);
+        let c1 = badge_accent.vibrant(theme.dark, theme.high_contrast);
+        el().key(notification_child_key(prefix, "badge"))
+            .size(NOTIFICATION_ICON_SIZE_DIP, NOTIFICATION_ICON_SIZE_DIP)
+            .radius(NOTIFICATION_ICON_RADIUS_DIP)
+            .continuous_corners()
+            .center()
+            .gradient(c0, c1)
+            .border_gradient(
+                theme.hairline_dip(),
+                Color::WHITE.alpha(0.32),
+                Color::WHITE.alpha(0.08),
+            )
+            .child(icon(glyph, 16.0).color(Color::WHITE))
+    };
+    row()
+        .key(notification_child_key(prefix, "icon-slot"))
+        .w(NOTIFICATION_ICON_SLOT_W_DIP)
+        .h(NOTIFICATION_ICON_SIZE_DIP)
+        .px(4.0)
+        .center()
+        .child(badge_inner)
+}
+
+fn build_notification_text_column(
+    prefix: Option<&str>,
+    title: &str,
+    body: &str,
+    timestamp: String,
+    theme: &MacTheme,
+) -> El {
+    let palette = theme.palette();
+    // Official typography & Vibrant foreground hierarchy (`T5-P1-04`, `T5-P2-05`):
+    // - Title: `13pt Bold (700) lh 16`, `ls = -2%` (`-0.26`), Vibrant Primary.
+    // - Body: `13pt Regular (400) lh 16`, `ls = -0.8%` (`-0.104`), Vibrant Primary.
+    // - Timestamp: `11pt Regular (400) lh 14` tabular, Vibrant Tertiary.
+    let title_style = TextStyle {
+        weight: FONT_WEIGHT_BOLD,
+        ..MacTypography::style(MacTextRole::Body, true)
+    }
+    .tracking(-0.26);
+    let body_style = TextStyle {
+        weight: FONT_WEIGHT_REGULAR,
+        ..MacTypography::style(MacTextRole::Body, false)
+    }
+    .tracking(-0.104);
+    let ts_style = MacTypography::style(MacTextRole::Subheadline, false).tabular_nums();
+
+    let primary_fg = if theme.reduce_transparency || theme.high_contrast {
+        palette.label_primary
+    } else {
+        palette.label_vibrant_primary
+    };
+    let ts_fg = if theme.reduce_transparency || theme.high_contrast {
+        palette.label_secondary
+    } else if theme.dark {
+        Color::WHITE.alpha(0.56)
+    } else {
+        palette.label_secondary
+    };
+
+    let header = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(title.to_owned())
+                .font(title_style)
+                .color(primary_fg)
+                .truncate()
+                .grow(1.0)
+                .shrink(),
+        )
+        .child(text(timestamp).font(ts_style).color(ts_fg));
+
+    col()
+        .key(notification_child_key(prefix, "copy"))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(0.0)
+        .child(header)
+        .child(
+            text(body.to_owned())
+                .font(body_style)
+                .color(primary_fg)
+                .wrap()
+                .w_full(),
+        )
+}
+
+fn build_notification_attachment(
+    prefix: Option<&str>,
+    attachment: Option<El>,
+    thumb_spec: Option<(&'static Icon, MacAccent)>,
+) -> Option<El> {
+    if let Some(thumb) = attachment {
+        return Some(thumb);
+    }
+    let (glyph, accent) = thumb_spec?;
+    Some(
+        el().key(notification_child_key(prefix, "attachment"))
+            .size(
+                NOTIFICATION_ATTACHMENT_SIZE_DIP,
+                NOTIFICATION_ATTACHMENT_SIZE_DIP,
+            )
+            .radius(NOTIFICATION_ATTACHMENT_RADIUS_DIP)
+            .continuous_corners()
+            .clip_rounded(NOTIFICATION_ATTACHMENT_RADIUS_DIP)
+            .center()
+            .gradient(accent.color(false, false), accent.vibrant(true, false))
+            .border(0.5, Color::WHITE.alpha(0.28))
+            .a11y_hidden()
+            .child(icon(glyph, 16.0).color(Color::WHITE)),
+    )
+}
+
+fn build_notification_action_button(
+    prefix: Option<&str>,
+    act: MacNotificationAction,
+    theme: &MacTheme,
+) -> El {
+    let spec = theme.control_bg(ControlBgRole::Bordered, ControlState::Rest, false, true);
+    let mut action_btn = row()
+        .key(notification_child_key(prefix, "action"))
+        .role("button")
+        .label(act.label.clone())
+        .h(24.0)
+        .px(9.0)
+        .w_fit()
+        .max_w(84.0)
+        .shrink()
+        .center()
+        .radius(CAPSULE_RADIUS_DIP);
+    action_btn = apply_control_bg(
+        action_btn,
+        ControlBgRole::Bordered,
+        ControlState::Rest,
+        false,
+        true,
+        theme,
+    )
+    .radius(CAPSULE_RADIUS_DIP);
+    action_btn = apply_glass_press_energize(action_btn, GLASS_PRESS_BUTTON_SCALE, theme)
+        .hit()
+        .child(
+            text(act.label)
+                .font(MacTypography::control_label(ControlSize::Small, true))
+                .color(spec.fg)
+                .truncate(),
+        );
+    if let Some(bind) = act.binder {
+        action_btn = bind(action_btn);
+    }
+    action_btn
+}
+
+fn build_notification_close_pill(
+    prefix: Option<&str>,
+    force_close_visible: bool,
+    on_close: Option<Box<dyn FnOnce(El) -> El>>,
+    theme: &MacTheme,
+    label_primary: Color,
+) -> El {
+    let close_bg = if theme.dark {
+        srgb_rgba(48, 50, 58, 0.94)
+    } else {
+        srgb_rgba(248, 249, 252, 0.96)
+    };
+    let close_border = if theme.dark {
+        Color::WHITE.alpha(0.24)
+    } else {
+        Color::BLACK.alpha(0.16)
+    };
+    let mut close_pill = row()
+        .key(notification_child_key(prefix, "close"))
+        .role("button")
+        .label(theme.tr("Close Notification", "关闭通知"))
+        .absolute(-3.0, -3.0)
+        .size(
+            NOTIFICATION_CLOSE_PILL_SIZE_DIP,
+            NOTIFICATION_CLOSE_PILL_SIZE_DIP,
+        )
+        .radius(NOTIFICATION_CLOSE_PILL_SIZE_DIP * 0.5)
+        .center()
+        .fill(close_bg)
+        .border(theme.hairline_dip(), close_border)
+        .box_shadow(rune::Shadow::core_animation(
+            0.0,
+            2.0,
+            4.0,
+            Color::BLACK.alpha(0.24),
+        ))
+        .hit()
+        .group_opacity(if force_close_visible { 1.0 } else { 0.0 }, 1.0)
+        .child(icon(&MacIcon::XMARK, 9.5).color(label_primary));
+
+    if let Some(on_close) = on_close {
+        close_pill = on_close(close_pill);
+    }
+    close_pill
+}
+
+fn build_notification_stack_strip(prefix: Option<&str>, theme: &MacTheme) -> El {
+    let rear_card = apply_density_glass(
+        el().key(notification_child_key(prefix, "stack-1"))
+            .absolute(
+                NOTIFICATION_STACK_INSET_X_DIP,
+                -(NOTIFICATION_STACK_CARD_H_DIP - NOTIFICATION_STACK_STRIP_H_DIP),
+            )
+            .size(NOTIFICATION_STACK_CARD_W_DIP, NOTIFICATION_STACK_CARD_H_DIP)
+            .a11y_hidden(),
+        OpticalDensityTier::ModalPanelAndSheet,
+        NOTIFICATION_CORNER_RADIUS_DIP,
+        None,
+        theme,
+    );
+    el().key(notification_child_key(prefix, "stack-strip"))
+        .size(NOTIFICATION_W_DIP, NOTIFICATION_STACK_STRIP_H_DIP)
+        .clip_rounded(0.0)
+        .a11y_hidden()
+        .child(rear_card)
 }
 
 // ---------------------------------------------------------------------------
@@ -680,78 +756,15 @@ impl MacMiniHud {
         self
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let palette = theme.palette();
-        let child_key = |suffix: &str| match &self.key_prefix {
-            Some(p) => format!("{p}-{suffix}"),
-            None => format!("mac-mini-hud-{suffix}"),
-        };
-        let (glyph, title, frac, is_muted, value_text) = match &self.kind {
-            MiniHudKind::Volume { level, muted } => {
-                let pct = (*level).min(100);
-                let g = if *muted || pct == 0 {
-                    &MacIcon::SPEAKER_SLASH
-                } else {
-                    &MacIcon::SPEAKER_WAVE
-                };
-                let val = if *muted {
-                    theme.tr("Muted", "静音").to_string()
-                } else {
-                    format!("{pct}%")
-                };
-                (
-                    g,
-                    theme.tr("Volume", "音量").to_string(),
-                    if *muted { 0.0 } else { f32::from(pct) / 100.0 },
-                    *muted,
-                    val,
-                )
-            }
-            MiniHudKind::Brightness { level } => {
-                let pct = (*level).min(100);
-                (
-                    &MacIcon::SUN,
-                    theme.tr("Brightness", "亮度").to_string(),
-                    f32::from(pct) / 100.0,
-                    false,
-                    format!("{pct}%"),
-                )
-            }
-            MiniHudKind::Custom { icon, label, level } => {
-                let f = level.clamp(0.0, 1.0);
-                let pct = (f * 100.0).round() as u8;
-                (*icon, label.clone(), f, false, format!("{pct}%"))
-            }
-        };
+        let prefix = self.key_prefix.as_deref();
+        let (glyph, title, frac, is_muted, value_text) = resolve_mini_hud_spec(&self.kind, theme);
 
         let red = MacAccent::Red.color(theme.dark, theme.high_contrast);
         let glyph_color = if is_muted { red } else { palette.label_primary };
         let track_w = (self.width - MINI_HUD_PAD_X_DIP * 2.0 - MINI_HUD_ICON_SIZE_DIP - 10.0)
             .max(24.0);
-        let fill_w = if frac <= 0.0 {
-            0.0
-        } else {
-            (track_w * frac).clamp(MINI_HUD_TRACK_H_DIP, track_w)
-        };
-        let trough_fill = if theme.dark {
-            Color::WHITE.alpha(0.14)
-        } else {
-            srgb_rgba(0, 0, 0, 0.12)
-        };
-        let fill_color = if theme.high_contrast {
-            theme.accent_color()
-        } else if theme.dark {
-            Color::WHITE.alpha(0.92)
-        } else {
-            theme.accent_color()
-        };
-
-        let title_style = MacTypography::single_line(MacTextRole::Subheadline, true).lh(16.0);
-        let val_style = MacTypography::single_line(MacTextRole::Subheadline, false)
-            .lh(16.0)
-            .tabular_nums();
-        let sub_style = MacTypography::single_line(MacTextRole::Caption1, false).lh(15.0);
         let has_subtitle = self.subtitle.is_some();
         let hud_min_h = if has_subtitle { 64.0 } else { MINI_HUD_HEIGHT_DIP };
         let hud_pad_y = if has_subtitle {
@@ -759,7 +772,6 @@ impl MacMiniHud {
         } else {
             MINI_HUD_PAD_Y_DIP
         };
-        let meter_gap = if has_subtitle { 5.0 } else { 4.0 };
 
         // Keep `.clip_rounded` on inner `clip_body` so outer `box_shadow` stays unclipped, and
         // size vertically via `min_h` + natural hug so line 2 text NEVER clips at the bottom edge.
@@ -795,48 +807,19 @@ impl MacMiniHud {
         );
         hud = apply_elevation_shadow(hud, FloatingElevation::Popover, theme.dark);
 
-        let mut meter = col()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(meter_gap)
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(text(title).font(title_style).color(palette.label_primary))
-                    .child(spacer())
-                    .child(
-                        text(value_text)
-                            .font(val_style)
-                            .color(if is_muted { red } else { palette.label_secondary }),
-                    ),
-            )
-            .child(
-                el().key(child_key("track"))
-                    .w(track_w)
-                    .h(MINI_HUD_TRACK_H_DIP)
-                    .radius(MINI_HUD_TRACK_RADIUS_DIP)
-                    .fill(trough_fill)
-                    .children((fill_w > 0.0).then(|| {
-                        el().key(child_key("fill"))
-                            .size(fill_w, MINI_HUD_TRACK_H_DIP)
-                            .radius(MINI_HUD_TRACK_RADIUS_DIP)
-                            .fill(fill_color)
-                    })),
-            );
-        if let Some(sub) = self.subtitle {
-            meter = meter.child(
-                text(sub)
-                    .key(child_key("subtitle"))
-                    .font(sub_style)
-                    .color(palette.label_secondary)
-                    .truncate(),
-            );
-        }
+        let meter = build_mini_hud_meter(
+            prefix,
+            title,
+            value_text,
+            frac,
+            is_muted,
+            track_w,
+            self.subtitle,
+            theme,
+        );
 
         let clip_body = row()
-            .key(child_key("body"))
+            .key(mini_hud_child_key(prefix, "body"))
             .w_full()
             .min_h(hud_min_h)
             .px(MINI_HUD_PAD_X_DIP)
@@ -861,6 +844,136 @@ impl MacMiniHud {
             hud
         }
     }
+}
+
+fn mini_hud_child_key(prefix: Option<&str>, suffix: &str) -> String {
+    match prefix {
+        Some(p) => format!("{p}-{suffix}"),
+        None => format!("mac-mini-hud-{suffix}"),
+    }
+}
+
+fn resolve_mini_hud_spec(
+    kind: &MiniHudKind,
+    theme: &MacTheme,
+) -> (&'static Icon, String, f32, bool, String) {
+    match kind {
+        MiniHudKind::Volume { level, muted } => {
+            let pct = (*level).min(100);
+            let glyph = if *muted || pct == 0 {
+                &MacIcon::SPEAKER_SLASH
+            } else {
+                &MacIcon::SPEAKER_WAVE
+            };
+            let val = if *muted {
+                theme.tr("Muted", "静音").to_string()
+            } else {
+                format!("{pct}%")
+            };
+            (
+                glyph,
+                theme.tr("Volume", "音量").to_string(),
+                if *muted { 0.0 } else { f32::from(pct) / 100.0 },
+                *muted,
+                val,
+            )
+        }
+        MiniHudKind::Brightness { level } => {
+            let pct = (*level).min(100);
+            (
+                &MacIcon::SUN,
+                theme.tr("Brightness", "亮度").to_string(),
+                f32::from(pct) / 100.0,
+                false,
+                format!("{pct}%"),
+            )
+        }
+        MiniHudKind::Custom { icon, label, level } => {
+            let f = level.clamp(0.0, 1.0);
+            let pct = (f * 100.0).round() as u8;
+            (*icon, label.clone(), f, false, format!("{pct}%"))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_mini_hud_meter(
+    prefix: Option<&str>,
+    title: String,
+    value_text: String,
+    frac: f32,
+    is_muted: bool,
+    track_w: f32,
+    subtitle: Option<String>,
+    theme: &MacTheme,
+) -> El {
+    let palette = theme.palette();
+    let red = MacAccent::Red.color(theme.dark, theme.high_contrast);
+    let fill_w = if frac <= 0.0 {
+        0.0
+    } else {
+        (track_w * frac).clamp(MINI_HUD_TRACK_H_DIP, track_w)
+    };
+    let trough_fill = if theme.dark {
+        Color::WHITE.alpha(0.14)
+    } else {
+        srgb_rgba(0, 0, 0, 0.12)
+    };
+    let fill_color = if theme.high_contrast {
+        theme.accent_color()
+    } else if theme.dark {
+        Color::WHITE.alpha(0.92)
+    } else {
+        theme.accent_color()
+    };
+
+    let title_style = MacTypography::single_line(MacTextRole::Subheadline, true).lh(16.0);
+    let val_style = MacTypography::single_line(MacTextRole::Subheadline, false)
+        .lh(16.0)
+        .tabular_nums();
+    let sub_style = MacTypography::single_line(MacTextRole::Caption1, false).lh(15.0);
+    let meter_gap = if subtitle.is_some() { 5.0 } else { 4.0 };
+
+    let mut meter = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(meter_gap)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(text(title).font(title_style).color(palette.label_primary))
+                .child(spacer())
+                .child(
+                    text(value_text)
+                        .font(val_style)
+                        .color(if is_muted { red } else { palette.label_secondary }),
+                ),
+        )
+        .child(
+            el().key(mini_hud_child_key(prefix, "track"))
+                .w(track_w)
+                .h(MINI_HUD_TRACK_H_DIP)
+                .radius(MINI_HUD_TRACK_RADIUS_DIP)
+                .fill(trough_fill)
+                .children((fill_w > 0.0).then(|| {
+                    el().key(mini_hud_child_key(prefix, "fill"))
+                        .size(fill_w, MINI_HUD_TRACK_H_DIP)
+                        .radius(MINI_HUD_TRACK_RADIUS_DIP)
+                        .fill(fill_color)
+                })),
+        );
+    if let Some(sub) = subtitle {
+        meter = meter.child(
+            text(sub)
+                .key(mini_hud_child_key(prefix, "subtitle"))
+                .font(sub_style)
+                .color(palette.label_secondary)
+                .truncate(),
+        );
+    }
+    meter
 }
 
 #[cfg(test)]

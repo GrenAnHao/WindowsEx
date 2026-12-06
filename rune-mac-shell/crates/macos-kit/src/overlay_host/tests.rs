@@ -1,4 +1,5 @@
 use super::*;
+use rune::{Anim, Effect, El, Vec2, el};
 
 #[test]
 fn focus_manager_transfers_cycles_and_blurs_uniquely() {
