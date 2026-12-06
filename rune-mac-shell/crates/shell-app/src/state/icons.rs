@@ -169,6 +169,31 @@ impl LauncherIconLru {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockIconLoadState {
+    Resolved,
+    Pending,
+    Failed,
+}
+
+pub(super) struct CachedDockIcon {
+    pixels: Pixels,
+    gpu_icon: MipmapIconHandle,
+    has_icon: bool,
+    load_state: DockIconLoadState,
+    style_hash: u64,
+    source_hash: u64,
+}
+
+struct CachedSpecialIcon {
+    pixels: Pixels,
+    gpu_icon: MipmapIconHandle,
+    has_icon: bool,
+    load_state: DockIconLoadState,
+    next_retry: Option<Instant>,
+    failed_attempts: u32,
+}
+
 /// Shared straight-alpha `rune::Pixels` texture cache with tiered icon resolution:
 /// - Dock & Recycle Bin: `128x128` RGBA (64 KB/icon, plus lightweight straight fallback for Window Fan)
 /// - MenuBar System Tray: `32x32` (<=150% DPI) or `48x48` (>150% DPI) with 64-bit hash dedup
@@ -177,7 +202,7 @@ impl LauncherIconLru {
 /// - Apps Launcher: bounded 512-entry LRU `96x96` straight-alpha RGBA cache.
 pub struct UiIconStore {
     async_loader: Mutex<Option<Arc<AsyncDockIconLoader>>>,
-    pub(super) dock_pixels: Mutex<HashMap<String, (Pixels, MipmapIconHandle, bool, u64)>>,
+    pub(super) dock_pixels: Mutex<HashMap<String, CachedDockIcon>>,
     dock_fallback_rgba: Mutex<HashMap<String, RgbaImage>>,
     /// `app_id -> (next_retry_at, failed_attempts)` for Dock slots whose icon could not be resolved
     /// yet (cold-starting apps, late `WM_SETICON`, slow AppsFolder registration), so a transient
@@ -186,9 +211,9 @@ pub struct UiIconStore {
     launcher_icons: Mutex<LauncherIconLru>,
     tray_pixels: Mutex<TrayPixelCache>,
     spotlight_lru: Mutex<SpotlightIconLru>,
-    recycle_empty: Mutex<Option<(Pixels, MipmapIconHandle, bool)>>,
-    recycle_full: Mutex<Option<(Pixels, MipmapIconHandle, bool)>>,
-    downloads_folder_icon: Mutex<Option<(String, Pixels, MipmapIconHandle, bool)>>,
+    recycle_empty: Mutex<Option<CachedSpecialIcon>>,
+    recycle_full: Mutex<Option<CachedSpecialIcon>>,
+    downloads_folder_icon: Mutex<Option<(String, CachedSpecialIcon)>>,
 }
 
 impl Default for UiIconStore {
@@ -217,6 +242,34 @@ fn dock_icon_style_hash(icon_tiles: bool, custom_override: Option<&Path>) -> u64
         h = h.wrapping_mul(0x0100_0000_01b3);
         for b in p.to_string_lossy().as_bytes() {
             h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    if h == 0 { 1 } else { h }
+}
+
+fn dock_icon_source_hash(entry: &DockAppEntry) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let hash_path = |h: &mut u64, tag: u8, path_opt: Option<&Path>| {
+        *h ^= u64::from(tag);
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+        if let Some(p) = path_opt {
+            for b in p.to_string_lossy().as_bytes() {
+                *h ^= u64::from(b.to_ascii_lowercase());
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    };
+    hash_path(&mut h, 0x11, entry.launch_path.as_deref());
+    hash_path(&mut h, 0x22, entry.exe_path.as_deref());
+    h ^= u64::from(!entry.hwnds.is_empty());
+    h = h.wrapping_mul(0x0100_0000_01b3);
+    if entry.launch_path.is_none()
+        && entry.exe_path.is_none()
+        && let Some(&hwnd) = entry.hwnds.first()
+    {
+        for b in (hwnd as i64).to_le_bytes() {
+            h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
     }
@@ -384,6 +437,35 @@ fn note_dock_icon_result(
     retry.insert(entry.app_id.clone(), (next, attempts.saturating_add(1)));
 }
 
+fn note_async_dock_failure(
+    retry: &mut HashMap<String, (Instant, u32)>,
+    app_id: &str,
+    now: Instant,
+) {
+    let attempts = retry.get(app_id).map_or(0, |(_, n)| *n);
+    if attempts == 0 {
+        shell_win32::log_warn(format!(
+            "dock icon async resolution failed app_id='{app_id}'"
+        ));
+    }
+    let idx = (attempts as usize).min(DOCK_ICON_RETRY_BACKOFF_MS.len() - 1);
+    let next = now + Duration::from_millis(DOCK_ICON_RETRY_BACKOFF_MS[idx]);
+    retry.insert(app_id.to_string(), (next, attempts.saturating_add(1)));
+}
+
+fn record_special_icon_failure(slot: &mut CachedSpecialIcon, label: &str, now: Instant) {
+    if slot.load_state == DockIconLoadState::Resolved {
+        return;
+    }
+    slot.load_state = DockIconLoadState::Failed;
+    if slot.failed_attempts == 0 {
+        shell_win32::log_warn(format!("{label} icon async resolution failed"));
+    }
+    let idx = (slot.failed_attempts as usize).min(DOCK_ICON_RETRY_BACKOFF_MS.len() - 1);
+    slot.next_retry = Some(now + Duration::from_millis(DOCK_ICON_RETRY_BACKOFF_MS[idx]));
+    slot.failed_attempts = slot.failed_attempts.saturating_add(1);
+}
+
 impl UiIconStore {
     /// Creates a [`UiIconStore`] backed by a live two-tier [`AsyncDockIconLoader`] (binary disk
     /// cache + procedural Frame-0 placeholder + background STA COM hot-swap) so the UI thread
@@ -424,55 +506,110 @@ impl UiIconStore {
         if ready.is_empty() {
             return false;
         }
+        let now = Instant::now();
         let mut updated = false;
         for item in ready {
-            let Some(straight) = item.icon else {
-                continue;
-            };
             match item.kind {
                 DockIconReadyKind::App { app_id, style_hash } => {
                     let mut map = self.dock_pixels.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((px, gpu_icon, has, cur_hash)) = map.get_mut(&app_id)
-                        && *cur_hash == style_hash
+                    if let Some(slot) = map.get_mut(&app_id)
+                        && slot.style_hash == style_hash
                     {
-                        if let Some(img) =
-                            RgbaImage::new(straight.width, straight.height, straight.pixels.clone())
-                        {
-                            self.dock_fallback_rgba
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(app_id, img);
-                        }
-                        if load_straight_rgba_synced(
-                            px,
-                            gpu_icon,
-                            straight.width,
-                            straight.height,
-                            straight.pixels,
-                        ) {
-                            *has = true;
-                            updated = true;
+                        match item.icon {
+                            Some(straight) => {
+                                if let Some(img) = RgbaImage::new(
+                                    straight.width,
+                                    straight.height,
+                                    straight.pixels.clone(),
+                                ) {
+                                    self.dock_fallback_rgba
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(app_id.clone(), img);
+                                }
+                                if load_straight_rgba_synced(
+                                    &slot.pixels,
+                                    &slot.gpu_icon,
+                                    straight.width,
+                                    straight.height,
+                                    straight.pixels,
+                                ) {
+                                    slot.has_icon = true;
+                                    slot.load_state = DockIconLoadState::Resolved;
+                                    updated = true;
+                                    let mut retry = self
+                                        .dock_icon_retry
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    retry.remove(&app_id);
+                                } else if slot.load_state != DockIconLoadState::Resolved {
+                                    slot.load_state = DockIconLoadState::Failed;
+                                    let mut retry = self
+                                        .dock_icon_retry
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    note_async_dock_failure(&mut retry, &app_id, now);
+                                }
+                            }
+                            None => {
+                                if slot.load_state != DockIconLoadState::Resolved {
+                                    slot.load_state = DockIconLoadState::Failed;
+                                    let mut retry = self
+                                        .dock_icon_retry
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    note_async_dock_failure(&mut retry, &app_id, now);
+                                }
+                            }
                         }
                     }
                 }
                 DockIconReadyKind::RecycleBin { is_empty } => {
-                    let slot = if is_empty {
+                    let slot_lock = if is_empty {
                         &self.recycle_empty
                     } else {
                         &self.recycle_full
                     };
-                    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((px, gpu_icon, has)) = guard.as_mut()
-                        && load_straight_rgba_synced(
-                            px,
-                            gpu_icon,
-                            straight.width,
-                            straight.height,
-                            straight.pixels,
-                        )
-                    {
-                        *has = true;
-                        updated = true;
+                    let mut guard = slot_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(slot) = guard.as_mut() {
+                        match item.icon {
+                            Some(straight) => {
+                                if load_straight_rgba_synced(
+                                    &slot.pixels,
+                                    &slot.gpu_icon,
+                                    straight.width,
+                                    straight.height,
+                                    straight.pixels,
+                                ) {
+                                    slot.has_icon = true;
+                                    slot.load_state = DockIconLoadState::Resolved;
+                                    slot.next_retry = None;
+                                    slot.failed_attempts = 0;
+                                    updated = true;
+                                } else {
+                                    record_special_icon_failure(
+                                        slot,
+                                        if is_empty {
+                                            "recycle_bin(empty)"
+                                        } else {
+                                            "recycle_bin(full)"
+                                        },
+                                        now,
+                                    );
+                                }
+                            }
+                            None => {
+                                record_special_icon_failure(
+                                    slot,
+                                    if is_empty {
+                                        "recycle_bin(empty)"
+                                    } else {
+                                        "recycle_bin(full)"
+                                    },
+                                    now,
+                                );
+                            }
+                        }
                     }
                 }
                 DockIconReadyKind::Folder { key } => {
@@ -480,18 +617,39 @@ impl UiIconStore {
                         .downloads_folder_icon
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    if let Some((cached_key, px, gpu_icon, has)) = guard.as_mut()
+                    if let Some((cached_key, slot)) = guard.as_mut()
                         && cached_key == &key
-                        && load_straight_rgba_synced(
-                            px,
-                            gpu_icon,
-                            straight.width,
-                            straight.height,
-                            straight.pixels,
-                        )
                     {
-                        *has = true;
-                        updated = true;
+                        match item.icon {
+                            Some(straight) => {
+                                if load_straight_rgba_synced(
+                                    &slot.pixels,
+                                    &slot.gpu_icon,
+                                    straight.width,
+                                    straight.height,
+                                    straight.pixels,
+                                ) {
+                                    slot.has_icon = true;
+                                    slot.load_state = DockIconLoadState::Resolved;
+                                    slot.next_retry = None;
+                                    slot.failed_attempts = 0;
+                                    updated = true;
+                                } else {
+                                    record_special_icon_failure(
+                                        slot,
+                                        &format!("downloads_folder({key})"),
+                                        now,
+                                    );
+                                }
+                            }
+                            None => {
+                                record_special_icon_failure(
+                                    slot,
+                                    &format!("downloads_folder({key})"),
+                                    now,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -531,6 +689,26 @@ impl UiIconStore {
         if let Some(loader) = self.async_loader() {
             loader.clear_in_flight();
         }
+    }
+
+    /// Returns `true` if `app_id` currently has a cached Dock slot marked as `Failed`.
+    #[cfg(test)]
+    pub(super) fn dock_slot_is_failed(&self, app_id: &str) -> bool {
+        self.dock_pixels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(app_id)
+            .is_some_and(|slot| slot.load_state == DockIconLoadState::Failed)
+    }
+
+    /// Returns `true` if `app_id` currently has a cached Dock slot marked as `Resolved`.
+    #[cfg(test)]
+    pub(super) fn dock_slot_is_resolved(&self, app_id: &str) -> bool {
+        self.dock_pixels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(app_id)
+            .is_some_and(|slot| slot.load_state == DockIconLoadState::Resolved)
     }
 
     /// Returns a cached straight-alpha [`RgbaImage`] for `app_id` with zero disk/GDI I/O so
@@ -681,14 +859,20 @@ impl UiIconStore {
                 };
                 let custom_path = overrides.and_then(|s| s.get(&entry.app_id));
                 let style_hash = dock_icon_style_hash(icon_tiles, custom_path);
+                let source_hash = dock_icon_source_hash(effective_entry);
                 let (pixels, gpu_icon, has_icon) = if let Some(ref loader) = loader_opt {
                     match map.get_mut(&entry.app_id) {
-                        Some((existing_px, existing_gpu, prev_has, prev_hash)) => {
-                            let style_changed = *prev_hash != style_hash;
+                        Some(slot) => {
+                            let style_changed = slot.style_hash != style_hash;
+                            let source_changed = slot.source_hash != source_hash;
                             let retry_failed = !style_changed
-                                && !*prev_has
-                                && dock_icon_retry_due(&retry, &entry.app_id, now);
-                            if style_changed || retry_failed {
+                                && slot.load_state == DockIconLoadState::Failed
+                                && (source_changed
+                                    || dock_icon_retry_due(&retry, &entry.app_id, now));
+                            let re_enrich_pending = !style_changed
+                                && slot.load_state == DockIconLoadState::Pending
+                                && source_changed;
+                            if style_changed || retry_failed || re_enrich_pending {
                                 match loader.resolve_or_enqueue_app(
                                     effective_entry,
                                     DOCK_ICON_SIZE,
@@ -704,34 +888,46 @@ impl UiIconStore {
                                         ) {
                                             fb.insert(entry.app_id.clone(), img);
                                         }
-                                        *prev_has = load_straight_rgba_synced(
-                                            existing_px,
-                                            existing_gpu,
+                                        let ok = load_straight_rgba_synced(
+                                            &slot.pixels,
+                                            &slot.gpu_icon,
                                             straight.width,
                                             straight.height,
                                             straight.pixels,
                                         );
-                                        note_dock_icon_result(&mut retry, entry, *prev_has, now);
+                                        slot.has_icon = ok;
+                                        slot.load_state = if ok {
+                                            DockIconLoadState::Resolved
+                                        } else {
+                                            DockIconLoadState::Failed
+                                        };
+                                        note_dock_icon_result(&mut retry, entry, ok, now);
                                     }
                                     DockIconLookup::Pending(placeholder) => {
-                                        fb.remove(&entry.app_id);
-                                        *prev_has = load_straight_rgba_synced(
-                                            existing_px,
-                                            existing_gpu,
-                                            placeholder.width,
-                                            placeholder.height,
-                                            placeholder.pixels,
-                                        );
+                                        if style_changed {
+                                            fb.remove(&entry.app_id);
+                                        }
+                                        if style_changed || !slot.has_icon {
+                                            slot.has_icon = load_straight_rgba_synced(
+                                                &slot.pixels,
+                                                &slot.gpu_icon,
+                                                placeholder.width,
+                                                placeholder.height,
+                                                placeholder.pixels,
+                                            );
+                                        }
+                                        slot.load_state = DockIconLoadState::Pending;
                                     }
                                 }
-                                *prev_hash = style_hash;
+                                slot.style_hash = style_hash;
+                                slot.source_hash = source_hash;
                             }
-                            (existing_px.clone(), existing_gpu.clone(), *prev_has)
+                            (slot.pixels.clone(), slot.gpu_icon.clone(), slot.has_icon)
                         }
                         None => {
                             let pixels = Pixels::new();
                             let gpu_icon = MipmapIconHandle::new();
-                            let has = match loader.resolve_or_enqueue_app(
+                            let (has, load_state) = match loader.resolve_or_enqueue_app(
                                 effective_entry,
                                 DOCK_ICON_SIZE,
                                 icon_tiles,
@@ -754,32 +950,49 @@ impl UiIconStore {
                                         straight.pixels,
                                     );
                                     note_dock_icon_result(&mut retry, entry, ok, now);
-                                    ok
+                                    (
+                                        ok,
+                                        if ok {
+                                            DockIconLoadState::Resolved
+                                        } else {
+                                            DockIconLoadState::Failed
+                                        },
+                                    )
                                 }
-                                DockIconLookup::Pending(placeholder) => load_straight_rgba_synced(
-                                    &pixels,
-                                    &gpu_icon,
-                                    placeholder.width,
-                                    placeholder.height,
-                                    placeholder.pixels,
+                                DockIconLookup::Pending(placeholder) => (
+                                    load_straight_rgba_synced(
+                                        &pixels,
+                                        &gpu_icon,
+                                        placeholder.width,
+                                        placeholder.height,
+                                        placeholder.pixels,
+                                    ),
+                                    DockIconLoadState::Pending,
                                 ),
                             };
                             map.insert(
                                 entry.app_id.clone(),
-                                (pixels.clone(), gpu_icon.clone(), has, style_hash),
+                                CachedDockIcon {
+                                    pixels: pixels.clone(),
+                                    gpu_icon: gpu_icon.clone(),
+                                    has_icon: has,
+                                    load_state,
+                                    style_hash,
+                                    source_hash,
+                                },
                             );
                             (pixels, gpu_icon, has)
                         }
                     }
                 } else {
                     match map.get_mut(&entry.app_id) {
-                        Some((existing_px, existing_gpu, prev_has, prev_hash)) => {
-                            let style_changed = *prev_hash != style_hash;
+                        Some(slot) => {
+                            let style_changed = slot.style_hash != style_hash;
                             let retry_failed = !style_changed
-                                && !*prev_has
+                                && slot.load_state != DockIconLoadState::Resolved
                                 && dock_icon_retry_due(&retry, &entry.app_id, now);
                             if style_changed || retry_failed {
-                                *prev_has = if let Some(icon) = resolve_dock_entry_icon_rgba(
+                                let ok = if let Some(icon) = resolve_dock_entry_icon_rgba(
                                     effective_entry,
                                     icon_tiles,
                                     custom_path,
@@ -791,8 +1004,8 @@ impl UiIconStore {
                                         fb.insert(entry.app_id.clone(), img);
                                     }
                                     load_straight_rgba_synced(
-                                        existing_px,
-                                        existing_gpu,
+                                        &slot.pixels,
+                                        &slot.gpu_icon,
                                         icon.width,
                                         icon.height,
                                         straight,
@@ -801,10 +1014,17 @@ impl UiIconStore {
                                     fb.remove(&entry.app_id);
                                     false
                                 };
-                                *prev_hash = style_hash;
-                                note_dock_icon_result(&mut retry, entry, *prev_has, now);
+                                slot.has_icon = ok;
+                                slot.load_state = if ok {
+                                    DockIconLoadState::Resolved
+                                } else {
+                                    DockIconLoadState::Failed
+                                };
+                                slot.style_hash = style_hash;
+                                slot.source_hash = source_hash;
+                                note_dock_icon_result(&mut retry, entry, ok, now);
                             }
-                            (existing_px.clone(), existing_gpu.clone(), *prev_has)
+                            (slot.pixels.clone(), slot.gpu_icon.clone(), slot.has_icon)
                         }
                         None => {
                             let pixels = Pixels::new();
@@ -832,7 +1052,18 @@ impl UiIconStore {
                             };
                             map.insert(
                                 entry.app_id.clone(),
-                                (pixels.clone(), gpu_icon.clone(), has, style_hash),
+                                CachedDockIcon {
+                                    pixels: pixels.clone(),
+                                    gpu_icon: gpu_icon.clone(),
+                                    has_icon: has,
+                                    load_state: if has {
+                                        DockIconLoadState::Resolved
+                                    } else {
+                                        DockIconLoadState::Failed
+                                    },
+                                    style_hash,
+                                    source_hash,
+                                },
                             );
                             note_dock_icon_result(&mut retry, entry, has, now);
                             (pixels, gpu_icon, has)
@@ -887,36 +1118,96 @@ impl UiIconStore {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let loader_opt = self.async_loader();
+        let now = Instant::now();
         let mut guard = self
             .downloads_folder_icon
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (pixels, gpu_icon, has_icon) = match guard.as_ref() {
-            Some((cached_path, px, gpu, has)) if cached_path == &path_str => {
-                (px.clone(), gpu.clone(), *has)
+        let (pixels, gpu_icon, has_icon) = match guard.as_mut() {
+            Some((cached_path, slot)) if cached_path == &path_str => {
+                if let (Some(loader), Some(fp)) = (&loader_opt, folder_path)
+                    && slot.load_state == DockIconLoadState::Failed
+                    && slot.next_retry.is_none_or(|due| now >= due)
+                {
+                    match loader.resolve_or_enqueue_folder(
+                        path_str.clone(),
+                        fp,
+                        DOCK_ICON_SIZE,
+                    ) {
+                        DockIconLookup::Hit(straight) => {
+                            let ok = load_straight_rgba_synced(
+                                &slot.pixels,
+                                &slot.gpu_icon,
+                                straight.width,
+                                straight.height,
+                                straight.pixels,
+                            );
+                            slot.has_icon = ok;
+                            if ok {
+                                slot.load_state = DockIconLoadState::Resolved;
+                                slot.next_retry = None;
+                                slot.failed_attempts = 0;
+                            }
+                        }
+                        DockIconLookup::Pending(placeholder) => {
+                            if !slot.has_icon {
+                                slot.has_icon = load_straight_rgba_synced(
+                                    &slot.pixels,
+                                    &slot.gpu_icon,
+                                    placeholder.width,
+                                    placeholder.height,
+                                    placeholder.pixels,
+                                );
+                            }
+                            slot.load_state = DockIconLoadState::Pending;
+                        }
+                    }
+                }
+                (slot.pixels.clone(), slot.gpu_icon.clone(), slot.has_icon)
             }
             _ => {
                 let pixels = Pixels::new();
                 let gpu_icon = MipmapIconHandle::new();
-                let has = if let Some(ref loader) = loader_opt {
-                    folder_path.is_some_and(|fp| {
-                        let straight = match loader.resolve_or_enqueue_folder(
+                let (has, load_state) = if let Some(ref loader) = loader_opt {
+                    if let Some(fp) = folder_path {
+                        match loader.resolve_or_enqueue_folder(
                             path_str.clone(),
                             fp,
                             DOCK_ICON_SIZE,
                         ) {
-                            DockIconLookup::Hit(ic) | DockIconLookup::Pending(ic) => ic,
-                        };
-                        load_straight_rgba_synced(
-                            &pixels,
-                            &gpu_icon,
-                            straight.width,
-                            straight.height,
-                            straight.pixels,
-                        )
-                    })
+                            DockIconLookup::Hit(straight) => {
+                                let ok = load_straight_rgba_synced(
+                                    &pixels,
+                                    &gpu_icon,
+                                    straight.width,
+                                    straight.height,
+                                    straight.pixels,
+                                );
+                                (
+                                    ok,
+                                    if ok {
+                                        DockIconLoadState::Resolved
+                                    } else {
+                                        DockIconLoadState::Failed
+                                    },
+                                )
+                            }
+                            DockIconLookup::Pending(placeholder) => (
+                                load_straight_rgba_synced(
+                                    &pixels,
+                                    &gpu_icon,
+                                    placeholder.width,
+                                    placeholder.height,
+                                    placeholder.pixels,
+                                ),
+                                DockIconLoadState::Pending,
+                            ),
+                        }
+                    } else {
+                        (false, DockIconLoadState::Failed)
+                    }
                 } else {
-                    folder_path
+                    let ok = folder_path
                         .filter(|p| p.exists())
                         .and_then(|p| extract_icon_from_path(p, DOCK_ICON_SIZE).ok())
                         .is_some_and(|icon| {
@@ -927,9 +1218,27 @@ impl UiIconStore {
                                 icon.height,
                                 icon.to_straight_rgba(),
                             )
-                        })
+                        });
+                    (
+                        ok,
+                        if ok {
+                            DockIconLoadState::Resolved
+                        } else {
+                            DockIconLoadState::Failed
+                        },
+                    )
                 };
-                *guard = Some((path_str.clone(), pixels.clone(), gpu_icon.clone(), has));
+                *guard = Some((
+                    path_str.clone(),
+                    CachedSpecialIcon {
+                        pixels: pixels.clone(),
+                        gpu_icon: gpu_icon.clone(),
+                        has_icon: has,
+                        load_state,
+                        next_retry: None,
+                        failed_attempts: 0,
+                    },
+                ));
                 (pixels, gpu_icon, has)
             }
         };
@@ -1073,42 +1382,111 @@ impl UiIconStore {
         locale: UiLocale,
     ) -> RecycleBinViewState {
         let loader_opt = self.async_loader();
+        let now = Instant::now();
         let slot = if status.is_empty {
             &self.recycle_empty
         } else {
             &self.recycle_full
         };
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let (pixels, gpu_icon, has_icon) = match guard.as_ref() {
-            Some((px, gpu, has)) => (px.clone(), gpu.clone(), *has),
+        let (pixels, gpu_icon, has_icon) = match guard.as_mut() {
+            Some(cached) => {
+                if let Some(ref loader) = loader_opt
+                    && cached.load_state == DockIconLoadState::Failed
+                    && cached.next_retry.is_none_or(|due| now >= due)
+                {
+                    match loader.resolve_or_enqueue_recycle_bin(status.is_empty, DOCK_ICON_SIZE) {
+                        DockIconLookup::Hit(straight) => {
+                            let ok = load_straight_rgba_synced(
+                                &cached.pixels,
+                                &cached.gpu_icon,
+                                straight.width,
+                                straight.height,
+                                straight.pixels,
+                            );
+                            cached.has_icon = ok;
+                            if ok {
+                                cached.load_state = DockIconLoadState::Resolved;
+                                cached.next_retry = None;
+                                cached.failed_attempts = 0;
+                            }
+                        }
+                        DockIconLookup::Pending(placeholder) => {
+                            if !cached.has_icon {
+                                cached.has_icon = load_straight_rgba_synced(
+                                    &cached.pixels,
+                                    &cached.gpu_icon,
+                                    placeholder.width,
+                                    placeholder.height,
+                                    placeholder.pixels,
+                                );
+                            }
+                            cached.load_state = DockIconLoadState::Pending;
+                        }
+                    }
+                }
+                (cached.pixels.clone(), cached.gpu_icon.clone(), cached.has_icon)
+            }
             None => {
                 let pixels = Pixels::new();
                 let gpu_icon = MipmapIconHandle::new();
-                let has = if let Some(ref loader) = loader_opt {
-                    let straight = match loader
-                        .resolve_or_enqueue_recycle_bin(status.is_empty, DOCK_ICON_SIZE)
-                    {
-                        DockIconLookup::Hit(ic) | DockIconLookup::Pending(ic) => ic,
-                    };
-                    load_straight_rgba_synced(
-                        &pixels,
-                        &gpu_icon,
-                        straight.width,
-                        straight.height,
-                        straight.pixels,
-                    )
+                let (has, load_state) = if let Some(ref loader) = loader_opt {
+                    match loader.resolve_or_enqueue_recycle_bin(status.is_empty, DOCK_ICON_SIZE) {
+                        DockIconLookup::Hit(straight) => {
+                            let ok = load_straight_rgba_synced(
+                                &pixels,
+                                &gpu_icon,
+                                straight.width,
+                                straight.height,
+                                straight.pixels,
+                            );
+                            (
+                                ok,
+                                if ok {
+                                    DockIconLoadState::Resolved
+                                } else {
+                                    DockIconLoadState::Failed
+                                },
+                            )
+                        }
+                        DockIconLookup::Pending(placeholder) => (
+                            load_straight_rgba_synced(
+                                &pixels,
+                                &gpu_icon,
+                                placeholder.width,
+                                placeholder.height,
+                                placeholder.pixels,
+                            ),
+                            DockIconLoadState::Pending,
+                        ),
+                    }
                 } else if let Some(icon) = extract_recycle_bin_icon(status.is_empty) {
-                    load_straight_rgba_synced(
+                    let ok = load_straight_rgba_synced(
                         &pixels,
                         &gpu_icon,
                         icon.width,
                         icon.height,
                         icon.to_straight_rgba(),
+                    );
+                    (
+                        ok,
+                        if ok {
+                            DockIconLoadState::Resolved
+                        } else {
+                            DockIconLoadState::Failed
+                        },
                     )
                 } else {
-                    false
+                    (false, DockIconLoadState::Failed)
                 };
-                *guard = Some((pixels.clone(), gpu_icon.clone(), has));
+                *guard = Some(CachedSpecialIcon {
+                    pixels: pixels.clone(),
+                    gpu_icon: gpu_icon.clone(),
+                    has_icon: has,
+                    load_state,
+                    next_retry: None,
+                    failed_attempts: 0,
+                });
                 (pixels, gpu_icon, has)
             }
         };

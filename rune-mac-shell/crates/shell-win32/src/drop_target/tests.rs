@@ -180,6 +180,18 @@ fn resolve_packaged_aumid_parses_prefixes_and_ignores_plain_exes() {
         resolve_packaged_aumid(Some(Path::new(r"C:\Windows\notepad.exe")), None),
         None
     );
+
+    // Byte offsets 6 and 17 inside UTF-8 CJK characters must never panic.
+    let byte6_cjk = Path::new(r"D:\a软件\app.exe");
+    let byte17_cjk = Path::new(r"C:\Users\张三丰\AppData\Local\Temp\demo.exe");
+    assert_eq!(
+        resolve_packaged_aumid(Some(byte6_cjk), Some("张三丰!App")),
+        Some("张三丰!App".into())
+    );
+    assert_eq!(resolve_packaged_aumid(Some(byte17_cjk), Some("a张三")), None);
+    let dummy_file = PathBuf::from(r"C:\Windows\System32\RuneNonExistentDropTest.txt");
+    let _ = open_files_with_target(Some(byte6_cjk), None, std::slice::from_ref(&dummy_file));
+    let _ = open_files_with_target(Some(byte17_cjk), None, &[dummy_file]);
 }
 
 #[test]

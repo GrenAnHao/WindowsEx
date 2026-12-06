@@ -1529,6 +1529,13 @@ pub trait MacosOpticalElExt: Sized {
     fn analytic_dot(self, spec: AnalyticDotSpec) -> Self;
 }
 
+#[inline]
+pub(crate) fn encode_icon_generation_f32(generation: u64) -> (f32, f32) {
+    let lo = f32::from_bits(((generation as u32) & 0x00FF_FFFF) | 0x3F80_0000);
+    let hi = f32::from_bits((((generation >> 24) as u32) & 0x00FF_FFFF) | 0x3F80_0000);
+    (lo, hi)
+}
+
 impl MacosOpticalElExt for rune::El {
     fn liquid_glass(mut self, spec: LiquidGlassSpec) -> Self {
         if spec.corner_smoothing > 0.001 {
@@ -1577,12 +1584,14 @@ impl MacosOpticalElExt for rune::El {
     }
 
     fn squircle_icon(self, spec: SquircleIconSpec) -> Self {
+        let icon_gen = spec.icon.generation();
+        let (gen_lo, gen_hi) = encode_icon_generation_f32(icon_gen);
         let handle = intern_squircle_icon(spec);
         self.effect(MARK_SQUIRCLE_ICON)
             .effect_backdrop(false)
             .effect_applies_opacity(true)
             .effect_bleed(2.0)
-            .effect_data([f32::from_bits(handle), 0.0, 0.0, 0.0])
+            .effect_data([f32::from_bits(handle), gen_lo, gen_hi, 0.0])
     }
 
     fn analytic_dot(self, spec: AnalyticDotSpec) -> Self {

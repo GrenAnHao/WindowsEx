@@ -1683,3 +1683,80 @@ fn decide_app_launch_plan_covers_all_six_shortcut_and_uwp_branches() {
         AppLaunchPlan::Unlaunchable
     );
 }
+
+#[test]
+fn ui_icon_store_async_retries_failed_slot_after_entry_enrichment() {
+    use shell_win32::{AsyncDockIconLoader, DiskIconCache};
+    use std::time::{Duration, Instant};
+
+    let notepad = PathBuf::from(r"C:\Windows\System32\notepad.exe");
+    if !notepad.exists() {
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("rune_icon_store_retry_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let loader = Arc::new(AsyncDockIconLoader::start_with_cache(DiskIconCache::new(
+        dir.clone(),
+    )));
+    let store = UiIconStore::with_async_loader(loader);
+
+    let cold_bad = DockAppEntry {
+        app_id: "test.cold.retry".into(),
+        title: "MissingOnFrame0".into(),
+        exe_path: None,
+        launch_path: None,
+        hwnds: vec![],
+        windows: vec![],
+        is_pinned: true,
+        is_running: false,
+        is_active: false,
+        is_flashing: false,
+        unread_count: 0,
+        first_seen_seq: 1,
+    };
+
+    let items0 = store.build_dock_items_with_options(std::slice::from_ref(&cold_bad), false, None);
+    assert_eq!(items0.len(), 1);
+    assert!(items0[0].has_icon, "Frame 0 displays procedural placeholder");
+    let ph_gen = items0[0].gpu_icon.generation();
+    assert!(ph_gen >= 1);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let _ = store.drain_async_dock_icons();
+        if store.dock_slot_is_failed("test.cold.retry") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        store.dock_slot_is_failed("test.cold.retry"),
+        "unresolved cold icon must record Failed state rather than staying stuck as Resolved"
+    );
+
+    let enriched = DockAppEntry {
+        exe_path: Some(notepad),
+        is_running: true,
+        ..cold_bad
+    };
+    let items1 = store.build_dock_items_with_options(&[enriched], false, None);
+    assert_eq!(items1.len(), 1);
+
+    let mut swapped = false;
+    let deadline2 = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline2 {
+        if store.drain_async_dock_icons() {
+            swapped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(swapped, "enriched entry must trigger retry and hot-swap real icon");
+    assert!(items1[0].gpu_icon.generation() > ph_gen);
+    assert!(store.dock_fallback_rgba("test.cold.retry").is_some());
+    assert!(store.dock_slot_is_resolved("test.cold.retry"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

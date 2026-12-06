@@ -466,10 +466,14 @@ fn resolve_packaged_aumid(
 ) -> Option<String> {
     let normalize = |raw: &str| -> Option<String> {
         let trimmed = raw.trim();
-        let stripped = if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("aumid:") {
+        let stripped = if trimmed
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("aumid:"))
+        {
             &trimmed[6..]
-        } else if trimmed.len() >= 17
-            && trimmed[..17].eq_ignore_ascii_case("shell:appsfolder\\")
+        } else if trimmed
+            .get(..17)
+            .is_some_and(|p| p.eq_ignore_ascii_case("shell:appsfolder\\"))
         {
             &trimmed[17..]
         } else {
@@ -570,7 +574,9 @@ pub fn open_files_with_target(
         && !target.as_os_str().is_empty()
     {
         let raw = target.to_string_lossy();
-        let is_shell_folder = raw.len() >= 17 && raw[..17].eq_ignore_ascii_case("shell:appsfolder\\");
+        let is_shell_folder = raw
+            .get(..17)
+            .is_some_and(|p| p.eq_ignore_ascii_case("shell:appsfolder\\"));
         if !is_shell_folder {
             return crate::dock_click::open_files_with_app(target, &non_empty);
         }

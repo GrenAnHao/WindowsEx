@@ -1030,3 +1030,35 @@ fn squircle_icon_and_analytic_dot_render_cleanly_with_linear_premul_mipmaps() {
         "default squircle icon edge luma ({edge_luma:.4}) must not show bright white rim over inner ({inner_luma:.4})"
     );
 }
+
+#[test]
+fn squircle_icon_generation_encoding_changes_and_stays_finite() {
+    use crate::spec::encode_icon_generation_f32;
+
+    let size = 16u32;
+    let handle = MipmapIconHandle::from_straight_rgba(
+        size,
+        size,
+        &[200u8, 120, 60, 255].repeat((size * size) as usize),
+    );
+    let g1 = handle.generation();
+    let enc1 = encode_icon_generation_f32(g1);
+    assert!(enc1.0.is_finite() && enc1.1.is_finite());
+
+    handle.set_straight_rgba(
+        size,
+        size,
+        &[30u8, 90, 220, 255].repeat((size * size) as usize),
+    );
+    let g2 = handle.generation();
+    assert!(g2 > g1);
+    let enc2 = encode_icon_generation_f32(g2);
+    assert!(enc2.0.is_finite() && enc2.1.is_finite());
+    assert_ne!(enc1, enc2, "updating icon pixels must change effect_data generation words");
+
+    // Verify full 48-bit boundary transitions never emit NaN/Inf.
+    for g in [0u64, 1, 2, (1 << 24) - 1, 1 << 24, (1 << 48) - 1] {
+        let (lo, hi) = encode_icon_generation_f32(g);
+        assert!(lo.is_finite() && hi.is_finite(), "non-finite encoding for generation {g}");
+    }
+}

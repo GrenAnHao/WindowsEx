@@ -1575,6 +1575,14 @@ pub fn extract_icon_for_shortcut(
     ))
 }
 
+#[inline]
+fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    debug_assert!(prefix.is_ascii());
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
+}
+
 /// Extracts the best available High-DPI (`256x256`) icon for a [`DockAppEntry`], enforcing:
 /// 1. Explicit `app_id` / window `PKEY_AppUserModel_ID` (`SHGetPropertyStoreForWindow`) UWP/MSIX
 ///    `altform-unplated` MRT assets & `shell:AppsFolder\<AUMID>`
@@ -1616,9 +1624,9 @@ pub fn extract_icon_for_app(entry: &DockAppEntry, size: u32) -> Result<IconRgba>
     if let Some(launch) = &entry.launch_path {
         let lp_str = launch.to_string_lossy();
         let trimmed = lp_str.trim();
-        if trimmed.len() > 17
-            && trimmed[..17].eq_ignore_ascii_case("shell:appsfolder\\")
-            && let Some(uwp_icon) = extract_uwp_unplated_icon(&trimmed[17..], size)
+        if let Some(aumid) = strip_ascii_prefix_ci(trimmed, r"shell:appsfolder\")
+            && !aumid.is_empty()
+            && let Some(uwp_icon) = extract_uwp_unplated_icon(aumid, size)
         {
             return Ok(uwp_icon);
         }

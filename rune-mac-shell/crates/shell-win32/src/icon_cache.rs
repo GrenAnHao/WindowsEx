@@ -18,8 +18,9 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::UNIX_EPOCH;
@@ -532,6 +533,12 @@ enum IconLoaderJob {
         target_px: u32,
         cache_key: IconCacheKey,
     },
+    #[cfg(test)]
+    TestPanic {
+        app_id: String,
+        style_hash: u64,
+        cache_key: IconCacheKey,
+    },
 }
 
 type WakeCallback = Arc<dyn Fn() + Send + Sync>;
@@ -544,6 +551,7 @@ pub struct AsyncDockIconLoader {
     res_rx: Mutex<mpsc::Receiver<DockIconReady>>,
     in_flight: Arc<Mutex<HashSet<InFlightKey>>>,
     on_ready_wake: Arc<Mutex<Option<WakeCallback>>>,
+    ready_count: Arc<AtomicUsize>,
 }
 
 impl AsyncDockIconLoader {
@@ -562,10 +570,12 @@ impl AsyncDockIconLoader {
         let (res_tx, res_rx) = mpsc::sync_channel::<DockIconReady>(ICON_LOADER_CHANNEL_CAPACITY);
         let in_flight = Arc::new(Mutex::new(HashSet::<InFlightKey>::new()));
         let on_ready_wake: Arc<Mutex<Option<WakeCallback>>> = Arc::new(Mutex::new(None));
+        let ready_count = Arc::new(AtomicUsize::new(0));
 
         let worker_cache = cache.clone();
         let worker_in_flight = Arc::clone(&in_flight);
         let worker_wake = Arc::clone(&on_ready_wake);
+        let worker_ready_count = Arc::clone(&ready_count);
 
         let _ = thread::Builder::new()
             .name("shell-win32-icon-loader".into())
@@ -575,14 +585,23 @@ impl AsyncDockIconLoader {
                     if is_process_shutting_down() {
                         break;
                     }
-                    let (ready, flight_key) = execute_icon_job(&worker_cache, job);
+                    let (ready, flight_key) = execute_icon_job_isolated(&worker_cache, job);
                     {
                         let mut guard = worker_in_flight
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
                         guard.remove(&flight_key);
                     }
-                    let _ = res_tx.try_send(ready);
+                    match res_tx.try_send(ready) {
+                        Ok(()) => {
+                            worker_ready_count.fetch_add(1, Ordering::AcqRel);
+                        }
+                        Err(err) => {
+                            crate::log_warn(format!(
+                                "async dock icon loader completion send failed: {err}"
+                            ));
+                        }
+                    }
                     let wake = worker_wake
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -602,16 +621,23 @@ impl AsyncDockIconLoader {
             res_rx: Mutex::new(res_rx),
             in_flight,
             on_ready_wake,
+            ready_count,
         }
     }
 
     /// Registers a wake callback invoked whenever the STA background worker finishes an icon
     /// extraction and pushes a [`DockIconReady`] item onto the completion channel.
     pub fn set_on_ready_wake(&self, cb: Arc<dyn Fn() + Send + Sync>) {
-        *self
-            .on_ready_wake
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(cb);
+        {
+            let mut guard = self
+                .on_ready_wake
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = Some(Arc::clone(&cb));
+        }
+        if self.ready_count.load(Ordering::Acquire) > 0 {
+            cb();
+        }
     }
 
     /// Returns a reference to the backing [`DiskIconCache`].
@@ -717,25 +743,49 @@ impl AsyncDockIconLoader {
                 return;
             }
         }
-        let sent = self
-            .req_tx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|tx| tx.try_send(job).is_ok());
-        if !sent {
+        let send_err: Option<String> = {
+            let guard = self.req_tx.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(tx) => match tx.try_send(job) {
+                    Ok(()) => None,
+                    Err(err) => Some(err.to_string()),
+                },
+                None => Some("loader channel closed".to_string()),
+            }
+        };
+        if let Some(err) = send_err {
+            crate::log_warn(format!(
+                "async dock icon loader enqueue failed for {:?}: {err}",
+                flight_key.kind
+            ));
             let mut guard = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             guard.remove(&flight_key);
         }
     }
 
+    fn decrement_ready_count(&self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let _ = self.ready_count.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |cur| Some(cur.saturating_sub(n)),
+        );
+    }
+
     /// Non-blocking poll for a single ready icon from the STA worker channel.
     pub fn try_recv_ready(&self) -> Option<DockIconReady> {
-        self.res_rx
+        let item = self
+            .res_rx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .try_recv()
-            .ok()
+            .ok();
+        if item.is_some() {
+            self.decrement_ready_count(1);
+        }
+        item
     }
 
     /// Non-blocking drain of all ready icons currently queued in the `mpsc` channel.
@@ -745,6 +795,7 @@ impl AsyncDockIconLoader {
         while let Ok(item) = rx.try_recv() {
             ready.push(item);
         }
+        self.decrement_ready_count(ready.len());
         ready
     }
 
@@ -755,6 +806,23 @@ impl AsyncDockIconLoader {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
     }
+
+    #[cfg(test)]
+    pub(crate) fn enqueue_panic_probe_for_test(&self, app_id: &str, style_hash: u64) {
+        let kind = DockIconReadyKind::App {
+            app_id: app_id.to_string(),
+            style_hash,
+        };
+        let cache_key = IconCacheKey::from_file_parts(app_id, 0, 0, 64, false);
+        self.enqueue_if_needed(
+            InFlightKey { kind, cache_key },
+            IconLoaderJob::TestPanic {
+                app_id: app_id.to_string(),
+                style_hash,
+                cache_key,
+            },
+        );
+    }
 }
 
 impl Drop for AsyncDockIconLoader {
@@ -763,25 +831,76 @@ impl Drop for AsyncDockIconLoader {
     }
 }
 
-fn execute_icon_job(cache: &DiskIconCache, job: IconLoaderJob) -> (DockIconReady, InFlightKey) {
+fn job_identity(job: &IconLoaderJob) -> (DockIconReadyKind, InFlightKey) {
+    match job {
+        IconLoaderJob::App {
+            entry,
+            style_hash,
+            cache_key,
+            ..
+        } => {
+            let kind = DockIconReadyKind::App {
+                app_id: entry.app_id.clone(),
+                style_hash: *style_hash,
+            };
+            let flight_key = InFlightKey {
+                kind: kind.clone(),
+                cache_key: *cache_key,
+            };
+            (kind, flight_key)
+        }
+        IconLoaderJob::RecycleBin {
+            is_empty,
+            cache_key,
+            ..
+        } => {
+            let kind = DockIconReadyKind::RecycleBin {
+                is_empty: *is_empty,
+            };
+            let flight_key = InFlightKey {
+                kind: kind.clone(),
+                cache_key: *cache_key,
+            };
+            (kind, flight_key)
+        }
+        IconLoaderJob::Folder { key, cache_key, .. } => {
+            let kind = DockIconReadyKind::Folder { key: key.clone() };
+            let flight_key = InFlightKey {
+                kind: kind.clone(),
+                cache_key: *cache_key,
+            };
+            (kind, flight_key)
+        }
+        #[cfg(test)]
+        IconLoaderJob::TestPanic {
+            app_id,
+            style_hash,
+            cache_key,
+        } => {
+            let kind = DockIconReadyKind::App {
+                app_id: app_id.clone(),
+                style_hash: *style_hash,
+            };
+            let flight_key = InFlightKey {
+                kind: kind.clone(),
+                cache_key: *cache_key,
+            };
+            (kind, flight_key)
+        }
+    }
+}
+
+fn execute_icon_job_pixels(cache: &DiskIconCache, job: IconLoaderJob) -> Option<StraightIconRgba> {
     match job {
         IconLoaderJob::App {
             entry,
             target_px,
             icon_tiles,
             custom_override,
-            style_hash,
             cache_key,
             persist,
+            ..
         } => {
-            let kind = DockIconReadyKind::App {
-                app_id: entry.app_id.clone(),
-                style_hash,
-            };
-            let flight_key = InFlightKey {
-                kind: kind.clone(),
-                cache_key,
-            };
             let extracted_pm: Option<IconRgba> = if let Some(ref custom_path) = custom_override {
                 load_custom_icon_from_path(custom_path, target_px).ok()
             } else if entry
@@ -809,24 +928,13 @@ fn execute_icon_job(cache: &DiskIconCache, job: IconLoaderJob) -> (DockIconReady
             if persist && let Some(ref ic) = straight {
                 let _ = cache.write_straight(cache_key, ic);
             }
-            (
-                DockIconReady {
-                    kind,
-                    icon: straight,
-                },
-                flight_key,
-            )
+            straight
         }
         IconLoaderJob::RecycleBin {
             is_empty,
             target_px,
             cache_key,
         } => {
-            let kind = DockIconReadyKind::RecycleBin { is_empty };
-            let flight_key = InFlightKey {
-                kind: kind.clone(),
-                cache_key,
-            };
             let straight = extract_recycle_bin_icon(is_empty)
                 .map(|pm| {
                     if pm.width == target_px && pm.height == target_px {
@@ -841,25 +949,14 @@ fn execute_icon_job(cache: &DiskIconCache, job: IconLoaderJob) -> (DockIconReady
             if let Some(ref ic) = straight {
                 let _ = cache.write_straight(cache_key, ic);
             }
-            (
-                DockIconReady {
-                    kind,
-                    icon: straight,
-                },
-                flight_key,
-            )
+            straight
         }
         IconLoaderJob::Folder {
-            key,
             path,
             target_px,
             cache_key,
+            ..
         } => {
-            let kind = DockIconReadyKind::Folder { key };
-            let flight_key = InFlightKey {
-                kind: kind.clone(),
-                cache_key,
-            };
             let straight = if path.exists() {
                 extract_icon_from_path(&path, target_px)
                     .ok()
@@ -870,15 +967,37 @@ fn execute_icon_job(cache: &DiskIconCache, job: IconLoaderJob) -> (DockIconReady
             if let Some(ref ic) = straight {
                 let _ = cache.write_straight(cache_key, ic);
             }
-            (
-                DockIconReady {
-                    kind,
-                    icon: straight,
-                },
-                flight_key,
-            )
+            straight
+        }
+        #[cfg(test)]
+        IconLoaderJob::TestPanic { app_id, .. } => {
+            panic!("intentional test panic for {app_id}");
         }
     }
+}
+
+fn execute_icon_job_isolated(
+    cache: &DiskIconCache,
+    job: IconLoaderJob,
+) -> (DockIconReady, InFlightKey) {
+    let (kind, flight_key) = job_identity(&job);
+    let icon = match catch_unwind(AssertUnwindSafe(|| execute_icon_job_pixels(cache, job))) {
+        Ok(icon) => icon,
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&'static str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic".to_string()
+            };
+            crate::log_error(format!(
+                "async dock icon loader panicked on {kind:?}: {msg}"
+            ));
+            None
+        }
+    };
+    (DockIconReady { kind, icon }, flight_key)
 }
 
 #[cfg(test)]

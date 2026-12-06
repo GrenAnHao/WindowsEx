@@ -344,3 +344,214 @@ fn async_dock_icon_loader_handles_virtual_apps_launcher_and_recycle_bin() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn async_dock_icon_loader_handles_cjk_launch_paths_without_stalling_subsequent_jobs() {
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let notepad = PathBuf::from(r"C:\Windows\System32\notepad.exe");
+    if !notepad.exists() {
+        return;
+    }
+
+    let dir = unique_test_dir("async-cjk");
+    let _ = fs::remove_dir_all(&dir);
+    let loader = AsyncDockIconLoader::start_with_cache(DiskIconCache::new(dir.clone()));
+
+    let apps_entry = DockAppEntry {
+        app_id: APPS_LAUNCHER_APP_ID.into(),
+        title: "Apps".into(),
+        exe_path: None,
+        launch_path: Some(PathBuf::from(APPS_LAUNCHER_APP_ID)),
+        hwnds: vec![],
+        windows: vec![],
+        is_pinned: true,
+        is_running: false,
+        is_active: false,
+        is_flashing: false,
+        unread_count: 0,
+        first_seen_seq: 0,
+    };
+    let cjk_entry = DockAppEntry {
+        app_id: "test.cjk.qq".into(),
+        title: "QQ".into(),
+        exe_path: Some(notepad),
+        launch_path: Some(PathBuf::from(
+            r"C:\Users\张三丰\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\QQ.lnk",
+        )),
+        hwnds: vec![],
+        windows: vec![],
+        is_pinned: true,
+        is_running: false,
+        is_active: false,
+        is_flashing: false,
+        unread_count: 0,
+        first_seen_seq: 0,
+    };
+    let folder_path = Path::new(r"C:\Windows");
+
+    assert!(matches!(
+        loader.resolve_or_enqueue_app(&apps_entry, DOCK_ICON_SIZE, true, None, 1),
+        DockIconLookup::Pending(_)
+    ));
+    assert!(matches!(
+        loader.resolve_or_enqueue_app(&cjk_entry, DOCK_ICON_SIZE, true, None, 2),
+        DockIconLookup::Pending(_)
+    ));
+    assert!(matches!(
+        loader.resolve_or_enqueue_folder("downloads", folder_path, DOCK_ICON_SIZE),
+        DockIconLookup::Pending(_)
+    ));
+    assert!(matches!(
+        loader.resolve_or_enqueue_recycle_bin(true, DOCK_ICON_SIZE),
+        DockIconLookup::Pending(_)
+    ));
+
+    let mut got_apps = false;
+    let mut got_cjk = false;
+    let mut got_folder = false;
+    let mut got_trash = false;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline && !(got_apps && got_cjk && got_folder && got_trash) {
+        for item in loader.drain_ready() {
+            match item.kind {
+                DockIconReadyKind::App { ref app_id, .. } if app_id == APPS_LAUNCHER_APP_ID => {
+                    assert!(item.icon.is_some());
+                    got_apps = true;
+                }
+                DockIconReadyKind::App { ref app_id, .. } if app_id == "test.cjk.qq" => {
+                    let ic = item.icon.expect("CJK path fallback must produce notepad icon");
+                    assert_eq!((ic.width, ic.height), (DOCK_ICON_SIZE, DOCK_ICON_SIZE));
+                    got_cjk = true;
+                }
+                DockIconReadyKind::Folder { ref key } if key == "downloads" => {
+                    let ic = item.icon.expect("folder icon");
+                    assert!(ic.width >= 32 && ic.height >= 32);
+                    got_folder = true;
+                }
+                DockIconReadyKind::RecycleBin { is_empty: true } => {
+                    let ic = item.icon.expect("recycle bin icon");
+                    assert!(ic.width >= 32 && ic.height >= 32);
+                    got_trash = true;
+                }
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(
+        got_apps && got_cjk && got_folder && got_trash,
+        "all 4 jobs (apps={got_apps}, cjk={got_cjk}, folder={got_folder}, trash={got_trash}) must finish"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn async_dock_icon_loader_wakes_immediately_when_ready_items_precede_wake_registration() {
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = unique_test_dir("async-early-wake");
+    let _ = fs::remove_dir_all(&dir);
+    let loader = AsyncDockIconLoader::start_with_cache(DiskIconCache::new(dir.clone()));
+
+    let apps_entry = DockAppEntry {
+        app_id: APPS_LAUNCHER_APP_ID.into(),
+        title: "Apps".into(),
+        exe_path: None,
+        launch_path: Some(PathBuf::from(APPS_LAUNCHER_APP_ID)),
+        hwnds: vec![],
+        windows: vec![],
+        is_pinned: true,
+        is_running: false,
+        is_active: false,
+        is_flashing: false,
+        unread_count: 0,
+        first_seen_seq: 0,
+    };
+    assert!(matches!(
+        loader.resolve_or_enqueue_app(&apps_entry, DOCK_ICON_SIZE, true, None, 11),
+        DockIconLookup::Pending(_)
+    ));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && loader.ready_count.load(Ordering::Acquire) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        loader.ready_count.load(Ordering::Acquire) > 0,
+        "worker must push ready item before wake callback registration"
+    );
+
+    let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let woke_flag = Arc::clone(&woke);
+    loader.set_on_ready_wake(Arc::new(move || {
+        woke_flag.store(true, Ordering::Release);
+    }));
+    assert!(
+        woke.load(Ordering::Acquire),
+        "set_on_ready_wake must immediately invoke wake callback when ready items are already queued"
+    );
+
+    let drained = loader.drain_ready();
+    assert_eq!(drained.len(), 1);
+    assert_eq!(loader.ready_count.load(Ordering::Acquire), 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn async_dock_icon_loader_panic_isolation_preserves_worker_for_subsequent_jobs() {
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = unique_test_dir("async-panic-isolation");
+    let _ = fs::remove_dir_all(&dir);
+    let loader = AsyncDockIconLoader::start_with_cache(DiskIconCache::new(dir.clone()));
+
+    loader.enqueue_panic_probe_for_test("panic.probe", 99);
+    let apps_entry = DockAppEntry {
+        app_id: APPS_LAUNCHER_APP_ID.into(),
+        title: "Apps".into(),
+        exe_path: None,
+        launch_path: Some(PathBuf::from(APPS_LAUNCHER_APP_ID)),
+        hwnds: vec![],
+        windows: vec![],
+        is_pinned: true,
+        is_running: false,
+        is_active: false,
+        is_flashing: false,
+        unread_count: 0,
+        first_seen_seq: 0,
+    };
+    assert!(matches!(
+        loader.resolve_or_enqueue_app(&apps_entry, DOCK_ICON_SIZE, true, None, 100),
+        DockIconLookup::Pending(_)
+    ));
+
+    let mut saw_panic_none = false;
+    let mut saw_apps_icon = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !(saw_panic_none && saw_apps_icon) {
+        for item in loader.drain_ready() {
+            match item.kind {
+                DockIconReadyKind::App { ref app_id, .. } if app_id == "panic.probe" => {
+                    assert!(item.icon.is_none(), "panicking job must emit icon: None");
+                    saw_panic_none = true;
+                }
+                DockIconReadyKind::App { ref app_id, .. } if app_id == APPS_LAUNCHER_APP_ID => {
+                    assert!(item.icon.is_some(), "worker must survive panic for subsequent jobs");
+                    saw_apps_icon = true;
+                }
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(saw_panic_none && saw_apps_icon);
+    let _ = fs::remove_dir_all(&dir);
+}

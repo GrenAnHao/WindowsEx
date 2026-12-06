@@ -1091,7 +1091,7 @@ impl OpticalPass {
         queue: &wgpu::Queue,
         sites: &[EffectSite<'_>],
         frame_size: (u32, u32),
-    ) {
+    ) -> bool {
         self.records.clear();
         self.seen_backdrops.clear();
         self.icon_views.clear();
@@ -1099,8 +1099,9 @@ impl OpticalPass {
         let (vw, vh) = frame_size;
         if sites.is_empty() || vw == 0 || vh == 0 {
             self.clear_frame_refs();
-            return;
+            return false;
         }
+        let mut icons_changed = false;
 
         let mut pyr_requests: Vec<(u32, [f32; 4], f32, bool)> = Vec::new();
         for site in sites {
@@ -1259,6 +1260,13 @@ impl OpticalPass {
                     si_formats.insert(site.format);
                     let icon_id = spec.icon.id();
                     let (view, icon_gen) = self.cache.ensure_icon_view(device, queue, &spec.icon);
+                    if self
+                        .si_binds
+                        .get(&icon_id)
+                        .is_some_and(|&(_, igen, _)| igen != icon_gen)
+                    {
+                        icons_changed = true;
+                    }
                     self.seen_icons.insert(icon_id);
                     self.icon_views.entry(icon_id).or_insert(view);
                     let u = spec.to_uniform(scale, presence, site.srgb_blend);
@@ -1294,7 +1302,7 @@ impl OpticalPass {
         }
 
         if self.records.is_empty() {
-            return;
+            return false;
         }
 
         for fmt in lg_formats {
@@ -1483,6 +1491,7 @@ impl OpticalPass {
             SLOT,
             &ad_uniforms,
         );
+        icons_changed
     }
 
     pub(crate) fn handle_phase(
@@ -1970,7 +1979,6 @@ impl<S: 'static> Compositor<S> for OpticalCompositor {
             return;
         };
 
-        f.effects_unchanged();
         let clear = f.rt.clear_color();
         f.ui.set_fade_stops(f.rt.fade_stops());
         f.ui.prepare(
@@ -1981,7 +1989,10 @@ impl<S: 'static> Compositor<S> for OpticalCompositor {
             f.size,
         );
         let sites = f.ui.effect_sites();
-        pass.prepare_sites(f.device, f.queue, &sites, f.size);
+        let icons_changed = pass.prepare_sites(f.device, f.queue, &sites, f.size);
+        if !icons_changed {
+            f.effects_unchanged();
+        }
         let device = f.device;
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
             pass.handle_phase(device, phase, site);

@@ -1070,3 +1070,43 @@ fn normalize_routes_nearest_upscaled_legacy_icon_through_lanczos_branch() {
     let (r, g, a) = (out.pixels[i], out.pixels[i + 1], out.pixels[i + 3]);
     assert!(a > 200 && r > 180 && g > 180, "expected silver plate, got rgba[{i}]={:?}", &out.pixels[i..i + 4]);
 }
+
+#[test]
+fn extract_icon_for_app_handles_non_ascii_launch_paths_crossing_byte_17() {
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let notepad = PathBuf::from(r"C:\Windows\System32\notepad.exe");
+    if !notepad.exists() {
+        return;
+    }
+
+    // Paths whose byte offset 17 falls strictly inside a multi-byte UTF-8 CJK character.
+    let cjk_paths = [
+        r"C:\Users\张三丰\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\QQ.lnk",
+        r"D:\常用软件目录\QQ\QQ.exe",
+        r"C:\Users\admin\桌面\app.lnk",
+        r"SHELL:APPSFOLDER\NonExistent!App",
+        r"shell:appsfolder\",
+    ];
+
+    for raw_launch in cjk_paths {
+        let entry = DockAppEntry {
+            app_id: "test.cjk.notepad".into(),
+            title: "Notepad".into(),
+            exe_path: Some(notepad.clone()),
+            launch_path: Some(PathBuf::from(raw_launch)),
+            hwnds: vec![],
+            windows: vec![],
+            is_pinned: true,
+            is_running: false,
+            is_active: false,
+            is_flashing: false,
+            unread_count: 0,
+            first_seen_seq: 0,
+        };
+        let icon = extract_icon_for_app(&entry, DOCK_ICON_SIZE)
+            .expect("non-ASCII launch_path must not panic and must fall back cleanly to exe_path");
+        assert_eq!((icon.width, icon.height), (DOCK_ICON_SIZE, DOCK_ICON_SIZE));
+    }
+}
