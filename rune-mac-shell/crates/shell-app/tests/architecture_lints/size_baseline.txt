@@ -55,7 +55,6 @@ src 2162 crates/shell-win32/src/interaction.rs
 src 2493 crates/shell-win32/src/tray/enumerate.rs
 src 1395 crates/shell-win32/src/tray/layout_store.rs
 src 1228 crates/shell-win32/src/tray/proxy.rs
-src 1286 crates/shell-win32/src/tray/tap_client.rs
 src 1389 crates/shell-win32/src/tray/tracker.rs
 src 1558 crates/shell-win32/src/tray/uia.rs
 src 1198 crates/shell-win32/src/tray_popup_detector.rs
@@ -86,4 +85,4 @@ long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 15 shell-ui
-long-fn-allows 16 shell-win32
+long-fn-allows 15 shell-win32
