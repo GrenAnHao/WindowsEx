@@ -14,7 +14,6 @@ src 1734 crates/macos-kit/src/overlay_host.rs
 src 2219 crates/macos-kit/src/overlays/alert_sheet.rs
 src 1092 crates/macos-kit/src/overlays/menu.rs
 src 1174 crates/macos-kit/src/overlays/shell_preview.rs
-src 1343 crates/macos-kit/src/tokens/glass.rs
 src 2046 crates/shell-app/src/app/dock_compositor.rs
 src 2186 crates/shell-app/src/app/event_loop.rs
 src 1456 crates/shell-app/src/app/menubar_compositor.rs
