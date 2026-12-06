@@ -38,7 +38,6 @@ src 1993 crates/shell-ui/src/state/dock.rs
 src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
 src 1895 crates/shell-ui/src/toast_banner.rs
-src 1661 crates/shell-win32/src/icons/extract.rs
 src 1141 crates/shell-win32/src/icons/normalize.rs
 src 1615 crates/shell-win32/src/icons/tile_and_cache.rs
 src 2837 crates/shell-win32/src/indexer.rs
