@@ -67,7 +67,6 @@ src 1126 crates/shell-ui/src/optical_lab/physics.rs
 src 2127 crates/shell-ui/src/optical_lab/pipeline.rs
 src 2209 crates/shell-ui/src/popover/control_center.rs
 src 1526 crates/shell-ui/src/popover/control_center_sheets.rs
-src 2240 crates/shell-ui/src/popover/model.rs
 src 1993 crates/shell-ui/src/state/dock.rs
 src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs

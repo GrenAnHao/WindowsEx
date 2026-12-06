@@ -1,0 +1,666 @@
+use std::collections::HashMap;
+
+use rune::{Live, Pixels, TextEdit, Tx};
+
+use crate::i18n::UiLocale;
+use crate::motion::{AnalyticSpring1D, PANEL_POP_INITIAL_SCALE, set_live_with_motion};
+use crate::motion_config::MotionConfig;
+use crate::state::load_straight_rgba;
+use crate::tokens::WINDOW_FAN_MAX_CARDS;
+
+use super::super::hit_test::hit_test_window_fan_card_at;
+use super::super::layout::compute_popover_size_dip;
+use super::super::notification::{NotificationCenterState, group_notification_items};
+use super::super::window_fan::{
+    WINDOW_FAN_SELECT_PREFIX, WindowFanCard, WindowFanCardHit, WindowFanSelectCallback,
+};
+use super::content::{
+    PopoverCallbacks, PopoverContent, PopoverMenuActionCallback, RgbaImage,
+    popover_corner_radius_dip,
+};
+use super::control_center::{
+    CcRowGestureState, ControlCenterSheetKind, ControlCenterSliderKind, ControlCenterState,
+};
+use super::menu_items::{MenuConfirmFlash, MenuSubmenuSide, PopoverSubmenuChangedCallback};
+
+/// Complete state owned by the shared `PopoverWindow` Rune surface.
+pub struct PopoverState {
+    pub content: PopoverContent,
+    pub is_open: bool,
+    pub dark: bool,
+    pub locale: UiLocale,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+    pub option_alt_held: bool,
+    pub motion_config: MotionConfig,
+    pub hovered_menu_index: Option<usize>,
+    pub open_submenu_index: Option<usize>,
+    pub hovered_submenu_item_index: Option<usize>,
+    pub submenu_side: MenuSubmenuSide,
+    pub shadow_margin_dip: f32,
+    pub active_slider_drag: bool,
+    pub volume_slider_card_rect_dip: Option<(f32, f32, f32, f32)>,
+    pub callbacks: PopoverCallbacks,
+    /// Currently open iOS-style morphing floating sheet inside Control Center (`None` = Bento grid).
+    pub active_floating_sheet: Option<ControlCenterSheetKind>,
+    pub(crate) sheet_render_kind: Option<ControlCenterSheetKind>,
+    pub(crate) sheet_origin_rect_dip: [f32; 4],
+    pub(crate) sheet_anim: AnalyticSpring1D,
+    pub(crate) sheet_last_step_now: f64,
+    pub(crate) sheet_push_up_dy: f32,
+    pub(crate) cc_row_rects_dip: HashMap<ControlCenterSheetKind, [f32; 4]>,
+    pub(crate) cc_hovered_circle: Option<ControlCenterSheetKind>,
+    pub(crate) cc_hovered_outer: Option<ControlCenterSheetKind>,
+    pub(crate) cc_pressed_circle: Option<ControlCenterSheetKind>,
+    pub(crate) cc_row_gesture: Option<CcRowGestureState>,
+    pub(crate) cc_pull_preview: Option<(ControlCenterSheetKind, f32)>,
+    pub(crate) cc_copied_ip_flash: Option<(String, f64)>,
+    pub(crate) wifi_password_target_ssid: Option<String>,
+    pub(crate) wifi_password_target_security: String,
+    pub(crate) wifi_password_target_cipher: String,
+    pub(crate) wifi_password_target_guid: u128,
+    pub(crate) wifi_password_edit: TextEdit,
+    pub(crate) wifi_password_revealed: bool,
+    pub(crate) wifi_password_error: Option<String>,
+    pub(crate) active_slider_target: Option<ControlCenterSliderKind>,
+    pub(crate) open_generation: u64,
+    pub(crate) hover_switch_instant: bool,
+    pub(crate) confirm_flash: Option<MenuConfirmFlash>,
+    pub(crate) clock_now: f64,
+    pub(crate) enter_scale: Live<f32>,
+    pub(crate) enter_opacity: Live<f32>,
+    pub(crate) content_opacity: Live<f32>,
+    pub(crate) on_downloads_stack_action: Option<PopoverMenuActionCallback>,
+    pub(crate) on_window_fan_select: Option<WindowFanSelectCallback>,
+    pub(crate) on_submenu_changed: Option<PopoverSubmenuChangedCallback>,
+    pub(crate) window_fan_thumbs: HashMap<isize, Pixels>,
+    pub(crate) window_fan_icons: HashMap<isize, Pixels>,
+    pub(crate) notification_icons: HashMap<String, Pixels>,
+}
+
+impl Default for PopoverState {
+    fn default() -> Self {
+        Self::new(PopoverContent::default(), PopoverCallbacks::default())
+    }
+}
+
+impl PopoverState {
+    /// Creates a new `PopoverState` initially closed (settled at rest).
+    pub fn new(content: PopoverContent, callbacks: PopoverCallbacks) -> Self {
+        let locale = match &content {
+            PopoverContent::ControlCenter(cc) => cc.locale,
+            PopoverContent::NetworkMenu(net) => net.cc.locale,
+            PopoverContent::NotificationCenter(nc) => nc.locale,
+            PopoverContent::AboutPc(about) => about.locale,
+            PopoverContent::VolumeHud { locale, .. } => *locale,
+            PopoverContent::DownloadsStack { is_zh, .. }
+            | PopoverContent::WindowFan { is_zh, .. } => {
+                if *is_zh {
+                    UiLocale::ZhCn
+                } else {
+                    UiLocale::EnUs
+                }
+            }
+            PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => UiLocale::default(),
+        };
+        let mut pw_edit = TextEdit::default();
+        pw_edit.set_single_line(true);
+        pw_edit.set_secure(true);
+        let mut st = Self {
+            content,
+            is_open: false,
+            dark: true,
+            locale,
+            reduce_motion: false,
+            reduce_transparency: false,
+            option_alt_held: false,
+            motion_config: MotionConfig::default(),
+            hovered_menu_index: None,
+            open_submenu_index: None,
+            hovered_submenu_item_index: None,
+            submenu_side: MenuSubmenuSide::Right,
+            shadow_margin_dip: 0.0,
+            active_slider_drag: false,
+            volume_slider_card_rect_dip: None,
+            callbacks,
+            active_floating_sheet: None,
+            sheet_render_kind: None,
+            sheet_origin_rect_dip: [14.0, 14.0, 138.0, 54.0],
+            sheet_anim: AnalyticSpring1D::with_tolerance(0.0, 0.005, 0.05),
+            sheet_last_step_now: 0.0,
+            sheet_push_up_dy: 0.0,
+            cc_row_rects_dip: HashMap::new(),
+            cc_hovered_circle: None,
+            cc_hovered_outer: None,
+            cc_pressed_circle: None,
+            cc_row_gesture: None,
+            cc_pull_preview: None,
+            cc_copied_ip_flash: None,
+            wifi_password_target_ssid: None,
+            wifi_password_target_security: String::new(),
+            wifi_password_target_cipher: String::new(),
+            wifi_password_target_guid: 0,
+            wifi_password_edit: pw_edit,
+            wifi_password_revealed: false,
+            wifi_password_error: None,
+            active_slider_target: None,
+            open_generation: 0,
+            hover_switch_instant: false,
+            confirm_flash: None,
+            clock_now: 0.0,
+            enter_scale: Live::new(1.0),
+            enter_opacity: Live::new(1.0),
+            content_opacity: Live::new(1.0),
+            on_downloads_stack_action: None,
+            on_window_fan_select: None,
+            on_submenu_changed: None,
+            window_fan_thumbs: HashMap::new(),
+            window_fan_icons: HashMap::new(),
+            notification_icons: HashMap::new(),
+        };
+        st.sync_window_fan_textures();
+        st.sync_notification_icons();
+        st
+    }
+
+    /// Registers an optional dedicated callback invoked when a file/folder or "Open in Explorer"
+    /// inside [`PopoverContent::DownloadsStack`] is clicked (falls back to
+    /// `callbacks.on_menu_action` when unset, preserving full [`PopoverCallbacks`] struct-literal
+    /// compatibility).
+    pub fn set_on_downloads_stack_action(&mut self, cb: Option<PopoverMenuActionCallback>) {
+        self.on_downloads_stack_action = cb;
+    }
+
+    /// Registers an optional dedicated callback invoked with `(hwnd, is_minimized)` when a card
+    /// inside [`PopoverContent::WindowFan`] is clicked (falls back to `callbacks.on_menu_action`
+    /// with `"window_fan:select:<hwnd>:<0|1>"` when unset).
+    pub fn set_on_window_fan_select(&mut self, cb: Option<WindowFanSelectCallback>) {
+        self.on_window_fan_select = cb;
+    }
+
+    /// Registers an optional callback notified whenever a cascading menu submenu opens or closes.
+    pub fn set_on_submenu_changed(&mut self, cb: Option<PopoverSubmenuChangedCallback>) {
+        self.on_submenu_changed = cb;
+    }
+
+    pub(crate) fn emit_downloads_stack_action(&self, action_id: &str) {
+        if let Some(cb) = &self.on_downloads_stack_action {
+            cb(action_id);
+        } else if let Some(cb) = &self.callbacks.on_menu_action {
+            cb(action_id);
+        }
+        if let Some(cb) = &self.callbacks.on_dismiss {
+            cb();
+        }
+    }
+
+    pub(crate) fn emit_window_fan_select(&self, hwnd: isize, is_minimized: bool) {
+        if let Some(cb) = &self.on_window_fan_select {
+            cb(hwnd, is_minimized);
+        } else if let Some(cb) = &self.callbacks.on_menu_action {
+            let id = format!(
+                "{WINDOW_FAN_SELECT_PREFIX}{hwnd}:{}",
+                u8::from(is_minimized)
+            );
+            cb(&id);
+        }
+        if let Some(cb) = &self.callbacks.on_dismiss {
+            cb();
+        }
+    }
+
+    /// Hydrates or replaces a single Window Fan card's thumbnail texture in place (zero reopen
+    /// animation or generation bump) when the background capture worker completes.
+    /// Returns `true` if a matching card was found and updated.
+    pub fn update_window_fan_thumbnail(&mut self, hwnd: isize, thumbnail: RgbaImage) -> bool {
+        if !thumbnail.is_valid() {
+            return false;
+        }
+        let PopoverContent::WindowFan {
+            ref mut windows, ..
+        } = self.content
+        else {
+            return false;
+        };
+        let Some(card) = windows.iter_mut().find(|c| c.hwnd == hwnd) else {
+            return false;
+        };
+        let px = self.window_fan_thumbs.entry(hwnd).or_default();
+        px.set(thumbnail.width, thumbnail.height, thumbnail.rgba.clone());
+        card.thumbnail = Some(thumbnail);
+        true
+    }
+
+    /// Replaces the card list of an already-open [`PopoverContent::WindowFan`] in place while
+    /// preserving active textures and avoiding entrance re-animation.
+    pub fn update_window_fan_cards(&mut self, next_windows: Vec<WindowFanCard>) -> bool {
+        let PopoverContent::WindowFan {
+            ref mut windows, ..
+        } = self.content
+        else {
+            return false;
+        };
+        *windows = next_windows;
+        self.sync_window_fan_textures();
+        true
+    }
+
+    /// Hit-tests `(local_x_dip, local_y_dip)` in popover-window DIPs against any active
+    /// [`PopoverContent::WindowFan`] cards after subtracting [`Self::shadow_margin_dip`].
+    pub fn hit_test_window_fan_card_at(
+        &self,
+        local_x_dip: f32,
+        local_y_dip: f32,
+    ) -> Option<WindowFanCardHit> {
+        let m = self.shadow_margin_dip.max(0.0);
+        hit_test_window_fan_card_at(&self.content, local_x_dip - m, local_y_dip - m)
+    }
+
+    fn sync_window_fan_textures(&mut self) {
+        let PopoverContent::WindowFan { ref windows, .. } = self.content else {
+            self.window_fan_thumbs.clear();
+            self.window_fan_icons.clear();
+            return;
+        };
+        let visible = &windows[..windows.len().min(WINDOW_FAN_MAX_CARDS)];
+        let live_hwnds: std::collections::HashSet<isize> = visible.iter().map(|c| c.hwnd).collect();
+        self.window_fan_thumbs
+            .retain(|hwnd, _| live_hwnds.contains(hwnd));
+        self.window_fan_icons
+            .retain(|hwnd, _| live_hwnds.contains(hwnd));
+
+        for card in visible {
+            if let Some(ref thumb) = card.thumbnail
+                && thumb.is_valid()
+            {
+                let px = self.window_fan_thumbs.entry(card.hwnd).or_default();
+                px.set(thumb.width, thumb.height, thumb.rgba.clone());
+            } else {
+                self.window_fan_thumbs.remove(&card.hwnd);
+            }
+
+            if let Some(ref icon_img) = card.app_icon
+                && icon_img.is_valid()
+            {
+                let px = self.window_fan_icons.entry(card.hwnd).or_default();
+                let _ = load_straight_rgba(
+                    px,
+                    icon_img.width,
+                    icon_img.height,
+                    icon_img.rgba.clone(),
+                );
+            } else {
+                self.window_fan_icons.remove(&card.hwnd);
+            }
+        }
+    }
+
+    fn sync_notification_icons(&mut self) {
+        let PopoverContent::NotificationCenter(ref nc) = self.content else {
+            self.notification_icons.clear();
+            return;
+        };
+        let mut live_keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for item in &nc.items {
+            if !item.icon_key.is_empty() && item.icon.as_ref().is_some_and(RgbaImage::is_valid) {
+                live_keys.insert(item.icon_key.as_str());
+            }
+        }
+        self.notification_icons
+            .retain(|k, _| live_keys.contains(k.as_str()));
+
+        for item in &nc.items {
+            if item.icon_key.is_empty() {
+                continue;
+            }
+            if let Some(ref img) = item.icon
+                && img.is_valid()
+                && !self.notification_icons.contains_key(&item.icon_key)
+            {
+                let px = Pixels::new();
+                if load_straight_rgba(&px, img.width, img.height, img.rgba.clone()) {
+                    self.notification_icons.insert(item.icon_key.clone(), px);
+                }
+            }
+        }
+    }
+
+    /// Updates `reduce_motion` and snaps any spatial scale to `1.0` if active.
+    pub fn set_reduce_motion(&mut self, reduce_motion: bool) {
+        self.reduce_motion = reduce_motion;
+        if reduce_motion {
+            self.enter_scale.snap(1.0);
+            self.content_opacity.snap(1.0);
+        }
+    }
+
+    /// Updates `reduce_transparency` (Windows Transparency Effects Off / High Contrast).
+    pub fn set_reduce_transparency(&mut self, reduce_transparency: bool) {
+        self.reduce_transparency = reduce_transparency;
+    }
+
+    /// Updates live `Option/Alt` modifier state for alternate menu labels & destructive styling.
+    pub fn set_option_alt_held(&mut self, held: bool) {
+        self.option_alt_held = held;
+    }
+
+    /// Updates the 3-tier [`MotionConfig`] controlling confirmation flash pulses & fade timing.
+    pub fn set_motion_config(&mut self, cfg: MotionConfig) {
+        self.motion_config = cfg;
+    }
+
+    /// Opens the popover with `content` and arms the calibrated entrance transition
+    /// (`SPRING_PANEL_POP` `0.96 -> 1.0` for Control Center / About PC, `TRANSITION_MENU_OPEN`
+    /// `0.08s` for dropdown menus, or pure opacity fade without spatial scale when `reduce_motion` is true).
+    pub fn open(&mut self, content: PopoverContent) {
+        match &content {
+            PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
+            PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
+            PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
+            PopoverContent::AboutPc(about) => self.locale = about.locale,
+            PopoverContent::VolumeHud { locale, .. } => self.locale = *locale,
+            PopoverContent::DownloadsStack { is_zh, .. }
+            | PopoverContent::WindowFan { is_zh, .. } => {
+                self.locale = if *is_zh {
+                    UiLocale::ZhCn
+                } else {
+                    UiLocale::EnUs
+                };
+            }
+            PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
+        }
+        self.hover_switch_instant = false;
+        self.confirm_flash = None;
+        self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
+        self.active_slider_drag = false;
+        self.active_slider_target = None;
+        self.volume_slider_card_rect_dip = None;
+        self.reset_cc_sheet_state(false);
+        self.content = content;
+        self.sync_window_fan_textures();
+        self.sync_notification_icons();
+        self.is_open = true;
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let init_scale = if self.reduce_motion {
+            1.0
+        } else {
+            match self.content {
+                PopoverContent::ControlCenter(_)
+                | PopoverContent::NetworkMenu(_)
+                | PopoverContent::NotificationCenter(_)
+                | PopoverContent::AboutPc(_) => PANEL_POP_INITIAL_SCALE,
+                PopoverContent::Menu { .. }
+                | PopoverContent::Tooltip(_)
+                | PopoverContent::VolumeHud { .. }
+                | PopoverContent::DownloadsStack { .. }
+                | PopoverContent::WindowFan { .. } => 1.0,
+            }
+        };
+        self.enter_scale.snap(init_scale);
+        self.enter_opacity.snap(0.0);
+        self.content_opacity
+            .snap(if self.reduce_motion { 1.0 } else { 0.0 });
+    }
+
+    /// Seamlessly replaces the popover's content in-place while already open (e.g. macOS MenuBar
+    /// Hover-to-Switch or moving between tray tooltips) with `0.00s` instant cut.
+    pub fn switch_content(&mut self, content: PopoverContent) {
+        match &content {
+            PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
+            PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
+            PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
+            PopoverContent::AboutPc(about) => self.locale = about.locale,
+            PopoverContent::VolumeHud { locale, .. } => self.locale = *locale,
+            PopoverContent::DownloadsStack { is_zh, .. }
+            | PopoverContent::WindowFan { is_zh, .. } => {
+                self.locale = if *is_zh {
+                    UiLocale::ZhCn
+                } else {
+                    UiLocale::EnUs
+                };
+            }
+            PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
+        }
+        self.hover_switch_instant = true;
+        self.confirm_flash = None;
+        self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
+        self.active_slider_drag = false;
+        self.active_slider_target = None;
+        if !matches!(content, PopoverContent::ControlCenter(_)) {
+            self.volume_slider_card_rect_dip = None;
+            self.reset_cc_sheet_state(true);
+        }
+        self.content = content;
+        self.sync_window_fan_textures();
+        self.sync_notification_icons();
+        self.is_open = true;
+        self.enter_scale.snap(1.0);
+        self.enter_opacity.snap(1.0);
+        self.content_opacity.snap(1.0);
+    }
+
+    /// Closes the popover and resets entrance/flash state.
+    pub fn close(&mut self) {
+        self.is_open = false;
+        self.hover_switch_instant = false;
+        self.confirm_flash = None;
+        self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
+        self.active_slider_drag = false;
+        self.active_slider_target = None;
+        self.volume_slider_card_rect_dip = None;
+        self.reset_cc_sheet_state(true);
+        let target_scale = if self.reduce_motion {
+            1.0
+        } else {
+            PANEL_POP_INITIAL_SCALE
+        };
+        set_live_with_motion(&self.enter_scale, target_scale, self.reduce_motion);
+        self.enter_opacity.set(0.0);
+        if self.reduce_motion {
+            self.content_opacity.snap(1.0);
+        } else {
+            self.content_opacity.set(0.0);
+        }
+    }
+
+    /// Hard-hides the popover in `0 ms` on the current frame (`is_open = false`,
+    /// `enter_opacity = 0.0`, `content_opacity = 0.0`, `enter_scale = 1.0`) without triggering
+    /// any `80/90 ms` close fade-out animation.
+    pub fn hard_hide(&mut self) {
+        self.is_open = false;
+        self.hover_switch_instant = false;
+        self.confirm_flash = None;
+        self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
+        self.active_slider_drag = false;
+        self.active_slider_target = None;
+        self.volume_slider_card_rect_dip = None;
+        self.reset_cc_sheet_state(true);
+        self.enter_scale.snap(1.0);
+        self.enter_opacity.snap(0.0);
+        self.content_opacity.snap(0.0);
+    }
+
+    /// Read-only accessor returning the current `enter_opacity` scalar (`0.0..=1.0`).
+    #[inline]
+    pub fn enter_opacity_value(&self) -> f32 {
+        self.enter_opacity.get()
+    }
+
+    /// Returns `true` when the popover is currently open displaying a [`PopoverContent::Tooltip`].
+    #[inline]
+    pub fn is_tooltip_visible(&self) -> bool {
+        self.is_open && matches!(self.content, PopoverContent::Tooltip(_))
+    }
+
+    /// Snaps the entrance spring directly to its settled pose (`scale = 1.0`, `opacity = 1.0`).
+    pub fn snap_open_settled(&mut self) {
+        self.is_open = true;
+        self.confirm_flash = None;
+        self.hovered_menu_index = None;
+        self.open_submenu_index = None;
+        self.hovered_submenu_item_index = None;
+        self.active_slider_drag = false;
+        self.active_slider_target = None;
+        self.enter_scale.snap(1.0);
+        self.enter_opacity.snap(1.0);
+        self.content_opacity.snap(1.0);
+    }
+
+    /// Updates Control Center metrics/media in-place when Control Center is already open without
+    /// re-triggering the entrance spring.
+    pub fn update_control_center(&mut self, next: ControlCenterState) {
+        if matches!(self.content, PopoverContent::ControlCenter(_)) {
+            self.locale = next.locale;
+            self.content = PopoverContent::ControlCenter(next);
+        }
+    }
+
+    /// Updates the standalone MenuBar Network Switcher state in-place while preserving the
+    /// user's selected `[ Wireless | Wired ]` tab and any active inline password drawer.
+    pub fn update_network_menu(&mut self, next_cc: ControlCenterState) {
+        if let PopoverContent::NetworkMenu(ref mut net) = self.content {
+            self.locale = next_cc.locale;
+            net.cc = next_cc;
+        }
+    }
+
+    /// Updates Notification Center items/DND state in-place when Notification Center is already
+    /// open without re-triggering the entrance spring (preserving expanded group state across
+    /// refreshes for groups that still contain notifications).
+    pub fn update_notification_center(&mut self, mut next: NotificationCenterState) {
+        if let PopoverContent::NotificationCenter(ref current) = self.content {
+            if next.expanded_groups.is_empty() && !current.expanded_groups.is_empty() {
+                let live_groups: std::collections::HashSet<String> =
+                    group_notification_items(&next.items)
+                        .into_iter()
+                        .map(|g| g.group_key)
+                        .collect();
+                next.expanded_groups = current
+                    .expanded_groups
+                    .iter()
+                    .filter(|k| live_groups.contains(*k))
+                    .cloned()
+                    .collect();
+            }
+            self.locale = next.locale;
+            self.content = PopoverContent::NotificationCenter(next);
+            self.sync_notification_icons();
+        }
+    }
+
+    /// Updates `self.locale` and synchronizes any open Control Center, Network Menu,
+    /// Notification Center, About PC, or Volume HUD payload in-place.
+    pub fn set_locale(&mut self, locale: UiLocale) {
+        self.locale = locale;
+        match &mut self.content {
+            PopoverContent::ControlCenter(cc) => cc.locale = locale,
+            PopoverContent::NetworkMenu(net) => net.cc.locale = locale,
+            PopoverContent::NotificationCenter(nc) => nc.locale = locale,
+            PopoverContent::AboutPc(about) => about.locale = locale,
+            PopoverContent::VolumeHud { locale: loc, .. } => *loc = locale,
+            PopoverContent::DownloadsStack { is_zh, .. }
+            | PopoverContent::WindowFan { is_zh, .. } => {
+                *is_zh = matches!(locale, UiLocale::ZhCn);
+            }
+            PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
+        }
+    }
+
+    /// Sets the transparent outer shadow margin (in DIPs) wrapped around the popover card.
+    pub fn set_shadow_margin_dip(&mut self, margin_dip: f32) {
+        self.shadow_margin_dip = if margin_dip.is_finite() {
+            margin_dip.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Returns the logical `(width_dip, height_dip)` of the popover glass card itself.
+    pub fn card_size_dip(&self) -> (f32, f32) {
+        if let Some(layout) = self.active_menu_layout_dip() {
+            return layout.total_size;
+        }
+        compute_popover_size_dip(&self.content)
+    }
+
+    /// Returns the exact logical `(width_dip, height_dip)` needed to host the current content.
+    pub fn size_dip(&self) -> (f32, f32) {
+        self.card_size_dip()
+    }
+
+    /// Returns the full host-window logical `(width_dip, height_dip)` including
+    /// symmetric [`Self::shadow_margin_dip`] padding on every side.
+    pub fn window_size_dip(&self) -> (f32, f32) {
+        let (cw, ch) = self.card_size_dip();
+        let m = self.shadow_margin_dip.max(0.0);
+        (cw + 2.0 * m, ch + 2.0 * m)
+    }
+
+    /// Returns `true` when `(window_x_dip, window_y_dip)` in Popover-window DIPs falls inside
+    /// the inner card bounds (or open cascading submenu/bridge rects, excluding transparent margins).
+    pub fn is_point_in_card_dip(&self, window_x_dip: f32, window_y_dip: f32) -> bool {
+        if !window_x_dip.is_finite() || !window_y_dip.is_finite() {
+            return false;
+        }
+        let m = self.shadow_margin_dip.max(0.0);
+        let lx = window_x_dip - m;
+        let ly = window_y_dip - m;
+        if let Some(layout) = self.active_menu_layout_dip()
+            && let Some(sr) = layout.submenu_rect
+        {
+            let in_r = |r: [f32; 4]| {
+                lx >= r[0] && lx <= r[0] + r[2] && ly >= r[1] && ly <= r[1] + r[3]
+            };
+            return in_r(layout.parent_rect)
+                || in_r(sr)
+                || layout.bridge_rect.is_some_and(in_r);
+        }
+        let (cw, ch) = self.card_size_dip();
+        lx >= 0.0 && lx <= cw && ly >= 0.0 && ly <= ch
+    }
+
+    /// Returns the corner radius (in DIPs) for the current content.
+    pub fn corner_radius_dip(&self) -> f32 {
+        popover_corner_radius_dip(&self.content)
+    }
+
+    /// Handles `Escape` with strict layered priority:
+    /// 1. Open cascading menu submenu -> collapse submenu first (`true`).
+    /// 2. Control Center / NetworkMenu inline Wi-Fi password drawer -> close drawer (`true`).
+    /// 3. Control Center iOS floating sheet -> collapse back to Bento grid (`true`).
+    /// 4. Otherwise returns `false` so caller dismisses the entire popover.
+    pub fn handle_escape_key(&mut self, tx: Option<&mut Tx>) -> bool {
+        if matches!(self.content, PopoverContent::Menu { .. })
+            && self.open_submenu_index.is_some()
+        {
+            self.close_submenu();
+            if let Some(t) = tx {
+                t.instant();
+            }
+            return true;
+        }
+        if matches!(
+            self.content,
+            PopoverContent::ControlCenter(_) | PopoverContent::NetworkMenu(_)
+        ) && self.wifi_password_target_ssid.is_some()
+        {
+            self.close_wifi_password(true);
+            return true;
+        }
+        if matches!(self.content, PopoverContent::ControlCenter(_))
+            && self.active_floating_sheet.is_some()
+        {
+            self.close_cc_floating_sheet(tx);
+            return true;
+        }
+        false
+    }
+}
