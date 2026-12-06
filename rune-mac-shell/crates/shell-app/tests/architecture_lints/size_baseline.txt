@@ -86,11 +86,6 @@ src 1389 crates/shell-win32/src/tray/tracker.rs
 src 1325 crates/shell-win32/src/tray/types.rs
 src 1558 crates/shell-win32/src/tray/uia.rs
 src 1198 crates/shell-win32/src/tray_popup_detector.rs
-src 1118 crates/shell-win32/src/window_tracker/actions.rs
-src 2136 crates/shell-win32/src/window_tracker/enumerate.rs
-src 1995 crates/shell-win32/src/window_tracker/events.rs
-src 1112 crates/shell-win32/src/window_tracker/fullscreen.rs
-src 1003 crates/shell-win32/src/window_tracker/geometry.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
 inline-test 288 crates/macos-kit/src/controls/well.rs
 inline-test 312 crates/macos-kit/src/icons.rs
@@ -115,8 +110,6 @@ test 2722 crates/shell-ui/tests/visual_baseline.rs
 test 2135 crates/shell-win32/src/tray/tests/part_1.rs
 test 2564 crates/shell-win32/src/tray/tests/part_2.rs
 test 2363 crates/shell-win32/src/tray/tests/part_3.rs
-test 2236 crates/shell-win32/src/window_tracker/tests.rs
-test 1758 crates/shell-win32/tests/macos_behavior_spec.rs
 test 2015 crates/shell-win32/tests/tray_closed_loop.rs
 name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
@@ -127,4 +120,4 @@ long-fn-allows 2 macos-optical
 long-fn-allows 20 shell-app
 long-fn-allows 4 shell-compositor
 long-fn-allows 27 shell-ui
-long-fn-allows 25 shell-win32
+long-fn-allows 21 shell-win32
