@@ -66,5 +66,5 @@ test 2722 crates/shell-ui/tests/visual_baseline.rs
 long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
-long-fn-allows 15 shell-ui
+long-fn-allows 14 shell-ui
 long-fn-allows 7 shell-win32
