@@ -22,5 +22,5 @@ inline-test 278 crates/shell-app/src/popovers/toast_banner.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
-long-fn-allows 8 macos-kit-studio
+long-fn-allows 7 macos-kit-studio
 long-fn-allows 20 shell-app
