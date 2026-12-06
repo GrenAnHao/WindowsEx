@@ -41,7 +41,6 @@ src 1895 crates/shell-ui/src/toast_banner.rs
 src 2975 crates/shell-win32/src/appbar.rs
 src 1407 crates/shell-win32/src/dock_click.rs
 src 2215 crates/shell-win32/src/dock_store.rs
-src 1526 crates/shell-win32/src/explorer_guard/workarea.rs
 src 1311 crates/shell-win32/src/genie_fsm.rs
 src 1245 crates/shell-win32/src/genie_guards.rs
 src 1569 crates/shell-win32/src/genie_hook.rs
