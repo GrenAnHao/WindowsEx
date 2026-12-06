@@ -34,9 +34,6 @@ src 1181 crates/shell-ui/src/i18n.rs
 src 1952 crates/shell-ui/src/menubar.rs
 src 1126 crates/shell-ui/src/optical_lab/physics.rs
 src 2127 crates/shell-ui/src/optical_lab/pipeline.rs
-src 2209 crates/shell-ui/src/popover/control_center.rs
-src 1526 crates/shell-ui/src/popover/control_center_sheets.rs
-src 2240 crates/shell-ui/src/popover/model.rs
 src 1993 crates/shell-ui/src/state/dock.rs
 src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
@@ -82,7 +79,6 @@ inline-test 203 crates/tray-tap-dll/src/subclass.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
 test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
-test 2231 crates/shell-ui/src/popover/tests.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
 test 2722 crates/shell-ui/tests/visual_baseline.rs
 test 2135 crates/shell-win32/src/tray/tests/part_1.rs
@@ -95,5 +91,5 @@ name 0 crates/shell-win32/src/tray/tests/part_3.rs
 long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
-long-fn-allows 27 shell-ui
+long-fn-allows 15 shell-ui
 long-fn-allows 21 shell-win32

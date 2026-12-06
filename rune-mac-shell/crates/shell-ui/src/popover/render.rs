@@ -186,182 +186,143 @@ fn build_popover_card_chrome(
     card
 }
 
-/// Declarative Rune view for the shared frosted-glass `PopoverWindow`.
-///
-/// Uses standard circular corners (`n = 2`) matching DirectComposition's `update_circular_rounded_region`
-/// plus a DPI-aware Dual-Hairline Bezel and an outer transparent shadow margin when `shadow_margin_dip > 0.0`.
-#[allow(clippy::too_many_lines)]
-pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
-    let dark = s.dark;
-    let scale = cx.env().scale.max(0.5);
-    let radius = popover_corner_radius_dip(&s.content);
-    let flash = s.active_confirm_flash();
-    let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+struct PopoverChromeConfig {
+    radius: f32,
+    glass_variant: GlassMaterialVariant,
+    elevation: FloatingElevation,
+    dark: bool,
+    scale: f32,
+    scale_spring: Spring,
+    opacity_spring: Spring,
+    content_open_anim: Anim,
+}
 
-    let is_panel = matches!(
-        s.content,
-        PopoverContent::ControlCenter(_)
-            | PopoverContent::NetworkMenu(_)
-            | PopoverContent::NotificationCenter(_)
-            | PopoverContent::AboutPc(_)
+fn wrap_popover_root_with_shadow_margin(root: El, content: El, margin: f32) -> El {
+    if margin > 0.0 {
+        let outer_pad = 1.0_f32.min(margin);
+        let inner_pad = (margin - outer_pad).max(0.0);
+        let shadow_clip = el()
+            .key("popover-shadow-clip")
+            .w_full()
+            .h_full()
+            .clip_fade(
+                POPOVER_SOFT_CLIP_EDGE_DIP,
+                POPOVER_SOFT_CLIP_EDGE_DIP,
+                POPOVER_SOFT_CLIP_EDGE_DIP,
+                POPOVER_SOFT_CLIP_BOTTOM_DIP,
+            )
+            .padding(inner_pad)
+            .child(content);
+        root.padding(outer_pad).child(shadow_clip)
+    } else {
+        root.child(content)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cascading_menu_popover(
+    s: &PopoverState,
+    title: Option<&str>,
+    items: &[PopoverMenuItem],
+    sub_items: &[PopoverMenuItem],
+    open_idx: usize,
+    layout: super::model::MenuSubmenuLayoutDip,
+    sr: [f32; 4],
+    margin: f32,
+    flash: Option<(&str, super::model::MenuConfirmFlashPhase)>,
+    cfg: &PopoverChromeConfig,
+) -> El {
+    let pr = layout.parent_rect;
+    let parent_body = menu_body(
+        title,
+        items,
+        cfg.dark,
+        flash,
+        s.option_alt_held,
+        s.hovered_menu_index,
+        s.open_submenu_index,
+        s.reduce_transparency,
     );
-    let enter_spring = if s.hover_switch_instant {
-        TRANSITION_MENU_HOVER_SWITCH
-    } else if is_panel {
-        SPRING_PANEL_POP
-    } else {
-        TRANSITION_MENU_OPEN
-    };
-    let scale_spring = motion_profile.spring_or_instant(enter_spring);
-    let opacity_spring = motion_profile.opacity_spring(enter_spring);
-    let content_open_anim =
-        popover_content_open_anim(is_panel, s.hover_switch_instant, s.reduce_motion);
-    let needs_card_clip = !matches!(
-        s.content,
-        PopoverContent::ControlCenter(_) | PopoverContent::NetworkMenu(_)
+    let sub_body = submenu_body(
+        sub_items,
+        cfg.dark,
+        flash,
+        s.option_alt_held,
+        s.hovered_submenu_item_index,
     );
-    let glass_variant = if matches!(s.content, PopoverContent::VolumeHud { .. }) {
-        GlassMaterialVariant::Clear
-    } else {
-        GlassMaterialVariant::Regular
-    };
-    let elevation = if is_panel {
-        FloatingElevation::Panel
-    } else {
-        FloatingElevation::Popover
-    };
-    let margin = s.shadow_margin_dip.max(0.0);
-
-    let root = el()
-        .key("popover-root")
-        .w_full()
-        .h_full()
-        .focusable(true)
-        .no_focus_ring()
-        .on_key_preview(|state: &mut PopoverState, ev: &KeyEvent, tx: &mut Tx| {
-            if ev.key == Key::Escape {
-                if state.handle_escape_key(Some(tx)) {
-                    return true;
-                }
-                if let Some(cb) = &state.callbacks.on_dismiss {
-                    cb();
-                }
-                return true;
-            }
-            false
-        });
-
-    if let PopoverContent::Menu { title, items } = &s.content
-        && let Some(layout) = s.active_menu_layout_dip()
-        && let Some(sr) = layout.submenu_rect
-        && let Some(open_idx) = s.open_submenu_index
-        && let Some(PopoverMenuItem::Submenu {
-            items: sub_items, ..
-        }) = items.get(open_idx)
-    {
-        let pr = layout.parent_rect;
-        let parent_body = menu_body(
-            title.as_deref(),
-            items,
-            dark,
-            flash,
-            s.option_alt_held,
-            s.hovered_menu_index,
-            s.open_submenu_index,
-            s.reduce_transparency,
-        );
-        let sub_body = submenu_body(
-            sub_items,
-            dark,
-            flash,
-            s.option_alt_held,
-            s.hovered_submenu_item_index,
-        );
-        let mut parent_card = build_popover_card_chrome(
-            s,
-            format!("popover-card-{}", s.open_generation),
-            parent_body,
-            true,
-            if margin > 0.0 {
-                Some((pr[2], pr[3]))
-            } else {
-                None
-            },
-            radius,
-            glass_variant,
-            elevation,
-            dark,
-            scale,
-            scale_spring,
-            opacity_spring,
-            content_open_anim,
-        )
-        .absolute(pr[0], pr[1]);
-        if margin <= 0.0 {
-            parent_card = parent_card.size(pr[2], pr[3]);
-        }
-        let mut sub_card = build_popover_card_chrome(
-            s,
-            format!("popover-submenu-card-{}-{}", s.open_generation, open_idx),
-            sub_body,
-            true,
-            if margin > 0.0 {
-                Some((sr[2], sr[3]))
-            } else {
-                None
-            },
-            radius,
-            glass_variant,
-            elevation,
-            dark,
-            scale,
-            scale_spring,
-            opacity_spring,
-            content_open_anim,
-        )
-        .absolute(sr[0], sr[1]);
-        if margin <= 0.0 {
-            sub_card = sub_card.size(sr[2], sr[3]);
-        }
-
-        let (tw, th) = layout.total_size;
-        let mut group = el()
-            .key(format!("popover-menu-group-{}", s.open_generation))
-            .size(tw, th)
-            .child(parent_card)
-            .child(sub_card);
-        if let Some(br) = layout.bridge_rect {
-            group = group.child(
-                el().key("popover-submenu-bridge")
-                    .absolute(br[0], br[1])
-                    .size(br[2], br[3])
-                    .hit()
-                    .on_hover_change(|_: &mut PopoverState, _, _| {}),
-            );
-        }
-
-        return if margin > 0.0 {
-            let outer_pad = 1.0_f32.min(margin);
-            let inner_pad = (margin - outer_pad).max(0.0);
-            let shadow_clip = el()
-                .key("popover-shadow-clip")
-                .w_full()
-                .h_full()
-                .clip_fade(
-                    POPOVER_SOFT_CLIP_EDGE_DIP,
-                    POPOVER_SOFT_CLIP_EDGE_DIP,
-                    POPOVER_SOFT_CLIP_EDGE_DIP,
-                    POPOVER_SOFT_CLIP_BOTTOM_DIP,
-                )
-                .padding(inner_pad)
-                .child(group);
-            root.padding(outer_pad).child(shadow_clip)
+    let mut parent_card = build_popover_card_chrome(
+        s,
+        format!("popover-card-{}", s.open_generation),
+        parent_body,
+        true,
+        if margin > 0.0 {
+            Some((pr[2], pr[3]))
         } else {
-            root.child(group)
-        };
+            None
+        },
+        cfg.radius,
+        cfg.glass_variant,
+        cfg.elevation,
+        cfg.dark,
+        cfg.scale,
+        cfg.scale_spring,
+        cfg.opacity_spring,
+        cfg.content_open_anim,
+    )
+    .absolute(pr[0], pr[1]);
+    if margin <= 0.0 {
+        parent_card = parent_card.size(pr[2], pr[3]);
+    }
+    let mut sub_card = build_popover_card_chrome(
+        s,
+        format!("popover-submenu-card-{}-{}", s.open_generation, open_idx),
+        sub_body,
+        true,
+        if margin > 0.0 {
+            Some((sr[2], sr[3]))
+        } else {
+            None
+        },
+        cfg.radius,
+        cfg.glass_variant,
+        cfg.elevation,
+        cfg.dark,
+        cfg.scale,
+        cfg.scale_spring,
+        cfg.opacity_spring,
+        cfg.content_open_anim,
+    )
+    .absolute(sr[0], sr[1]);
+    if margin <= 0.0 {
+        sub_card = sub_card.size(sr[2], sr[3]);
     }
 
-    let body = match &s.content {
+    let (tw, th) = layout.total_size;
+    let mut group = el()
+        .key(format!("popover-menu-group-{}", s.open_generation))
+        .size(tw, th)
+        .child(parent_card)
+        .child(sub_card);
+    if let Some(br) = layout.bridge_rect {
+        group = group.child(
+            el().key("popover-submenu-bridge")
+                .absolute(br[0], br[1])
+                .size(br[2], br[3])
+                .hit()
+                .on_hover_change(|_: &mut PopoverState, _, _| {}),
+        );
+    }
+    group
+}
+
+fn build_popover_body(
+    s: &PopoverState,
+    dark: bool,
+    scale: f32,
+    motion_profile: ShellMotionProfile,
+    flash: Option<(&str, super::model::MenuConfirmFlashPhase)>,
+) -> El {
+    match &s.content {
         PopoverContent::Menu { title, items } => menu_body(
             title.as_deref(),
             items,
@@ -420,7 +381,105 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
             *is_zh,
             dark,
         ),
+    }
+}
+
+/// Declarative Rune view for the shared frosted-glass `PopoverWindow`.
+///
+/// Uses standard circular corners (`n = 2`) matching DirectComposition's `update_circular_rounded_region`
+/// plus a DPI-aware Dual-Hairline Bezel and an outer transparent shadow margin when `shadow_margin_dip > 0.0`.
+pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
+    let dark = s.dark;
+    let scale = cx.env().scale.max(0.5);
+    let radius = popover_corner_radius_dip(&s.content);
+    let flash = s.active_confirm_flash();
+    let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+
+    let is_panel = matches!(
+        s.content,
+        PopoverContent::ControlCenter(_)
+            | PopoverContent::NetworkMenu(_)
+            | PopoverContent::NotificationCenter(_)
+            | PopoverContent::AboutPc(_)
+    );
+    let enter_spring = if s.hover_switch_instant {
+        TRANSITION_MENU_HOVER_SWITCH
+    } else if is_panel {
+        SPRING_PANEL_POP
+    } else {
+        TRANSITION_MENU_OPEN
     };
+    let cfg = PopoverChromeConfig {
+        radius,
+        glass_variant: if matches!(s.content, PopoverContent::VolumeHud { .. }) {
+            GlassMaterialVariant::Clear
+        } else {
+            GlassMaterialVariant::Regular
+        },
+        elevation: if is_panel {
+            FloatingElevation::Panel
+        } else {
+            FloatingElevation::Popover
+        },
+        dark,
+        scale,
+        scale_spring: motion_profile.spring_or_instant(enter_spring),
+        opacity_spring: motion_profile.opacity_spring(enter_spring),
+        content_open_anim: popover_content_open_anim(
+            is_panel,
+            s.hover_switch_instant,
+            s.reduce_motion,
+        ),
+    };
+    let needs_card_clip = !matches!(
+        s.content,
+        PopoverContent::ControlCenter(_) | PopoverContent::NetworkMenu(_)
+    );
+    let margin = s.shadow_margin_dip.max(0.0);
+
+    let root = el()
+        .key("popover-root")
+        .w_full()
+        .h_full()
+        .focusable(true)
+        .no_focus_ring()
+        .on_key_preview(|state: &mut PopoverState, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                if state.handle_escape_key(Some(tx)) {
+                    return true;
+                }
+                if let Some(cb) = &state.callbacks.on_dismiss {
+                    cb();
+                }
+                return true;
+            }
+            false
+        });
+
+    if let PopoverContent::Menu { title, items } = &s.content
+        && let Some(layout) = s.active_menu_layout_dip()
+        && let Some(sr) = layout.submenu_rect
+        && let Some(open_idx) = s.open_submenu_index
+        && let Some(PopoverMenuItem::Submenu {
+            items: sub_items, ..
+        }) = items.get(open_idx)
+    {
+        let group = build_cascading_menu_popover(
+            s,
+            title.as_deref(),
+            items,
+            sub_items,
+            open_idx,
+            layout,
+            sr,
+            margin,
+            flash,
+            &cfg,
+        );
+        return wrap_popover_root_with_shadow_margin(root, group, margin);
+    }
+
+    let body = build_popover_body(s, dark, scale, motion_profile, flash);
 
     let card = build_popover_card_chrome(
         s,
@@ -428,35 +487,17 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
         body,
         needs_card_clip,
         (margin > 0.0).then(|| s.card_size_dip()),
-        radius,
-        glass_variant,
-        elevation,
-        dark,
-        scale,
-        scale_spring,
-        opacity_spring,
-        content_open_anim,
+        cfg.radius,
+        cfg.glass_variant,
+        cfg.elevation,
+        cfg.dark,
+        cfg.scale,
+        cfg.scale_spring,
+        cfg.opacity_spring,
+        cfg.content_open_anim,
     );
 
-    if margin > 0.0 {
-        let outer_pad = 1.0_f32.min(margin);
-        let inner_pad = (margin - outer_pad).max(0.0);
-        let shadow_clip = el()
-            .key("popover-shadow-clip")
-            .w_full()
-            .h_full()
-            .clip_fade(
-                POPOVER_SOFT_CLIP_EDGE_DIP,
-                POPOVER_SOFT_CLIP_EDGE_DIP,
-                POPOVER_SOFT_CLIP_EDGE_DIP,
-                POPOVER_SOFT_CLIP_BOTTOM_DIP,
-            )
-            .padding(inner_pad)
-            .child(card);
-        root.padding(outer_pad).child(shadow_clip)
-    } else {
-        root.child(card)
-    }
+    wrap_popover_root_with_shadow_margin(root, card, margin)
 }
 
 /// Pure declarative view builder for the Tahoe top-right mini Volume HUD capsule.
@@ -560,7 +601,146 @@ fn tooltip_body(label: &str, dark: bool) -> El {
         )
 }
 
-#[allow(clippy::too_many_lines)]
+struct DownloadsStackPalette {
+    primary: Color,
+    secondary: Color,
+    muted: Color,
+    disabled_fg: Color,
+    hover_bg: Color,
+    sep_color: Color,
+    folder_tint: Color,
+}
+
+fn render_downloads_stack_header(
+    title_label: &str,
+    visible_count: usize,
+    p: &DownloadsStackPalette,
+) -> El {
+    let mut header = row()
+        .key("downloads-stack-header")
+        .w_full()
+        .h(DOWNLOADS_STACK_HEADER_HEIGHT_DIP)
+        .px(8.0)
+        .gap(7.0)
+        .center_y()
+        .child(icon(&STACK_FOLDER_ICON, 14.0).color(p.folder_tint))
+        .child(
+            text(title_label)
+                .key("downloads-stack-title")
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0)
+                .font(TextStyle::new(12.5, 650.0))
+                .color(p.primary),
+        );
+    if visible_count > 0 {
+        header = header.child(
+            text(visible_count.to_string())
+                .key("downloads-stack-count")
+                .font(TextStyle::new(11.0, 600.0).features("'tnum' 1"))
+                .color(p.muted),
+        );
+    }
+    header
+}
+
+fn render_downloads_stack_separator(key: &'static str, sep_color: Color) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP)
+        .px(6.0)
+        .center_y()
+        .child(el().w_full().h(1.0).fill(sep_color))
+}
+
+fn render_downloads_stack_item(
+    idx: usize,
+    item: &DownloadsStackItem,
+    p: &DownloadsStackPalette,
+) -> El {
+    let action_id = format!("{DOWNLOADS_STACK_OPEN_ITEM_PREFIX}{}", item.full_path);
+    let glyph = if item.is_dir {
+        &STACK_FOLDER_ICON
+    } else {
+        &STACK_FILE_ICON
+    };
+    let glyph_color = if item.is_dir {
+        p.folder_tint
+    } else {
+        p.secondary
+    };
+    let mut item_row = row()
+        .key(format!("downloads-stack-item-{idx}"))
+        .role("menuitem")
+        .label(item.name.clone())
+        .w_full()
+        .h(DOWNLOADS_STACK_ROW_HEIGHT_DIP)
+        .px(8.0)
+        .gap(7.0)
+        .center_y()
+        .radius(POPOVER_MENU_ROW_RADIUS_DIP)
+        .continuous_corners()
+        .motion(Spring::NONE)
+        .hover(p.hover_bg)
+        .hit()
+        .on_press(move |state: &mut PopoverState| {
+            state.emit_downloads_stack_action(&action_id);
+        })
+        .child(icon(glyph, 14.0).color(glyph_color))
+        .child(
+            text(item.name.as_str())
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0)
+                .font(TextStyle::new(POPOVER_MENU_FONT_SIZE_DIP, 500.0))
+                .color(p.primary)
+                .motion(Spring::NONE),
+        );
+    if !item.relative_time.is_empty() {
+        item_row = item_row.child(
+            text(item.relative_time.as_str())
+                .font(TextStyle::new(11.0, 500.0).features("'tnum' 1"))
+                .color(p.muted)
+                .motion(Spring::NONE),
+        );
+    }
+    item_row
+}
+
+fn render_downloads_stack_footer(
+    folder_path: &str,
+    label: &'static str,
+    p: &DownloadsStackPalette,
+) -> El {
+    let open_folder_action = format!("{DOWNLOADS_STACK_OPEN_FOLDER_PREFIX}{folder_path}");
+    row()
+        .key("downloads-stack-open-explorer")
+        .role("menuitem")
+        .label(label)
+        .w_full()
+        .h(DOWNLOADS_STACK_FOOTER_HEIGHT_DIP)
+        .px(8.0)
+        .gap(7.0)
+        .center_y()
+        .radius(POPOVER_MENU_ROW_RADIUS_DIP)
+        .continuous_corners()
+        .motion(Spring::NONE)
+        .hover(p.hover_bg)
+        .hit()
+        .on_press(move |state: &mut PopoverState| {
+            state.emit_downloads_stack_action(&open_folder_action);
+        })
+        .child(icon(&STACK_EXPLORER_ICON, 13.5).color(p.secondary))
+        .child(
+            text(label)
+                .font(TextStyle::new(POPOVER_MENU_FONT_SIZE_DIP, 560.0))
+                .color(p.primary)
+                .motion(Spring::NONE),
+        )
+        .child(spacer())
+}
+
 fn downloads_stack_body(
     folder_title: &str,
     folder_path: &str,
@@ -571,13 +751,15 @@ fn downloads_stack_body(
 ) -> El {
     let locale = if is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
     let strings = locale.strings();
-    let primary = fg_primary(dark);
-    let secondary = fg_secondary(dark);
-    let muted = fg_muted(dark);
-    let disabled_fg = fg_disabled(dark);
-    let hover_bg = popover_hover_fill(dark);
-    let sep_color = popover_separator(dark);
-    let folder_tint = srgb_rgba(90, 200, 250, 0.96);
+    let p = DownloadsStackPalette {
+        primary: fg_primary(dark),
+        secondary: fg_secondary(dark),
+        muted: fg_muted(dark),
+        disabled_fg: fg_disabled(dark),
+        hover_bg: popover_hover_fill(dark),
+        sep_color: popover_separator(dark),
+        folder_tint: srgb_rgba(90, 200, 250, 0.96),
+    };
 
     let title_label = if folder_title.trim().is_empty() {
         strings.dock_downloads_label
@@ -592,43 +774,16 @@ fn downloads_stack_body(
         .h_full()
         .padding(POPOVER_MENU_PADDING_DIP)
         .gap(0.0)
-        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
-
-    // 1. Header row (folder title + optional item count badge).
-    let mut header = row()
-        .key("downloads-stack-header")
-        .w_full()
-        .h(DOWNLOADS_STACK_HEADER_HEIGHT_DIP)
-        .px(8.0)
-        .gap(7.0)
-        .center_y()
-        .child(icon(&STACK_FOLDER_ICON, 14.0).color(folder_tint))
-        .child(
-            text(title_label)
-                .key("downloads-stack-title")
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0)
-                .font(TextStyle::new(12.5, 650.0))
-                .color(primary),
-        );
-    if !visible_items.is_empty() {
-        header = header.child(
-            text(visible_items.len().to_string())
-                .key("downloads-stack-count")
-                .font(TextStyle::new(11.0, 600.0).features("'tnum' 1"))
-                .color(muted),
-        );
-    }
-    list = list.child(header).child(
-        row()
-            .key("downloads-stack-sep-top")
-            .w_full()
-            .h(POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP)
-            .px(6.0)
-            .center_y()
-            .child(el().w_full().h(1.0).fill(sep_color)),
-    );
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .child(render_downloads_stack_header(
+            title_label,
+            visible_items.len(),
+            &p,
+        ))
+        .child(render_downloads_stack_separator(
+            "downloads-stack-sep-top",
+            p.sep_color,
+        ));
 
     // 2. Up to 15 recent visible entries, or a dimmed disabled empty/unreachable state row.
     if visible_items.is_empty() {
@@ -647,98 +802,25 @@ fn downloads_stack_body(
                     text(hint)
                         .truncate()
                         .font(TextStyle::new(12.0, 480.0))
-                        .color(disabled_fg),
+                        .color(p.disabled_fg),
                 ),
         );
     } else {
         for (idx, item) in visible_items.iter().enumerate() {
-            let action_id = format!("{DOWNLOADS_STACK_OPEN_ITEM_PREFIX}{}", item.full_path);
-            let glyph = if item.is_dir {
-                &STACK_FOLDER_ICON
-            } else {
-                &STACK_FILE_ICON
-            };
-            let glyph_color = if item.is_dir { folder_tint } else { secondary };
-            let mut item_row = row()
-                .key(format!("downloads-stack-item-{idx}"))
-                .role("menuitem")
-                .label(item.name.clone())
-                .w_full()
-                .h(DOWNLOADS_STACK_ROW_HEIGHT_DIP)
-                .px(8.0)
-                .gap(7.0)
-                .center_y()
-                .radius(POPOVER_MENU_ROW_RADIUS_DIP)
-                .continuous_corners()
-                .motion(Spring::NONE)
-                .hover(hover_bg)
-                .hit()
-                .on_press(move |state: &mut PopoverState| {
-                    state.emit_downloads_stack_action(&action_id);
-                })
-                .child(icon(glyph, 14.0).color(glyph_color))
-                .child(
-                    text(item.name.as_str())
-                        .truncate()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .font(TextStyle::new(POPOVER_MENU_FONT_SIZE_DIP, 500.0))
-                        .color(primary)
-                        .motion(Spring::NONE),
-                );
-            if !item.relative_time.is_empty() {
-                item_row = item_row.child(
-                    text(item.relative_time.as_str())
-                        .font(TextStyle::new(11.0, 500.0).features("'tnum' 1"))
-                        .color(muted)
-                        .motion(Spring::NONE),
-                );
-            }
-            list = list.child(item_row);
+            list = list.child(render_downloads_stack_item(idx, item, &p));
         }
     }
 
     // 3. Trailing separator + "Open in Explorer" footer button.
-    let open_folder_action = format!("{DOWNLOADS_STACK_OPEN_FOLDER_PREFIX}{folder_path}");
-    list = list
-        .child(
-            row()
-                .key("downloads-stack-sep-bottom")
-                .w_full()
-                .h(POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP)
-                .px(6.0)
-                .center_y()
-                .child(el().w_full().h(1.0).fill(sep_color)),
-        )
-        .child(
-            row()
-                .key("downloads-stack-open-explorer")
-                .role("menuitem")
-                .label(strings.menu_open_in_explorer)
-                .w_full()
-                .h(DOWNLOADS_STACK_FOOTER_HEIGHT_DIP)
-                .px(8.0)
-                .gap(7.0)
-                .center_y()
-                .radius(POPOVER_MENU_ROW_RADIUS_DIP)
-                .continuous_corners()
-                .motion(Spring::NONE)
-                .hover(hover_bg)
-                .hit()
-                .on_press(move |state: &mut PopoverState| {
-                    state.emit_downloads_stack_action(&open_folder_action);
-                })
-                .child(icon(&STACK_EXPLORER_ICON, 13.5).color(secondary))
-                .child(
-                    text(strings.menu_open_in_explorer)
-                        .font(TextStyle::new(POPOVER_MENU_FONT_SIZE_DIP, 560.0))
-                        .color(primary)
-                        .motion(Spring::NONE),
-                )
-                .child(spacer()),
-        );
-
-    list
+    list.child(render_downloads_stack_separator(
+        "downloads-stack-sep-bottom",
+        p.sep_color,
+    ))
+    .child(render_downloads_stack_footer(
+        folder_path,
+        strings.menu_open_in_explorer,
+        &p,
+    ))
 }
 
 fn about_pc_body(about: &AboutPcState, dark: bool) -> El {
