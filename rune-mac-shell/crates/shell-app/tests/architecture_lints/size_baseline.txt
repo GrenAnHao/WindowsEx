@@ -9,11 +9,9 @@ src 2046 crates/shell-app/src/app/dock_compositor.rs
 src 2186 crates/shell-app/src/app/event_loop.rs
 src 1456 crates/shell-app/src/app/menubar_compositor.rs
 src 1412 crates/shell-app/src/app/tray_hover.rs
-src 1409 crates/shell-app/src/apps_launcher.rs
 src 2450 crates/shell-app/src/genie_actor/mod.rs
 src 2625 crates/shell-app/src/main.rs
 src 2219 crates/shell-app/src/spotlight.rs
-inline-test 232 crates/shell-app/src/apps_launcher.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
 long-fn-allows 9 macos-kit-studio
