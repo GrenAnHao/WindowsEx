@@ -411,11 +411,9 @@ pub fn compute_spotlight_height_dip(state: &SpotlightState) -> f32 {
 }
 
 /// Declarative Rune view for the `680 DIP` macOS-style Spotlight Search overlay.
-#[allow(clippy::too_many_lines)]
 pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
     let dark = s.dark;
     let scale = cx.env().scale.max(0.5);
-    let strings = s.locale.strings();
     let primary = fg_primary(dark);
     let secondary = fg_secondary(dark);
     let muted = fg_muted(dark);
@@ -423,6 +421,46 @@ pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
     let highlight_bg = popover_hover_fill(dark);
     let caret_blue = accent_blue_for(dark);
 
+    let search_row = spotlight_search_row(s, primary, secondary, muted, highlight_bg, caret_blue);
+    let card_shell = spotlight_card_shell(s, dark, scale);
+
+    let mut content_col = col()
+        .w_full()
+        .h_full()
+        .radius(SPOTLIGHT_CORNER_RADIUS_DIP)
+        .continuous_corners()
+        .clip_rounded(SPOTLIGHT_CORNER_RADIUS_DIP)
+        .child(search_row);
+
+    // Optional live Calculator result banner (`= 576` + localized copy hint).
+    if let Some(calc_val) = &s.calculator_result {
+        let calc_slot = spotlight_calc_slot(s, calc_val, primary, secondary, caret_blue);
+        content_col = content_col
+            .child(el().w_full().h(1.0).fill(sep))
+            .child(calc_slot);
+    }
+
+    // Ranked results list (up to 8 visible rows, each 36 DIPs tall, 6 DIP pad + 10 DIP row radius).
+    if s.visible_result_count() > 0 {
+        let results_col = spotlight_results_col(s, primary, secondary, muted, highlight_bg);
+        content_col = content_col
+            .child(el().w_full().h(1.0).fill(sep))
+            .child(results_col);
+    }
+
+    let card = card_shell.child(content_col);
+    spotlight_root_with_margin(card, s.shadow_margin_dip.max(0.0))
+}
+
+fn spotlight_search_row(
+    s: &SpotlightState,
+    primary: Color,
+    secondary: Color,
+    muted: Color,
+    highlight_bg: Color,
+    caret_blue: Color,
+) -> El {
+    let strings = s.locale.strings();
     let field = text_input(&s.query, MacTypography::style(MacTextRole::Title1, false))
         .key("spotlight-input")
         .label(strings.spotlight_label)
@@ -485,11 +523,15 @@ pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
         );
     }
 
+    search_row
+}
+
+fn spotlight_card_shell(s: &SpotlightState, dark: bool, scale: f32) -> El {
     let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
     let scale_spring = motion_profile.spring_or_instant(SPRING_PANEL_POP);
     let opacity_spring = motion_profile.opacity_spring(SPRING_PANEL_POP);
-
     let margin = s.shadow_margin_dip.max(0.0);
+
     let mut card_shell = apply_glass_surface(
         col().key(format!("spotlight-card-{}", s.open_generation))
             .radius(SPOTLIGHT_CORNER_RADIUS_DIP)
@@ -505,7 +547,7 @@ pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
         card_shell.w_full().h_full()
     };
 
-    let card = apply_popover_dual_hairline_bezel_with_accessibility(
+    apply_popover_dual_hairline_bezel_with_accessibility(
         card_shell,
         scale,
         dark,
@@ -519,195 +561,189 @@ pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
             state.enter_scale.set(1.0);
             state.enter_opacity.set(1.0);
         }
-    });
+    })
+}
 
-    let mut content_col = col()
+fn spotlight_calc_slot(
+    s: &SpotlightState,
+    calc_val: &str,
+    primary: Color,
+    secondary: Color,
+    caret_blue: Color,
+) -> El {
+    let strings = s.locale.strings();
+    let calc_focused = s.focus == SpotlightFocus::Calculator;
+    let calc_copy = calc_val.to_string();
+    let calc_row = row()
+        .key("spotlight-calc-row")
+        .role("button")
+        .label(format!("{} {calc_val}", strings.spotlight_kind_calculator))
         .w_full()
         .h_full()
-        .radius(SPOTLIGHT_CORNER_RADIUS_DIP)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .radius(SPOTLIGHT_RESULT_ROW_RADIUS_DIP)
         .continuous_corners()
-        .clip_rounded(SPOTLIGHT_CORNER_RADIUS_DIP)
-        .child(search_row);
+        .fill(caret_blue.alpha(if calc_focused { 0.24 } else { 0.12 }))
+        .border(
+            1.0,
+            if calc_focused {
+                caret_blue.alpha(0.38)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover(if calc_focused {
+            Color::TRANSPARENT
+        } else {
+            caret_blue.alpha(0.16)
+        })
+        .on_hover(|state: &mut SpotlightState| {
+            state.focus = SpotlightFocus::Calculator;
+        })
+        .on_press(move |state: &mut SpotlightState| {
+            state.focus = SpotlightFocus::Calculator;
+            state.query.focused = true;
+            if let Some(cb) = &state.callbacks.on_copy_calculator {
+                cb(&calc_copy);
+            }
+        })
+        .child(
+            el().size(28.0, 28.0)
+                .center()
+                .radius(7.0)
+                .continuous_corners()
+                .fill(caret_blue.alpha(0.32))
+                .child(icon(&CALC_ICON, 16.0).color(Color::WHITE.alpha(0.95))),
+        )
+        .child(
+            text(format!("= {calc_val}"))
+                .key("spotlight-calc-value")
+                .font(MacTypography::tabular_nums(MacTypography::single_line(
+                    MacTextRole::Title2,
+                    true,
+                )))
+                .color(primary),
+        )
+        .child(spacer())
+        .child(
+            row()
+                .h(22.0)
+                .px(8.0)
+                .center()
+                .radius(5.0)
+                .fill(Color::WHITE.alpha(0.10))
+                .child(
+                    text(strings.spotlight_copy_hint)
+                        .font(MacTypography::single_line(MacTextRole::Subheadline, true))
+                        .color(secondary),
+                ),
+        );
 
-    // Optional live Calculator result banner (`= 576` + localized copy hint).
-    if let Some(calc_val) = &s.calculator_result {
-        let calc_focused = s.focus == SpotlightFocus::Calculator;
-        let calc_copy = calc_val.clone();
-        let calc_row = row()
-            .key("spotlight-calc-row")
-            .role("button")
-            .label(format!("{} {calc_val}", strings.spotlight_kind_calculator))
+    el().w_full()
+        .h(SPOTLIGHT_CALC_ROW_HEIGHT_DIP)
+        .px(SPOTLIGHT_LIST_PADDING_DIP)
+        .py(4.0)
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .child(calc_row)
+}
+
+fn spotlight_results_col(
+    s: &SpotlightState,
+    primary: Color,
+    secondary: Color,
+    muted: Color,
+    highlight_bg: Color,
+) -> El {
+    let visible = s.visible_result_count();
+    let mut results_col = col()
+        .key("spotlight-results")
+        .w_full()
+        .px(SPOTLIGHT_LIST_PADDING_DIP)
+        .py(SPOTLIGHT_LIST_PADDING_DIP)
+        .gap(SPOTLIGHT_RESULTS_ROW_GAP_DIP)
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
+
+    for (idx, item) in s.results.iter().take(visible).enumerate() {
+        let selected = s.focus == SpotlightFocus::Result(idx);
+        let item_id = item.id.clone();
+
+        let icon_tile = if item.has_icon {
+            el().size(SPOTLIGHT_ICON_SIZE_DIP, SPOTLIGHT_ICON_SIZE_DIP)
+                .radius(SPOTLIGHT_ICON_RADIUS_DIP)
+                .continuous_corners()
+                .pixels_fit(&item.icon, SurfaceFit::Fit)
+        } else {
+            let (top, bottom) = fallback_tile_gradient(&item.id);
+            let letter = fallback_monogram(&item.title, &item.id);
+            el().size(SPOTLIGHT_ICON_SIZE_DIP, SPOTLIGHT_ICON_SIZE_DIP)
+                .center()
+                .radius(SPOTLIGHT_ICON_RADIUS_DIP)
+                .continuous_corners()
+                .gradient(top, bottom)
+                .border(1.0, Color::WHITE.alpha(0.18))
+                .child(
+                    text(letter)
+                        .font(MacTypography::single_line(MacTextRole::Callout, true))
+                        .color(Color::WHITE.alpha(0.95)),
+                )
+        };
+
+        let row_el = row()
+            .key(format!("spotlight-result-{idx}"))
+            .role("option")
+            .label(item.title.clone())
             .w_full()
-            .h_full()
-            .px(12.0)
+            .h(SPOTLIGHT_RESULT_ROW_HEIGHT_DIP)
+            .px(10.0)
             .gap(10.0)
             .center_y()
             .radius(SPOTLIGHT_RESULT_ROW_RADIUS_DIP)
             .continuous_corners()
-            .fill(caret_blue.alpha(if calc_focused { 0.24 } else { 0.12 }))
-            .border(
-                1.0,
-                if calc_focused {
-                    caret_blue.alpha(0.38)
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .hover(if calc_focused {
+            .fill(if selected {
+                highlight_bg
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(if selected {
                 Color::TRANSPARENT
             } else {
-                caret_blue.alpha(0.16)
+                highlight_bg
             })
-            .on_hover(|state: &mut SpotlightState| {
-                state.focus = SpotlightFocus::Calculator;
+            .on_hover(move |state: &mut SpotlightState| {
+                state.selected_index = idx;
+                state.focus = SpotlightFocus::Result(idx);
             })
             .on_press(move |state: &mut SpotlightState| {
-                state.focus = SpotlightFocus::Calculator;
-                state.query.focused = true;
-                if let Some(cb) = &state.callbacks.on_copy_calculator {
-                    cb(&calc_copy);
+                state.selected_index = idx;
+                state.focus = SpotlightFocus::Result(idx);
+                if let Some(cb) = &state.callbacks.on_activate_result {
+                    cb(&item_id);
                 }
             })
+            .child(icon_tile)
             .child(
-                el().size(28.0, 28.0)
-                    .center()
-                    .radius(7.0)
-                    .continuous_corners()
-                    .fill(caret_blue.alpha(0.32))
-                    .child(icon(&CALC_ICON, 16.0).color(Color::WHITE.alpha(0.95))),
-            )
-            .child(
-                text(format!("= {calc_val}"))
-                    .key("spotlight-calc-value")
-                    .font(MacTypography::tabular_nums(MacTypography::single_line(
-                        MacTextRole::Title2,
-                        true,
-                    )))
-                    .color(primary),
+                text(item.title.as_str())
+                    .font(MacTypography::single_line(MacTextRole::Body, selected))
+                    .color(primary)
+                    .truncate()
+                    .shrink(),
             )
             .child(spacer())
             .child(
-                row()
-                    .h(22.0)
-                    .px(8.0)
-                    .center()
-                    .radius(5.0)
-                    .fill(Color::WHITE.alpha(0.10))
-                    .child(
-                        text(strings.spotlight_copy_hint)
-                            .font(MacTypography::single_line(MacTextRole::Subheadline, true))
-                            .color(secondary),
-                    ),
+                text(item.subtitle.as_str())
+                    .font(MacTypography::single_line(MacTextRole::Callout, false))
+                    .color(if selected { secondary } else { muted }),
             );
-        let calc_slot = el()
-            .w_full()
-            .h(SPOTLIGHT_CALC_ROW_HEIGHT_DIP)
-            .px(SPOTLIGHT_LIST_PADDING_DIP)
-            .py(4.0)
-            .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
-            .child(calc_row);
-        content_col = content_col
-            .child(el().w_full().h(1.0).fill(sep))
-            .child(calc_slot);
+
+        results_col = results_col.child(row_el);
     }
 
-    // Ranked results list (up to 8 visible rows, each 36 DIPs tall, 6 DIP pad + 10 DIP row radius).
-    let visible = s.visible_result_count();
-    if visible > 0 {
-        let mut results_col = col()
-            .key("spotlight-results")
-            .w_full()
-            .px(SPOTLIGHT_LIST_PADDING_DIP)
-            .py(SPOTLIGHT_LIST_PADDING_DIP)
-            .gap(SPOTLIGHT_RESULTS_ROW_GAP_DIP)
-            .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
+    results_col
+}
 
-        for (idx, item) in s.results.iter().take(visible).enumerate() {
-            let selected = s.focus == SpotlightFocus::Result(idx);
-            let item_id = item.id.clone();
-
-            let icon_tile = if item.has_icon {
-                el().size(SPOTLIGHT_ICON_SIZE_DIP, SPOTLIGHT_ICON_SIZE_DIP)
-                    .radius(SPOTLIGHT_ICON_RADIUS_DIP)
-                    .continuous_corners()
-                    .pixels_fit(&item.icon, SurfaceFit::Fit)
-            } else {
-                let (top, bottom) = fallback_tile_gradient(&item.id);
-                let letter = fallback_monogram(&item.title, &item.id);
-                el().size(SPOTLIGHT_ICON_SIZE_DIP, SPOTLIGHT_ICON_SIZE_DIP)
-                    .center()
-                    .radius(SPOTLIGHT_ICON_RADIUS_DIP)
-                    .continuous_corners()
-                    .gradient(top, bottom)
-                    .border(1.0, Color::WHITE.alpha(0.18))
-                    .child(
-                        text(letter)
-                            .font(MacTypography::single_line(MacTextRole::Callout, true))
-                            .color(Color::WHITE.alpha(0.95)),
-                    )
-            };
-
-            let row_el = row()
-                .key(format!("spotlight-result-{idx}"))
-                .role("option")
-                .label(item.title.clone())
-                .w_full()
-                .h(SPOTLIGHT_RESULT_ROW_HEIGHT_DIP)
-                .px(10.0)
-                .gap(10.0)
-                .center_y()
-                .radius(SPOTLIGHT_RESULT_ROW_RADIUS_DIP)
-                .continuous_corners()
-                .fill(if selected {
-                    highlight_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if selected {
-                    Color::TRANSPARENT
-                } else {
-                    highlight_bg
-                })
-                .on_hover(move |state: &mut SpotlightState| {
-                    state.selected_index = idx;
-                    state.focus = SpotlightFocus::Result(idx);
-                })
-                .on_press(move |state: &mut SpotlightState| {
-                    state.selected_index = idx;
-                    state.focus = SpotlightFocus::Result(idx);
-                    if let Some(cb) = &state.callbacks.on_activate_result {
-                        cb(&item_id);
-                    }
-                })
-                .child(icon_tile)
-                .child(
-                    text(item.title.as_str())
-                        .font(MacTypography::single_line(MacTextRole::Body, selected))
-                        .color(primary)
-                        .truncate()
-                        .shrink(),
-                )
-                .child(spacer())
-                .child(
-                    text(item.subtitle.as_str())
-                        .font(MacTypography::single_line(MacTextRole::Callout, false))
-                        .color(if selected {
-                            secondary
-                        } else {
-                            muted
-                        }),
-                );
-
-            results_col = results_col.child(row_el);
-        }
-
-        content_col = content_col
-            .child(el().w_full().h(1.0).fill(sep))
-            .child(results_col);
-    }
-
-    let card = card.child(content_col);
-
+fn spotlight_root_with_margin(card: El, margin: f32) -> El {
     let root = el()
         .key("spotlight-root")
         .w_full()
@@ -758,203 +794,4 @@ pub fn spotlight_view(s: &SpotlightState, cx: &mut Cx<SpotlightState>) -> El {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use super::*;
-
-    #[test]
-    fn spotlight_calculator_focus_priority_and_keyboard_navigation() {
-        let copied = Arc::new(Mutex::new(Vec::<String>::new()));
-        let activated = Arc::new(Mutex::new(Vec::<String>::new()));
-        let copied_cb = Arc::clone(&copied);
-        let activated_cb = Arc::clone(&activated);
-
-        let mut st = SpotlightState::new(SpotlightCallbacks {
-            on_copy_calculator: Some(Arc::new(move |val| {
-                copied_cb.lock().unwrap().push(val.to_string());
-            })),
-            on_activate_result: Some(Arc::new(move |id| {
-                activated_cb.lock().unwrap().push(id.to_string());
-            })),
-            ..Default::default()
-        });
-
-        st.set_results(
-            vec![SpotlightResultItem::new("calc", "Calculator", "Application")],
-            Some("576".to_string()),
-        );
-        assert_eq!(st.focus, SpotlightFocus::Calculator);
-
-        // Enter when calculator matches copies directly.
-        st.activate_selected();
-        assert_eq!(copied.lock().unwrap().as_slice(), &["576"]);
-        assert!(activated.lock().unwrap().is_empty());
-
-        // Down switches into application result list; Enter activates result.
-        st.select_next();
-        assert_eq!(st.focus, SpotlightFocus::Result(0));
-        st.activate_selected();
-        assert_eq!(activated.lock().unwrap().as_slice(), &["calc"]);
-
-        // Up from Result(0) returns to Calculator banner.
-        st.select_prev();
-        assert_eq!(st.focus, SpotlightFocus::Calculator);
-    }
-
-    #[test]
-    fn spotlight_reopen_after_close_remounts_card_and_restores_full_opacity() {
-        use rune::{Env, MotionElement, Runtime};
-
-        fn card_opacity_and_scale(rt: &Runtime<SpotlightState>, generation: u64) -> (f32, f32) {
-            let expected_key = format!("spotlight-card-{generation}");
-            let mut elems = Vec::<MotionElement>::new();
-            rt.motion_elements(&mut elems);
-            let card = elems
-                .iter()
-                .find(|e| {
-                    rt.element_path(e.id)
-                        .and_then(|(_, key)| key)
-                        .is_some_and(|k| k == expected_key)
-                })
-                .unwrap_or_else(|| panic!("expected mounted element '{expected_key}'"));
-            (card.opacity, card.scale)
-        }
-
-        // 1. Cold-start first open (`reset_for_open()` queued before Frame 1, `dt = 0.0`).
-        let mut st = SpotlightState::new(SpotlightCallbacks::default());
-        st.reset_for_open();
-        let gen1 = st.open_generation;
-        assert!(gen1 > 0);
-        let mut rt = Runtime::new(
-            st,
-            spotlight_view,
-            (SPOTLIGHT_WIDTH_DIP, 320.0),
-            Env::new(true, 1.0),
-        );
-        let _ = rt.frame(0.0);
-        for _ in 0..45 {
-            rt.frame(1.0 / 60.0);
-        }
-        let (op1, sc1) = card_opacity_and_scale(&rt, gen1);
-        assert!(
-            op1 >= 0.99 && sc1 >= 0.99,
-            "Open #1 rendered card must reach full opacity & scale, got opacity={op1} scale={sc1}"
-        );
-
-        // 2. Close -> Reopen under `release_gpu_when_closed` (`rt.settle_all()` before Frame 1,
-        //    no intermediate frame drawn while closed).
-        rt.update(|s, _| s.close());
-        rt.update(|s, _| s.reset_for_open());
-        let gen2 = rt.state.open_generation;
-        assert_eq!(gen2, gen1.wrapping_add(1));
-        rt.settle_all();
-        rt.frame(0.0);
-        for _ in 0..45 {
-            rt.frame(1.0 / 60.0);
-        }
-        let (op2, sc2) = card_opacity_and_scale(&rt, gen2);
-        assert!(
-            op2 >= 0.99 && sc2 >= 0.99,
-            "Open #2 (settled reopen) rendered card must reach full opacity & scale, got opacity={op2} scale={sc2}"
-        );
-
-        // 3. Close -> Reopen under Reduce Motion (no spatial scale pop, full opacity reached).
-        rt.update(|s, _| s.close());
-        rt.update(|s, _| {
-            s.set_reduce_motion(true);
-            s.reset_for_open();
-        });
-        let gen3 = rt.state.open_generation;
-        assert_eq!(gen3, gen2.wrapping_add(1));
-        rt.frame(0.0);
-        for _ in 0..30 {
-            rt.frame(1.0 / 60.0);
-        }
-        let (op3, sc3) = card_opacity_and_scale(&rt, gen3);
-        assert!(
-            op3 >= 0.99 && (sc3 - 1.0).abs() < 0.001,
-            "Open #3 (reduce_motion) must reach opacity=1.0 with scale=1.0, got opacity={op3} scale={sc3}"
-        );
-    }
-
-    #[test]
-    fn spotlight_trailing_clear_button_visibility_and_click_resets_query() {
-        use rune::{Env, Runtime};
-
-        let queries = Arc::new(Mutex::new(Vec::<String>::new()));
-        let q_cb = Arc::clone(&queries);
-        let mut st = SpotlightState::new(SpotlightCallbacks {
-            on_query_change: Some(Arc::new(move |q| {
-                q_cb.lock().unwrap().push(q.to_string());
-            })),
-            ..Default::default()
-        });
-        st.snap_open_settled();
-
-        let mut rt = Runtime::new(
-            st,
-            spotlight_view,
-            (SPOTLIGHT_WIDTH_DIP, 240.0),
-            Env::new(true, 1.5),
-        );
-        rt.frame(0.0);
-        assert!(
-            rt.find("spotlight-clear-btn").is_none(),
-            "clear button must stay hidden while query is empty"
-        );
-
-        rt.update(|s, _| {
-            s.set_query("24 * 24");
-            s.set_results(
-                vec![SpotlightResultItem::new("calc", "Calculator", "App")],
-                Some("576".to_string()),
-            );
-        });
-        rt.frame(1.0 / 60.0);
-        let (cx, cy) = rt
-            .find("spotlight-clear-btn")
-            .expect("clear button visible when query non-empty");
-        rt.pointer_move(cx, cy);
-        rt.pointer_down(cx, cy);
-        rt.pointer_up(cx, cy);
-        rt.frame(1.0 / 60.0);
-
-        assert!(rt.state.query_text().is_empty());
-        assert!(rt.state.query.focused);
-        assert!(rt.state.results.is_empty());
-        assert!(rt.state.calculator_result.is_none());
-        assert_eq!(queries.lock().unwrap().as_slice(), &[""]);
-        assert!(rt.find("spotlight-clear-btn").is_none());
-    }
-
-    #[test]
-    fn spotlight_sync_query_change_updates_results_before_immediate_enter() {
-        let activated = Arc::new(Mutex::new(Vec::<String>::new()));
-        let act_cb = Arc::clone(&activated);
-
-        let mut st = SpotlightState::new(SpotlightCallbacks {
-            on_query_change_sync: Some(Arc::new(|q| {
-                let items = match q {
-                    "term" => vec![SpotlightResultItem::new("app:terminal", "Terminal", "App")],
-                    _ => vec![SpotlightResultItem::new("win:old", "Old Window", "Open Window")],
-                };
-                (items, None)
-            })),
-            on_activate_result: Some(Arc::new(move |id| {
-                act_cb.lock().unwrap().push(id.to_string());
-            })),
-            ..Default::default()
-        });
-        st.set_results(
-            vec![SpotlightResultItem::new("win:old", "Old Window", "Open Window")],
-            None,
-        );
-        st.query.replace_text("term");
-        st.selected_index = 0;
-        st.dispatch_query_change();
-        st.activate_selected();
-
-        assert_eq!(activated.lock().unwrap().as_slice(), &["app:terminal"]);
-    }
-}
+mod tests;
