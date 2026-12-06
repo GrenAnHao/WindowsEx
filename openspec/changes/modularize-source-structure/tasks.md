@@ -26,12 +26,12 @@
 
 每个工作包的通用验证：`cargo gc clippy -p <crate> --all-targets -- -D warnings`、`cargo gc test -p <crate>`、`cargo gc test -p shell-app --test architecture_lints`；拆分前后 `cargo gc test -p <crate> -- --list` 测试名集合一致；`git diff -M --color-moved` 只含移动。
 
-- [ ] 5.1 机械外移：20 个超长内联测试移到 `tests.rs`；`tray/tests/part_1~3.rs` 按主题拆分改名；5 个模块根的实现移到具名子模块；16 个超长测试文件按主题拆分。验证：通用验证通过，基线中 `inline-test`、`name` 条目清空。
-- [ ] 5.2 拆分超过 1,000 行的生产文件（按 crate 分包，`tray` 最后）。验证：通用验证通过，对应 `src` 条目删除。
-- [ ] 5.3 拆分超过 150 行的生产函数（超过 500 行的 22 个单独成包，`fn main` 优先），每拆完一个就删掉它的豁免属性。验证：通用验证通过，`long-fn-allows` 降到 0。
-- [ ] 5.4 合并全部工作包分支，重新收紧基线。验证：`cargo gc check --workspace` 通过，基线只剩 `tray/core*.rs` 相关豁免或为空。
+- [x] 5.1 机械外移：20 个超长内联测试移到 `tests.rs`；`tray/tests/part_1~3.rs` 按主题拆分改名；5 个模块根的实现移到具名子模块；16 个超长测试文件按主题拆分。验证：通用验证通过，基线中 `inline-test`、`name` 条目清空。
+- [x] 5.2 拆分超过 1,000 行的生产文件（按 crate 分包，`tray` 最后）。验证：通用验证通过，对应 `src` 条目删除。
+- [x] 5.3 拆分超过 150 行的生产函数（超过 500 行的 22 个单独成包，`fn main` 优先），每拆完一个就删掉它的豁免属性。验证：通用验证通过，`long-fn-allows` 降到 0。
+- [x] 5.4 合并全部工作包分支，重新收紧基线。验证：`cargo gc check --workspace` 通过，基线只剩 `tray/core*.rs` 相关豁免或为空。
 
 ## 6. 验证与归档
 
-- [ ] 6.1 Level 3 门禁：`cargo gc clippy --workspace --all-targets -- -D warnings`、`cargo gc test --workspace`、`cargo gc build --workspace --release --target-dir target\release-verify`。验证：结果写入合并说明；已知无关失败 `query_user_notification_state_returns_valid_enum_and_wires_policy` 单独标注。
+- [x] 6.1 Level 3 门禁：`cargo gc clippy --workspace --all-targets -- -D warnings`、`cargo gc test --workspace`、`cargo gc build --workspace --release --target-dir target\release-verify`。验证：结果写入合并说明；已知无关失败 `query_user_notification_state_returns_valid_enum_and_wires_policy` 单独标注。
 - [ ] 6.2 `openspec validate modularize-source-structure --strict` 通过，用户确认后归档。验证：`openspec/specs/workspace-structure/spec.md` 出现新要求，生产文件上限为 1,000 行。
