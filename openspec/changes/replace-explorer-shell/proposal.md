@@ -54,7 +54,7 @@
 - **`crates/shell-win32`**: `tray`（真托盘模式）、`explorer_guard`（按模式分支）、`appbar`（自己处理 AppBar 消息）、新增 `session`（就绪信号、启动项）。
 - **`crates/shell-app`**: `cli.rs`（新参数）、启动序列按模式分支、桌面窗口。
 - **`AGENTS.md`**: §1 重写。
-- **参考实现**：`E:\Coding\demo\wpn-takeover\src\tray.rs`、`bar.rs`（托盘、AppBar、就绪信号的实测协议）。
+- **参考实现**：`prototype/wpn-takeover/src/tray.rs`、`bar.rs`（托盘、AppBar、就绪信号的实测协议）。
 - **关联**：托盘气泡交给 `wpn-notification-takeover` 的横幅队列。
 - **顺序**：Spike 先做，不依赖其他 change；正式实现排在 `optimize-project-structure` 任务 1.7（`tray.rs` 拆目录）之后。
 - **风险**：shell 起不来会黑屏。由守护进程回退、`HKCU` 隔离、测试账户三层兜底。

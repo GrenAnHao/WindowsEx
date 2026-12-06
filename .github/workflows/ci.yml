@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-ci:
+    name: Windows Clippy, Tests & Release Build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rune-mac-shell
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Verify rune submodule checkout
+        working-directory: .
+        run: |
+          if (-not (Test-Path "rune-mac-shell/vendor/rune/crates/rune/Cargo.toml")) {
+            throw "Missing rune submodule checkout at rune-mac-shell/vendor/rune"
+          }
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rune-mac-shell -> target
+
+      - name: Run workspace clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run architecture lints
+        run: cargo test -p shell-app --test architecture_lints
+
+      - name: Run tray-tap-dll tests
+        run: cargo test -p tray-tap-dll
+
+      - name: Run macos-optical library tests
+        run: cargo test -p macos-optical --lib
+
+      - name: Run shell-ui library tests
+        run: cargo test -p shell-ui --lib
+
+      - name: Run macos-kit library tests
+        run: cargo test -p macos-kit --lib
+
+      - name: Verify Release binaries build
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo build --release -p shell-app -p tray-tap-dll
+          foreach ($bin in @("target/release/shell-app.exe", "target/release/tray_tap.dll")) {
+            if (-not (Test-Path $bin)) {
+              throw "Expected release binary not found: $bin"
+            }
+          }

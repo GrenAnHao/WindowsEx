@@ -76,7 +76,7 @@
 
 ### D2. Win11 26200 x64 `SHELLTRAYDATA` 逐字节偏移锁定（单一事实源）
 
-经 `E:\Coding\demo\wpn-takeover\src\tray.rs` 与 `E:\Coding\demo\demo\README-tray.md` 在 Win11 25H2 Build 26200.9974 x64 实测验证，`WM_COPYDATA`（`cds.dwData == 1`，`cds.cbData >= 40`）载荷精确布局如下（Little-Endian）：
+经独立原型（`prototype/wpn-takeover/src/tray.rs` 与 `README-tray.md`）在 Win11 25H2 Build 26200.9974 x64 实测验证，`WM_COPYDATA`（`cds.dwData == 1`，`cds.cbData >= 40`）载荷精确布局如下（Little-Endian）：
 
 | 偏移（Byte） | 长度（Byte） | 字段名 | 类型 / 语义 | 解析约束 |
 |---|---:|---|---|---|

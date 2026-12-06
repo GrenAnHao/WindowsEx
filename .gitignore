@@ -18,3 +18,6 @@ desktop.ini
 
 # Local logs
 *.log
+
+# Local Figma reference renders & JSON trees (excluded from public repo for size & IP)
+docs/macos27-audit/

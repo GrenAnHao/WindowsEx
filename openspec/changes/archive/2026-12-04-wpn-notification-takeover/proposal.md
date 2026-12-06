@@ -8,7 +8,7 @@
 - `crates/shell-app/src/os_services/notifications.rs` 的 `UserNotificationListener` 在无包身份时直接返回 `None`。
 - 系统原生横幅照常弹出，和本壳的 Liquid Glass 风格不一致。
 
-`E:\Coding\demo\wpn-takeover` 已在无包身份、无管理员权限下验证了完整链路，延迟约 20–45 ms，空闲零开销：
+`prototype/wpn-takeover` 已在无包身份、无管理员权限下验证了完整链路，延迟约 20–45 ms，空闲零开销：
 
 ```
 应用发 Toast → WpnUserService

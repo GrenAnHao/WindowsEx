@@ -22,7 +22,7 @@
 
 ## 3. 真托盘（排在 `optimize-project-structure` 1.7 之后）
 
-参考源：`E:\Coding\demo\wpn-takeover\src\tray.rs`、`bar.rs`，`E:\Coding\demo\demo\README-tray.md`。
+参考源：`prototype/wpn-takeover/src/tray.rs`、`bar.rs`，`prototype/README-tray.md`。
 
 - [ ] 3.1 用 demo 偏移表校正 `parse_shell_tray_copydata` / `parse_notify_icon_rect_query`（4 字节句柄、`dwStateMask`、`guidItem`、`szInfo`/`szInfoTitle`）；单测用 demo 抓到的真实载荷字节作固定样本。
 - [ ] 3.2 Shell 模式图标表：`NIM_ADD/MODIFY/DELETE/SETVERSION/SETFOCUS` 语义按 design D4；`CopyIcon` 持有副本；单测覆盖返回值与增量合并。

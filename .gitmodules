@@ -1,4 +1,4 @@
 [submodule "rune-mac-shell/vendor/rune"]
 	path = rune-mac-shell/vendor/rune
-	url = https://github.com/GrenAnHao/WindowsEx-rune.git
-	branch = windowsex-dev
+	url = https://github.com/anomalyco/rune.git
+	branch = dev

@@ -1,6 +1,6 @@
 # Tasks: `wpn-notification-takeover`
 
-参考源：`E:\Coding\demo\wpn-takeover\src\{datasink,wpndb,pipeline,toastxml,activate,model}.rs`。
+参考源：`prototype/wpn-takeover/src/{datasink,wpndb,pipeline,toastxml,activate,model}.rs`。
 
 ## 0. 本机复核
 

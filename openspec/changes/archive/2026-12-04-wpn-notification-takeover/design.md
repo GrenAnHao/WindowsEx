@@ -2,7 +2,7 @@
 
 ## Context
 
-参考实现：`E:\Coding\demo\wpn-takeover`（`windows` 0.58，edition 2021，`ffi.rs` 手写 `#[link] extern`）。项目约束与它不同，不能原样拷贝：
+参考实现：`prototype/wpn-takeover`（`windows` 0.58，edition 2021，`ffi.rs` 手写 `#[link] extern`）。项目约束与它不同，不能原样拷贝：
 
 | demo 做法 | 项目约束（AGENTS.md） | 移植做法 |
 |---|---|---|

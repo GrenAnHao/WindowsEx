@@ -49,9 +49,9 @@ explorer 当 shell 时还会做很多事，换掉后要自己补或接受缺失�
 
 独立小 crate，不依赖 `rune`/`wgpu`，编译和运行都轻，自身出错概率低。
 
-### D4：真托盘宿主（按 `E:\Coding\demo` 实测协议移植）
+### D4：真托盘宿主（按独立原型实测协议移植）
 
-参考：`E:\Coding\demo\wpn-takeover\src\tray.rs`（2,151 行）、`bar.rs`，协议文档 `E:\Coding\demo\demo\README-tray.md`（Win11 26200 x64 实测）。
+参考：`prototype/wpn-takeover/src/tray.rs`（2,151 行）、`bar.rs`，协议文档 `prototype/README-tray.md`（Win11 26200 x64 实测）。
 
 **来源与去向**
 

@@ -1,6 +1,6 @@
 # Tasks: 轻量只读托盘旁路（`tray-readonly-tap`）
 
-> 并发拆解约定：阶段 1（`tap-dll`：`crates/tray-tap-dll/`）与阶段 2（`tap-host`：`crates/shell-win32/src/tray/`）共享 `design.md` D2–D4 逐字节锁定的协议与共享内存布局，文件边界完全隔离，可由两位 worker 并行实施；阶段 3 进行 `shell-app` 集成与静态门禁落地；阶段 4 执行全工作区 Tier 3 门禁与真机桌面冒烟。全流程严禁使用裸 `cargo` / `cargo clean`（统一在 `E:\Coding\WindowsEx\rune-mac-shell` 下使用 `cargo gc`），严禁修改 `crates/shell-win32/src/tray/core.rs`，严禁终止 `explorer.exe`。
+> 并发拆解约定：阶段 1（`tap-dll`：`crates/tray-tap-dll/`）与阶段 2（`tap-host`：`crates/shell-win32/src/tray/`）共享 `design.md` D2–D4 逐字节锁定的协议与共享内存布局，文件边界完全隔离，可由两位 worker 并行实施；阶段 3 进行 `shell-app` 集成与静态门禁落地；阶段 4 执行全工作区 Tier 3 门禁与真机桌面冒烟。全流程严禁使用裸 `cargo` / `cargo clean`（统一在 `rune-mac-shell` 下使用 `cargo gc`），严禁修改 `crates/shell-win32/src/tray/core.rs`，严禁终止 `explorer.exe`。
 
 ## 1. 极简只读旁路 DLL（`crates/tray-tap-dll`，可与阶段 2 并行）
 
