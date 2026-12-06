@@ -14,17 +14,15 @@ use macos_kit::tokens::sizes::{
     ControlSize, MENU_CORNER_RADIUS_DIP, NOTIFICATION_CORNER_RADIUS_DIP, POPOVER_CORNER_RADIUS_DIP,
 };
 use macos_kit::tokens::typography::{MacTextRole, MacTextStyleExt, MacTypography, TextEmphasis};
-use macos_kit::{ControlState, MacLanguage};
+use macos_kit::{ControlState, MacLanguage, MacTheme};
 use rune::{Color, El, col, el, icon, row, text};
 
 use crate::stage::{page_header, stage_card};
 use crate::state::{StudioPageId, StudioState};
 
 /// Renders the Foundations reference page.
-#[allow(clippy::too_many_lines)]
 pub fn build(state: &StudioState) -> El {
     let theme = &state.theme;
-    let palette = theme.palette();
 
     let ic_diff_toggle = MacSwitch::new(state.foundations_ic_diff)
         .key("found-ic-diff")
@@ -39,132 +37,127 @@ pub fn build(state: &StudioState) -> El {
         Some(ic_diff_toggle),
     );
 
-    // 1. 8 GlassTiers (balanced 4×2 concentric squircle grid — never stadium-pill text squeezing)
-    let build_glass_card = |tier: GlassTier| -> El {
-        let spec = tier.spec();
-        let radius = match tier {
-            GlassTier::Menu => MENU_CORNER_RADIUS_DIP,
-            GlassTier::Popover => POPOVER_CORNER_RADIUS_DIP,
-            GlassTier::Notification => NOTIFICATION_CORNER_RADIUS_DIP,
-            GlassTier::Small
-            | GlassTier::SmallTinted
-            | GlassTier::SmallInactive
-            | GlassTier::MediumLarge
-            | GlassTier::MagnifyLens => 18.0,
-        };
-        let pill_badge = match tier {
-            GlassTier::Small => Some(
-                apply_liquid_glass(
-                    el().size(48.0, 19.0).radius(1000.0).center().child(
-                        text(theme.tr("Pill", "胶囊"))
-                            .font(MacTypography::single_line(MacTextRole::Caption2, true))
-                            .color(palette.label_primary),
-                    ),
-                    GlassTier::Small,
-                    theme,
-                )
-                .radius(1000.0),
-            ),
-            GlassTier::MagnifyLens => Some(
-                // Stack the crystal lens droplet directly on top of a miniature Tahoe aurora bar
-                // using explicit absolute coordinates so optical refraction shines cleanly inside
-                // the 56×24 slot with zero horizontal overflow.
-                el().size(56.0, 24.0)
-                    .child(
-                        el().absolute(2.0, 6.0)
-                            .size(52.0, 12.0)
-                            .radius(6.0)
-                            .linear_gradient(
-                                1.57,
-                                [
-                                    (0.0, srgb_rgba(0, 136, 255, 0.92)),
-                                    (1.0, srgb_rgba(191, 90, 242, 0.92)),
-                                ],
-                            ),
-                    )
-                    .child(
-                        apply_liquid_glass(
-                            el().absolute(7.0, 1.0)
-                                .size(42.0, 22.0)
-                                .radius(1000.0)
-                                .child(
-                                    el().pin(Some(2.0), Some(1.5), Some(2.0), None)
-                                        .h(9.0)
-                                        .radius(1000.0)
-                                        .gradient(
-                                            Color::WHITE.alpha(if theme.dark { 0.62 } else { 0.86 }),
-                                            Color::TRANSPARENT,
-                                        ),
-                                ),
-                            GlassTier::MagnifyLens,
-                            theme,
-                        )
-                        .radius(1000.0),
-                    ),
-            ),
-            _ => None,
-        };
-        let (title_fg, sub_fg) = if tier == GlassTier::SmallTinted {
-            (Color::WHITE, Color::WHITE.alpha(0.84))
-        } else {
-            (palette.label_primary, palette.label_secondary)
-        };
-        let mut top_row = row().w_full().justify_between().center_y().child(
-            text(tier.name())
-                .font(MacTypography::single_line(MacTextRole::Headline, false))
-                .color(title_fg),
-        );
-        if let Some(sample) = pill_badge {
-            top_row = top_row.child(sample);
-        }
-        apply_elevation_shadow(
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(header)
+        .child(materials_card(state))
+        .child(colors_card(state))
+        .child(typography_card(state))
+        .child(vectors_card(state))
+}
+
+fn glass_tier_card(theme: &MacTheme, tier: GlassTier) -> El {
+    let palette = theme.palette();
+    let spec = tier.spec();
+    let radius = match tier {
+        GlassTier::Menu => MENU_CORNER_RADIUS_DIP,
+        GlassTier::Popover => POPOVER_CORNER_RADIUS_DIP,
+        GlassTier::Notification => NOTIFICATION_CORNER_RADIUS_DIP,
+        GlassTier::Small
+        | GlassTier::SmallTinted
+        | GlassTier::SmallInactive
+        | GlassTier::MediumLarge
+        | GlassTier::MagnifyLens => 18.0,
+    };
+    let pill_badge = match tier {
+        GlassTier::Small => Some(
             apply_liquid_glass(
-                col()
-                    .grow(1.0)
-                    .min_w(140.0)
-                    .h(82.0)
-                    .px(12.0)
-                    .py(11.0)
-                    .radius(radius)
-                    .justify_between()
-                    .child(top_row)
-                    .child(
-                        text(format!(
-                            "frost {:.0} · ref {:.0}/{:.2}",
-                            spec.frost_sigma,
-                            spec.refraction_radius,
-                            spec.refraction_intensity,
-                        ))
-                        .font(MacTypography::single_line(MacTextRole::Caption1, false).tabular_nums())
-                        .color(sub_fg)
-                        .truncate(),
-                    ),
-                tier,
+                el().size(48.0, 19.0).radius(1000.0).center().child(
+                    text(theme.tr("Pill", "胶囊"))
+                        .font(MacTypography::single_line(MacTextRole::Caption2, true))
+                        .color(palette.label_primary),
+                ),
+                GlassTier::Small,
                 theme,
             )
-            .radius(radius),
-            FloatingElevation::Popover,
-            theme.dark,
-        )
+            .radius(1000.0),
+        ),
+        GlassTier::MagnifyLens => Some(
+            // Stack the crystal lens droplet directly on top of a miniature Tahoe aurora bar
+            // using explicit absolute coordinates so optical refraction shines cleanly inside
+            // the 56×24 slot with zero horizontal overflow.
+            el().size(56.0, 24.0)
+                .child(
+                    el().absolute(2.0, 6.0)
+                        .size(52.0, 12.0)
+                        .radius(6.0)
+                        .linear_gradient(
+                            1.57,
+                            [
+                                (0.0, srgb_rgba(0, 136, 255, 0.92)),
+                                (1.0, srgb_rgba(191, 90, 242, 0.92)),
+                            ],
+                        ),
+                )
+                .child(
+                    apply_liquid_glass(
+                        el().absolute(7.0, 1.0)
+                            .size(42.0, 22.0)
+                            .radius(1000.0)
+                            .child(
+                                el().pin(Some(2.0), Some(1.5), Some(2.0), None)
+                                    .h(9.0)
+                                    .radius(1000.0)
+                                    .gradient(
+                                        Color::WHITE.alpha(if theme.dark { 0.62 } else { 0.86 }),
+                                        Color::TRANSPARENT,
+                                    ),
+                            ),
+                        GlassTier::MagnifyLens,
+                        theme,
+                    )
+                    .radius(1000.0),
+                ),
+        ),
+        _ => None,
     };
-    // Balanced 4×2 grid for all 8 official `GlassTier::ALL` (incl. `SmallTinted` & `SmallInactive`).
-    let glass_grid = col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .children(GlassTier::ALL[..4].iter().copied().map(&build_glass_card)),
+    let (title_fg, sub_fg) = if tier == GlassTier::SmallTinted {
+        (Color::WHITE, Color::WHITE.alpha(0.84))
+    } else {
+        (palette.label_primary, palette.label_secondary)
+    };
+    let mut top_row = row().w_full().justify_between().center_y().child(
+        text(tier.name())
+            .font(MacTypography::single_line(MacTextRole::Headline, false))
+            .color(title_fg),
+    );
+    if let Some(sample) = pill_badge {
+        top_row = top_row.child(sample);
+    }
+    apply_elevation_shadow(
+        apply_liquid_glass(
+            col()
+                .grow(1.0)
+                .min_w(140.0)
+                .h(82.0)
+                .px(12.0)
+                .py(11.0)
+                .radius(radius)
+                .justify_between()
+                .child(top_row)
+                .child(
+                    text(format!(
+                        "frost {:.0} · ref {:.0}/{:.2}",
+                        spec.frost_sigma,
+                        spec.refraction_radius,
+                        spec.refraction_intensity,
+                    ))
+                    .font(MacTypography::single_line(MacTextRole::Caption1, false).tabular_nums())
+                    .color(sub_fg)
+                    .truncate(),
+                ),
+            tier,
+            theme,
         )
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .children(GlassTier::ALL[4..].iter().copied().map(&build_glass_card)),
-        );
+        .radius(radius),
+        FloatingElevation::Popover,
+        theme.dark,
+    )
+}
 
-    // 10 Official Materials (Light 5 + Dark 5) — 5 equal columns in 1 single row (no 4+1 orphan)
+fn material_thickness_rows(theme: &MacTheme) -> El {
+    let palette = theme.palette();
     let mut mat_rows = col().w_full().gap(12.0);
     for (label_mode, dark_mode) in [
         (theme.tr("Materials — Light (blur 60pt)", "材质阶梯 — 浅色 (60pt)"), false),
@@ -239,8 +232,12 @@ pub fn build(state: &StudioState) -> El {
                 .child(swatch_strip),
         );
     }
+    mat_rows
+}
 
-    let edge_bento_row = row()
+fn scroll_edge_and_bento_row(theme: &MacTheme) -> El {
+    let palette = theme.palette();
+    row()
         .w_full()
         .gap(12.0)
         .child(
@@ -334,9 +331,30 @@ pub fn build(state: &StudioState) -> El {
                 ),
             true,
             theme,
-        ));
+        ))
+}
 
-    let materials_card = stage_card(
+/// Section 1: 8 `GlassTier`s + 10 official Materials + ScrollEdge / Bento surfaces.
+fn materials_card(state: &StudioState) -> El {
+    let theme = &state.theme;
+    // Balanced 4×2 grid for all 8 official `GlassTier::ALL` (incl. `SmallTinted` & `SmallInactive`).
+    let glass_grid = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .children(GlassTier::ALL[..4].iter().copied().map(|t| glass_tier_card(theme, t))),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .children(GlassTier::ALL[4..].iter().copied().map(|t| glass_tier_card(theme, t))),
+        );
+
+    stage_card(
         theme.tr(
             "8 Liquid Glass Tiers (incl. SmallTinted & SmallInactive) & 10 Materials",
             "8 档 Liquid Glass（含 SmallTinted / SmallInactive）与 10 档官方 Materials",
@@ -350,61 +368,49 @@ pub fn build(state: &StudioState) -> El {
             .w_full()
             .gap(14.0)
             .child(glass_grid)
-            .child(mat_rows)
-            .child(edge_bento_row),
-    );
+            .child(material_thickness_rows(theme))
+            .child(scroll_edge_and_bento_row(theme)),
+    )
+}
 
-    // 2. 13 Accents (incl. Gray — balanced 7 + 6 rows) + 7 _Control BG + 63 Colors (+ IC Diff)
-    let build_accent_tile = |acc: MacAccent| -> El {
-        let std_c = acc.color(theme.dark, false);
-        let vib_c = acc.vibrant(theme.dark, false);
-        let ic_c = acc.color(theme.dark, true);
-        let label = match theme.language {
-            MacLanguage::En => acc.label_en(),
-            MacLanguage::Zh => acc.label_zh(),
-        };
-        col()
-            .grow(1.0)
-            .min_w(68.0)
-            .padding(7.0)
-            .radius(9.0)
-            .fill(palette.fill_quaternary)
-            .gap(5.0)
-            .child(
-                row()
-                    .gap(3.0)
-                    .child(el().size(16.0, 16.0).radius(4.0).fill(std_c))
-                    .child(el().size(16.0, 16.0).radius(4.0).fill(vib_c))
-                    .child(
-                        el().size(16.0, 16.0)
-                            .radius(4.0)
-                            .fill(ic_c)
-                            .border(theme.hairline_dip(), palette.label_tertiary),
-                    ),
-            )
-            .child(
-                text(label)
-                    .font(MacTypography::single_line(MacTextRole::Caption1, false))
-                    .color(palette.label_primary)
-                    .truncate(),
-            )
+fn accent_tile(theme: &MacTheme, acc: MacAccent) -> El {
+    let palette = theme.palette();
+    let std_c = acc.color(theme.dark, false);
+    let vib_c = acc.vibrant(theme.dark, false);
+    let ic_c = acc.color(theme.dark, true);
+    let label = match theme.language {
+        MacLanguage::En => acc.label_en(),
+        MacLanguage::Zh => acc.label_zh(),
     };
-    let accent_row = col()
-        .w_full()
-        .gap(8.0)
+    col()
+        .grow(1.0)
+        .min_w(68.0)
+        .padding(7.0)
+        .radius(9.0)
+        .fill(palette.fill_quaternary)
+        .gap(5.0)
         .child(
             row()
-                .w_full()
-                .gap(8.0)
-                .children(MacAccent::ALL[..7].iter().copied().map(&build_accent_tile)),
+                .gap(3.0)
+                .child(el().size(16.0, 16.0).radius(4.0).fill(std_c))
+                .child(el().size(16.0, 16.0).radius(4.0).fill(vib_c))
+                .child(
+                    el().size(16.0, 16.0)
+                        .radius(4.0)
+                        .fill(ic_c)
+                        .border(theme.hairline_dip(), palette.label_tertiary),
+                ),
         )
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .children(MacAccent::ALL[7..].iter().copied().map(&build_accent_tile)),
-        );
+            text(label)
+                .font(MacTypography::single_line(MacTextRole::Caption1, false))
+                .color(palette.label_primary)
+                .truncate(),
+        )
+}
 
+fn control_bg_roles_row(state: &StudioState) -> El {
+    let theme = &state.theme;
     let roles = [
         ("Bordered", ControlBgRole::Bordered, false),
         ("Prominent", ControlBgRole::Prominent, true),
@@ -436,7 +442,12 @@ pub fn build(state: &StudioState) -> El {
             ),
         );
     }
+    ctrl_bg_row
+}
 
+fn semantic_colors_grid(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let palette = theme.palette();
     let mut colors_grid = row().w_full().gaps(8.0, 8.0).flex_wrap();
     for entry in MAC_COLOR_ENTRIES {
         let std_c = entry.resolve(theme.dark, false);
@@ -483,8 +494,29 @@ pub fn build(state: &StudioState) -> El {
                 ),
         );
     }
+    colors_grid
+}
 
-    let colors_card = stage_card(
+/// Section 2: 13 Accents + 7 `_Control BG` roles + 63 semantic colors.
+fn colors_card(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let accent_row = col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .children(MacAccent::ALL[..7].iter().copied().map(|a| accent_tile(theme, a))),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .children(MacAccent::ALL[7..].iter().copied().map(|a| accent_tile(theme, a))),
+        );
+
+    stage_card(
         theme.tr(
             "63 Colors (+ IC Diff), 13 Accents (incl. Gray) & 7 _Control BG Roles",
             "63 语义色（含 IC 对比）、13 强调色（含灰色）与 7 组 _Control BG",
@@ -498,11 +530,15 @@ pub fn build(state: &StudioState) -> El {
             .w_full()
             .gap(12.0)
             .child(accent_row)
-            .child(ctrl_bg_row)
-            .child(colors_grid),
-    );
+            .child(control_bg_roles_row(state))
+            .child(semantic_colors_grid(state)),
+    )
+}
 
-    // 3. 22 Official Text Styles
+/// Section 3: 22 Official Text Styles.
+fn typography_card(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let palette = theme.palette();
     let mut type_rows = col().w_full().gap(6.0);
     for role in MacTextRole::ALL {
         let reg = MacTypography::style_for(role, TextEmphasis::Regular);
@@ -541,7 +577,7 @@ pub fn build(state: &StudioState) -> El {
         );
     }
 
-    let typography_card = stage_card(
+    stage_card(
         theme.tr("22 Official Text Styles (11 Roles × Regular / Emphasized)", "22 项官方排版阶梯（11 层级 × 常规 / 强调）"),
         Some(theme.tr(
             "Includes OpenType tabular lining figures ('tnum' 1) for stable numeric alignment.",
@@ -549,9 +585,13 @@ pub fn build(state: &StudioState) -> El {
         )),
         theme,
         type_rows,
-    );
+    )
+}
 
-    // 4. 45 MacIcon + 21 PointerKind Vector Grids
+/// Section 4: 48 `MacIcon` + 21 `PointerKind` Vector Grids.
+fn vectors_card(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let palette = theme.palette();
     let mut icon_grid = row().w_full().gaps(8.0, 8.0).flex_wrap();
     for (idx, (name, ic)) in MacIcon::ALL.iter().enumerate() {
         let sel = state.selected_icon_idx == idx;
@@ -641,7 +681,7 @@ pub fn build(state: &StudioState) -> El {
         "Default"
     };
 
-    let vectors_card = stage_card(
+    stage_card(
         theme.tr("48 Pure Vector MacIcons & 21 Official PointerKinds", "48 枚纯矢量 SF 风格图标与 21 种官方 macOS 光标"),
         Some(&format!(
             "{}: {}  |  {}: {}",
@@ -656,14 +696,5 @@ pub fn build(state: &StudioState) -> El {
             .gap(12.0)
             .child(icon_grid)
             .child(ptr_grid),
-    );
-
-    col()
-        .w_full()
-        .gap(16.0)
-        .child(header)
-        .child(materials_card)
-        .child(colors_card)
-        .child(typography_card)
-        .child(vectors_card)
+    )
 }
