@@ -11,7 +11,6 @@ src 2346 crates/macos-kit/src/containers/list_table.rs
 src 1959 crates/macos-kit/src/containers/scroll.rs
 src 1289 crates/macos-kit/src/interaction.rs
 src 2212 crates/macos-kit/src/materials.rs
-src 2219 crates/macos-kit/src/overlays/alert_sheet.rs
 src 1461 crates/macos-kit/src/tokens/colors.rs
 src 1343 crates/macos-kit/src/tokens/glass.rs
 src 2046 crates/shell-app/src/app/dock_compositor.rs
@@ -43,7 +42,7 @@ test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
 test 2722 crates/shell-ui/tests/visual_baseline.rs
-long-fn-allows 13 macos-kit
+long-fn-allows 11 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 8 shell-ui
