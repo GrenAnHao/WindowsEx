@@ -4,6 +4,9 @@
 
 A macOS 27 Liquid Glass desktop shell overlay for Windows 11 (22H2–25H2), built with Rust, [Rune](https://github.com/anomalyco/rune), DirectComposition `HostBackdrop`, and `wgpu` (DirectX 12).
 
+![WindowsEx Desktop Overview](docs/assets/shell-desktop-overview.png)
+*Headless `shell-app` desktop showcase: top MenuBar with live tray integration, floating Liquid Glass Dock with Gaussian hover magnification, and Sequoia Bento Control Center.*
+
 ## Features
 
 - **Liquid Glass MenuBar & Dock**: Top 28 DIP MenuBar with AppBar work-area reservation, system tray integration, and floating Bottom Dock with Gaussian icon magnification, spring animations, Smart Auto-Hide, fullscreen dodge, and drag-and-drop pinning/reordering.
@@ -13,6 +16,39 @@ A macOS 27 Liquid Glass desktop shell overlay for Windows 11 (22H2–25H2), buil
 - **Multi-Monitor & Per-Monitor DPI v2**: Independent MenuBar hosts, dynamic Dock monitor migration, mixed-DPI scaling, and negative-coordinate secondary display support.
 - **Accessibility & Localization**: Supports Windows `Reduce Transparency` and `Reduce Motion` preferences, light/dark themes, and seamless Chinese (`zh-CN`) / English (`en-US`) switching.
 - **Non-Destructive `ExplorerGuard`**: Safely hides and restores the native taskbar without ever killing `explorer.exe` or touching `Winlogon` registry entries.
+
+## Showcase
+
+All screenshots below are rendered directly by the project's headless `wgpu` pipeline (`shell-app` and `macos-kit-studio`).
+
+### Desktop Shell (`shell-app`)
+
+| Bento Control Center & Sub-Sheets | Adaptive Themes & Accessibility (`Reduce Transparency`) |
+| :---: | :---: |
+| ![Control Center and Floating Sheets](docs/assets/shell-control-center.png) | ![Dark, Light, and Reduce Transparency Comparison](docs/assets/shell-themes-accessibility.png) |
+| **Main Panel · Bluetooth Sheet · Wi-Fi Password Drawer** — Single-pass Liquid Glass backdrop with depth-dimmed modal sheets, live hardware metrics, and bilingual switcher. | **Dark Liquid Glass · Light Liquid Glass · Reduce Transparency** — Automatic light/dark adaptation and crisp opaque matte fallback when Windows *Reduce Transparency* is enabled. |
+
+### Design System & Optical Lab (`macos-kit-studio`)
+
+| 1:1 Component Alignment & Live Refraction Strip | Real-Time Optical & Physics Lab (Snell Refraction) |
+| :---: | :---: |
+| ![macos-kit-studio Overview](docs/assets/studio-overview-dark.png) | ![macos-kit-studio Optical Lab](docs/assets/studio-optical-lab.png) |
+| Pure declarative Rune `macos-kit` tokens & controls benchmarked 1:1 alongside an interactive 2-pass `wgpu` refraction testbed. | Interactive `Free Lens` specimen over 45° calibration stripes with 4× nearest-neighbor loupe, UV displacement readout, and 2D Snell ray cross-section. |
+
+| Light Theme Overlays, Banners & Mini HUD | Bilingual Chrome, Glass Toolbar Islands & Sidebars |
+| :---: | :---: |
+| ![macos-kit-studio Light Overlays](docs/assets/studio-overlays-light.png) | ![macos-kit-studio Containers ZH](docs/assets/studio-containers-zh.png) |
+| Context menus, 12-way conjoined popovers, alerts, floating toast banners, and Mini HUDs in light appearance. | Native-feeling window chrome, traffic lights, discrete circular glass toolbar islands, and scrollable sidebars with soft edge feathering (`zh-CN` / `en-US`). |
+
+Try the interactive workbench or capture headless snapshots yourself:
+
+```powershell
+# Launch the interactive macos-kit-studio workbench
+cargo run --release -p macos-kit-studio
+
+# Or render a headless Optical Lab PNG without opening a window
+cargo run --release -p macos-kit-studio -- --page motion-lab --dark --lab-backdrop rainbow --lab-specimen free-lens --lab-lock 1.0 --window-size 1440x900 --scale 1.25 --snap optical-lab.png
+```
 
 ## Workspace Architecture
 

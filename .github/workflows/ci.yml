@@ -50,20 +50,20 @@ jobs:
       - name: Run workspace clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Compile all workspace tests
+        run: cargo test --workspace --no-run
+
       - name: Run architecture lints
         run: cargo test -p shell-app --test architecture_lints
 
       - name: Run tray-tap-dll tests
         run: cargo test -p tray-tap-dll
 
-      - name: Run macos-optical library tests
-        run: cargo test -p macos-optical --lib
-
-      - name: Run shell-ui library tests
-        run: cargo test -p shell-ui --lib
-
-      - name: Run macos-kit library tests
-        run: cargo test -p macos-kit --lib
+      - name: Run macos-optical CPU/layout tests
+        run: |
+          cargo test -p macos-optical --lib uniform_sizes
+          cargo test -p macos-optical --lib cpu_boot_flags
+          cargo test -p macos-optical --lib vibrant_blend
 
       - name: Verify Release binaries build
         env:

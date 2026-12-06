@@ -4,6 +4,9 @@
 
 面向 Windows 11（22H2–25H2）的 macOS 27 Liquid Glass 桌面壳覆盖层，基于 Rust、[Rune](https://github.com/anomalyco/rune)、DirectComposition `HostBackdrop` 与 `wgpu`（DirectX 12）构建。
 
+![WindowsEx 桌面全景实机演示](docs/assets/shell-desktop-overview.png)
+*`shell-app` 无头实机演示：顶部 MenuBar 与实时系统托盘、底部高斯放大悬浮 Liquid Glass Dock，以及右上角 Sequoia Bento 控制中心。*
+
 ## 核心特性
 
 - **Liquid Glass MenuBar 与 Dock**：顶部 28 DIP 菜单栏（含 AppBar 工作区预留与实时系统托盘）；底部悬浮 Dock 支持高斯放大动画、弹簧物理交互、智能自动隐藏、全屏窗口避让与图标拖拽固定/重排。
@@ -13,6 +16,39 @@
 - **多显示器与混合 DPI 支持**：支持副屏独立菜单栏、Dock 跨屏动态迁移、负坐标显示器以及 Per-Monitor DPI v2。
 - **无障碍与双语本地化**：完整响应 Windows「降低透明度」与「减弱动态效果」系统设置、亮/暗主题自适应，以及中文（`zh-CN`）/ 英文（`en-US`）无缝切换。
 - **安全可逆的 `ExplorerGuard`**：不结束 `explorer.exe`、不篡改 `Winlogon` 注册表，随时可一键无残留还原系统原生状态。
+
+## 实机演示
+
+以下全部截图均由 `shell-app` 与 `macos-kit-studio` 的无头 `wgpu` 渲染管线直接输出。
+
+### 桌面壳（`shell-app`）
+
+| Sequoia Bento 控制中心与二级浮出 Sheet | 深浅主题与无障碍对比（降低透明度） |
+| :---: | :---: |
+| ![控制中心与二级面板](docs/assets/shell-control-center.png) | ![深色、亮色与降低透明度模式对比](docs/assets/shell-themes-accessibility.png) |
+| **主面板 · 蓝牙设备 Sheet · Wi-Fi 密码抽屉** — 单域磨砂玻璃背景、父级景深压暗、实时硬件读数与中文/英文原地切换。 | **暗色玻璃 · 亮色玻璃 · 降低透明度实底** — 自适应深浅背景极性，开启 Windows「降低透明度」后自动切换高对比实色底板。 |
+
+### 设计系统与光学实验室（`macos-kit-studio`）
+
+| 1:1 控件对账台与实时折射测试带 | Liquid Glass 光学与物理实验室（Snell 折射） |
+| :---: | :---: |
+| ![macos-kit-studio 控件总览](docs/assets/studio-overview-dark.png) | ![macos-kit-studio 光学实验室](docs/assets/studio-optical-lab.png) |
+| 纯声明式 Rune `macos-kit` 控件库 1:1 视觉对账，底部附带实时双 Pass `wgpu` 透镜折射交互测试条。 | `Free Lens` 透镜置于 45° 高对比标尺之上，提供 4× 最近邻像素放大镜、实时 UV 偏移读数与 2D Snell 光线截面图。 |
+
+| 亮色主题浮层、通知横幅与 Mini HUD | 中文界面、工具条玻璃孤岛与侧边栏容器 |
+| :---: | :---: |
+| ![macos-kit-studio 亮色浮层](docs/assets/studio-overlays-light.png) | ![macos-kit-studio 中文容器](docs/assets/studio-containers-zh.png) |
+| 亮色主题下的上下文菜单、12 向无缝气泡弹窗、警告框、悬浮通知横幅与音量/亮度 Mini HUD。 | 窗口顶栏红绿灯、离散圆形玻璃工具条孤岛、5 标签检查器与边缘柔和羽化滚动侧边栏（支持 `zh-CN` / `en-US`）。 |
+
+欢迎亲自启动交互式工作台或运行无头渲染命令行体验：
+
+```powershell
+# 启动交互式 macos-kit-studio 组件与光学实验室工作台
+cargo run --release -p macos-kit-studio
+
+# 或通过无头模式直接渲染光学实验室 PNG 截图
+cargo run --release -p macos-kit-studio -- --page motion-lab --dark --lab-backdrop rainbow --lab-specimen free-lens --lab-lock 1.0 --window-size 1440x900 --scale 1.25 --snap optical-lab.png
+```
 
 ## 工作区结构
 
