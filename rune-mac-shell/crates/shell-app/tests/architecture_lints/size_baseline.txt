@@ -13,7 +13,6 @@ src 1235 crates/macos-kit/src/chrome/sidebar.rs
 src 2555 crates/macos-kit/src/chrome/window.rs
 src 2346 crates/macos-kit/src/containers/list_table.rs
 src 1959 crates/macos-kit/src/containers/scroll.rs
-src 182 crates/macos-kit/src/controls/mod.rs
 src 1285 crates/macos-kit/src/controls/button.rs
 src 2708 crates/macos-kit/src/controls/field.rs
 src 1039 crates/macos-kit/src/controls/popup.rs
