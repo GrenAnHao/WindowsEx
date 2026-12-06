@@ -34,153 +34,160 @@ pub fn stage_heading_colors(backdrop: StudioBackdrop, theme: &MacTheme) -> (Colo
     (pal.label_primary, pal.label_secondary, pal.label_tertiary)
 }
 
+fn build_vivid_dark_backdrop() -> El {
+    // Lush full-viewport nocturnal Lake Tahoe aurora mesh (top + mid + lower fields)
+    // providing rich color refraction for InWindowBlur Liquid Glass surfaces.
+    el().key("stage-backdrop-vivid")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .linear_gradient(
+            2.35,
+            [
+                (0.0, srgb_rgba(14, 29, 64, 1.0)),
+                (0.48, srgb_rgba(34, 24, 72, 1.0)),
+                (1.0, srgb_rgba(16, 32, 58, 1.0)),
+            ],
+        )
+        .child(
+            el().pin(Some(-80.0), Some(-90.0), None, None)
+                .size(660.0, 620.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(24, 152, 255, 0.78)),
+                        (0.55, srgb_rgba(0, 122, 255, 0.34)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+        .child(
+            el().pin(None, Some(-60.0), Some(-60.0), None)
+                .size(620.0, 560.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(52, 216, 224, 0.56)),
+                        (0.55, srgb_rgba(40, 180, 210, 0.22)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+        .child(
+            el().pin(Some(240.0), Some(180.0), None, None)
+                .size(680.0, 600.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(191, 90, 242, 0.56)),
+                        (0.52, srgb_rgba(255, 55, 118, 0.28)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+        .child(
+            el().pin(Some(-40.0), None, None, Some(-100.0))
+                .size(640.0, 540.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(48, 209, 152, 0.50)),
+                        (0.55, srgb_rgba(10, 132, 255, 0.24)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+        .child(
+            el().pin(None, None, Some(-50.0), Some(-90.0))
+                .size(660.0, 540.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(255, 92, 132, 0.54)),
+                        (0.55, srgb_rgba(110, 86, 245, 0.28)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+}
+
+fn build_vivid_light_backdrop() -> El {
+    // Luminous sunlit Tahoe sky & alpine lake pastel-vivid watercolor mesh.
+    el().key("stage-backdrop-vivid")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .linear_gradient(
+            2.25,
+            [
+                (0.0, srgb_rgba(182, 222, 255, 1.0)),
+                (0.52, srgb_rgba(246, 214, 238, 1.0)),
+                (1.0, srgb_rgba(196, 238, 240, 1.0)),
+            ],
+        )
+        .child(
+            el().pin(Some(-60.0), Some(-60.0), None, None)
+                .size(640.0, 580.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(0, 146, 255, 0.52)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+        .child(
+            el().pin(None, Some(80.0), Some(-40.0), None)
+                .size(620.0, 580.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(255, 136, 92, 0.46)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+        .child(
+            el().pin(Some(220.0), None, None, Some(-80.0))
+                .size(660.0, 540.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(52, 211, 153, 0.40)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+        .child(
+            el().pin(None, None, Some(140.0), Some(-60.0))
+                .size(560.0, 520.0)
+                .radial_gradient(
+                    [0.5, 0.5],
+                    0.5,
+                    [
+                        (0.0, srgb_rgba(168, 85, 247, 0.34)),
+                        (1.0, Color::TRANSPARENT),
+                    ],
+                ),
+        )
+}
+
 /// Renders one of the 4 switchable procedural stage backdrops (zero raw PNG files).
-#[allow(clippy::too_many_lines)]
 pub fn build_backdrop(backdrop: StudioBackdrop, theme_dark: bool) -> El {
     match backdrop {
         StudioBackdrop::VividTahoeWallpaper => {
             if theme_dark {
-                // Lush full-viewport nocturnal Lake Tahoe aurora mesh (top + mid + lower fields)
-                // providing rich color refraction for InWindowBlur Liquid Glass surfaces.
-                el().key("stage-backdrop-vivid")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .linear_gradient(
-                        2.35,
-                        [
-                            (0.0, srgb_rgba(14, 29, 64, 1.0)),
-                            (0.48, srgb_rgba(34, 24, 72, 1.0)),
-                            (1.0, srgb_rgba(16, 32, 58, 1.0)),
-                        ],
-                    )
-                    .child(
-                        el().pin(Some(-80.0), Some(-90.0), None, None)
-                            .size(660.0, 620.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(24, 152, 255, 0.78)),
-                                    (0.55, srgb_rgba(0, 122, 255, 0.34)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
-                    .child(
-                        el().pin(None, Some(-60.0), Some(-60.0), None)
-                            .size(620.0, 560.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(52, 216, 224, 0.56)),
-                                    (0.55, srgb_rgba(40, 180, 210, 0.22)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
-                    .child(
-                        el().pin(Some(240.0), Some(180.0), None, None)
-                            .size(680.0, 600.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(191, 90, 242, 0.56)),
-                                    (0.52, srgb_rgba(255, 55, 118, 0.28)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
-                    .child(
-                        el().pin(Some(-40.0), None, None, Some(-100.0))
-                            .size(640.0, 540.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(48, 209, 152, 0.50)),
-                                    (0.55, srgb_rgba(10, 132, 255, 0.24)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
-                    .child(
-                        el().pin(None, None, Some(-50.0), Some(-90.0))
-                            .size(660.0, 540.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(255, 92, 132, 0.54)),
-                                    (0.55, srgb_rgba(110, 86, 245, 0.28)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
+                build_vivid_dark_backdrop()
             } else {
-                // Luminous sunlit Tahoe sky & alpine lake pastel-vivid watercolor mesh.
-                el().key("stage-backdrop-vivid")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .linear_gradient(
-                        2.25,
-                        [
-                            (0.0, srgb_rgba(182, 222, 255, 1.0)),
-                            (0.52, srgb_rgba(246, 214, 238, 1.0)),
-                            (1.0, srgb_rgba(196, 238, 240, 1.0)),
-                        ],
-                    )
-                    .child(
-                        el().pin(Some(-60.0), Some(-60.0), None, None)
-                            .size(640.0, 580.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(0, 146, 255, 0.52)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
-                    .child(
-                        el().pin(None, Some(80.0), Some(-40.0), None)
-                            .size(620.0, 580.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(255, 136, 92, 0.46)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
-                    .child(
-                        el().pin(Some(220.0), None, None, Some(-80.0))
-                            .size(660.0, 540.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(52, 211, 153, 0.40)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
-                    .child(
-                        el().pin(None, None, Some(140.0), Some(-60.0))
-                            .size(560.0, 520.0)
-                            .radial_gradient(
-                                [0.5, 0.5],
-                                0.5,
-                                [
-                                    (0.0, srgb_rgba(168, 85, 247, 0.34)),
-                                    (1.0, Color::TRANSPARENT),
-                                ],
-                            ),
-                    )
+                build_vivid_light_backdrop()
             }
         }
         StudioBackdrop::PureWhite => el()
