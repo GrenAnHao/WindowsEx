@@ -39,7 +39,6 @@ src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
 src 1895 crates/shell-ui/src/toast_banner.rs
 src 2975 crates/shell-win32/src/appbar.rs
-src 1407 crates/shell-win32/src/dock_click.rs
 src 2215 crates/shell-win32/src/dock_store.rs
 src 1311 crates/shell-win32/src/genie_fsm.rs
 src 1245 crates/shell-win32/src/genie_guards.rs
