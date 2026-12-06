@@ -32,6 +32,72 @@ use super::tracker::{NOTIFICATION_CB_VTBL, NotificationCbObject, TrayNotifyConne
 use super::types::{COPYDATA_APPBAR, COPYDATA_TRAY_GET_RECT, COPYDATA_TRAY_NOTIFY, DEFAULT_TRAY_CALLBACK_MSG, EXPLORER_BLUETOOTH_TRAY_GUID, EXPLORER_SAFELY_REMOVE_HARDWARE_GUID, ExplorerAllowlistedTrayGuid, NIF_GUID_FLAG, NIF_ICON_FLAG, NIF_MESSAGE_FLAG, NIF_STATE_FLAG, NIF_TIP_FLAG, PNG_MAGIC, SELF_REGISTRY_WRITE_DEBOUNCE_MS, SHELL_TRAY_DATA_SIGNATURE, WM_TRAY_DRAIN_PROXY, default_tooltip_for_explorer_guid, explorer_allowlisted_fallback_target, is_bluetooth_notification_area_enabled_value, monotonic_ms_now, remaining_self_write_debounce_ms};
 use super::uia::{ExplorerUiaMatch, ExplorerUiaTrayHint, TRAY_UIA_OVERFLOW_FAST_POLL_MS, TRAY_UIA_OVERFLOW_POLL_MS, TRAY_UIA_OVERFLOW_WAIT_MS, TRAY_UIA_XAML_READY_WAIT_MS, decode_explorer_rect_lresults, escape_tray_label, find_explorer_tray_content_bridge, is_uia_tray_icon_element, match_explorer_uia_hint_status, match_overflow_entry_by_anchors, matches_explorer_uia_hint, normalized_exe_label_key, query_explorer_live_uia_tray_hints_in_hosts, send_explorer_rect_probe, should_fallback_explorer_bluetooth_after_post, tray_uia_rect_matches, try_invoke_tray_icon_uia_in_hosts, uia_match_exe_stem, unescape_tray_label, with_thread_tray_uia};
 
-include!("part_1.rs");
-include!("part_2.rs");
-include!("part_3.rs");
+fn empty_tray_state_for_test() -> TrayState {
+    TrayState {
+        tap_items: HashMap::new(),
+        tap_order: Vec::new(),
+        tap_visuals: HashMap::new(),
+        tap_active: false,
+        proxy_items: HashMap::new(),
+        proxy_order: Vec::new(),
+        proxy_visuals: HashMap::new(),
+        com_items: HashMap::new(),
+        com_order: Vec::new(),
+        deleted_identities: HashSet::new(),
+        toolbar_scanner: TrayScanner::new(32),
+        png_cache: HashMap::new(),
+        path_icon_cache: HashMap::new(),
+        cached_nis_items: Vec::new(),
+        cached_ui_order_by_identity: HashMap::new(),
+        cached_promoted_by_identity: HashMap::new(),
+        cached_uia_hints: Vec::new(),
+        cached_show_all_tray_icons: false,
+        local_order_hints: HashMap::new(),
+        pending_local_override: Arc::new(Mutex::new(None)),
+        pending_blink_clears: Arc::new(Mutex::new(Vec::new())),
+        known_nis_exes: HashSet::new(),
+        last_live_nis_exes: HashSet::new(),
+        last_live_nis_pids: HashSet::new(),
+        nis_initialized: true,
+        nis_explorer_reachable: false,
+        liveness_tick_counter: 0,
+        strict_live_only: true,
+        initial_summary_logged: true,
+        last_logged_membership: Vec::new(),
+        icon_target_px: 32,
+        nis_explorer_verified_ids: HashSet::new(),
+        hermetic_nis_cache: true,
+        shared_snapshot: Arc::new(RwLock::new(Vec::new())),
+        proxy_identities: Arc::new(RwLock::new(Vec::new())),
+        on_change: Arc::new(|_| {}),
+    }
+}
+
+fn sample_entry(version: u32, callback_message: u32) -> TrayIconEntry {
+    TrayIconEntry {
+        id: "test:1".into(),
+        hwnd: 0x1234,
+        uid: 42,
+        callback_message,
+        version,
+        exe_name: "steam.exe".into(),
+        tooltip: "Steam".into(),
+        icon: None,
+        guid: None,
+        is_visible: true,
+        is_promoted: false,
+        ..Default::default()
+    }
+}
+
+mod proxy_tests;
+mod click_packing_tests;
+mod callback_probe_tests;
+mod popup_guard_tests;
+mod enumerate_tests;
+mod uia_tests;
+mod icon_tests;
+mod tracker_tests;
+mod nis_eviction_tests;
+mod nis_dedupe_tests;
+mod state_layout_tests;
