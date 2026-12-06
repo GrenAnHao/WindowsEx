@@ -65,7 +65,6 @@ src 1181 crates/shell-ui/src/i18n.rs
 src 1952 crates/shell-ui/src/menubar.rs
 src 1126 crates/shell-ui/src/optical_lab/physics.rs
 src 2127 crates/shell-ui/src/optical_lab/pipeline.rs
-src 2209 crates/shell-ui/src/popover/control_center.rs
 src 1993 crates/shell-ui/src/state/dock.rs
 src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
@@ -144,5 +143,5 @@ long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
 long-fn-allows 4 shell-compositor
-long-fn-allows 17 shell-ui
+long-fn-allows 15 shell-ui
 long-fn-allows 25 shell-win32
