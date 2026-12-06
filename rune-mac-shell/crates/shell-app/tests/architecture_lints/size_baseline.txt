@@ -136,7 +136,6 @@ test 2722 crates/shell-ui/tests/visual_baseline.rs
 test 2135 crates/shell-win32/src/tray/tests/part_1.rs
 test 2564 crates/shell-win32/src/tray/tests/part_2.rs
 test 2363 crates/shell-win32/src/tray/tests/part_3.rs
-test 1758 crates/shell-win32/tests/macos_behavior_spec.rs
 test 2015 crates/shell-win32/tests/tray_closed_loop.rs
 name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
