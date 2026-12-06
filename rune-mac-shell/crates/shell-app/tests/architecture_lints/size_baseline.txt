@@ -119,7 +119,6 @@ inline-test 268 crates/shell-app/src/os_services/wpn/wpndb.rs
 inline-test 278 crates/shell-app/src/popovers/toast_banner.rs
 inline-test 262 crates/shell-app/src/spotlight.rs
 inline-test 269 crates/shell-app/src/tray_diag.rs
-inline-test 276 crates/shell-compositor/src/toast_banner.rs
 inline-test 201 crates/shell-ui/src/spotlight.rs
 inline-test 265 crates/shell-win32/src/tray/tap_protocol.rs
 inline-test 203 crates/tray-tap-dll/src/subclass.rs
