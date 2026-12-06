@@ -1,3 +1,7 @@
+use std::path::{Path, PathBuf};
+
+use crate::window_tracker::PinnedShortcut;
+
 use super::*;
 
 #[test]
