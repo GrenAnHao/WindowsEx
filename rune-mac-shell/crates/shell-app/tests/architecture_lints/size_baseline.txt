@@ -46,7 +46,6 @@ src 1661 crates/shell-win32/src/icons/extract.rs
 src 1141 crates/shell-win32/src/icons/normalize.rs
 src 1615 crates/shell-win32/src/icons/tile_and_cache.rs
 src 2837 crates/shell-win32/src/indexer.rs
-src 2162 crates/shell-win32/src/interaction.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
 inline-test 312 crates/macos-kit/src/icons.rs
 inline-test 270 crates/macos-kit/src/interaction.rs
@@ -66,4 +65,4 @@ long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 15 shell-ui
-long-fn-allows 7 shell-win32
+long-fn-allows 5 shell-win32
