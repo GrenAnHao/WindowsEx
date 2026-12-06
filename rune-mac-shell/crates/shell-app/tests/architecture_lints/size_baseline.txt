@@ -5,7 +5,6 @@
 src 1562 crates/macos-kit-studio/src/bench.rs
 src 1467 crates/macos-kit-studio/src/main.rs
 src 1453 crates/macos-kit-studio/src/pages/motion_lab/stage.rs
-src 1324 crates/macos-kit-studio/src/pages/overlays.rs
 src 2320 crates/macos-kit-studio/src/state.rs
 src 1235 crates/macos-kit/src/chrome/sidebar.rs
 src 2555 crates/macos-kit/src/chrome/window.rs
@@ -141,7 +140,7 @@ name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
 name 0 crates/shell-win32/src/tray/tests/part_3.rs
 long-fn-allows 31 macos-kit
-long-fn-allows 25 macos-kit-studio
+long-fn-allows 22 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
 long-fn-allows 4 shell-compositor
