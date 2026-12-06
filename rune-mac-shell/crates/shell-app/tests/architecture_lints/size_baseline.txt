@@ -47,7 +47,7 @@ test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
 test 2722 crates/shell-ui/tests/visual_baseline.rs
-long-fn-allows 18 macos-kit
+long-fn-allows 17 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 8 shell-ui
