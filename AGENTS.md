@@ -12,7 +12,7 @@ Rule：使用中文回复
   3. 清单 / Win32 安全 / 里程碑交付：全量 `cargo gc clippy --workspace --all-targets -- -D warnings`、`cargo gc test --workspace` 与 Release 构建验证。
 
 ## 2. 按需加载的设计规范（已实证保留）
-建筑红线、Win32 安全边界、COM/MTA 纪律、着色器与同心圆角数值已由 `crates/shell-app/tests/architecture_lints.rs` 与 `crates/shell-ui/src/tokens.rs` 自动强制执行；仅在涉及界面视觉、玻璃材质或 macOS 控件设计判断时按需读取：
+建筑红线、Win32 安全边界、COM/MTA 纪律、着色器与同心圆角数值已由 `crates/shell-app/tests/architecture_lints/` 与 `crates/shell-ui/src/tokens.rs` 自动强制执行；仅在涉及界面视觉、玻璃材质或 macOS 控件设计判断时按需读取：
 - `.agents/skills/ui-layout-architecture/SKILL.md`：空间预算、反 AI 俗套（Anti-AI-Slop）、10% 强调色与自然文案
 - `.agents/skills/macos27-rune-spec/SKILL.md`：本地 `figma-native` MCP 导出护栏、SDF 向内折射符号规则与动态透镜交互
 - `docs/APPLE_LIQUID_GLASS_SPEC.md`：Liquid Glass 材质选型、边缘光学层次与无障碍对比度/动效直觉
