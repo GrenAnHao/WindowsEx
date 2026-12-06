@@ -13,7 +13,6 @@ src 1235 crates/macos-kit/src/chrome/sidebar.rs
 src 2555 crates/macos-kit/src/chrome/window.rs
 src 2346 crates/macos-kit/src/containers/list_table.rs
 src 1959 crates/macos-kit/src/containers/scroll.rs
-src 2049 crates/macos-kit/src/controls/slider.rs
 src 2159 crates/macos-kit/src/controls/toggle.rs
 src 1289 crates/macos-kit/src/interaction.rs
 src 2212 crates/macos-kit/src/materials.rs
@@ -136,7 +135,7 @@ test 2015 crates/shell-win32/tests/tray_closed_loop.rs
 name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
 name 0 crates/shell-win32/src/tray/tests/part_3.rs
-long-fn-allows 22 macos-kit
+long-fn-allows 19 macos-kit
 long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
