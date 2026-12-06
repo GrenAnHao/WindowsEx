@@ -21,6 +21,68 @@ use super::{
     attach_edit_hooks, build_editor_layer, caret_accent_blue, field_placeholder_color,
     field_surface, field_text_ink, field_text_style, wire_caret_blink_lens,
 };
+fn build_text_clear_button(
+    h: f32,
+    enabled: bool,
+    clear_acts: TxActionChain,
+    theme: &MacTheme,
+) -> El {
+    let sz = theme.control_size;
+    let palette = theme.palette();
+    let slot_w = (h - 8.0).clamp(12.0, 16.0);
+    let slot_h = FIELDS_SEARCH_GLYPH_LEADING.for_size(sz).min(h);
+    let glyph_sz = (FIELDS_SEARCH_GLYPH_LEADING.for_size(sz) + 1.0).min(h - 2.0);
+    let clr = el()
+        .key("clear")
+        .role("button")
+        .label(theme.tr("Clear", "清除"))
+        .size(slot_w, slot_h)
+        .center()
+        .radius(CAPSULE_RADIUS_DIP)
+        .focusable(false)
+        .disabled(!enabled)
+        .child(
+            icon(&MacIcon::XMARK_CIRCLE_FILL, glyph_sz)
+                .color(if enabled {
+                    palette.label_secondary
+                } else {
+                    palette.label_quaternary
+                })
+                .a11y_hidden(),
+        );
+    if enabled && !clear_acts.is_empty() {
+        clear_acts.apply(clr, true)
+    } else {
+        clr
+    }
+}
+
+fn wrap_text_field_label(
+    styled: El,
+    key: Option<String>,
+    label: String,
+    enabled: bool,
+    theme: &MacTheme,
+) -> El {
+    let palette = theme.palette();
+    col()
+        .key(format!("{}-wrap", key.unwrap_or_else(|| "field".into())))
+        .gap(4.0)
+        .items_start()
+        .child(
+            text(label)
+                .key("label")
+                .font(MacTypography::control_label(theme.control_size, false))
+                .color(if enabled {
+                    palette.label_primary
+                } else {
+                    palette.label_tertiary
+                })
+                .a11y_hidden(),
+        )
+        .child(styled)
+}
+
 /// Official macOS 27 single-line text field with 3-state smoked Liquid Glass surface & native GPU
 /// `#007AFF` breathing caret.
 pub struct MacTextField {
@@ -247,7 +309,6 @@ impl MacTextField {
         self
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let eff_theme = resolved_theme(theme, self.size, Some(SurfaceContext::ContentArea));
         let eff_state = effective_state(self.state, self.disabled);
@@ -383,31 +444,12 @@ impl MacTextField {
         }
 
         if show_clear {
-            let slot_w = (h - 8.0).clamp(12.0, 16.0);
-            let slot_h = FIELDS_SEARCH_GLYPH_LEADING.for_size(sz).min(h);
-            let glyph_sz = (FIELDS_SEARCH_GLYPH_LEADING.for_size(sz) + 1.0).min(h - 2.0);
-            let mut clr = el()
-                .key("clear")
-                .role("button")
-                .label(eff_theme.tr("Clear", "清除"))
-                .size(slot_w, slot_h)
-                .center()
-                .radius(CAPSULE_RADIUS_DIP)
-                .focusable(false)
-                .disabled(!enabled)
-                .child(
-                    icon(&MacIcon::XMARK_CIRCLE_FILL, glyph_sz)
-                        .color(if enabled {
-                            palette.label_secondary
-                        } else {
-                            palette.label_quaternary
-                        })
-                        .a11y_hidden(),
-                );
-            if enabled && !self.clear_acts.is_empty() {
-                clr = self.clear_acts.apply(clr, true);
-            }
-            box_row = box_row.child(clr);
+            box_row = box_row.child(build_text_clear_button(
+                h,
+                enabled,
+                self.clear_acts,
+                &eff_theme,
+            ));
         }
 
         let styled = field_surface(
@@ -422,22 +464,7 @@ impl MacTextField {
         if self.show_label
             && let Some(l) = self.label
         {
-            col()
-                .key(format!("{}-wrap", self.key.unwrap_or_else(|| "field".into())))
-                .gap(4.0)
-                .items_start()
-                .child(
-                    text(l)
-                        .key("label")
-                        .font(MacTypography::control_label(sz, false))
-                        .color(if enabled {
-                            palette.label_primary
-                        } else {
-                            palette.label_tertiary
-                        })
-                        .a11y_hidden(),
-                )
-                .child(styled)
+            wrap_text_field_label(styled, self.key, l, enabled, &eff_theme)
         } else {
             styled
         }

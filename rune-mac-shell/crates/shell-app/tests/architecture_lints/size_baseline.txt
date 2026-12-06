@@ -140,7 +140,7 @@ test 2015 crates/shell-win32/tests/tray_closed_loop.rs
 name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
 name 0 crates/shell-win32/src/tray/tests/part_3.rs
-long-fn-allows 31 macos-kit
+long-fn-allows 28 macos-kit
 long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app

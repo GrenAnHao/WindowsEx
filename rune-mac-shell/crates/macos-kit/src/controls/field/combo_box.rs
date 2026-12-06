@@ -29,6 +29,167 @@ use super::{
     build_editor_layer, caret_accent_blue, field_placeholder_color, field_surface, field_text_ink,
     field_text_style, wire_caret_blink_lens,
 };
+type ComboSelectCb = Rc<dyn Fn(usize, String) -> ControlActs>;
+
+struct ComboMenuArgs<'a> {
+    trigger_key: String,
+    width: Option<f32>,
+    options: Vec<String>,
+    current_text: &'a str,
+    select_cb: Option<ComboSelectCb>,
+    close_cb: Option<Box<dyn FnOnce(El) -> El>>,
+    theme: &'a MacTheme,
+}
+
+fn combo_divider_color(theme: &MacTheme, enabled: bool) -> Color {
+    if !enabled {
+        if theme.dark {
+            srgb_rgba(255, 255, 255, 0.06)
+        } else {
+            srgb_rgba(0, 0, 0, 0.06)
+        }
+    } else if theme.high_contrast {
+        if theme.dark {
+            srgb_rgba(255, 255, 255, 0.24)
+        } else {
+            srgb_rgba(0, 0, 0, 0.22)
+        }
+    } else if theme.dark {
+        srgb_rgba(255, 255, 255, 0.10)
+    } else {
+        srgb_rgba(0, 0, 0, 0.10)
+    }
+}
+
+fn build_combo_right_compartment(
+    h: f32,
+    radius: f32,
+    open: bool,
+    enabled: bool,
+    field_focused: bool,
+    toggle_acts: TxActionChain,
+    theme: &MacTheme,
+) -> (El, El, f32) {
+    let sz = theme.control_size;
+    let palette = theme.palette();
+    let btn_w = COMBO_BUTTON_WIDTH.for_size(sz);
+    let chev_sz = COMBO_CHEVRON_FONT_SIZE.for_size(sz);
+    let inner_h = (h - 2.0).max(8.0);
+    let divider = el()
+        .key("combo-divider")
+        .w(1.0)
+        .h(inner_h)
+        .fill(combo_divider_color(theme, enabled))
+        .a11y_hidden();
+
+    let inner_r = (radius - 1.0).max(0.0);
+    let chev_color = if !enabled {
+        palette.label_quaternary
+    } else if open || field_focused {
+        palette.label_primary
+    } else {
+        palette.label_secondary
+    };
+    let mut btn = el()
+        .key("combo-button")
+        .role("button")
+        .label(theme.tr("Show options", "显示选项"))
+        .size(btn_w, inner_h)
+        .mr(1.0)
+        .center()
+        .corners([0.0, inner_r, inner_r, 0.0])
+        .continuous_corners()
+        .focusable(false)
+        .disabled(!enabled)
+        .child(
+            icon(&MacIcon::CHEVRON_DOWN, chev_sz)
+                .key("combo-chevron")
+                .color(chev_color)
+                .a11y_hidden(),
+        );
+    if enabled {
+        if open {
+            btn = btn.fill(hover_overlay_color(theme));
+        } else {
+            btn = btn.hover(hover_overlay_color(theme));
+        }
+        btn = toggle_acts.apply(btn, true);
+    }
+    (divider, btn, btn_w)
+}
+
+fn push_combo_menu(args: ComboMenuArgs<'_>, layer: &mut Vec<El>) {
+    let theme = args.theme;
+    let palette = theme.palette();
+    let sz = theme.control_size;
+    let item_h = MENU_HEIGHT.for_size(sz);
+    let item_style = MacTypography::control_label(sz, false);
+    let item_top_pad =
+        single_line_text_optical_top_pad_at_scale(item_h, item_style, theme.safe_dpi_scale());
+    let mut list = col()
+        .key(format!("{}-menu", args.trigger_key))
+        .role("listbox")
+        .focus_group()
+        .focus_return(args.trigger_key.clone())
+        .w(args.width.unwrap_or(220.0))
+        .px(MENU_PAD_X_DIP * 0.5)
+        .py(MENU_PAD_Y_DIP)
+        .gap(2.0)
+        .radius(MENU_CORNER_RADIUS_DIP)
+        .anchored_fit(args.trigger_key, Side::Bottom, Align::Start, 4.0)
+        .transition(rune::Transition::none())
+        .transition_motion(
+            MacMotion::resolve_anim(SPRING_MENU_OPEN, theme.reduce_motion),
+            MacMotion::resolve_anim(SPRING_MENU_OPEN, theme.reduce_motion),
+        );
+    list = apply_liquid_glass(list, GlassTier::Menu, theme);
+    list = apply_elevation_shadow(list, FloatingElevation::Popover, theme.dark);
+    if let Some(close) = args.close_cb {
+        list = close(list);
+    }
+
+    let count = args.options.len();
+    for (i, opt) in args.options.into_iter().enumerate() {
+        let selected = args.current_text == opt;
+        let mut item = row()
+            .key(format!("combo-opt-{i}"))
+            .role("option")
+            .label(opt.clone())
+            .focusable(true)
+            .focus_selected(selected)
+            .position_in_set(i + 1, count)
+            .w_full()
+            .h(item_h)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(MENU_ITEM_RADIUS_DIP)
+            .focus_highlight(theme.accent_color().alpha(0.18))
+            .hover(hover_overlay_color(theme))
+            .child(
+                icon(&MacIcon::CHECKMARK, 11.0)
+                    .color(palette.label_primary)
+                    .opacity(if selected { 1.0 } else { 0.0 })
+                    .a11y_hidden(),
+            )
+            .child(
+                text(opt.clone())
+                    .font(item_style)
+                    .color(palette.label_primary)
+                    .h(item_h)
+                    .pt(item_top_pad)
+                    .align_y(Align::Start)
+                    .truncate()
+                    .a11y_hidden(),
+            );
+        if let Some(cb) = &args.select_cb {
+            item = cb(i, opt).apply(item, true);
+        }
+        list = list.child(item);
+    }
+    layer.push(list);
+}
+
 /// Official macOS 27 editable combo box with embedded `Combo Button`, 3-state smoked Liquid Glass
 /// surface, and native GPU `#007AFF` breathing caret.
 pub struct MacComboBox {
@@ -233,19 +394,15 @@ impl MacComboBox {
     }
 
     /// Builds the ComboBox trigger element and pushes its open popup menu into `layer`.
-    #[allow(clippy::too_many_lines)]
     pub fn build_with_layer(self, theme: &MacTheme, layer: &mut Vec<El>) -> El {
         let eff_theme = resolved_theme(theme, self.size, Some(SurfaceContext::ContentArea));
         let eff_state = effective_state(self.state, self.disabled);
         let enabled = eff_state != ControlState::Disabled;
-        let palette = eff_theme.palette();
         let sz = eff_theme.control_size;
 
         let h = GLOBAL_HEIGHT.for_size(sz);
         let radius = GLOBAL_RADIUS.for_size(sz);
         let inset_l = FIELDS_INSET_LEFT.for_size(sz);
-        let btn_w = COMBO_BUTTON_WIDTH.for_size(sz);
-        let chev_sz = COMBO_CHEVRON_FONT_SIZE.for_size(sz);
         let style = field_text_style(sz);
         let optical_top_pad =
             single_line_text_optical_top_pad_at_scale(h, style, eff_theme.safe_dpi_scale());
@@ -295,64 +452,15 @@ impl MacComboBox {
         // Strictly NO separate inner border or inner focus ring! Separated from the text area by
         // a subtle 1px vertical hairline (`rgba(255,255,255,0.10)` Dark / `rgba(0,0,0,0.10)` Light)
         // with the vector chevron centered on `y_mid = h * 0.5`.
-        let divider_color = if !enabled {
-            if eff_theme.dark {
-                srgb_rgba(255, 255, 255, 0.06)
-            } else {
-                srgb_rgba(0, 0, 0, 0.06)
-            }
-        } else if eff_theme.high_contrast {
-            if eff_theme.dark {
-                srgb_rgba(255, 255, 255, 0.24)
-            } else {
-                srgb_rgba(0, 0, 0, 0.22)
-            }
-        } else if eff_theme.dark {
-            srgb_rgba(255, 255, 255, 0.10)
-        } else {
-            srgb_rgba(0, 0, 0, 0.10)
-        };
-        let inner_h = (h - 2.0).max(8.0);
-        let divider = el()
-            .key("combo-divider")
-            .w(1.0)
-            .h(inner_h)
-            .fill(divider_color)
-            .a11y_hidden();
-
-        let inner_r = (radius - 1.0).max(0.0);
-        let chev_color = if !enabled {
-            palette.label_quaternary
-        } else if self.open || field_focused {
-            palette.label_primary
-        } else {
-            palette.label_secondary
-        };
-        let mut btn = el()
-            .key("combo-button")
-            .role("button")
-            .label(eff_theme.tr("Show options", "显示选项"))
-            .size(btn_w, inner_h)
-            .mr(1.0)
-            .center()
-            .corners([0.0, inner_r, inner_r, 0.0])
-            .continuous_corners()
-            .focusable(false)
-            .disabled(!enabled)
-            .child(
-                icon(&MacIcon::CHEVRON_DOWN, chev_sz)
-                    .key("combo-chevron")
-                    .color(chev_color)
-                    .a11y_hidden(),
-            );
-        if enabled {
-            if self.open {
-                btn = btn.fill(hover_overlay_color(&eff_theme));
-            } else {
-                btn = btn.hover(hover_overlay_color(&eff_theme));
-            }
-            btn = self.toggle_acts.apply(btn, true);
-        }
+        let (divider, btn, btn_w) = build_combo_right_compartment(
+            h,
+            radius,
+            self.open,
+            enabled,
+            field_focused,
+            self.toggle_acts,
+            &eff_theme,
+        );
 
         let trigger_key = self.key.clone();
         let text_to_divider_gap = 4.0_f32;
@@ -400,75 +508,18 @@ impl MacComboBox {
         );
 
         if self.open && enabled && !self.options.is_empty() {
-            let item_h = MENU_HEIGHT.for_size(sz);
-            let item_style = MacTypography::control_label(sz, false);
-            let item_top_pad = single_line_text_optical_top_pad_at_scale(
-                item_h,
-                item_style,
-                eff_theme.safe_dpi_scale(),
+            push_combo_menu(
+                ComboMenuArgs {
+                    trigger_key: self.key,
+                    width: self.width,
+                    options: self.options,
+                    current_text: &self.edit.text,
+                    select_cb: self.select_cb,
+                    close_cb: self.close_cb,
+                    theme: &eff_theme,
+                },
+                layer,
             );
-            let mut list = col()
-                .key(format!("{}-menu", self.key))
-                .role("listbox")
-                .focus_group()
-                .focus_return(trigger_key.clone())
-                .w(self.width.unwrap_or(220.0))
-                .px(MENU_PAD_X_DIP * 0.5)
-                .py(MENU_PAD_Y_DIP)
-                .gap(2.0)
-                .radius(MENU_CORNER_RADIUS_DIP)
-                .anchored_fit(trigger_key, Side::Bottom, Align::Start, 4.0)
-                .transition(rune::Transition::none())
-                .transition_motion(
-                    MacMotion::resolve_anim(SPRING_MENU_OPEN, eff_theme.reduce_motion),
-                    MacMotion::resolve_anim(SPRING_MENU_OPEN, eff_theme.reduce_motion),
-                );
-            list = apply_liquid_glass(list, GlassTier::Menu, &eff_theme);
-            list = apply_elevation_shadow(list, FloatingElevation::Popover, eff_theme.dark);
-            if let Some(close) = self.close_cb {
-                list = close(list);
-            }
-
-            let count = self.options.len();
-            for (i, opt) in self.options.into_iter().enumerate() {
-                let selected = self.edit.text == opt;
-                let mut item = row()
-                    .key(format!("combo-opt-{i}"))
-                    .role("option")
-                    .label(opt.clone())
-                    .focusable(true)
-                    .focus_selected(selected)
-                    .position_in_set(i + 1, count)
-                    .w_full()
-                    .h(item_h)
-                    .px(8.0)
-                    .gap(6.0)
-                    .center_y()
-                    .radius(MENU_ITEM_RADIUS_DIP)
-                    .focus_highlight(eff_theme.accent_color().alpha(0.18))
-                    .hover(hover_overlay_color(&eff_theme))
-                    .child(
-                        icon(&MacIcon::CHECKMARK, 11.0)
-                            .color(palette.label_primary)
-                            .opacity(if selected { 1.0 } else { 0.0 })
-                            .a11y_hidden(),
-                    )
-                    .child(
-                        text(opt.clone())
-                            .font(item_style)
-                            .color(palette.label_primary)
-                            .h(item_h)
-                            .pt(item_top_pad)
-                            .align_y(Align::Start)
-                            .truncate()
-                            .a11y_hidden(),
-                    );
-                if let Some(cb) = &self.select_cb {
-                    item = cb(i, opt).apply(item, true);
-                }
-                list = list.child(item);
-            }
-            layer.push(list);
         }
 
         trigger

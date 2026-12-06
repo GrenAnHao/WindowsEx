@@ -27,6 +27,141 @@ use super::{
     build_editor_layer, caret_accent_blue, field_placeholder_color, field_surface, field_text_ink,
     field_text_style, wire_caret_blink_lens,
 };
+struct SearchMetrics {
+    h: f32,
+    radius: f32,
+    glyph_sz: f32,
+    glyph_leading: f32,
+    inset_l: f32,
+    inset_r: f32,
+    gap: f32,
+    style: rune::TextStyle,
+    optical_top_pad: f32,
+}
+
+fn resolve_search_metrics(field: &MacSearchField, theme: &MacTheme) -> SearchMetrics {
+    let sz = theme.control_size;
+    let is_toolbar = field.style == SearchFieldStyle::ToolbarPill;
+    let is_sidebar = field.style == SearchFieldStyle::Sidebar;
+    let h = field.height.unwrap_or_else(|| {
+        if is_sidebar {
+            SIDEBAR_SEARCH_HEIGHT_DIP
+        } else {
+            GLOBAL_HEIGHT.for_size(sz)
+        }
+    });
+    let radius = field.corner_radius.unwrap_or_else(|| match field.style {
+        SearchFieldStyle::ToolbarPill => CAPSULE_RADIUS_DIP,
+        SearchFieldStyle::ContentAreaPill => CONTENT_AREA_SEARCH_RADIUS_DIP,
+        SearchFieldStyle::DialogRoundedRect => DIALOG_SEARCH_RADIUS_DIP.min(h * 0.5),
+        SearchFieldStyle::Sidebar => SIDEBAR_SEARCH_RADIUS_DIP.min(h * 0.5),
+    });
+    let glyph_sz = if is_sidebar {
+        SIDEBAR_SEARCH_GLYPH_DIP.min(h - 4.0)
+    } else {
+        FIELDS_SEARCH_GLYPH_FONT_SIZE.for_size(sz).min(h - 4.0)
+    };
+    let glyph_leading = FIELDS_SEARCH_GLYPH_LEADING.for_size(sz).min(h);
+    let (inset_l, inset_r, gap) = if is_sidebar {
+        (SIDEBAR_SEARCH_INSET_X_DIP, SIDEBAR_SEARCH_INSET_X_DIP, 6.0)
+    } else if is_toolbar {
+        match sz {
+            ControlSize::ExtraLarge => (10.0, 10.0, 6.0),
+            ControlSize::Mini => (6.0, 6.0, 4.0),
+            _ => (SIDEBAR_SEARCH_INSET_X_DIP, SIDEBAR_SEARCH_INSET_X_DIP, 5.0),
+        }
+    } else {
+        let side_in = if sz == ControlSize::Mini {
+            FIELDS_INSET_LEFT.for_size(sz)
+        } else {
+            FIELDS_INSET_LEFT.for_size(sz).max(SIDEBAR_SEARCH_INSET_X_DIP)
+        };
+        (side_in, side_in, 5.0)
+    };
+    let text_sz = if is_sidebar { ControlSize::Medium } else { sz };
+    let style = field_text_style(text_sz);
+    let optical_top_pad =
+        single_line_text_optical_top_pad_at_scale(h, style, theme.safe_dpi_scale());
+    SearchMetrics {
+        h,
+        radius,
+        glyph_sz,
+        glyph_leading,
+        inset_l,
+        inset_r,
+        gap,
+        style,
+        optical_top_pad,
+    }
+}
+
+fn build_magnifier_slot(
+    style: SearchFieldStyle,
+    metrics: &SearchMetrics,
+    color: Color,
+) -> (El, f32) {
+    let is_sidebar = style == SearchFieldStyle::Sidebar;
+    let is_toolbar = style == SearchFieldStyle::ToolbarPill;
+    let mag_box_w = if is_sidebar { 14.0 } else { 15.0_f32.min(metrics.h) };
+    let mag_box_h = if is_toolbar || is_sidebar {
+        16.0_f32.min(metrics.h)
+    } else {
+        metrics.glyph_leading
+    };
+    let slot = el()
+        .key("magnifier-slot")
+        .size(mag_box_w, mag_box_h)
+        .center()
+        .child(
+            icon(&MacIcon::SEARCH, metrics.glyph_sz)
+                .key("magnifier")
+                .color(color)
+                .a11y_hidden(),
+        )
+        .a11y_hidden();
+    (slot, mag_box_w)
+}
+
+fn build_search_clear_button(
+    h: f32,
+    glyph_leading: f32,
+    clear_color: Color,
+    enabled: bool,
+    clear_acts: TxActionChain,
+    theme: &MacTheme,
+) -> El {
+    let clr_slot_w = 16.0_f32.min(h);
+    let clr_slot_h = glyph_leading.min(h);
+    let clr_glyph_sz = (glyph_leading + 1.0).min(h - 2.0);
+    let clr_anim = MacMotion::resolve_anim(INPUT_FOCUS_SPRING, theme.reduce_motion);
+    let clr_transition = if theme.reduce_motion {
+        rune::Transition::opacity()
+    } else {
+        rune::Transition::scale(0.84)
+    };
+    let clr = el()
+        .key("clear")
+        .role("button")
+        .label(theme.tr("Clear search", "清除搜索"))
+        .size(clr_slot_w, clr_slot_h)
+        .center()
+        .radius(CAPSULE_RADIUS_DIP)
+        .focusable(false)
+        .disabled(!enabled)
+        .transition(clr_transition)
+        .transition_motion(clr_anim, clr_anim)
+        .child(
+            icon(&MacIcon::XMARK_CIRCLE_FILL, clr_glyph_sz)
+                .color(clear_color)
+                .a11y_hidden(),
+        );
+    if enabled && !clear_acts.is_empty() {
+        clear_acts.apply(clr, true)
+    } else {
+        clr
+    }
+}
+
 /// Official macOS 27.0.2 search field covering all 4 styles:
 /// - [`SearchFieldStyle::ToolbarPill`] (`r = 1000` capsule + `Active=False` Vibrant downgrade)
 /// - [`SearchFieldStyle::ContentAreaPill`] (`r = 100` pill)
@@ -267,10 +402,8 @@ impl MacSearchField {
         self
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn build(self, theme: &MacTheme) -> El {
         let is_toolbar = self.style == SearchFieldStyle::ToolbarPill;
-        let is_sidebar = self.style == SearchFieldStyle::Sidebar;
         let eff_ctx = if is_toolbar {
             SurfaceContext::OverGlass
         } else {
@@ -280,47 +413,7 @@ impl MacSearchField {
         let eff_state = effective_state(self.state, self.disabled);
         let enabled = eff_state != ControlState::Disabled;
         let palette = eff_theme.palette();
-        let sz = eff_theme.control_size;
-
-        let h = self.height.unwrap_or_else(|| {
-            if is_sidebar {
-                SIDEBAR_SEARCH_HEIGHT_DIP
-            } else {
-                GLOBAL_HEIGHT.for_size(sz)
-            }
-        });
-        let radius = self.corner_radius.unwrap_or_else(|| match self.style {
-            SearchFieldStyle::ToolbarPill => CAPSULE_RADIUS_DIP,
-            SearchFieldStyle::ContentAreaPill => CONTENT_AREA_SEARCH_RADIUS_DIP,
-            SearchFieldStyle::DialogRoundedRect => DIALOG_SEARCH_RADIUS_DIP.min(h * 0.5),
-            SearchFieldStyle::Sidebar => SIDEBAR_SEARCH_RADIUS_DIP.min(h * 0.5),
-        });
-        let glyph_sz = if is_sidebar {
-            SIDEBAR_SEARCH_GLYPH_DIP.min(h - 4.0)
-        } else {
-            FIELDS_SEARCH_GLYPH_FONT_SIZE.for_size(sz).min(h - 4.0)
-        };
-        let glyph_leading = FIELDS_SEARCH_GLYPH_LEADING.for_size(sz).min(h);
-        let (inset_l, inset_r, gap) = if is_sidebar {
-            (SIDEBAR_SEARCH_INSET_X_DIP, SIDEBAR_SEARCH_INSET_X_DIP, 6.0)
-        } else if is_toolbar {
-            match sz {
-                ControlSize::ExtraLarge => (10.0, 10.0, 6.0),
-                ControlSize::Mini => (6.0, 6.0, 4.0),
-                _ => (SIDEBAR_SEARCH_INSET_X_DIP, SIDEBAR_SEARCH_INSET_X_DIP, 5.0),
-            }
-        } else {
-            let side_in = if sz == ControlSize::Mini {
-                FIELDS_INSET_LEFT.for_size(sz)
-            } else {
-                FIELDS_INSET_LEFT.for_size(sz).max(SIDEBAR_SEARCH_INSET_X_DIP)
-            };
-            (side_in, side_in, 5.0)
-        };
-        let text_sz = if is_sidebar { ControlSize::Medium } else { sz };
-        let style = field_text_style(text_sz);
-        let optical_top_pad =
-            single_line_text_optical_top_pad_at_scale(h, style, eff_theme.safe_dpi_scale());
+        let metrics = resolve_search_metrics(&self, &eff_theme);
         let placeholder_text = normalize_placeholder_ellipsis(&self.placeholder);
 
         let ink = if is_toolbar && !self.window_active {
@@ -357,7 +450,7 @@ impl MacSearchField {
             .filter(|l| !l.is_empty())
             .unwrap_or_else(|| placeholder_text.clone());
 
-        let mut editor = text_input(&self.edit, style)
+        let mut editor = text_input(&self.edit, metrics.style)
             .single_line()
             .role("searchbox")
             .key("input")
@@ -365,12 +458,12 @@ impl MacSearchField {
             .grow(1.0)
             .shrink()
             .min_w(0.0)
-            .h(h)
-            .pt(optical_top_pad)
+            .h(metrics.h)
+            .pt(metrics.optical_top_pad)
             .align_y(Align::Start)
             .color(ink)
             .placeholder(placeholder_text, placeholder_color)
-            .placeholder_font(style)
+            .placeholder_font(metrics.style)
             .caret(Color::TRANSPARENT, sel_bg)
             .disabled(!enabled);
 
@@ -381,39 +474,23 @@ impl MacSearchField {
         editor = self.focus_acts.apply(editor, enabled);
         editor = self.key_acts.apply(editor, enabled);
 
-        let mag_box_w = if is_sidebar { 14.0 } else { 15.0_f32.min(h) };
-        let mag_box_h = if is_toolbar || is_sidebar {
-            16.0_f32.min(h)
-        } else {
-            glyph_leading
-        };
-        let magnifier = el()
-            .key("magnifier-slot")
-            .size(mag_box_w, mag_box_h)
-            .center()
-            .child(
-                icon(&MacIcon::SEARCH, glyph_sz)
-                    .key("magnifier")
-                    .color(magnifier_color)
-                    .a11y_hidden(),
-            )
-            .a11y_hidden();
-
+        let (magnifier, mag_box_w) = build_magnifier_slot(self.style, &metrics, magnifier_color);
         let show_clear = self.always_show_clear || !self.edit.text.is_empty();
         let clr_reserve_w = if show_clear {
-            16.0_f32.min(h) + gap
+            16.0_f32.min(metrics.h) + metrics.gap
         } else {
             0.0
         };
-        let avail_text_w = self
-            .width
-            .map(|w| (w - inset_l - inset_r - mag_box_w - gap - clr_reserve_w).max(16.0));
+        let avail_text_w = self.width.map(|w| {
+            (w - metrics.inset_l - metrics.inset_r - mag_box_w - metrics.gap - clr_reserve_w)
+                .max(16.0)
+        });
 
         let value_row = build_editor_layer(
             editor,
             &self.edit,
-            style,
-            h,
+            metrics.style,
+            metrics.h,
             avail_text_w,
             show_caret,
             &eff_theme,
@@ -423,10 +500,10 @@ impl MacSearchField {
 
         let mut box_row = row()
             .role("textbox")
-            .h(h)
-            .pl(inset_l)
-            .pr(inset_r)
-            .gap(gap)
+            .h(metrics.h)
+            .pl(metrics.inset_l)
+            .pr(metrics.inset_r)
+            .gap(metrics.gap)
             .center_y()
             .child(magnifier)
             .child(value_row);
@@ -440,35 +517,14 @@ impl MacSearchField {
         };
 
         if show_clear {
-            let clr_slot_w = 16.0_f32.min(h);
-            let clr_slot_h = glyph_leading.min(h);
-            let clr_glyph_sz = (glyph_leading + 1.0).min(h - 2.0);
-            let clr_anim = MacMotion::resolve_anim(INPUT_FOCUS_SPRING, eff_theme.reduce_motion);
-            let clr_transition = if eff_theme.reduce_motion {
-                rune::Transition::opacity()
-            } else {
-                rune::Transition::scale(0.84)
-            };
-            let mut clr = el()
-                .key("clear")
-                .role("button")
-                .label(eff_theme.tr("Clear search", "清除搜索"))
-                .size(clr_slot_w, clr_slot_h)
-                .center()
-                .radius(CAPSULE_RADIUS_DIP)
-                .focusable(false)
-                .disabled(!enabled)
-                .transition(clr_transition)
-                .transition_motion(clr_anim, clr_anim)
-                .child(
-                    icon(&MacIcon::XMARK_CIRCLE_FILL, clr_glyph_sz)
-                        .color(clear_color)
-                        .a11y_hidden(),
-                );
-            if enabled && !self.clear_acts.is_empty() {
-                clr = self.clear_acts.apply(clr, true);
-            }
-            box_row = box_row.child(clr);
+            box_row = box_row.child(build_search_clear_button(
+                metrics.h,
+                metrics.glyph_leading,
+                clear_color,
+                enabled,
+                self.clear_acts,
+                &eff_theme,
+            ));
         }
 
         if is_toolbar && !self.window_active {
@@ -478,7 +534,7 @@ impl MacSearchField {
                 box_row.token_motion(exit_motion),
                 &eff_theme,
                 GlassTier::SmallInactive,
-                radius,
+                metrics.radius,
                 None,
                 1.0,
             );
@@ -486,7 +542,7 @@ impl MacSearchField {
 
         field_surface(
             box_row,
-            radius,
+            metrics.radius,
             eff_state,
             false,
             self.edit.focused && enabled,
