@@ -4,7 +4,6 @@
 # Format: <kind> <value> <path-or-crate>
 src 1562 crates/macos-kit-studio/src/bench.rs
 src 1467 crates/macos-kit-studio/src/main.rs
-src 39 crates/macos-kit-studio/src/pages/mod.rs
 src 1453 crates/macos-kit-studio/src/pages/motion_lab/stage.rs
 src 1324 crates/macos-kit-studio/src/pages/overlays.rs
 src 2320 crates/macos-kit-studio/src/state.rs
