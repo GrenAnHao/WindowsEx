@@ -102,7 +102,6 @@ src 1995 crates/shell-win32/src/window_tracker/events.rs
 src 1112 crates/shell-win32/src/window_tracker/fullscreen.rs
 src 1003 crates/shell-win32/src/window_tracker/geometry.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
-inline-test 288 crates/macos-kit/src/controls/well.rs
 inline-test 312 crates/macos-kit/src/icons.rs
 inline-test 270 crates/macos-kit/src/interaction.rs
 inline-test 223 crates/macos-kit/src/overlays/menu.rs
@@ -140,7 +139,7 @@ test 2015 crates/shell-win32/tests/tray_closed_loop.rs
 name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
 name 0 crates/shell-win32/src/tray/tests/part_3.rs
-long-fn-allows 26 macos-kit
+long-fn-allows 25 macos-kit
 long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
