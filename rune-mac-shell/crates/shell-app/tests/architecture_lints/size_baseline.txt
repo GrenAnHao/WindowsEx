@@ -28,11 +28,6 @@ src 1548 crates/shell-app/src/popovers/callbacks.rs
 src 2383 crates/shell-app/src/popovers/controller.rs
 src 1046 crates/shell-app/src/popovers/menu.rs
 src 2219 crates/shell-app/src/spotlight.rs
-src 1126 crates/shell-ui/src/optical_lab/physics.rs
-src 2127 crates/shell-ui/src/optical_lab/pipeline.rs
-src 1993 crates/shell-ui/src/state/dock.rs
-src 1721 crates/shell-ui/src/state/dock_motion.rs
-src 1637 crates/shell-ui/src/state/menubar.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
 inline-test 312 crates/macos-kit/src/icons.rs
 inline-test 270 crates/macos-kit/src/interaction.rs
@@ -45,9 +40,6 @@ inline-test 269 crates/shell-app/src/tray_diag.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
 test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
-test 2788 crates/shell-ui/tests/snapshots.rs
-test 2722 crates/shell-ui/tests/visual_baseline.rs
 long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
-long-fn-allows 8 shell-ui
