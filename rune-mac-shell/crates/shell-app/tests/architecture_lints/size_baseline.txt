@@ -146,5 +146,5 @@ long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
 long-fn-allows 4 shell-compositor
-long-fn-allows 26 shell-ui
+long-fn-allows 25 shell-ui
 long-fn-allows 25 shell-win32
