@@ -87,4 +87,4 @@ long-fn-allows 18 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 15 shell-ui
-long-fn-allows 17 shell-win32
+long-fn-allows 16 shell-win32
