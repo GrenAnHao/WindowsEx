@@ -9,7 +9,6 @@ src 1235 crates/macos-kit/src/chrome/sidebar.rs
 src 2555 crates/macos-kit/src/chrome/window.rs
 src 2346 crates/macos-kit/src/containers/list_table.rs
 src 1959 crates/macos-kit/src/containers/scroll.rs
-src 1289 crates/macos-kit/src/interaction.rs
 src 2212 crates/macos-kit/src/materials.rs
 src 1734 crates/macos-kit/src/overlay_host.rs
 src 2219 crates/macos-kit/src/overlays/alert_sheet.rs
@@ -34,7 +33,6 @@ src 1993 crates/shell-ui/src/state/dock.rs
 src 1721 crates/shell-ui/src/state/dock_motion.rs
 src 1637 crates/shell-ui/src/state/menubar.rs
 inline-test 293 crates/macos-kit/src/containers/list_table.rs
-inline-test 270 crates/macos-kit/src/interaction.rs
 inline-test 223 crates/macos-kit/src/overlays/menu.rs
 inline-test 232 crates/shell-app/src/apps_launcher.rs
 inline-test 299 crates/shell-app/src/cli.rs
