@@ -38,7 +38,7 @@ use super::guards::{
     WM_MOUSELEAVE_MSG, decode_wm_dpichanged, decode_wm_windowpos, is_applying_dpi_sync,
     is_repositioning_hwnd, post_wm_app_state_updated,
 };
-use super::menu_surface::{DisplayChangeHook, DisplayChangeKind};
+use super::{menu_surface::DisplayChangeHook, setting_change::DisplayChangeKind};
 
 /// File drop payload received via `WM_DROPFILES` on the Dock window.
 #[derive(Debug, Clone, PartialEq)]

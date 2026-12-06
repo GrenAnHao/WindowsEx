@@ -56,7 +56,6 @@ src 2016 crates/shell-app/src/state/runtime.rs
 src 1945 crates/shell-compositor/src/backdrop.rs
 src 2332 crates/shell-compositor/src/genie.rs
 src 1639 crates/shell-compositor/src/hit_test/dock_subclass.rs
-src 1104 crates/shell-compositor/src/hit_test/menu_surface.rs
 src 2464 crates/shell-compositor/src/popover.rs
 src 1199 crates/shell-compositor/src/window_style.rs
 src 1731 crates/shell-ui/src/apps_launcher.rs
@@ -144,6 +143,6 @@ long-fn-allows 31 macos-kit
 long-fn-allows 26 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
-long-fn-allows 4 shell-compositor
+long-fn-allows 3 shell-compositor
 long-fn-allows 27 shell-ui
 long-fn-allows 25 shell-win32
