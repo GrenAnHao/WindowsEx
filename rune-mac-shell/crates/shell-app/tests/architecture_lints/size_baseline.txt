@@ -30,7 +30,6 @@ src 1046 crates/shell-app/src/popovers/menu.rs
 src 2219 crates/shell-app/src/spotlight.rs
 src 1731 crates/shell-ui/src/apps_launcher.rs
 src 2206 crates/shell-ui/src/dock.rs
-src 1181 crates/shell-ui/src/i18n.rs
 src 1952 crates/shell-ui/src/menubar.rs
 src 1126 crates/shell-ui/src/optical_lab/physics.rs
 src 2127 crates/shell-ui/src/optical_lab/pipeline.rs
