@@ -160,17 +160,9 @@ pub(super) fn neutral_pill_colors(selected: bool, theme: &MacTheme) -> (Color, C
 // 1. Center Top Toolbar (64 DIP): 10 Specimens + Hint + Backdrop PopUpButton + Auto Flick
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_lines)]
-fn build_center_topbar(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
+fn build_specimen_pills(state: &StudioState) -> El {
     let theme = &state.theme;
-    let ui_theme = theme
-        .with_size(ControlSize::Small)
-        .with_context(SurfaceContext::ContentArea);
-    let pal = theme.palette();
-    let zh = theme.language == MacLanguage::Zh;
     let hairline = theme.hairline_dip();
-
-    // 10 compact neutral specimen pills spanning full bar width evenly (zero clipping at 1280×820)
     let mut pills = row()
         .key("lab-specimen-pills")
         .w_full()
@@ -228,8 +220,15 @@ fn build_center_topbar(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
                 ),
         );
     }
+    pills
+}
 
-    // Real MacPopUpButton (`⌃⌄`) opening a floating 5-backdrop menu in Plane B (`overlay_layer`)
+fn build_backdrop_popup(
+    state: &StudioState,
+    ui_theme: &MacTheme,
+    overlay_layer: &mut Vec<El>,
+) -> El {
+    let zh = ui_theme.language == MacLanguage::Zh;
     let bd_options: [&str; 5] = [
         LabBackdropKind::DiagonalStripesRuler.label(zh),
         LabBackdropKind::BilingualTypography.label(zh),
@@ -237,7 +236,7 @@ fn build_center_topbar(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
         LabBackdropKind::FineCheckerboard.label(zh),
         LabBackdropKind::SplitLightDark.label(zh),
     ];
-    let backdrop_popup = MacPopUpButton::new(
+    MacPopUpButton::new(
         "lab-backdrop-popup",
         &bd_options,
         Some(state.lab_backdrop.index()),
@@ -254,21 +253,11 @@ fn build_center_topbar(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
     .on_close(|s: &mut StudioState| {
         s.lab_backdrop_menu_open = false;
     })
-    .build_with_layer(&ui_theme, overlay_layer);
+    .build_with_layer(ui_theme, overlay_layer)
+}
 
-    // Primary CTA: `[ ▶ Auto Flick ]`
-    let flick_btn = MacButton::new(ui_theme.tr("Auto Flick", "轻拂测试"))
-        .key("lab-auto-flick-btn")
-        .icon(&MacIcon::PLAY)
-        .role(ButtonRole::Prominent)
-        .size(ControlSize::Small)
-        .on_press_tx(|s: &mut StudioState, tx: &mut Tx| {
-            s.trigger_lab_auto_flick();
-            tx.wake_after(Duration::ZERO);
-        })
-        .build(&ui_theme);
-
-    let hint_text = match state.lab_specimen {
+fn specimen_hint_text(specimen: LabSpecimenKind, ui_theme: &MacTheme) -> &'static str {
+    match specimen {
         LabSpecimenKind::Switch => ui_theme.tr(
             "Click switch to toggle with live glass animation, or drag knob across track",
             "直接点击开关即触发切换动画，或按住滑块左右拖拽拉伸",
@@ -301,7 +290,31 @@ fn build_center_topbar(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
             "Click anywhere on stage to leap, or drag & flick to toss elastic droplet",
             "点击舞台任意处弹性跃迁，或拖拽甩掷体验液桥融合与果冻晃动",
         ),
-    };
+    }
+}
+
+fn build_center_topbar(state: &StudioState, overlay_layer: &mut Vec<El>) -> El {
+    let theme = &state.theme;
+    let ui_theme = theme
+        .with_size(ControlSize::Small)
+        .with_context(SurfaceContext::ContentArea);
+    let pal = theme.palette();
+
+    let pills = build_specimen_pills(state);
+    let backdrop_popup = build_backdrop_popup(state, &ui_theme, overlay_layer);
+
+    let flick_btn = MacButton::new(ui_theme.tr("Auto Flick", "轻拂测试"))
+        .key("lab-auto-flick-btn")
+        .icon(&MacIcon::PLAY)
+        .role(ButtonRole::Prominent)
+        .size(ControlSize::Small)
+        .on_press_tx(|s: &mut StudioState, tx: &mut Tx| {
+            s.trigger_lab_auto_flick();
+            tx.wake_after(Duration::ZERO);
+        })
+        .build(&ui_theme);
+
+    let hint_text = specimen_hint_text(state.lab_specimen, &ui_theme);
 
     let second_row = row()
         .w_full()

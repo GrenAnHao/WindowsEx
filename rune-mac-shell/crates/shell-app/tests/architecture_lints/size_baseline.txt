@@ -139,7 +139,7 @@ name 0 crates/shell-win32/src/tray/tests/part_1.rs
 name 0 crates/shell-win32/src/tray/tests/part_2.rs
 name 0 crates/shell-win32/src/tray/tests/part_3.rs
 long-fn-allows 31 macos-kit
-long-fn-allows 18 macos-kit-studio
+long-fn-allows 16 macos-kit-studio
 long-fn-allows 2 macos-optical
 long-fn-allows 27 shell-app
 long-fn-allows 4 shell-compositor
