@@ -126,7 +126,6 @@ inline-test 203 crates/tray-tap-dll/src/subclass.rs
 test 1902 crates/macos-kit-studio/src/tests.rs
 test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
-test 2176 crates/shell-app/tests/architecture_lints/main.rs
 test 1923 crates/shell-compositor/tests/compositor_fixes.rs
 test 2231 crates/shell-ui/src/popover/tests.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
