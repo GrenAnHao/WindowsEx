@@ -5,7 +5,6 @@
 src 1562 crates/macos-kit-studio/src/bench.rs
 src 1467 crates/macos-kit-studio/src/main.rs
 src 2320 crates/macos-kit-studio/src/state.rs
-src 2555 crates/macos-kit/src/chrome/window.rs
 src 1734 crates/macos-kit/src/overlay_host.rs
 src 2219 crates/macos-kit/src/overlays/alert_sheet.rs
 src 1092 crates/macos-kit/src/overlays/menu.rs
@@ -37,7 +36,7 @@ test 1896 crates/macos-kit/tests/macos27_pixel_regression.rs
 test 2337 crates/macos-kit/tests/visual_qa.rs
 test 2788 crates/shell-ui/tests/snapshots.rs
 test 2722 crates/shell-ui/tests/visual_baseline.rs
-long-fn-allows 9 macos-kit
+long-fn-allows 7 macos-kit
 long-fn-allows 9 macos-kit-studio
 long-fn-allows 20 shell-app
 long-fn-allows 8 shell-ui
