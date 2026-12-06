@@ -95,7 +95,6 @@ src 1228 crates/shell-win32/src/tray/proxy.rs
 src 2985 crates/shell-win32/src/tray/state.rs
 src 1286 crates/shell-win32/src/tray/tap_client.rs
 src 1389 crates/shell-win32/src/tray/tracker.rs
-src 1325 crates/shell-win32/src/tray/types.rs
 src 1558 crates/shell-win32/src/tray/uia.rs
 src 1198 crates/shell-win32/src/tray_popup_detector.rs
 src 1118 crates/shell-win32/src/window_tracker/actions.rs
