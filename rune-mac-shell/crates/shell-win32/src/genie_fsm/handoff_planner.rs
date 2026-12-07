@@ -195,24 +195,53 @@ impl GenieHandoffPlanner {
     }
 
     /// Session start (before Frame 0).
+    ///
+    /// Only pre-cloaks already-iconic windows (`self.flags.is_iconic == true`, i.e. restores
+    /// starting from the Dock). A live non-iconic window MUST remain visible until the Genie
+    /// overlay's Frame 0 has been drawn, shown, and DWM-flushed; cloaking it before Frame 0
+    /// exposes the desktop wallpaper for 1–3 frames.
     pub fn on_session_start(&mut self) -> Vec<GenieWin32Command> {
         match self.path {
+            GenieCloakPath::LayeredAlpha if self.flags.is_iconic => {
+                vec![GenieWin32Command::CloakWindow]
+            }
+            GenieCloakPath::LayeredAlpha | GenieCloakPath::Uncloakable => Vec::new(),
+        }
+    }
+
+    /// Right after Frame 0 is visibly composed on screen: hides/cloaks a visible primary window
+    /// underneath the opaque Frame-0 overlay (Path A cloaks at `LWA_ALPHA = 1`; Path B minimizes
+    /// directly).
+    pub fn on_after_frame0(&mut self, target: GenieTarget, u: f32) -> Vec<GenieWin32Command> {
+        if self.flags.is_iconic {
+            return Vec::new();
+        }
+        match self.path {
             GenieCloakPath::LayeredAlpha => vec![GenieWin32Command::CloakWindow],
+            GenieCloakPath::Uncloakable
+                if target == GenieTarget::Minimized && u <= GENIE_SETTLE_EPS_U =>
+            {
+                self.apply(GenieWin32Command::MinimizePrimaryNow);
+                vec![GenieWin32Command::MinimizePrimaryNow]
+            }
             GenieCloakPath::Uncloakable => Vec::new(),
         }
     }
 
-    /// Right after Frame 0 is on screen (Path B minimize hides the primary under the cover).
-    pub fn on_after_frame0(&mut self, target: GenieTarget, u: f32) -> Vec<GenieWin32Command> {
-        if self.path == GenieCloakPath::Uncloakable
-            && target == GenieTarget::Minimized
-            && u <= GENIE_SETTLE_EPS_U
-            && !self.flags.is_iconic
-        {
-            self.apply(GenieWin32Command::MinimizePrimaryNow);
-            return vec![GenieWin32Command::MinimizePrimaryNow];
+    /// Falls back from `LayeredAlpha` to `Uncloakable` when runtime cloaking is rejected in
+    /// [`Self::on_after_frame0`] (e.g. UIPI / `UpdateLayeredWindow`), updating any pending
+    /// deferred settle command to `PathB*`.
+    pub fn downgrade_to_uncloakable(&mut self, target: GenieTarget) {
+        if self.path == GenieCloakPath::Uncloakable {
+            return;
         }
-        Vec::new()
+        self.path = GenieCloakPath::Uncloakable;
+        if self.deferred.is_some() {
+            self.deferred = Some(GenieDeferredCommand::new(
+                self.generation,
+                Self::finalize_command_for(GenieCloakPath::Uncloakable, target),
+            ));
+        }
     }
 
     /// Per-frame planning over an integrated tick. prev_phase detects a cancelled HandoffHold.

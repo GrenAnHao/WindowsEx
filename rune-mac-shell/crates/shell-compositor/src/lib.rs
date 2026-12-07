@@ -40,10 +40,11 @@ pub use backdrop::{
 pub use genie::{
     GENIE_MESH_ROWS, GENIE_OVERLAY_EX_STYLE_BITS, GenieAnimationCallbacks, GenieHandoffCallback,
     GenieHandoffReadyPoll, GenieHandoffStrategy, GenieLiveFramePoll, GenieLook, GenieRect,
-    GenieSessionController, GenieSessionFrame, GenieSessionStep, GpuGenieOverlay,
-    HANDOFF_HOLD_DWM_ACRYLIC_COVER_MS, HandoffHoldConfig, HandoffHoldFsm, HandoffPhase,
-    HandoffReleaseReason, LiveTextureUpdate, genie_overlay_ex_style,
-    query_next_vblank_s, synthesize_genie_placeholder_bgra, wait_next_vblank,
+    GenieSessionController, GenieSessionFrame, GenieSessionStep, GenieSlotOpenParams,
+    GpuGenieCompositor, GpuGenieOverlay, HANDOFF_HOLD_DWM_ACRYLIC_COVER_MS, HandoffHoldConfig,
+    HandoffHoldFsm, HandoffPhase, HandoffReleaseReason, LiveTextureUpdate,
+    MAX_CONCURRENT_GENIE_SLOTS, genie_overlay_ex_style, query_next_vblank_s,
+    select_fastest_refresh_period_s, synthesize_genie_placeholder_bgra, wait_next_vblank,
 };
 pub use hit_test::{
     ClickThroughSubclass, DOCK_ANIM_TIMER_ID, DOCK_ANIM_TIMER_INTERVAL_MS,

@@ -1,42 +1,56 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
-use std::sync::Arc;
-
-#[cfg(test)]
 use shell_compositor::{GenieHandoffStrategy, HandoffHoldConfig, HandoffHoldFsm};
-use shell_compositor::GenieRect;
+use shell_compositor::{GenieRect, GpuGenieCompositor};
 use shell_win32::{
-    WindowActionOps, Win32WindowActionOps, WindowBgraSnapshot, focus_specific_hwnd,
-    is_live_window, is_window_minimized, minimize_foreground_app_windows, minimize_window,
-    order_minimize_hwnds_secondary_first,
+    GenieRegistry, GenieSnapshotCache, GenieTarget, MinAnimateSuppressor, Win32WindowActionOps,
+    WindowActionOps, WindowBgraSnapshot, focus_specific_hwnd, global_focus_intent_clock,
+    is_live_window, is_valid_window_snapshot_with, is_window_minimized,
+    minimize_foreground_app_windows, minimize_window, order_minimize_hwnds_secondary_first,
+    restore_or_reopen_hwnd,
 };
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::UI::WindowsAndMessaging::{
+    IsWindow, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindowAsync,
+};
 
-/// Maximum time Path A minimize polls `IsIconic(hwnd)` after posting `SC_MINIMIZE` before restoring
-/// `LayeredRestoreToken` so a hung app never stalls the Genie actor indefinitely.
+use crate::os_services::live_window_capture::capture_single_bgra_frame_with_device;
+
+use super::scheduler::{RestoreFocusDisposition, evaluate_restore_focus, evaluate_unhide_focus};
+
+pub(super) const SELF_MINIMIZE_SUPPRESS_WINDOW: Duration = Duration::from_millis(1200);
+pub(super) const PRE_CAPTURE_PRUNE_LIMIT: usize = 128;
+/// Maximum time Path B minimize (or cold Path A fallback) waits for a single fresh WGC BGRA frame.
+pub(super) const PATH_B_MINIMIZE_CAPTURE_TIMEOUT: Duration = Duration::from_millis(80);
+/// Maximum time Path A minimize polls `IsIconic(hwnd)` non-blockingly across frames after posting
+/// `SC_MINIMIZE` before releasing `LayeredRestoreToken` so a hung app never stalls or stays cloaked.
 pub(super) const MINIMIZE_SETTLE_TIMEOUT: Duration = Duration::from_millis(150);
-/// Polling interval while waiting for `IsIconic(hwnd)` during Path A minimize handoff.
+/// Polling interval used ONLY in emergency shutdown/error cleanup paths.
 pub(super) const MINIMIZE_SETTLE_POLL: Duration = Duration::from_millis(5);
+/// Idle timeout after the last Genie animation before releasing the shared D3D11
+/// `GpuGenieCompositor` device.
+pub(super) const GENIE_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Backoff after a failed `GpuGenieCompositor::new()` attempt.
+pub(super) const GENIE_OVERLAY_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+pub(super) const DELAYED_PRE_CAPTURE_DELAY: Duration = Duration::from_millis(420);
+pub(super) const PERIODIC_DEAD_HWND_PRUNE_INTERVAL: Duration = Duration::from_secs(15);
+/// Idle FSM entries linger this long (snapshot lockout bookkeeping) before the periodic prune.
+pub(super) const GENIE_FSM_IDLE_GRACE: Duration = Duration::from_secs(2);
 
 // ---------------------------------------------------------------------------
 // Pure, Testable Dual-Path Routing & Restore Orchestration
 // ---------------------------------------------------------------------------
 
-// Per-direction routing types kept for the deterministic dual-path unit tests below; the
-// unified reversible session selects its cloak path once per session (see run_genie_session).
-/// Dual-path minimize route decided purely from the layered-alpha cloak probe.
 #[cfg(test)]
 #[derive(Debug)]
 pub(super) enum GenieMinimizePath<T> {
-    /// Path A (Normal windows): cloaked at `LWA_ALPHA = 1` while staying live for 60/120fps WGC
-    /// streaming; `SC_MINIMIZE` fires at the u = 1 convergence under `MinAnimateSuppressor`.
     PathALiveCloaked { cloak_token: T },
-    /// Path B (UIPI elevated admin windows & `UpdateLayeredWindow` windows like WeChat):
-    /// captures a fresh frame and minimizes immediately after Frame 0.
     PathBImmediate,
 }
 
@@ -59,17 +73,10 @@ impl<T> GenieMinimizePath<T> {
     }
 }
 
-/// Dual-path restore route decided purely from the layered-alpha cloak probe.
 #[cfg(test)]
 #[derive(Debug)]
 pub(super) enum GenieRestorePlan<T> {
-    /// Path A (Normal windows): cloaked while `IsIconic`, restored after Frame 0, live WGC
-    /// hot-swapped mid-flight, uncloaked + focused at the u = 0 convergence.
     PathALiveCloaked { cloak_token: T },
-    /// Path B (UIPI elevated admin windows & `UpdateLayeredWindow` windows): keeps Genie overlay
-    /// at full `opacity == 1.0` covering target rect at the u = 0 convergence, triggers
-    /// `SC_RESTORE` inside [`HandoffHoldFsm`], waits for live WGC frame / `DwmFlush` / cap,
-    /// then dissolves `1.0 -> 0.0`.
     PathBOverlapHold { hold_config: HandoffHoldConfig },
 }
 
@@ -94,8 +101,6 @@ impl<T> GenieRestorePlan<T> {
     }
 }
 
-/// Unified restore routing & Path B [`HandoffHoldFsm`] driver shared by deterministic
-/// mock-ops unit tests.
 #[cfg(test)]
 #[derive(Debug)]
 pub(super) struct GenieRestoreDriver<T> {
@@ -136,8 +141,6 @@ impl<T> GenieRestoreDriver<T> {
         matches!(self.plan, GenieRestorePlan::PathBOverlapHold { .. })
     }
 
-    /// Invoked at the u = 0 convergence when Path B fires `SC_RESTORE` underneath the full-cover
-    /// Genie overlay, entering [`shell_compositor::HandoffPhase::Holding`] with `opacity == 1.0`.
     pub(super) fn on_t1_restore_triggered(&mut self) {
         self.restore_triggered = true;
         if let Some(fsm) = self.hold_fsm.as_mut() {
@@ -151,12 +154,6 @@ impl<T> GenieRestoreDriver<T> {
     }
 }
 
-/// Pure predicate determining whether a minimize request may enter Path A (cloaked live WGC)
-/// and whether Path B may spend up to `80 ms` capturing a fresh single-frame WGC snapshot.
-///
-/// Hook-originated minimizes (`!is_explicit`, e.g. titlebar `_` button / `Win+Down`) and already-
-/// minimized windows (`already_minimized`) MUST route directly to Path B without cloaking or
-/// stalling on fresh WGC capture, since the OS is already minimizing the window.
 #[inline]
 pub(super) const fn minimize_route_allows_live_wgc(
     is_explicit: bool,
@@ -192,18 +189,102 @@ pub(super) fn plan_restore_with_ledger<O: shell_win32::LayeredWindowOps + Send +
     )
 }
 
+// ---------------------------------------------------------------------------
+// Lazy GPU Compositor Lifecycle
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+pub(super) struct GenieOverlayLifecycle {
+    idle_deadline: Option<Instant>,
+    retry_after: Option<Instant>,
+}
+
+impl GenieOverlayLifecycle {
+    #[inline]
+    pub(super) fn can_attempt_create(&self, now: Instant) -> bool {
+        self.retry_after.is_none_or(|until| now >= until)
+    }
+
+    #[inline]
+    pub(super) fn note_create_failed(&mut self, now: Instant) {
+        self.retry_after = Some(now + GENIE_OVERLAY_RETRY_BACKOFF);
+        self.idle_deadline = None;
+    }
+
+    #[inline]
+    pub(super) fn note_used(&mut self, now: Instant) {
+        self.retry_after = None;
+        self.idle_deadline = Some(now + GENIE_OVERLAY_IDLE_TIMEOUT);
+    }
+
+    #[inline]
+    pub(super) fn take_expired(&mut self, now: Instant) -> bool {
+        if self.idle_deadline.is_some_and(|deadline| now >= deadline) {
+            self.idle_deadline = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    pub(super) fn idle_deadline(&self) -> Option<Instant> {
+        self.idle_deadline
+    }
+}
+
+#[inline]
+pub(super) fn compute_next_actor_deadline(
+    delayed_pre_captures: &HashMap<isize, Instant>,
+    overlay_idle_deadline: Option<Instant>,
+) -> Option<Instant> {
+    delayed_pre_captures
+        .values()
+        .copied()
+        .chain(overlay_idle_deadline)
+        .min()
+}
+
+pub(super) fn ensure_genie_compositor<'a>(
+    lifecycle: &mut GenieOverlayLifecycle,
+    compositor: &'a mut Option<GpuGenieCompositor>,
+    now: Instant,
+) -> Option<&'a mut GpuGenieCompositor> {
+    if compositor.is_none() {
+        if !lifecycle.can_attempt_create(now) {
+            return None;
+        }
+        match GpuGenieCompositor::new() {
+            Ok(c) => {
+                *compositor = Some(c);
+                lifecycle.note_used(now);
+            }
+            Err(err) => {
+                lifecycle.note_create_failed(now);
+                eprintln!("[shell-app] GpuGenieCompositor::new failed: {err}");
+                return None;
+            }
+        }
+    } else {
+        lifecycle.note_used(now);
+    }
+    compositor.as_mut()
+}
+
+// ---------------------------------------------------------------------------
+// Win32 Minimize / Restore / Unhide Helpers & Focus-Gated Handoffs
+// ---------------------------------------------------------------------------
+
 pub(super) fn minimize_hwnd_group(primary_hwnd: isize, all_hwnds: &[isize]) {
     let _ = minimize_foreground_app_windows(primary_hwnd, all_hwnds);
 }
 
-/// u = 1 convergence minimize for a Genie session: secondaries first, primary last, skipping
-/// windows an earlier commit already minimized (Path B minimizes the primary right after Frame 0),
-/// then waits for the primary to settle iconic. Returns the primary's final iconic state.
-pub(super) fn minimize_group_at_rest(primary_hwnd: isize, all_hwnds: &[isize]) -> bool {
+/// Posts non-blocking minimize commands for a Genie session (secondaries first, primary last)
+/// without sleeping; returns `true` when the primary is already iconic or dead right away.
+pub(super) fn issue_minimize_group_non_blocking(primary_hwnd: isize, all_hwnds: &[isize]) -> bool {
     for h in order_minimize_hwnds_secondary_first(primary_hwnd, all_hwnds) {
         let _ = minimize_window(h);
     }
-    wait_until_minimized(primary_hwnd, MINIMIZE_SETTLE_TIMEOUT, MINIMIZE_SETTLE_POLL);
     is_window_minimized(primary_hwnd) || !is_live_window(primary_hwnd)
 }
 
@@ -215,8 +296,7 @@ pub fn minimize_hwnd_group_direct(primary_hwnd: isize, all_hwnds: &[isize]) {
 }
 
 /// Pure, mockable abstraction over window-transition side effects used by integration tests to
-/// verify the 100% physical no-animation bypass (zero overlay activation, zero thumbnail capture,
-/// zero `SetLayeredWindowAttributes`, and bidirectional `MinAnimateSuppressor` synchronization).
+/// verify the 100% physical no-animation bypass.
 #[allow(dead_code)]
 pub trait WindowTransitionOps {
     type MinAnimateGuard;
@@ -244,7 +324,6 @@ pub trait WindowTransitionOps {
     );
 }
 
-/// Pure helper enforcing zero thumbnail captures when `animations_disabled` is `true`.
 #[allow(dead_code)]
 pub fn execute_pre_capture_with<O: WindowTransitionOps>(
     ops: &mut O,
@@ -257,8 +336,6 @@ pub fn execute_pre_capture_with<O: WindowTransitionOps>(
     ops.capture_thumbnail(hwnd)
 }
 
-/// Pure helper executing minimize transitions (or the 100% physical bypass when
-/// `animations_disabled` is `true`, minimizing secondary windows before `primary_hwnd`).
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn execute_minimize_transition_with<O: WindowTransitionOps>(
     ops: &mut O,
@@ -300,8 +377,6 @@ pub fn execute_minimize_transition_with<O: WindowTransitionOps>(
     }
 }
 
-/// Pure helper executing restore transitions (returning `true` when delayed post-restore
-/// pre-capture should be armed, `false` under the no-animation bypass).
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn execute_restore_transition_with<O: WindowTransitionOps>(
     ops: &mut O,
@@ -333,8 +408,6 @@ pub fn execute_restore_transition_with<O: WindowTransitionOps>(
     true
 }
 
-/// Pure helper executing unhide-and-focus transitions (returning `true` when delayed post-unhide
-/// pre-capture should be armed, `false` under the no-animation bypass).
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn execute_unhide_transition_with<O: WindowTransitionOps>(
     ops: &mut O,
@@ -367,8 +440,8 @@ pub fn execute_unhide_transition_with<O: WindowTransitionOps>(
     true
 }
 
-/// Polls `IsIconic(hwnd)` briefly after `SC_MINIMIZE` so Path A only uncloaks `LayeredRestoreToken`
-/// once the window has settled into its minimized state (or closed / timed out).
+/// Polls `IsIconic(hwnd)` briefly after `SC_MINIMIZE` during emergency cleanup so Path A only
+/// uncloaks `LayeredRestoreToken` once the window settles iconic (or closed / timed out).
 pub(super) fn wait_until_minimized(
     hwnd: isize,
     timeout: Duration,
@@ -387,6 +460,35 @@ pub(super) fn wait_until_minimized(
     !is_live_window(hwnd) || is_window_minimized(hwnd)
 }
 
+/// Restores a minimized window WITHOUT stealing foreground focus (`SW_SHOWNOACTIVATE`), used
+/// whenever an older restore session's `focus_gen` has been superseded by a newer user click.
+pub(crate) fn restore_window_no_activate(hwnd: isize) {
+    if hwnd == 0 || !is_live_window(hwnd) || !is_window_minimized(hwnd) {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindowAsync(HWND(hwnd as *mut c_void), SW_SHOWNOACTIVATE);
+    }
+}
+
+/// Restores `hwnd` respecting its focus-intent generation token: if `focus_gen` is still current,
+/// restores and focuses normally (`restore_or_reopen_hwnd`); otherwise restores without stealing
+/// foreground focus (`SW_SHOWNOACTIVATE`) so no minimized/invisible zombie window lingers.
+pub(super) fn restore_with_focus_gate(
+    hwnd: isize,
+    relaunch_path: Option<&Path>,
+    focus_gen: u64,
+) {
+    match evaluate_restore_focus(global_focus_intent_clock(), focus_gen) {
+        RestoreFocusDisposition::RestoreUncloakAndFocus => {
+            let _ = restore_or_reopen_hwnd(hwnd, relaunch_path);
+        }
+        RestoreFocusDisposition::RestoreUncloakWithoutFocus => {
+            restore_window_no_activate(hwnd);
+        }
+    }
+}
+
 /// Activates an already-unminimized, freshly uncloaked window without re-triggering minimize or
 /// `SW_RESTORE` animations.
 pub(super) fn focus_uncloaked_window(hwnd: isize) {
@@ -399,25 +501,134 @@ pub(super) fn focus_uncloaked_window(hwnd: isize) {
     }
     let focused = unsafe { SetForegroundWindow(h) }.as_bool();
     if !focused {
-        // Fallback to `focus_specific_hwnd` (`focus_window_hwnd`), which uses `AttachThreadInput`
-        // + `BringWindowToTop` without re-triggering minimize/restore when `!IsIconic`.
         let _ = focus_specific_hwnd(hwnd);
     }
 }
 
-pub(super) fn run_unhide_handoff(
+/// Executes an `UnhideAndFocus` handoff respecting `focus_gen`: ALWAYS unhides every window in
+/// `unhide_hwnds` (never leaving hidden zombie windows), yet ONLY raises Z-order and transfers
+/// foreground focus when `focus_gen` still matches `current_focus_intent_gen()`.
+pub(super) fn run_unhide_handoff_gated(
     focus_hwnd: isize,
     unhide_hwnds: &[isize],
     z_order_back_to_front: &[isize],
+    focus_gen: u64,
 ) {
     let mut ops = Win32WindowActionOps;
     if !unhide_hwnds.is_empty() {
         let _ = ops.unhide_windows(unhide_hwnds);
     }
-    if !z_order_back_to_front.is_empty() {
-        let _ = ops.bring_to_front_preserving_z_order(z_order_back_to_front);
+    if evaluate_unhide_focus(global_focus_intent_clock(), focus_gen).should_focus() {
+        if !z_order_back_to_front.is_empty() {
+            let _ = ops.bring_to_front_preserving_z_order(z_order_back_to_front);
+        }
+        if focus_hwnd != 0 {
+            let _ = ops.focus_window(focus_hwnd);
+        }
     }
-    if focus_hwnd != 0 {
-        let _ = ops.focus_window(focus_hwnd);
+}
+
+pub(super) fn arm_delayed_pre_capture(delayed: &mut HashMap<isize, Instant>, hwnd: isize) {
+    if hwnd != 0 {
+        delayed.insert(hwnd, Instant::now() + DELAYED_PRE_CAPTURE_DELAY);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified Reversible Session Command & Snapshot / Bypass Helpers
+// ---------------------------------------------------------------------------
+
+pub(super) enum GenieSessionCommand {
+    Minimize {
+        primary_hwnd: isize,
+        all_hwnds: Vec<isize>,
+        snapshot: Option<WindowBgraSnapshot>,
+        icon_rect: GenieRect,
+        dock_hwnd: isize,
+        duration_ms: u32,
+        is_explicit: bool,
+    },
+    Restore {
+        hwnd: isize,
+        relaunch_path: Option<PathBuf>,
+        icon_rect: GenieRect,
+        dock_hwnd: isize,
+        duration_ms: u32,
+        focus_gen: u64,
+    },
+}
+
+pub(super) fn resolve_collapse_snapshot(
+    hwnd: isize,
+    try_fresh_wgc: bool,
+    caller: Option<WindowBgraSnapshot>,
+    registry: &GenieRegistry,
+    cache: &Arc<Mutex<GenieSnapshotCache>>,
+    dev: &ID3D11Device,
+) -> Option<WindowBgraSnapshot> {
+    let accept = |snap: WindowBgraSnapshot, store: bool| {
+        if !is_valid_window_snapshot_with(registry, hwnd, &snap).is_valid() {
+            if store {
+                eprintln!(
+                    "[shell-app] Genie snapshot for 0x{hwnd:X} rejected by the integrity gate; keeping the previous texture"
+                );
+            }
+            return None;
+        }
+        if store {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert_pre_capture(hwnd, snap.clone());
+        }
+        Some(snap)
+    };
+    if let Some(snap) = caller
+        && let Some(accepted) = accept(snap, true)
+    {
+        return Some(accepted);
+    }
+    let cached = cache.lock().unwrap_or_else(|e| e.into_inner()).lookup(hwnd);
+    if let Some(snap) = cached
+        && let Some(accepted) = accept(snap, false)
+    {
+        return Some(accepted);
+    }
+    if try_fresh_wgc
+        && let Some(snap) = capture_single_bgra_frame_with_device(
+            hwnd,
+            Some(dev),
+            PATH_B_MINIMIZE_CAPTURE_TIMEOUT,
+        )
+        && let Some(accepted) = accept(snap, true)
+    {
+        return Some(accepted);
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_genie_session_bypass(
+    hwnd: isize,
+    all_hwnds: &[isize],
+    target: GenieTarget,
+    relaunch_path: Option<&Path>,
+    focus_gen: u64,
+    registry: &GenieRegistry,
+    now: Instant,
+    delayed_pre_captures: &mut HashMap<isize, Instant>,
+) {
+    {
+        let _min_anim = MinAnimateSuppressor::acquire();
+        match target {
+            GenieTarget::Minimized => minimize_hwnd_group(hwnd, all_hwnds),
+            GenieTarget::Restored => {
+                restore_with_focus_gate(hwnd, relaunch_path, focus_gen);
+            }
+        }
+    }
+    registry.settle(hwnd, now);
+    if target == GenieTarget::Restored {
+        arm_delayed_pre_capture(delayed_pre_captures, hwnd);
     }
 }

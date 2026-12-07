@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use shell_ui::is_virtual_apps_launcher_id;
@@ -216,6 +217,132 @@ impl ShellRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .try_accept(keys, now)
+    }
+
+    /// Registers a first-class launch transaction capturing current desktop HWNDs and the
+    /// pre-launch external foreground window so newly spawned windows are promoted to the
+    /// foreground unless the user deliberately switches to another window while waiting.
+    pub fn begin_launch_transaction(
+        &self,
+        target: &crate::os_services::app_activator::AppTargetSpec,
+    ) -> u64 {
+        let keys = crate::os_services::launch_tx::build_launch_tx_keys(target);
+        let existing_hwnds = self.snapshot_tracked_desktop_hwnds();
+        let origin_fg_hwnd = self.active_foreground_hwnd.load(Ordering::Acquire);
+        self.click_guards.launch_tx.begin(
+            keys,
+            existing_hwnds,
+            origin_fg_hwnd,
+            crate::os_services::launch_tx::DEFAULT_LAUNCH_TX_TTL,
+        )
+    }
+
+    /// Enriches an active launch transaction with resolved shortcut metadata keys.
+    pub fn merge_launch_tx_target_keys(
+        &self,
+        tx_id: u64,
+        target: &crate::os_services::app_activator::AppTargetSpec,
+    ) {
+        if tx_id == 0 {
+            return;
+        }
+        let keys = crate::os_services::launch_tx::build_launch_tx_keys(target);
+        self.click_guards.launch_tx.merge_target_keys(tx_id, keys);
+    }
+
+    /// Attaches a spawned child PID (`ShellExecuteExW` or UWP `ActivateApplication`) to an active
+    /// launch transaction and grants that PID foreground permission when running live.
+    pub fn attach_launch_tx_pid(&self, tx_id: u64, pid: u32) {
+        if pid != 0 && !self.is_headless {
+            let _ = shell_win32::allow_set_foreground_window_pid(pid);
+        }
+        let _ = self.click_guards.launch_tx.attach_pid(tx_id, pid);
+    }
+
+    /// Explicitly cancels an active launch transaction (e.g. debounced or failed launch).
+    pub fn cancel_launch_tx(&self, tx_id: u64) {
+        let _ = self.click_guards.launch_tx.cancel(tx_id);
+    }
+
+    /// Routes a low-latency [`shell_win32::WindowLifecycleEvent`] from `WindowTracker` into the
+    /// launch transaction state machine and promotes matched newly shown windows outside locks.
+    pub fn handle_window_lifecycle_event(&self, ev: &shell_win32::WindowLifecycleEvent) {
+        match ev {
+            shell_win32::WindowLifecycleEvent::Shown {
+                hwnd,
+                pid,
+                exe_key,
+                aumid_key,
+            } => {
+                if *hwnd == 0 || self.is_own_hwnd(*hwnd) {
+                    return;
+                }
+                let current_fg_hwnd = if self.is_headless {
+                    0
+                } else {
+                    unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize
+                    }
+                };
+                if let Some(decision) = self.click_guards.launch_tx.on_window_shown(
+                    *hwnd,
+                    *pid,
+                    exe_key.as_deref(),
+                    aumid_key.as_deref(),
+                    current_fg_hwnd,
+                ) && decision.needs_foreground_promotion
+                    && !self.is_headless
+                {
+                    let promoted = shell_win32::promote_launched_window_to_foreground(
+                        decision.hwnd,
+                        decision.pid,
+                    );
+                    shell_win32::log_info(format!(
+                        "launch_tx[{}] promoted hwnd=0x{:x} pid={:?} splash_followup={} ok={promoted}",
+                        decision.tx_id,
+                        decision.hwnd,
+                        decision.pid,
+                        decision.is_splash_followup,
+                    ));
+                }
+            }
+            shell_win32::WindowLifecycleEvent::Destroyed { hwnd, .. } => {
+                if *hwnd != 0 {
+                    self.click_guards.launch_tx.on_window_destroyed(*hwnd);
+                    self.invalidate_last_known_main_window(*hwnd);
+                }
+            }
+            shell_win32::WindowLifecycleEvent::ForegroundChanged { hwnd, pid } => {
+                if *hwnd == 0 || self.is_own_hwnd(*hwnd) {
+                    return;
+                }
+                let _ = self
+                    .click_guards
+                    .launch_tx
+                    .on_user_foreground_change(*hwnd, *pid);
+            }
+        }
+    }
+
+    fn snapshot_tracked_desktop_hwnds(&self) -> HashSet<isize> {
+        let entries = self
+            .dock_entries
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut hwnds = HashSet::new();
+        for entry in entries.iter() {
+            for &h in &entry.hwnds {
+                if h != 0 {
+                    hwnds.insert(h);
+                }
+            }
+            for w in &entry.windows {
+                if w.hwnd != 0 {
+                    hwnds.insert(w.hwnd);
+                }
+            }
+        }
+        hwnds
     }
 
     /// Pure check for whether `entry` is a pinned app with 0 open desktop windows whose process

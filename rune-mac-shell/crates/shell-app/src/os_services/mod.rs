@@ -22,6 +22,7 @@ pub mod display_brightness;
 pub mod ethernet;
 pub mod hotspot;
 pub mod hub;
+pub mod launch_tx;
 pub mod live_window_capture;
 pub mod night_light;
 pub mod notifications;
@@ -41,12 +42,13 @@ pub use app_activator::{
     HiddenWindowCandidate, MIDDLE_CLICK_DEBOUNCE, MULTI_INSTANCE_IM_BLOCKLIST, MainWindowMemory,
     MainWindowRecord, MiddleClickDebounceGuard, PENDING_LAUNCH_DEBOUNCE, PendingLaunchGuard,
     ProcessRecord, ShowWindowCmd, TrayWakeTarget, WindowPlacementInfo,
-    activate_or_launch_from_runtime, canonical_app_identity_key, classify_app_exemption,
-    entry_matches_live_tray_icon, execute_activate_or_launch, is_excluded_auxiliary_exe,
-    is_multi_instance_im_blocklisted, is_safe_hidden_main_window_candidate,
-    is_tray_left_click_non_window_utility, is_verified_main_window_hwnd,
-    launch_new_instance_async, match_running_app_pids, quit_background_resident_app_async,
-    snapshot_current_session_processes, target_lookup_keys,
+    activate_or_launch_from_runtime, activate_or_launch_from_runtime_with_tx,
+    canonical_app_identity_key, classify_app_exemption, entry_matches_live_tray_icon,
+    execute_activate_or_launch, is_excluded_auxiliary_exe, is_multi_instance_im_blocklisted,
+    is_safe_hidden_main_window_candidate, is_tray_left_click_non_window_utility,
+    is_verified_main_window_hwnd, launch_new_instance_async, launch_new_instance_from_runtime,
+    match_running_app_pids, quit_background_resident_app_async,
+    resolve_shortcut_target_meta_cached, snapshot_current_session_processes, target_lookup_keys,
 };
 #[allow(unused_imports)]
 pub use app_discovery::{
@@ -95,6 +97,11 @@ pub use hotspot::{
 };
 #[allow(unused_imports)]
 pub use hub::OsServicesHub;
+#[allow(unused_imports)]
+pub use launch_tx::{
+    DEFAULT_LAUNCH_TX_TTL, LaunchPromotionDecision, LaunchTransactionManager, SPLASH_GRACE_WINDOW,
+    build_launch_tx_keys,
+};
 #[allow(unused_imports)]
 pub use live_window_capture::{
     AcquiredWgcFrame, LiveWindowCapture, capture_single_bgra_frame,

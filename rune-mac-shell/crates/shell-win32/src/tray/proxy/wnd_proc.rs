@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::UI::Shell::{NIM_ADD, NIM_MODIFY};
+use windows::Win32::UI::Shell::NIM_DELETE;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, FindWindowW, HICON, IsWindow, KillTimer, PostQuitMessage,
     PostThreadMessageW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW, WM_CLOSE, WM_COPYDATA,
@@ -15,22 +15,18 @@ use crate::explorer_guard::find_explorer_primary_tray_hwnd;
 
 use super::super::click::PROXY_NOTIFY_SEQ;
 use super::super::core::decode_tray_hicon_frame;
-use super::super::state::format_guid;
 use super::super::types::{
     COPYDATA_TRAY_GET_RECT, COPYDATA_TRAY_NOTIFY, NIF_ICON_FLAG, TRAY_PROXY_TOPMOST_TIMER_ID,
-    WM_TRAY_DRAIN_PROXY,
+    WM_TRAY_DRAIN_PROXY, explorer_tray_is_rendering,
 };
-use super::events::{
-    PendingProxyEvent, TrayProxyWindowData, apply_proxy_events, publish_tray_commit,
-};
+use super::events::{PendingProxyEvent, TrayProxyWindowData};
 use super::window::{
     ACTIVE_PROXY_TRAY_HWND, IS_TRAY_PROXY_THREAD, borrow_tray_proxy_data,
     reassert_tray_proxy_topmost, take_tray_proxy_data,
 };
 use super::wire::{
-    ParsedShellTrayEvent, explorer_copydata_timeout_ms, is_excluded_proxy_exe,
+    ParsedShellTrayEvent, explorer_copydata_timeout_ms, explorer_tray_notify_timeout_ms,
     lookup_proxy_screen_rect, parse_notify_icon_rect_query, parse_shell_tray_copydata,
-    resolve_exe_path_for_hwnd,
 };
 
 /// `true` when `RUNE_SHELL_TRAY_TRACE=1` requests per-message proxy tracing.
@@ -43,10 +39,21 @@ fn tray_trace_enabled() -> bool {
     })
 }
 
-unsafe fn forward_copydata_to_explorer_detailed(
+unsafe fn forward_copydata_to_explorer_with_timeout(
     wparam: WPARAM,
     cds: &COPYDATASTRUCT,
+    timeout_ms: u32,
 ) -> (LRESULT, bool) {
+    if timeout_ms == 0 {
+        return (
+            LRESULT(if cds.dwData == COPYDATA_TRAY_NOTIFY {
+                1
+            } else {
+                0
+            }),
+            false,
+        );
+    }
     let Some(explorer_hwnd) = find_explorer_primary_tray_hwnd() else {
         // Per Win11 `shell32!Shell_NotifyIconGetRect`, `0` denotes `E_FAIL` (not found).
         return (
@@ -58,11 +65,6 @@ unsafe fn forward_copydata_to_explorer_detailed(
             false,
         );
     };
-    // `TABDMC_APPBAR` (`dwData == 0`, i.e. `SHAppBarMessage`) triggers multi-monitor AppBar /
-    // XAML taskbar layout inside `explorer.exe` (`1000 ms`); `COPYDATA_TRAY_NOTIFY` (`dwData == 1`,
-    // `Shell_NotifyIconW`) uses `200 ms` so busy Explorer XAML islands never drop live tray updates;
-    // rect probes (`dwData == 3`) stay snappy at `40 ms`.
-    let timeout_ms: u32 = explorer_copydata_timeout_ms(cds.dwData);
     let mut fwd_res: usize = 0;
     let sent = unsafe {
         SendMessageTimeoutW(
@@ -83,49 +85,8 @@ unsafe fn forward_copydata_to_explorer_detailed(
 }
 
 unsafe fn forward_copydata_to_explorer(wparam: WPARAM, cds: &COPYDATASTRUCT) -> LRESULT {
-    unsafe { forward_copydata_to_explorer_detailed(wparam, cds).0 }
-}
-
-/// Applies the standard Explorer reply compatibility fixups (`NIM_MODIFY` unknown-to-Explorer
-/// icon adoption and `NIM_ADD` -> `NIM_MODIFY` fallback after `TaskbarCreated`) and returns
-/// `(effective_lresult, any_explorer_delivery)`.
-unsafe fn fixup_explorer_tray_reply(
-    wparam: WPARAM,
-    cds: &COPYDATASTRUCT,
-    bytes: &[u8],
-    ev: &ParsedShellTrayEvent,
-    mut explorer_res: LRESULT,
-    mut delivered: bool,
-) -> (LRESULT, bool) {
-    let caller_window_valid =
-        ev.hwnd != 0 && unsafe { IsWindow(Some(HWND(ev.hwnd as *mut c_void))) }.as_bool();
-    if ev.dw_message == NIM_MODIFY.0
-        && explorer_res.0 == 0
-        && caller_window_valid
-        && (ev.flags & NIF_ICON_FLAG) != 0
-        && ev.hicon != 0
-    {
-        // Unknown to Explorer but a decodable icon from a live caller: report success
-        // so the application keeps its registration (we adopt it as the live record).
-        explorer_res = LRESULT(1);
-    }
-    if ev.dw_message == NIM_ADD.0 && explorer_res.0 == 0 && bytes.len() >= 8 {
-        let mut mod_bytes = bytes.to_vec();
-        mod_bytes[4..8].copy_from_slice(&NIM_MODIFY.0.to_le_bytes());
-        let mod_cds = COPYDATASTRUCT {
-            dwData: cds.dwData,
-            cbData: mod_bytes.len() as u32,
-            lpData: mod_bytes.as_mut_ptr() as *mut c_void,
-        };
-        let (mod_res, mod_delivered) =
-            unsafe { forward_copydata_to_explorer_detailed(wparam, &mod_cds) };
-        delivered |= mod_delivered;
-        let caller_valid = caller_window_valid || ev.guid.is_some();
-        if mod_res.0 != 0 || caller_valid {
-            explorer_res = LRESULT(1);
-        }
-    }
-    (explorer_res, delivered)
+    let timeout_ms = explorer_copydata_timeout_ms(cds.dwData);
+    unsafe { forward_copydata_to_explorer_with_timeout(wparam, cds, timeout_ms).0 }
 }
 
 fn log_proxy_notify_trace(hwnd: HWND, bytes: &[u8], cb_data: u32) {
@@ -156,34 +117,27 @@ unsafe fn handle_proxy_tray_notify_copydata(
     data: &TrayProxyWindowData,
     wparam: WPARAM,
     cds: &COPYDATASTRUCT,
-    bytes: &[u8],
     ev: ParsedShellTrayEvent,
 ) -> LRESULT {
     PROXY_NOTIFY_SEQ.fetch_add(1, Ordering::AcqRel);
+    let is_delete = ev.dw_message == NIM_DELETE.0;
+    let fwd_timeout_ms =
+        explorer_tray_notify_timeout_ms(ev.dw_message, explorer_tray_is_rendering());
 
-    let mut pre_forwarded_reply: Option<LRESULT> = None;
     if data.tap_active.load(Ordering::Acquire) {
-        let (fwd_res, fwd_delivered) =
-            unsafe { forward_copydata_to_explorer_detailed(wparam, cds) };
-        let (fixed_res, delivered) =
-            unsafe { fixup_explorer_tray_reply(wparam, cds, bytes, &ev, fwd_res, fwd_delivered) };
+        let (fwd_res, delivered) = unsafe {
+            forward_copydata_to_explorer_with_timeout(wparam, cds, fwd_timeout_ms)
+        };
         if delivered {
-            // `tray_tap.dll` inside `explorer.exe` observes this exact `WM_COPYDATA`
-            // synchronously, so skip duplicate exe resolution, GDI decode, and
-            // `TrayState` locking on the proxy path.
-            return fixed_res;
+            return if fwd_res.0 != 0 { fwd_res } else { LRESULT(1) };
         }
-        pre_forwarded_reply = Some(fixed_res);
     }
 
-    let exe_name = resolve_exe_path_for_hwnd(ev.hwnd);
-    let ev_guid_str = ev.guid.as_ref().and_then(format_guid);
-    // Decode HICON synchronously via 3-state decoder while caller's `Shell_NotifyIconW`
-    // is still in flight, preserving `IntentionalBlank` without Stage C `.exe` fallback.
-    let decoded_frame = if (exe_name.is_empty()
-        || !is_excluded_proxy_exe(&exe_name, ev_guid_str.as_deref()))
-        && (ev.flags & NIF_ICON_FLAG) != 0
-    {
+    // Decode HICON only for non-delete messages that carry `NIF_ICON`, while the
+    // caller's `Shell_NotifyIconW` is still in flight and its `HICON` is alive.
+    // NEVER call `resolve_exe_path_for_hwnd`, NEVER lock `TrayState`, and NEVER run
+    // `rebuild_and_commit` on this synchronous `WM_COPYDATA` hot path.
+    let decoded_frame = if !is_delete && (ev.flags & NIF_ICON_FLAG) != 0 {
         Some(decode_tray_hicon_frame(
             if ev.hicon != 0 {
                 HICON(ev.hicon as *mut c_void)
@@ -195,66 +149,36 @@ unsafe fn handle_proxy_tray_notify_copydata(
     } else {
         None
     };
-    let mut explorer_res = if let Some(prev) = pre_forwarded_reply {
-        prev
-    } else {
-        let (fwd_res, fwd_delivered) =
-            unsafe { forward_copydata_to_explorer_detailed(wparam, cds) };
-        unsafe { fixup_explorer_tray_reply(wparam, cds, bytes, &ev, fwd_res, fwd_delivered).0 }
+
+    let (mut explorer_res, _) = unsafe {
+        forward_copydata_to_explorer_with_timeout(wparam, cds, fwd_timeout_ms)
     };
-    if exe_name.is_empty() || !is_excluded_proxy_exe(&exe_name, ev_guid_str.as_deref()) {
-        let explorer_accepted = explorer_res.0 != 0;
-        let (dw_message, ev_hwnd, ev_uid) = (ev.dw_message, ev.hwnd, ev.uid);
-        let caller_valid = (ev.hwnd != 0
+    let caller_valid = is_delete
+        || (ev.hwnd != 0
             && unsafe { IsWindow(Some(HWND(ev.hwnd as *mut c_void))) }.as_bool())
-            || ev.guid.is_some();
-        let event = PendingProxyEvent {
+        || ev.guid.is_some();
+    if explorer_res.0 == 0 && caller_valid {
+        explorer_res = LRESULT(1);
+    }
+    let explorer_accepted = explorer_res.0 != 0;
+
+    // Hard real-time enqueue + async wakeup of the background `TrayTracker` thread.
+    {
+        let mut queue = data.pending.lock().unwrap_or_else(|e| e.into_inner());
+        queue.push(PendingProxyEvent {
             ev,
             decoded_frame,
-            exe_name,
             explorer_accepted,
-        };
-        // NEVER block here: `Shell_NotifyIconW` callers (every tray app's UI thread)
-        // wait synchronously on this `WM_COPYDATA`. When a tracker refresh holds
-        // `state` (registry / UIA / toolbar scans), queue the event and return.
-        let locked = match data.state.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        if let Some(mut guard) = locked {
-            let (known_in_proxy, commit) =
-                apply_proxy_events(&mut guard, &data.pending, Some(event));
-            drop(guard);
-            if (known_in_proxy || commit.is_some()) && explorer_res.0 == 0 {
-                explorer_res = LRESULT(1);
-            }
-            if let Some((_, ref list)) = commit {
-                crate::logger::log_info(format!(
-                    "tray proxy WM_COPYDATA msg={} hwnd=0x{:x} uid={} -> committed {} icons",
-                    dw_message,
-                    ev_hwnd,
-                    ev_uid,
-                    list.len()
-                ));
-            }
-            publish_tray_commit(commit);
-        } else {
-            data.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(event);
-            unsafe {
-                let _ = PostThreadMessageW(
-                    data.tracker_tid,
-                    WM_TRAY_DRAIN_PROXY,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-            if explorer_res.0 == 0 && caller_valid {
-                explorer_res = LRESULT(1);
-            }
+        });
+    }
+    if data.tracker_tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(
+                data.tracker_tid,
+                WM_TRAY_DRAIN_PROXY,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
     explorer_res
@@ -303,7 +227,7 @@ unsafe fn handle_proxy_wm_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -
     if cds.dwData == COPYDATA_TRAY_NOTIFY
         && let Some(ev) = parse_shell_tray_copydata(bytes)
     {
-        return unsafe { handle_proxy_tray_notify_copydata(&data, wparam, cds, bytes, ev) };
+        return unsafe { handle_proxy_tray_notify_copydata(&data, wparam, cds, ev) };
     }
 
     unsafe { forward_copydata_to_explorer(wparam, cds) }

@@ -1,19 +1,26 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::SyncSender;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use shell_compositor::GenieRect;
 use shell_win32::{
     GenieRegistry, GenieSnapshotCache, MinAnimateSuppressor, WindowBgraSnapshot,
-    is_valid_window_snapshot_with, minimize_window, restore_or_reopen_hwnd,
+    global_genie_registry, is_valid_window_snapshot_with, minimize_window, next_focus_intent_gen,
 };
 
-use super::routing::{minimize_hwnd_group, run_unhide_handoff};
+use super::routing::{minimize_hwnd_group, restore_with_focus_gate, run_unhide_handoff_gated};
+use super::runtime_loop;
 
 pub(super) const PRE_CAPTURE_THROTTLE: Duration = Duration::from_millis(2500);
 pub(super) const PRE_CAPTURE_MOVE_THROTTLE: Duration = Duration::from_millis(1500);
+/// Bounded command channel capacity for the concurrent Genie actor.
+pub(super) const GENIE_ACTOR_CHANNEL_CAPACITY: usize = 128;
+/// Cap on simultaneously queued low-priority `PreCapture` commands so rapid focus churn can never
+/// saturate the command channel or displace user Dock click transitions.
+pub(super) const MAX_QUEUED_PRE_CAPTURES: usize = 12;
 
 // ---------------------------------------------------------------------------
 // Actor Commands & Client Handle
@@ -45,6 +52,7 @@ pub(super) enum GenieActorCmd {
         dock_hwnd: isize,
         duration_ms: u32,
         reduce_motion: bool,
+        focus_gen: u64,
     },
     UnhideAndFocus {
         focus_hwnd: isize,
@@ -54,6 +62,7 @@ pub(super) enum GenieActorCmd {
         dock_hwnd: isize,
         duration_ms: u32,
         reduce_motion: bool,
+        focus_gen: u64,
     },
     PruneDeadWindows,
     Shutdown,
@@ -66,6 +75,7 @@ pub struct GenieActorClient {
     pub(super) tx: SyncSender<GenieActorCmd>,
     pub(super) preview_cache: Arc<Mutex<GenieSnapshotCache>>,
     pub(super) animations_disabled: Arc<AtomicBool>,
+    pub(super) queued_pre_captures: Arc<AtomicUsize>,
 }
 
 impl GenieActorClient {
@@ -91,24 +101,32 @@ impl GenieActorClient {
         cache.load_preview(hwnd)
     }
 
-    /// Queues a throttled non-blocking RAM pre-capture for visible window `hwnd`.
-    pub fn pre_capture(&self, hwnd: isize) {
+    fn try_send_pre_capture(&self, hwnd: isize, force: bool) {
         if hwnd == 0 || self.are_animations_disabled() {
             return;
         }
-        let _ = self
+        let prev = self.queued_pre_captures.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_QUEUED_PRE_CAPTURES {
+            self.queued_pre_captures.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        if self
             .tx
-            .try_send(GenieActorCmd::PreCapture { hwnd, force: false });
+            .try_send(GenieActorCmd::PreCapture { hwnd, force })
+            .is_err()
+        {
+            self.queued_pre_captures.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Queues a throttled non-blocking RAM pre-capture for visible window `hwnd`.
+    pub fn pre_capture(&self, hwnd: isize) {
+        self.try_send_pre_capture(hwnd, false);
     }
 
     /// Refreshes the RAM pre-capture for `hwnd` after a window move/resize (`350ms` coalesce).
     pub fn pre_capture_moved(&self, hwnd: isize) {
-        if hwnd == 0 || self.are_animations_disabled() {
-            return;
-        }
-        let _ = self
-            .tx
-            .try_send(GenieActorCmd::PreCapture { hwnd, force: true });
+        self.try_send_pre_capture(hwnd, true);
     }
 
     /// Stores a caller-captured RAM pre-capture directly in the actor cache (used right before
@@ -173,6 +191,9 @@ impl GenieActorClient {
         if reduce_motion || self.are_animations_disabled() {
             let _min_anim = MinAnimateSuppressor::acquire();
             minimize_hwnd_group(primary_hwnd, &all_hwnds);
+            if primary_hwnd != 0 {
+                global_genie_registry().settle(primary_hwnd, Instant::now());
+            }
             return;
         }
         let icon_rect = to_genie_rect(icon_rect_px);
@@ -190,11 +211,16 @@ impl GenieActorClient {
             eprintln!("[shell-app] genie minimize queue busy ({err}); minimizing directly");
             let _min_anim = MinAnimateSuppressor::acquire();
             minimize_hwnd_group(primary_hwnd, &fallback_hwnds);
+            if primary_hwnd != 0 {
+                global_genie_registry().settle(primary_hwnd, Instant::now());
+            }
         }
     }
 
     /// Queues a reverse restore Genie transition (`reverse = true`) when a real cached screenshot
     /// exists, or restores/relaunches directly (with UIPI elevated-window fallback) when uncached.
+    /// Synchronously advances the global focus-intent generation for callers that did not already
+    /// mint a token on the UI thread.
     pub fn restore(
         &self,
         hwnd: isize,
@@ -204,9 +230,33 @@ impl GenieActorClient {
         duration_ms: u32,
         reduce_motion: bool,
     ) {
+        let focus_gen = next_focus_intent_gen();
+        self.restore_with_focus_gen(
+            hwnd,
+            relaunch_path,
+            icon_rect_px,
+            dock_hwnd,
+            duration_ms,
+            reduce_motion,
+            focus_gen,
+        );
+    }
+
+    /// Like [`Self::restore`], carrying an explicit `focus_gen` minted at the instant of the click.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_with_focus_gen(
+        &self,
+        hwnd: isize,
+        relaunch_path: Option<PathBuf>,
+        icon_rect_px: (f64, f64, f64, f64),
+        dock_hwnd: isize,
+        duration_ms: u32,
+        reduce_motion: bool,
+        focus_gen: u64,
+    ) {
         if reduce_motion || self.are_animations_disabled() {
             let _min_anim = MinAnimateSuppressor::acquire();
-            let _ = restore_or_reopen_hwnd(hwnd, relaunch_path.as_deref());
+            restore_with_focus_gate(hwnd, relaunch_path.as_deref(), focus_gen);
             return;
         }
         let icon_rect = to_genie_rect(icon_rect_px);
@@ -218,16 +268,17 @@ impl GenieActorClient {
             dock_hwnd,
             duration_ms,
             reduce_motion: false,
+            focus_gen,
         }) {
             eprintln!("[shell-app] genie restore queue busy ({err}); restoring directly");
             let _min_anim = MinAnimateSuppressor::acquire();
-            let _ = restore_or_reopen_hwnd(hwnd, fallback_relaunch.as_deref());
+            restore_with_focus_gate(hwnd, fallback_relaunch.as_deref(), focus_gen);
         }
     }
 
     /// Queues a reverse Genie reveal animation (`reverse = true`) before unhiding a hidden app's
     /// windows and restoring Z-order / focus.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub fn unhide_and_focus(
         &self,
         focus_hwnd: isize,
@@ -238,9 +289,35 @@ impl GenieActorClient {
         duration_ms: u32,
         reduce_motion: bool,
     ) {
+        let focus_gen = next_focus_intent_gen();
+        self.unhide_and_focus_with_focus_gen(
+            focus_hwnd,
+            unhide_hwnds,
+            z_order_back_to_front,
+            icon_rect_px,
+            dock_hwnd,
+            duration_ms,
+            reduce_motion,
+            focus_gen,
+        );
+    }
+
+    /// Like [`Self::unhide_and_focus`], carrying an explicit `focus_gen` minted at click time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn unhide_and_focus_with_focus_gen(
+        &self,
+        focus_hwnd: isize,
+        unhide_hwnds: Vec<isize>,
+        z_order_back_to_front: Vec<isize>,
+        icon_rect_px: (f64, f64, f64, f64),
+        dock_hwnd: isize,
+        duration_ms: u32,
+        reduce_motion: bool,
+        focus_gen: u64,
+    ) {
         if reduce_motion || self.are_animations_disabled() {
             let _min_anim = MinAnimateSuppressor::acquire();
-            run_unhide_handoff(focus_hwnd, &unhide_hwnds, &z_order_back_to_front);
+            run_unhide_handoff_gated(focus_hwnd, &unhide_hwnds, &z_order_back_to_front, focus_gen);
             return;
         }
         let icon_rect = to_genie_rect(icon_rect_px);
@@ -252,16 +329,17 @@ impl GenieActorClient {
             dock_hwnd,
             duration_ms,
             reduce_motion: false,
+            focus_gen,
         }) {
             eprintln!("[shell-app] genie unhide queue busy ({err}); unhiding directly");
             let _min_anim = MinAnimateSuppressor::acquire();
-            run_unhide_handoff(focus_hwnd, &unhide_hwnds, &z_order_back_to_front);
+            run_unhide_handoff_gated(focus_hwnd, &unhide_hwnds, &z_order_back_to_front, focus_gen);
         }
     }
 }
 
 #[inline]
-fn to_genie_rect(rect_px: (f64, f64, f64, f64)) -> GenieRect {
+pub(super) fn to_genie_rect(rect_px: (f64, f64, f64, f64)) -> GenieRect {
     GenieRect {
         x: rect_px.0,
         y: rect_px.1,
@@ -352,4 +430,67 @@ pub fn store_gated_pre_capture(
         .unwrap_or_else(|e| e.into_inner())
         .insert_pre_capture(hwnd, snapshot);
     true
+}
+
+// ---------------------------------------------------------------------------
+// Actor Thread Lifecycle Guard
+// ---------------------------------------------------------------------------
+
+/// RAII thread ownership guard for the background concurrent Genie GPU animator actor.
+pub struct GenieActorGuard {
+    tx: SyncSender<GenieActorCmd>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl GenieActorGuard {
+    /// Spawns `"rune-genie-actor"` (MTA for WIC PNG disk spill, WGC live capture, and lazy shared
+    /// D3D11 `GpuGenieCompositor`) with animations enabled by default and returns `(guard, client)`.
+    #[allow(dead_code)]
+    pub fn start() -> Result<(Self, GenieActorClient), std::io::Error> {
+        Self::start_with_animations_disabled(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Spawns `"rune-genie-actor"` bound to a shared lock-free `animations_disabled` flag so
+    /// disabling animations dynamically bypasses all overlays, captures, and `WS_EX_LAYERED`
+    /// cloaks instantaneously without polling.
+    pub fn start_with_animations_disabled(
+        animations_disabled: Arc<AtomicBool>,
+    ) -> Result<(Self, GenieActorClient), std::io::Error> {
+        let (tx, rx) = mpsc::sync_channel::<GenieActorCmd>(GENIE_ACTOR_CHANNEL_CAPACITY);
+        let shared_cache = Arc::new(Mutex::new(GenieSnapshotCache::default()));
+        let queued_pre_captures = Arc::new(AtomicUsize::new(0));
+        let client = GenieActorClient {
+            tx: tx.clone(),
+            preview_cache: Arc::clone(&shared_cache),
+            animations_disabled: Arc::clone(&animations_disabled),
+            queued_pre_captures: Arc::clone(&queued_pre_captures),
+        };
+        let thread = std::thread::Builder::new()
+            .name("rune-genie-actor".into())
+            .spawn(move || {
+                runtime_loop::ActorRuntimeState::new(
+                    shared_cache,
+                    animations_disabled,
+                    queued_pre_captures,
+                )
+                .run(rx);
+            })?;
+
+        Ok((
+            Self {
+                tx,
+                thread: Some(thread),
+            },
+            client,
+        ))
+    }
+}
+
+impl Drop for GenieActorGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.try_send(GenieActorCmd::Shutdown);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
 }

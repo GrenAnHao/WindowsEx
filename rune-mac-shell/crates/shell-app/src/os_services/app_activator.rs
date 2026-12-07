@@ -34,7 +34,7 @@ pub use guards::{
 pub use identity::{
     AppExemption, AppIdentityKey, AppTargetSpec, MULTI_INSTANCE_IM_BLOCKLIST,
     canonical_app_identity_key, classify_app_exemption, is_multi_instance_im_blocklisted,
-    target_lookup_keys,
+    resolve_shortcut_target_meta_cached, target_lookup_keys,
 };
 pub use process_match::{
     ProcessRecord, entry_matches_live_tray_icon, is_excluded_auxiliary_exe, match_running_app_pids,
@@ -42,7 +42,9 @@ pub use process_match::{
 };
 pub use wake_engine::{ActivationOutcome, AppActivationBackend, execute_activate_or_launch};
 pub use win32_backend::{
-    activate_or_launch_from_runtime, launch_new_instance_async, quit_background_resident_app_async,
+    activate_or_launch_from_runtime, activate_or_launch_from_runtime_with_tx,
+    launch_new_instance_async, launch_new_instance_from_runtime,
+    quit_background_resident_app_async,
 };
 pub use window_filter::{
     HiddenWindowCandidate, ShowWindowCmd, TrayWakeTarget, WindowPlacementInfo,

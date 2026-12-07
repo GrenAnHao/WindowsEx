@@ -17,9 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::state::ShellRuntime;
 use shell_win32::{
-    DockAppEntry, TrayClickKind, cancel_previous_tray_menu_owner, force_grant_window_foreground,
-    is_native_popup_menu_open, launch_path_deelevated, normalize_path_key, open_settings_uri,
-    quit_pids_safely,
+    DockAppEntry, LaunchResult, TrayClickKind, allow_set_foreground_window_any,
+    cancel_previous_tray_menu_owner, force_grant_window_foreground, is_native_popup_menu_open,
+    launch_path_deelevated_with_result, normalize_path_key, open_settings_uri, quit_pids_safely,
 };
 
 use super::identity::{AppExemption, AppTargetSpec, classify_app_exemption, target_lookup_keys};
@@ -40,6 +40,7 @@ use super::window_filter::{
 struct Win32AppActivationBackend<'a> {
     runtime: Option<&'a Arc<ShellRuntime>>,
     source: &'static str,
+    tx_id: Option<u64>,
 }
 
 impl AppActivationBackend for Win32AppActivationBackend<'_> {
@@ -198,11 +199,31 @@ impl AppActivationBackend for Win32AppActivationBackend<'_> {
     }
 
     fn spawn_new_process(&mut self, target: &AppTargetSpec) -> Result<(), String> {
-        launch_target_deelevated_sync(self.source, target)
+        allow_set_foreground_window_any();
+        match launch_target_deelevated_with_result_sync(self.source, target) {
+            Ok(res) => {
+                if let (Some(rt), Some(tx_id), Some(pid)) = (self.runtime, self.tx_id, res.pid) {
+                    rt.attach_launch_tx_pid(tx_id, pid);
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn activate_uwp_aumid(&mut self, aumid: &str) -> Result<(), String> {
-        crate::os_services::activate_application(aumid).map(|_| ())
+        allow_set_foreground_window_any();
+        match crate::os_services::activate_application(aumid) {
+            Ok(pid) => {
+                if let (Some(rt), Some(tx_id)) = (self.runtime, self.tx_id)
+                    && pid != 0
+                {
+                    rt.attach_launch_tx_pid(tx_id, pid);
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -244,7 +265,32 @@ pub fn quit_background_resident_app_async(
         });
 }
 
-fn launch_target_deelevated_sync(source: &'static str, target: &AppTargetSpec) -> Result<(), String> {
+struct LaunchDispatchGuard {
+    cb: Option<Box<dyn FnOnce() + Send + 'static>>,
+}
+
+impl LaunchDispatchGuard {
+    fn new(cb: Option<Box<dyn FnOnce() + Send + 'static>>) -> Self {
+        Self { cb }
+    }
+
+    fn fire(&mut self) {
+        if let Some(cb) = self.cb.take() {
+            cb();
+        }
+    }
+}
+
+impl Drop for LaunchDispatchGuard {
+    fn drop(&mut self) {
+        self.fire();
+    }
+}
+
+fn launch_target_deelevated_with_result_sync(
+    source: &'static str,
+    target: &AppTargetSpec,
+) -> Result<LaunchResult, String> {
     let path_exists = target.launch_path.as_deref().is_some_and(|p| {
         !crate::state::is_virtual_uwp_launch_path(p) && p.exists()
     });
@@ -256,14 +302,15 @@ fn launch_target_deelevated_sync(source: &'static str, target: &AppTargetSpec) -
         crate::state::AppLaunchPlan::ShellPathThenAumid {
             path,
             fallback_aumid,
-        } => match launch_shell_path_deelevated_with_url_fallback(&path) {
-            Ok(()) => Ok(()),
+        } => match launch_shell_path_deelevated_with_result_and_url_fallback(&path) {
+            Ok(res) => Ok(res),
             Err(err) => {
                 let msg = format!("{source} shell launch '{}' failed: {err}", path.display());
                 shell_win32::log_warn(&msg);
                 eprintln!("[shell-app] {msg}");
                 if let Some(aumid) = fallback_aumid {
-                    crate::os_services::activate_application(&aumid).map(|_| ())
+                    crate::os_services::activate_application(&aumid)
+                        .map(|pid| LaunchResult { pid: (pid != 0).then_some(pid) })
                 } else {
                     Err(err)
                 }
@@ -273,11 +320,13 @@ fn launch_target_deelevated_sync(source: &'static str, target: &AppTargetSpec) -
             aumid,
             fallback_path,
         } => match crate::os_services::activate_application(&aumid) {
-            Ok(_) => Ok(()),
+            Ok(pid) => Ok(LaunchResult {
+                pid: (pid != 0).then_some(pid),
+            }),
             Err(err) => {
                 let fb = fallback_path
                     .unwrap_or_else(|| PathBuf::from(format!(r"shell:AppsFolder\{aumid}")));
-                let fb_res = launch_shell_path_deelevated_with_url_fallback(&fb);
+                let fb_res = launch_shell_path_deelevated_with_result_and_url_fallback(&fb);
                 if let Err(ref fb_err) = fb_res {
                     let msg = format!(
                         "{source} activate_application('{aumid}') & fallback '{}' failed: {err}; {fb_err}",
@@ -291,7 +340,7 @@ fn launch_target_deelevated_sync(source: &'static str, target: &AppTargetSpec) -
         },
         crate::state::AppLaunchPlan::Unlaunchable => {
             if let Some(ref exe) = target.exe_path {
-                launch_shell_path_deelevated_with_url_fallback(exe)
+                launch_shell_path_deelevated_with_result_and_url_fallback(exe)
             } else {
                 Err(format!("{source} cannot launch '{}': missing target", target.title))
             }
@@ -299,9 +348,11 @@ fn launch_target_deelevated_sync(source: &'static str, target: &AppTargetSpec) -
     }
 }
 
-fn launch_shell_path_deelevated_with_url_fallback(path: &Path) -> Result<(), String> {
-    match launch_path_deelevated(path) {
-        Ok(()) => Ok(()),
+fn launch_shell_path_deelevated_with_result_and_url_fallback(
+    path: &Path,
+) -> Result<LaunchResult, String> {
+    match launch_path_deelevated_with_result(path) {
+        Ok(res) => Ok(res),
         Err(err) => {
             let is_url = path
                 .extension()
@@ -311,6 +362,7 @@ fn launch_shell_path_deelevated_with_url_fallback(path: &Path) -> Result<(), Str
                 && let Some(uri) = shell_win32::icons::parse_url_shortcut_fields(path).url
             {
                 return open_settings_uri(&uri)
+                    .map(|()| LaunchResult { pid: None })
                     .map_err(|uri_err| format!("{err}; .url fallback '{uri}' failed: {uri_err}"));
             }
             Err(err.to_string())
@@ -321,6 +373,7 @@ fn launch_shell_path_deelevated_with_url_fallback(path: &Path) -> Result<(), Str
 fn try_activate_stage0_window_from_runtime(
     runtime: &ShellRuntime,
     target: &AppTargetSpec,
+    on_launch_dispatched: &mut Option<Box<dyn FnOnce() + Send + 'static>>,
 ) -> bool {
     let entries = runtime
         .dock_entries
@@ -354,17 +407,25 @@ fn try_activate_stage0_window_from_runtime(
     };
 
     let fallback_path = entry.launch_path.clone().or_else(|| entry.exe_path.clone());
-    let _ = thread::Builder::new()
+    let mut dispatch_guard = LaunchDispatchGuard::new(on_launch_dispatched.take());
+    let spawn_res = thread::Builder::new()
         .name("shell-app-stage0-activate".into())
         .spawn(move || {
+            allow_set_foreground_window_any();
             let _ = shell_win32::restore_or_reopen_hwnd(hwnd, fallback_path.as_deref());
+            dispatch_guard.fire();
         });
+    if spawn_res.is_err() {
+        // Guard drops on caller thread if spawn failed (already moved into closure if Ok).
+    }
     true
 }
 
 /// Unified asynchronous activation & single-instance reuse entrypoint for Dock, Apps Launcher,
 /// and Spotlight.
 ///
+/// - Grants foreground activation permission synchronously and registers a first-class
+///   [`crate::os_services::LaunchTransactionManager`] transaction.
 /// - Checks Stage 0 (`dock_entries` already holds visible/minimized windows) when
 ///   `!force_new_instance`.
 /// - Dispatches Stage 1 (existing process wake) or cold launch off the UI thread on an STA worker.
@@ -377,18 +438,59 @@ pub fn activate_or_launch_from_runtime(
     force_new_instance: bool,
     on_cold_launch: Option<Box<dyn FnOnce() + Send + 'static>>,
 ) {
+    activate_or_launch_from_runtime_with_tx(
+        source,
+        runtime,
+        target,
+        force_new_instance,
+        None,
+        on_cold_launch,
+        None,
+    );
+}
+
+/// Full-featured variant of [`activate_or_launch_from_runtime`] accepting an optional
+/// pre-registered launch transaction ID and an `on_launch_dispatched` hook fired **after**
+/// `AllowSetForegroundWindow` + `ShellExecuteExW`/`ActivateApplication`/Stage-0 focus dispatch
+/// completes (allowing Apps Launcher and Spotlight overlays to dismiss without prematurely
+/// surrendering Windows' foreground lock).
+pub fn activate_or_launch_from_runtime_with_tx(
+    source: &'static str,
+    runtime: Arc<ShellRuntime>,
+    target: AppTargetSpec,
+    force_new_instance: bool,
+    pre_registered_tx_id: Option<u64>,
+    on_cold_launch: Option<Box<dyn FnOnce() + Send + 'static>>,
+    mut on_launch_dispatched: Option<Box<dyn FnOnce() + Send + 'static>>,
+) {
+    allow_set_foreground_window_any();
+
     if force_new_instance {
         if let Some(cb) = on_cold_launch {
             cb();
         }
-        launch_new_instance_async(source, target);
+        let tx_id =
+            pre_registered_tx_id.unwrap_or_else(|| runtime.begin_launch_transaction(&target));
+        launch_new_instance_from_runtime(
+            source,
+            runtime,
+            target,
+            Some(tx_id),
+            on_launch_dispatched,
+        );
         return;
     }
 
-    if try_activate_stage0_window_from_runtime(&runtime, &target) {
+    if try_activate_stage0_window_from_runtime(&runtime, &target, &mut on_launch_dispatched) {
+        if let Some(tx_id) = pre_registered_tx_id {
+            runtime.cancel_launch_tx(tx_id);
+        }
         return;
     }
 
+    let tx_id = pre_registered_tx_id.unwrap_or_else(|| runtime.begin_launch_transaction(&target));
+    let mut dispatch_guard = LaunchDispatchGuard::new(on_launch_dispatched);
+    let rt_worker = Arc::clone(&runtime);
     let spawn_res = thread::Builder::new()
         .name("shell-app-activate".into())
         .spawn(move || {
@@ -400,13 +502,14 @@ pub fn activate_or_launch_from_runtime(
                 target.launch_path.clone(),
                 target.aumid.clone(),
             );
+            rt_worker.merge_launch_tx_target_keys(tx_id, &enriched);
             let keys = target_lookup_keys(&enriched);
             let exemption = classify_app_exemption(&enriched);
 
             let (matching_pids, matching_tray) = match exemption {
                 AppExemption::None => {
                     let (session_id, procs) = snapshot_current_session_processes();
-                    let tray_entries = runtime.tray_entries_snapshot();
+                    let tray_entries = rt_worker.tray_entries_snapshot();
                     let (tray_opt, tray_pids) =
                         resolve_matching_tray_and_pids(&enriched, &procs, &tray_entries);
                     let pids = match_running_app_pids(&enriched, &procs, session_id, &tray_pids);
@@ -415,11 +518,11 @@ pub fn activate_or_launch_from_runtime(
                 _ => (Vec::new(), None),
             };
 
-            let cached_main = runtime.lookup_last_known_main_window(&keys);
+            let cached_main = rt_worker.lookup_last_known_main_window(&keys);
             if let Some(rec) = cached_main
                 && !unsafe { IsWindow(Some(HWND(rec.hwnd as *mut c_void))) }.as_bool()
             {
-                runtime.invalidate_last_known_main_window(rec.hwnd);
+                rt_worker.invalidate_last_known_main_window(rec.hwnd);
             }
 
             let is_cold_or_fallback = match &exemption {
@@ -427,9 +530,9 @@ pub fn activate_or_launch_from_runtime(
                 AppExemption::UwpPackaged { .. } => false,
                 AppExemption::None => matching_pids.is_empty(),
             };
-            if is_cold_or_fallback
-                && !runtime.try_acquire_pending_launch(&keys, now)
-            {
+            if is_cold_or_fallback && !rt_worker.try_acquire_pending_launch(&keys, now) {
+                rt_worker.cancel_launch_tx(tx_id);
+                dispatch_guard.fire();
                 return;
             }
             if is_cold_or_fallback && let Some(cb) = on_cold_launch {
@@ -437,20 +540,23 @@ pub fn activate_or_launch_from_runtime(
             }
 
             let mut backend = Win32AppActivationBackend {
-                runtime: Some(&runtime),
+                runtime: Some(&rt_worker),
                 source,
+                tx_id: Some(tx_id),
             };
             let outcome = match (&exemption, matching_pids.is_empty()) {
                 (AppExemption::Explorer | AppExemption::TerminalShell, _)
                 | (AppExemption::None, true) => {
                     // Direct cold launch using runtime-acquired debounce slot.
-                    let _ = backend.spawn_new_process(&enriched);
+                    if backend.spawn_new_process(&enriched).is_err() {
+                        rt_worker.cancel_launch_tx(tx_id);
+                    }
                     ActivationOutcome::ColdLaunchedNewProcess
                 }
                 _ => {
                     // Snapshot active debounce & hijacked-tray keys without holding locks across Win32 calls.
-                    let mut local_guard = runtime.snapshot_pending_launch_for_keys(&keys, now);
-                    let mut hijacked = runtime.snapshot_tray_single_click_hijacked();
+                    let mut local_guard = rt_worker.snapshot_pending_launch_for_keys(&keys, now);
+                    let mut hijacked = rt_worker.snapshot_tray_single_click_hijacked();
                     let hijacked_before_len = hijacked.len();
                     let out = execute_activate_or_launch(
                         &enriched,
@@ -465,21 +571,33 @@ pub fn activate_or_launch_from_runtime(
                     );
                     if hijacked.len() > hijacked_before_len {
                         let new_keys: Vec<String> = hijacked.into_iter().collect();
-                        runtime.mark_tray_single_click_hijacked(&new_keys);
+                        rt_worker.mark_tray_single_click_hijacked(&new_keys);
                     }
                     if matches!(out, ActivationOutcome::FallbackLaunchedIpcSingleInstance) {
-                        let _ = runtime.try_acquire_pending_launch(&keys, now);
+                        let _ = rt_worker.try_acquire_pending_launch(&keys, now);
                     }
                     out
                 }
             };
+            let keep_tx_active = matches!(
+                outcome,
+                ActivationOutcome::ColdLaunchedNewProcess
+                    | ActivationOutcome::ActivatedUwpApplication
+                    | ActivationOutcome::FallbackLaunchedIpcSingleInstance
+                    | ActivationOutcome::LaunchedNewInstanceForced
+            );
+            if !keep_tx_active {
+                rt_worker.cancel_launch_tx(tx_id);
+            }
+            dispatch_guard.fire();
             shell_win32::log_info(format!(
-                "app_activator[{source}] app='{}' pids={matching_pids:?} outcome={outcome:?}",
+                "app_activator[{source}] app='{}' tx={tx_id} pids={matching_pids:?} outcome={outcome:?}",
                 enriched.app_id
             ));
         });
 
     if let Err(err) = spawn_res {
+        runtime.cancel_launch_tx(tx_id);
         let msg = format!("{source} spawn shell-app-activate failed: {err}");
         shell_win32::log_warn(&msg);
         eprintln!("[shell-app] {msg}");
@@ -491,6 +609,37 @@ pub fn activate_or_launch_from_runtime(
 /// Bypasses single-instance reuse and [`PendingLaunchGuard`], while respecting UWP AUMID
 /// activation and Explorer COM de-elevation when elevated.
 pub fn launch_new_instance_async(source: &'static str, target: AppTargetSpec) {
+    launch_new_instance_inner(source, None, target, None, None);
+}
+
+/// Runtime-connected variant of [`launch_new_instance_async`] that binds a launch transaction,
+/// attaches the returned child/UWP PID, and invokes `on_launch_dispatched` right after launch
+/// dispatch completes.
+pub fn launch_new_instance_from_runtime(
+    source: &'static str,
+    runtime: Arc<ShellRuntime>,
+    target: AppTargetSpec,
+    pre_registered_tx_id: Option<u64>,
+    on_launch_dispatched: Option<Box<dyn FnOnce() + Send + 'static>>,
+) {
+    let tx_id = pre_registered_tx_id.unwrap_or_else(|| runtime.begin_launch_transaction(&target));
+    launch_new_instance_inner(
+        source,
+        Some(runtime),
+        target,
+        Some(tx_id),
+        on_launch_dispatched,
+    );
+}
+
+fn launch_new_instance_inner(
+    source: &'static str,
+    runtime: Option<Arc<ShellRuntime>>,
+    target: AppTargetSpec,
+    tx_id: Option<u64>,
+    on_launch_dispatched: Option<Box<dyn FnOnce() + Send + 'static>>,
+) {
+    allow_set_foreground_window_any();
     let path_exists = target.launch_path.as_deref().is_some_and(|p| {
         !crate::state::is_virtual_uwp_launch_path(p) && p.exists()
     });
@@ -506,10 +655,19 @@ pub fn launch_new_instance_async(source: &'static str, target: AppTargetSpec) {
             fallback_path,
         } => {
             let aumid_log = aumid.clone();
+            let mut dispatch_guard = LaunchDispatchGuard::new(on_launch_dispatched);
             crate::os_services::activate_application_async(
                 aumid.clone(),
-                Some(Box::new(move |res| {
-                    if let Err(err) = res {
+                Some(Box::new(move |res| match res {
+                    Ok(pid) => {
+                        if let (Some(rt), Some(id)) = (runtime.as_ref(), tx_id)
+                            && pid != 0
+                        {
+                            rt.attach_launch_tx_pid(id, pid);
+                        }
+                        dispatch_guard.fire();
+                    }
+                    Err(err) => {
                         let msg = format!(
                             "{source} activate_application('{aumid_log}') failed: {err}"
                         );
@@ -520,23 +678,68 @@ pub fn launch_new_instance_async(source: &'static str, target: AppTargetSpec) {
                         let _ = thread::Builder::new()
                             .name("shell-app-new-instance".into())
                             .spawn(move || {
-                                let _ = launch_shell_path_deelevated_with_url_fallback(&fb);
+                                allow_set_foreground_window_any();
+                                match launch_shell_path_deelevated_with_result_and_url_fallback(&fb)
+                                {
+                                    Ok(lr) => {
+                                        if let (Some(rt), Some(id), Some(pid)) =
+                                            (runtime.as_ref(), tx_id, lr.pid)
+                                        {
+                                            rt.attach_launch_tx_pid(id, pid);
+                                        }
+                                    }
+                                    Err(_) => {
+                                        if let (Some(rt), Some(id)) = (runtime.as_ref(), tx_id) {
+                                            rt.cancel_launch_tx(id);
+                                        }
+                                    }
+                                }
+                                dispatch_guard.fire();
                             });
                     }
                 })),
             );
         }
         _ => {
+            let mut dispatch_guard = LaunchDispatchGuard::new(on_launch_dispatched);
+            let rt_err = runtime.clone();
             let spawn_res = thread::Builder::new()
                 .name("shell-app-new-instance".into())
                 .spawn(move || {
-                    if let Err(err) = launch_target_deelevated_sync(source, &target) {
-                        let msg = format!("{source} new instance failed: {err}");
-                        shell_win32::log_warn(&msg);
-                        eprintln!("[shell-app] {msg}");
+                    let enriched = AppTargetSpec::from_dock_fields(
+                        target.app_id.clone(),
+                        target.title.clone(),
+                        target.exe_path.clone(),
+                        target.launch_path.clone(),
+                        target.aumid.clone(),
+                    );
+                    if let (Some(rt), Some(id)) = (runtime.as_ref(), tx_id) {
+                        rt.merge_launch_tx_target_keys(id, &enriched);
                     }
+                    allow_set_foreground_window_any();
+                    match launch_target_deelevated_with_result_sync(source, &enriched) {
+                        Ok(res) => {
+                            if let (Some(rt), Some(id), Some(pid)) =
+                                (runtime.as_ref(), tx_id, res.pid)
+                            {
+                                rt.attach_launch_tx_pid(id, pid);
+                            }
+                        }
+                        Err(err) => {
+                            if let (Some(rt), Some(id)) = (runtime.as_ref(), tx_id) {
+                                rt.cancel_launch_tx(id);
+                            }
+                            let msg = format!("{source} new instance failed: {err}");
+                            shell_win32::log_warn(&msg);
+                            eprintln!("[shell-app] {msg}");
+                        }
+                    }
+                    dispatch_guard.fire();
                 });
             if let Err(err) = spawn_res {
+                if let (Some(rt), Some(id)) = (rt_err.as_ref(), tx_id) {
+                    rt.cancel_launch_tx(id);
+                }
                 let msg = format!("{source} spawn shell-app-new-instance failed: {err}");
                 shell_win32::log_warn(&msg);
                 eprintln!("[shell-app] {msg}");

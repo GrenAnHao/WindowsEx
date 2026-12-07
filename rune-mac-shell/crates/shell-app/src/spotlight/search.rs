@@ -38,10 +38,10 @@ pub fn build_spotlight_callbacks(
             .ok()
             .and_then(|ctrl| ctrl.resolve_entry_by_id(id, &rt_act));
         allow_set_foreground_window_any();
-        SpotlightController::close_arc(&sp_act, &rt_act);
         if let Some(entry) = entry_opt {
             dispatch_activated_spotlight_entry(entry, &rt_act, &pop_act, &sp_act);
         } else {
+            SpotlightController::close_arc(&sp_act, &rt_act);
             let msg = format!("Spotlight on_activate_result unresolved id='{id}'");
             log_warn(&msg);
             eprintln!("[shell-app] {msg}");
@@ -72,6 +72,16 @@ pub fn build_spotlight_callbacks(
     }
 }
 
+fn schedule_spotlight_close_on_ui(
+    spotlight: Arc<Mutex<SpotlightController>>,
+    runtime: Arc<ShellRuntime>,
+) {
+    let rt_ui = Arc::clone(&runtime);
+    runtime.spotlight_handle.update(move |state, _| {
+        SpotlightController::close_if_open_with_state(&spotlight, state, &rt_ui);
+    });
+}
+
 fn dispatch_activated_spotlight_entry(
     entry: SpotlightEntry,
     runtime: &Arc<ShellRuntime>,
@@ -80,6 +90,7 @@ fn dispatch_activated_spotlight_entry(
 ) {
     match entry.kind {
         SpotlightItemKind::Calculator => {
+            SpotlightController::close_arc(spotlight, runtime);
             if let Some(val) = entry.command_id {
                 let _ = copy_text_to_clipboard(&val);
             }
@@ -88,9 +99,12 @@ fn dispatch_activated_spotlight_entry(
             if let Some(hwnd) = entry.hwnd {
                 let fallback_path = entry.launch_path.clone();
                 let fallback_aumid = entry.aumid.clone();
+                let sp_close = Arc::clone(spotlight);
+                let rt_close = Arc::clone(runtime);
                 let spawn_res = thread::Builder::new()
                     .name("shell-spotlight-focus".into())
                     .spawn(move || {
+                        allow_set_foreground_window_any();
                         if let Err(err) = restore_or_reopen_hwnd(hwnd, fallback_path.as_deref()) {
                             let msg = format!(
                                 "Spotlight restore_or_reopen_hwnd(0x{hwnd:x}) failed: {err}"
@@ -105,12 +119,16 @@ fn dispatch_activated_spotlight_entry(
                                 );
                             }
                         }
+                        schedule_spotlight_close_on_ui(sp_close, rt_close);
                     });
                 if let Err(err) = spawn_res {
+                    SpotlightController::close_arc(spotlight, runtime);
                     let msg = format!("Spotlight spawn shell-spotlight-focus failed: {err}");
                     log_warn(&msg);
                     eprintln!("[shell-app] {msg}");
                 }
+            } else {
+                SpotlightController::close_arc(spotlight, runtime);
             }
         }
         SpotlightItemKind::Application => {
@@ -123,19 +141,64 @@ fn dispatch_activated_spotlight_entry(
                 aumid: entry.aumid,
                 ..Default::default()
             };
-            crate::os_services::activate_or_launch_from_runtime(
+            // Keep Spotlight holding Windows' foreground lock until the worker finishes
+            // `AllowSetForegroundWindow` + `ShellExecuteExW`/`ActivateApplication`, then dismiss
+            // cleanly on Rune's UI thread via `on_launch_dispatched`.
+            allow_set_foreground_window_any();
+            let tx_id = runtime.begin_launch_transaction(&target);
+            let sp_close = Arc::clone(spotlight);
+            let rt_close = Arc::clone(runtime);
+            let on_launch_dispatched: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+                schedule_spotlight_close_on_ui(sp_close, rt_close);
+            });
+            crate::os_services::activate_or_launch_from_runtime_with_tx(
                 "Spotlight",
                 Arc::clone(runtime),
                 target,
                 shift_held,
+                Some(tx_id),
                 None,
+                Some(on_launch_dispatched),
             );
         }
         SpotlightItemKind::Command => {
             if let Some(cmd) = entry.command_id {
-                execute_spotlight_command(&cmd, runtime, popovers, spotlight);
+                if matches!(cmd.as_str(), CMD_SYSTEM_SETTINGS | CMD_TASK_MANAGER) {
+                    execute_spotlight_command_with_deferred_close(&cmd, runtime, spotlight);
+                } else {
+                    SpotlightController::close_arc(spotlight, runtime);
+                    execute_spotlight_command(&cmd, runtime, popovers, spotlight);
+                }
+            } else {
+                SpotlightController::close_arc(spotlight, runtime);
             }
         }
+    }
+}
+
+fn execute_spotlight_command_with_deferred_close(
+    cmd_id: &str,
+    runtime: &Arc<ShellRuntime>,
+    spotlight: &Arc<Mutex<SpotlightController>>,
+) {
+    let sp_close = Arc::clone(spotlight);
+    let rt_close = Arc::clone(runtime);
+    let is_settings = cmd_id == CMD_SYSTEM_SETTINGS;
+    let spawn_res = thread::Builder::new()
+        .name("shell-spotlight-cmd".into())
+        .spawn(move || {
+            allow_set_foreground_window_any();
+            if is_settings {
+                if let Err(err) = open_system_settings() {
+                    eprintln!("[shell-app] Spotlight open_system_settings failed: {err}");
+                }
+            } else if let Err(err) = open_task_manager() {
+                eprintln!("[shell-app] Spotlight open_task_manager failed: {err}");
+            }
+            schedule_spotlight_close_on_ui(sp_close, rt_close);
+        });
+    if spawn_res.is_err() {
+        SpotlightController::close_arc(spotlight, runtime);
     }
 }
 

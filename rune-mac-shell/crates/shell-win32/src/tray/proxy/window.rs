@@ -20,12 +20,32 @@ use windows::core::{PCWSTR, w};
 
 use crate::ComGuard;
 
-use super::super::state::{ProxyRectIdentity, TrayState};
+use super::super::state::ProxyRectIdentity;
 use super::super::types::{
-    TRAY_PROXY_TOPMOST_INTERVAL_MS, TRAY_PROXY_TOPMOST_TIMER_ID, TrayScreenRectMap,
+    TRAY_PROXY_TOPMOST_INTERVAL_MS, TRAY_PROXY_TOPMOST_TIMER_ID, TrayProxyMode, TrayScreenRectMap,
 };
 use super::events::{PendingProxyEvent, TrayProxyWindowData};
 use super::wnd_proc::tray_proxy_wnd_proc;
+
+/// Decides whether [`super::super::tracker::TrayTracker`] should create a `Shell_TrayWnd`
+/// `WM_COPYDATA` proxy window.
+///
+/// Overlay mode (`explorer_tray_present == true`) and standalone shell mode
+/// (`explorer_tray_present == false`) are strictly orthogonal:
+/// - When `explorer.exe` hosts an active primary `Shell_TrayWnd` (Overlay mode) or when
+///   `tray_tap.dll` is enabled, registering a competing `Shell_TrayWnd` proxy is forbidden —
+///   `shell32` routes `Shell_NotifyIconW` to Explorer regardless of Z-order while a competing
+///   `HWND_TOPMOST` `Shell_TrayWnd` disrupts system-wide `WM_COPYDATA` and `SHAppBarMessage`.
+/// - Only standalone shell mode (no Explorer tray host) with `TrayProxyMode::Persistent` enables
+///   the proxy automatically.
+#[inline]
+pub(crate) fn should_enable_tray_proxy(
+    mode: TrayProxyMode,
+    explorer_tray_present: bool,
+    tap_enabled: bool,
+) -> bool {
+    !explorer_tray_present && !tap_enabled && mode == TrayProxyMode::Persistent
+}
 
 pub(in crate::tray) static ACTIVE_PROXY_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -164,7 +184,6 @@ pub(in crate::tray) unsafe fn destroy_tray_proxy_hwnd(hwnd: HWND) {
 }
 
 fn create_tray_proxy_window(
-    state: Arc<Mutex<TrayState>>,
     screen_rects: Arc<RwLock<TrayScreenRectMap>>,
     proxy_identities: Arc<RwLock<Vec<ProxyRectIdentity>>>,
     icon_target_px: u32,
@@ -215,7 +234,6 @@ fn create_tray_proxy_window(
     }
 
     let data = Arc::new(TrayProxyWindowData {
-        state,
         screen_rects,
         proxy_identities,
         icon_target_px,
@@ -258,7 +276,6 @@ pub(in crate::tray) struct TrayProxyThread {
 
 impl TrayProxyThread {
     pub(in crate::tray) fn spawn(
-        state: Arc<Mutex<TrayState>>,
         screen_rects: Arc<RwLock<TrayScreenRectMap>>,
         proxy_identities: Arc<RwLock<Vec<ProxyRectIdentity>>>,
         icon_target_px: u32,
@@ -273,7 +290,6 @@ impl TrayProxyThread {
                 IS_TRAY_PROXY_THREAD.with(|f| f.set(true));
                 let _com = ComGuard::init_sta();
                 let created = create_tray_proxy_window(
-                    state,
                     screen_rects,
                     proxy_identities,
                     icon_target_px,

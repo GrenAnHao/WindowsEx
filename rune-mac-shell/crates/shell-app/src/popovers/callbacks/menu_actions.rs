@@ -290,6 +290,7 @@ fn dispatch_apple_power_and_workspace_action(
 ) -> bool {
     match action_id {
         "apple:search" | "ws:spotlight" => {
+            let _ = runtime.advance_focus_intent_gen();
             let _ = SpotlightController::open_on_monitor(
                 spotlight,
                 trigger_monitor_id,
@@ -379,6 +380,7 @@ fn dispatch_window_action(action_id: &str, runtime: &Arc<ShellRuntime>) -> bool 
         }
         "win:minimize" => {
             if let Some(hwnd) = runtime.active_foreground_target_hwnd() {
+                let _ = runtime.advance_focus_intent_gen();
                 let animations_disabled = runtime.are_window_animations_disabled();
                 if !animations_disabled && let Some(client) = runtime.genie_client() {
                     let icon_rect = runtime.dock_slot_screen_rect_px(None, hwnd);
@@ -478,7 +480,10 @@ fn dispatch_dock_config_and_special_action(
             });
         }
         "downloads:remove" => runtime.set_downloads_stack_enabled(false),
-        "apps:open" => runtime.toggle_apps_launcher(trigger_monitor),
+        "apps:open" => {
+            let _ = runtime.advance_focus_intent_gen();
+            runtime.toggle_apps_launcher(trigger_monitor);
+        }
         "apps:remove" => runtime.set_show_apps_launcher(false),
         "dock_cfg:autohide" => {
             let _ = runtime.toggle_dock_auto_hide();
@@ -533,6 +538,7 @@ pub(super) fn dispatch_menu_action(
     }
 
     if let Some(fan_action) = parse_window_fan_action(action_id) {
+        let _ = runtime.advance_focus_intent_gen();
         handle_window_fan_select_action(fan_action.hwnd, fan_action.is_minimized, runtime);
         return;
     }

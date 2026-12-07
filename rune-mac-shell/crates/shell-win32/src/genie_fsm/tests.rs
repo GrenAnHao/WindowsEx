@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 
 const MIN_MS: Duration = Duration::from_millis(495);
@@ -491,14 +493,34 @@ fn run_to_convergence(
 }
 
 #[test]
-fn path_a_plain_minimize_cloaks_then_setles_minimized_once() {
+fn path_a_plain_minimize_cloaks_only_after_frame0_then_settles_minimized_once() {
     let mut fsm = GenieWindowFsm::animating(GenieTarget::Minimized, 0.0, 0.0, MIN_MS);
     let mut planner = GenieHandoffPlanner::new(GenieCloakPath::LayeredAlpha, false, 1, GenieTarget::Minimized);
-    assert_eq!(planner.on_session_start(), vec![GenieWin32Command::CloakWindow]);
-    assert!(planner.on_after_frame0(GenieTarget::Minimized, 0.0).is_empty());
+    assert!(
+        planner.on_session_start().is_empty(),
+        "must not hide visible window before Frame 0 overlay is composed on screen"
+    );
+    assert_eq!(planner.on_after_frame0(GenieTarget::Minimized, 0.0), vec![GenieWin32Command::CloakWindow]);
     let log = run_to_convergence(&mut fsm, &mut planner, &[], FRAME);
     assert_eq!(log, vec![GenieWin32Command::PathASettleMinimized]);
     assert_eq!(planner.flags(), GenieHandoffFlags { is_iconic: true, restore_committed: false });
+}
+
+#[test]
+fn path_a_rejected_cloak_after_frame0_downgrades_cleanly_to_path_b() {
+    let mut fsm = GenieWindowFsm::animating(GenieTarget::Minimized, 0.0, 0.0, MIN_MS);
+    let mut planner = GenieHandoffPlanner::new(GenieCloakPath::LayeredAlpha, false, 1, GenieTarget::Minimized);
+    assert!(planner.on_session_start().is_empty());
+    assert_eq!(planner.on_after_frame0(GenieTarget::Minimized, 0.0), vec![GenieWin32Command::CloakWindow]);
+    planner.downgrade_to_uncloakable(GenieTarget::Minimized);
+    assert_eq!(planner.path(), GenieCloakPath::Uncloakable);
+    assert_eq!(
+        planner.on_after_frame0(GenieTarget::Minimized, 0.0),
+        vec![GenieWin32Command::MinimizePrimaryNow]
+    );
+    let log = run_to_convergence(&mut fsm, &mut planner, &[], FRAME);
+    assert_eq!(log, vec![GenieWin32Command::PathBSettleMinimized]);
+    assert!(planner.flags().is_iconic);
 }
 
 #[test]
@@ -647,4 +669,96 @@ fn reopened_after_blocking_finalize_rearms_for_new_generation() {
     assert_eq!(planner.on_tick(&t, GeniePhase::Idle), vec![GenieWin32Command::CommitRestore]);
     let t = GenieTick { target: GenieTarget::Restored, u: 0.0, velocity: 0.0, converged: true, generation: 2 };
     assert_eq!(planner.on_tick(&t, GeniePhase::Idle), vec![GenieWin32Command::PathASettleRestored]);
+}
+
+// -----------------------------------------------------------------------
+// Focus Ownership Generation Token
+// -----------------------------------------------------------------------
+
+#[test]
+fn focus_intent_clock_is_strictly_monotonic_and_invalidates_prior_tokens() {
+    let clock = FocusIntentClock::new();
+    assert_eq!(clock.current(), 0);
+    assert!(!clock.is_current(0), "sentinel 0 never owns focus");
+
+    let g1 = clock.next();
+    assert_eq!(g1, 1);
+    assert_eq!(clock.current(), 1);
+    assert!(clock.is_current(g1));
+
+    let g2 = clock.next();
+    assert_eq!(g2, 2);
+    assert!(!clock.is_current(g1), "advancing to app B invalidates app A's focus token");
+    assert!(clock.is_current(g2));
+}
+
+#[test]
+fn focus_intent_clock_is_thread_safe_under_concurrent_clicks() {
+    let clock = Arc::new(FocusIntentClock::new());
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let c = Arc::clone(&clock);
+        handles.push(std::thread::spawn(move || {
+            let mut prev = 0u64;
+            for _ in 0..500 {
+                let next = c.next();
+                assert!(next > prev);
+                prev = next;
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("thread join");
+    }
+    assert_eq!(clock.current(), 8 * 500);
+    assert!(clock.is_current(8 * 500));
+    assert!(!clock.is_current(8 * 500 - 1));
+}
+
+#[test]
+fn dock_click_reversal_with_clock_advances_focus_gen_only_when_flipped() {
+    let registry = GenieRegistry::new();
+    let clock = FocusIntentClock::new();
+    let hwnd_a = 0x1001;
+    let hwnd_b = 0x1002;
+
+    // Idle HWND does not advance the focus clock.
+    let idle = resolve_dock_click_genie_intent_with_clock(
+        &registry,
+        &[hwnd_a],
+        MIN_MS,
+        UNMIN_MS,
+        None,
+        &clock,
+    );
+    assert_eq!(idle, GenieClickIntent::Idle);
+    assert_eq!(clock.current(), 0);
+
+    // A starts minimizing (token 1); B starts restoring (token 2).
+    let _g_a_min = clock.next();
+    assert!(registry.begin_session(hwnd_a, GenieTarget::Minimized, 0.0, MIN_MS));
+    let g_b_res = clock.next();
+    assert!(registry.begin_session(hwnd_b, GenieTarget::Restored, 1.0, UNMIN_MS));
+    assert!(clock.is_current(g_b_res));
+
+    // Mid-flight, user clicks A again -> reverses A toward Restored and advances focus clock to 3.
+    let intent = resolve_dock_click_genie_intent_with_clock(
+        &registry,
+        &[hwnd_a],
+        MIN_MS,
+        UNMIN_MS,
+        None,
+        &clock,
+    );
+    assert!(matches!(intent, GenieClickIntent::Reversed(f) if f.new_target == GenieTarget::Restored));
+    let g_a_rev = clock.current();
+    assert_eq!(g_a_rev, 3);
+    assert!(!clock.is_current(g_b_res), "B's restore token is now superseded");
+    assert_eq!(
+        registry.take_focus_gen_override(hwnd_a),
+        Some(g_a_rev),
+        "A's FSM carries the updated focus generation for the actor to pick up"
+    );
+    assert_eq!(registry.take_focus_gen_override(hwnd_a), None);
+    assert_eq!(registry.take_focus_gen_override(hwnd_b), None);
 }

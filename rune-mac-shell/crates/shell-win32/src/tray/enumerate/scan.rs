@@ -55,6 +55,9 @@ pub(in crate::tray) struct NisScanOutput {
     pub(in crate::tray) probes_honest: bool,
     pub(in crate::tray) uia_hints: Vec<ExplorerUiaTrayHint>,
     pub(in crate::tray) show_all_tray_icons: bool,
+    /// Non-Explorer owning process PIDs keyed by `TrayIconEntry::id` for kernel
+    /// `ProcessExitMonitor` registration (even for unbound `hwnd == 0` NIS rows).
+    pub(in crate::tray) pids_by_id: HashMap<String, Vec<u32>>,
 }
 
 struct LiveNisCandidate {
@@ -78,6 +81,7 @@ struct ScoredCandidate {
     raw: RawNotifyIconRegEntry,
     owner: Option<ResolvedTrayOwner>,
     dedup_key: String,
+    pids: Vec<u32>,
 }
 
 struct NisBuiltRow {
@@ -93,6 +97,7 @@ struct NisBuiltRow {
     bluetooth_live_verified: bool,
     process_live_verified: bool,
     sort_label: String,
+    pids: Vec<u32>,
     entry: TrayIconEntry,
 }
 
@@ -351,6 +356,12 @@ fn evaluate_nis_candidate(
         raw.reg_order,
     );
 
+    let monitored_pids = if explorer_allowlisted.is_none() {
+        pids
+    } else {
+        Vec::new()
+    };
+
     Some(ScoredCandidate {
         score,
         rect_probe,
@@ -365,6 +376,7 @@ fn evaluate_nis_candidate(
         raw,
         owner,
         dedup_key,
+        pids: monitored_pids,
     })
 }
 
@@ -522,6 +534,7 @@ fn build_nis_built_row(
         bluetooth_live_verified: cand.bluetooth_live_verified,
         process_live_verified: cand.process_live_verified,
         sort_label,
+        pids: cand.pids,
         entry: TrayIconEntry {
             id,
             hwnd,
@@ -551,7 +564,7 @@ fn materialize_nis_rows(
     show_all_tray_icons: bool,
     is_zh: bool,
     mut icon_ctx: NisIconCacheCtx<'_>,
-) -> (Vec<NisItemMeta>, HashSet<String>) {
+) -> (Vec<NisItemMeta>, HashSet<String>, HashMap<String, Vec<u32>>) {
     let mut results: Vec<NisBuiltRow> = Vec::with_capacity(winners.len());
     let mut active_png_hashes: HashSet<u64> = HashSet::new();
     let mut active_path_keys: HashSet<String> = HashSet::new();
@@ -594,25 +607,31 @@ fn materialize_nis_rows(
             .then_with(|| a.entry.id.cmp(&b.entry.id))
     });
 
+    let mut pids_by_id: HashMap<String, Vec<u32>> = HashMap::with_capacity(results.len());
     let items = results
         .into_iter()
-        .map(|row| NisItemMeta {
-            is_promoted: row.is_promoted,
-            explicit_reg_promoted: row.explicit_reg_promoted,
-            ui_order: row.ui_order,
-            rect_verified: row.rect_verified,
-            uia_verified: row.uia_verified,
-            helper_verified: row.helper_verified,
-            dedicated_tray_verified: row.dedicated_tray_verified,
-            has_icon_snapshot: row.has_icon_snapshot,
-            explorer_allowlisted_guid: row.explorer_allowlisted_guid,
-            bluetooth_live_verified: row.bluetooth_live_verified,
-            process_live_verified: row.process_live_verified,
-            entry: row.entry,
+        .map(|row| {
+            if !row.pids.is_empty() {
+                pids_by_id.insert(row.entry.id.clone(), row.pids);
+            }
+            NisItemMeta {
+                is_promoted: row.is_promoted,
+                explicit_reg_promoted: row.explicit_reg_promoted,
+                ui_order: row.ui_order,
+                rect_verified: row.rect_verified,
+                uia_verified: row.uia_verified,
+                helper_verified: row.helper_verified,
+                dedicated_tray_verified: row.dedicated_tray_verified,
+                has_icon_snapshot: row.has_icon_snapshot,
+                explorer_allowlisted_guid: row.explorer_allowlisted_guid,
+                bluetooth_live_verified: row.bluetooth_live_verified,
+                process_live_verified: row.process_live_verified,
+                entry: row.entry,
+            }
         })
         .collect();
 
-    (items, active_path_keys)
+    (items, active_path_keys, pids_by_id)
 }
 
 pub(in crate::tray) fn enumerate_notify_icon_settings_cached(
@@ -641,6 +660,7 @@ pub(in crate::tray) fn enumerate_notify_icon_settings_cached(
             probes_honest,
             uia_hints: query_uia_hints_when_unborrowed(explorer_reachable),
             show_all_tray_icons,
+            pids_by_id: HashMap::new(),
         };
     }
 
@@ -664,11 +684,12 @@ pub(in crate::tray) fn enumerate_notify_icon_settings_cached(
             probes_honest,
             uia_hints: query_uia_hints_when_unborrowed(explorer_reachable),
             show_all_tray_icons,
+            pids_by_id: HashMap::new(),
         };
     }
 
     let win_map = collect_process_windows(&all_pids);
-    let uia_hints = query_explorer_live_uia_tray_hints();
+    let uia_hints = query_uia_hints_when_unborrowed(explorer_reachable);
     let is_zh = is_chinese_ui_language();
 
     let (best_by_exe, sibling_promoted_by_dedup, live_guids) = score_and_dedupe_nis_candidates(
@@ -684,7 +705,7 @@ pub(in crate::tray) fn enumerate_notify_icon_settings_cached(
         winners.iter().map(|c| c.rect_probe).collect();
     deduplicate_shared_chevron_rect_coords(&mut deduped_probes);
 
-    let (items, active_path_keys) = materialize_nis_rows(
+    let (items, active_path_keys, pids_by_id) = materialize_nis_rows(
         winners,
         deduped_probes,
         &sibling_promoted_by_dedup,
@@ -711,6 +732,7 @@ pub(in crate::tray) fn enumerate_notify_icon_settings_cached(
         probes_honest,
         uia_hints,
         show_all_tray_icons,
+        pids_by_id,
     }
 }
 

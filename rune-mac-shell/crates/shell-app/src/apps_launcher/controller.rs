@@ -352,13 +352,13 @@ impl AppsLauncherController {
     }
 
     /// Launches the selected application, records it in `AppsRecentStore` (atomic write on launch
-    /// only, max 6 MRU), and closes the Apps Launcher cleanly.
+    /// only, max 6 MRU), and dismisses the Apps Launcher **after** foreground permission handoff
+    /// (`AllowSetForegroundWindow` + `ShellExecuteExW` / `ActivateApplication`) completes so
+    /// Windows does not return the foreground lock to the previous window before launch.
     pub fn launch_app_by_id(&mut self, app_id: &str, runtime: &Arc<ShellRuntime>) {
         let entry_opt = self.resolve_entry_by_id(app_id, runtime);
-        allow_set_foreground_window_any();
-        self.close(runtime);
-
         let Some(entry) = entry_opt else {
+            self.close(runtime);
             let msg = format!("AppsLauncher launch_app_by_id unresolved app_id='{app_id}'");
             log_warn(&msg);
             eprintln!("[shell-app] {msg}");
@@ -372,6 +372,7 @@ impl AppsLauncherController {
                 .map(|a| PathBuf::from(format!(r"shell:AppsFolder\{a}")))
         });
         let Some(launch_path) = effective_launch_path else {
+            self.close(runtime);
             let msg = format!(
                 "AppsLauncher launch_app_by_id missing launch_path/aumid app_id='{app_id}'"
             );
@@ -395,13 +396,43 @@ impl AppsLauncherController {
             aumid: resolved_aumid,
             ..Default::default()
         };
-        crate::os_services::activate_or_launch_from_runtime(
+
+        // Grant foreground activation permission and register the launch transaction BEFORE
+        // closing the overlay so Windows' foreground lock stays valid through `ShellExecuteExW` /
+        // `ActivateApplication`.
+        allow_set_foreground_window_any();
+        let tx_id = runtime.begin_launch_transaction(&target);
+
+        let deferred_close: Option<Box<dyn FnOnce() + Send + 'static>> =
+            self.self_weak.clone().map(|weak| {
+                let rt_close = Arc::clone(runtime);
+                let cb: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+                    let rt_ui = Arc::clone(&rt_close);
+                    rt_close.update_apps_launcher(move |state| {
+                        if let Some(ctrl_arc) = weak.upgrade()
+                            && let Ok(mut ctrl) = ctrl_arc.lock()
+                            && ctrl.is_open
+                        {
+                            ctrl.close_with_state(state, &rt_ui);
+                        }
+                    });
+                });
+                cb
+            });
+        let close_inline_after_dispatch = deferred_close.is_none();
+
+        crate::os_services::activate_or_launch_from_runtime_with_tx(
             "AppsLauncher",
             Arc::clone(runtime),
             target,
             shift_held,
+            Some(tx_id),
             None,
+            deferred_close,
         );
+        if close_inline_after_dispatch {
+            self.close(runtime);
+        }
     }
 
     /// Toggles pinning/unpinning `app_id` in `ShellRuntime`'s single-writer `PinStore` and updates

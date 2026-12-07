@@ -14,12 +14,19 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{BSTR, Interface};
 
+use crate::controls::LaunchResult;
 use crate::{ComGuard, Result, ShellWin32Error};
 
 use super::super::enumerate::DockAppEntry;
 
 /// Launches a fresh instance / new window of `entry` respecting de-elevation rules when elevated.
 pub fn launch_new_window(entry: &DockAppEntry) -> Result<()> {
+    launch_new_window_with_result(entry).map(|_| ())
+}
+
+/// Launches a fresh instance / new window of `entry` respecting de-elevation rules when elevated,
+/// returning the spawned child [`LaunchResult`] when available.
+pub fn launch_new_window_with_result(entry: &DockAppEntry) -> Result<LaunchResult> {
     let target = entry
         .launch_path
         .as_deref()
@@ -27,7 +34,7 @@ pub fn launch_new_window(entry: &DockAppEntry) -> Result<()> {
         .ok_or_else(|| {
             ShellWin32Error::NotFound(format!("no launch_path or exe_path for {}", entry.title))
         })?;
-    launch_path_deelevated(target)
+    launch_path_deelevated_with_result(target)
 }
 
 struct OwnedVariant(VARIANT);
@@ -138,16 +145,23 @@ fn launch_path_via_explorer_shell_dispatch(path: &Path) -> Result<()> {
 /// elevation; falls back safely to [`crate::controls::open_path_safely`] if Explorer COM is
 /// unavailable or when running non-elevated.
 pub fn launch_path_deelevated(path: &Path) -> Result<()> {
+    launch_path_deelevated_with_result(path).map(|_| ())
+}
+
+/// Launches `path` cleanly under standard Medium-IL user privileges and returns the spawned
+/// [`LaunchResult`] (with `pid` extracted via `SEE_MASK_NOCLOSEPROCESS` on the non-elevated
+/// direct `ShellExecuteExW` path, which NEVER routes through `explorer.exe`).
+pub fn launch_path_deelevated_with_result(path: &Path) -> Result<LaunchResult> {
     if crate::raii::is_current_process_elevated() {
         match launch_path_via_explorer_shell_dispatch(path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(LaunchResult { pid: None }),
             Err(err) => {
                 crate::logger::log_warn(format!(
-                    "de-elevated Explorer ShellExecute failed for '{}': {err}; falling back to open_path_safely",
+                    "de-elevated Explorer ShellExecute failed for '{}': {err}; falling back to open_path_safely_with_result",
                     path.display()
                 ));
             }
         }
     }
-    crate::controls::open_path_safely(path)
+    crate::controls::open_path_safely_with_result(path)
 }

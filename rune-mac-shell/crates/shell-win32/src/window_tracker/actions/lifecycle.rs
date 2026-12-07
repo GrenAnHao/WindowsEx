@@ -5,13 +5,13 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    WaitForSingleObject,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_STYLE, GetForegroundWindow, GetLastActivePopup, GetWindowLongPtrW,
@@ -79,6 +79,119 @@ fn is_pid_alive(pid: u32) -> bool {
         return unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_OBJECT_0;
     }
     OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).is_ok()
+}
+
+/// Maximum handles accepted by a single Win32 `WaitForMultipleObjects` call (`MAXIMUM_WAIT_OBJECTS`).
+const MAX_WAIT_OBJECTS: usize = 64;
+
+/// Kernel-object zero-polling wait for all processes in `pids` to terminate within `timeout`.
+///
+/// Opens each PID with `PROCESS_SYNCHRONIZE` and blocks on `WaitForMultipleObjects` so exiting
+/// processes wake immediately in `< 1 ms` without `sleep` polling. Removes exited PIDs from
+/// `pids` in-place and returns `true` when all tracked processes have exited.
+pub(in super::super) fn wait_for_pids_exit_kernel(
+    pids: &mut HashSet<u32>,
+    timeout: Duration,
+) -> bool {
+    if pids.is_empty() {
+        return true;
+    }
+    let deadline = Instant::now() + timeout;
+
+    let mut waitable: Vec<(u32, OwnedHandle)> = Vec::with_capacity(pids.len());
+    let mut unwaitable: Vec<u32> = Vec::new();
+    let initial_pids: Vec<u32> = pids.iter().copied().collect();
+    for pid in initial_pids {
+        if pid == 0 {
+            pids.remove(&pid);
+            continue;
+        }
+        match OwnedHandle::open_process(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(handle) => {
+                // Fast-path check for processes that already exited before we entered the wait.
+                if unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_OBJECT_0 {
+                    pids.remove(&pid);
+                } else {
+                    waitable.push((pid, handle));
+                }
+            }
+            Err(_) => {
+                if !is_pid_alive(pid) {
+                    pids.remove(&pid);
+                } else {
+                    unwaitable.push(pid);
+                }
+            }
+        }
+    }
+
+    while !waitable.is_empty() {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining_ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(u128::from(u32::MAX - 1)) as u32;
+        if remaining_ms == 0 {
+            break;
+        }
+
+        // Handle chunks of up to 64 handles (`MAXIMUM_WAIT_OBJECTS`).
+        let batch_len = waitable.len().min(MAX_WAIT_OBJECTS);
+        let raw_handles: Vec<HANDLE> = waitable[..batch_len]
+            .iter()
+            .map(|(_, h)| h.0)
+            .collect();
+
+        let wait_res = unsafe { WaitForMultipleObjects(&raw_handles, false, remaining_ms) };
+        let base = WAIT_OBJECT_0.0;
+        let val = wait_res.0;
+        if val >= base && (val - base) < batch_len as u32 {
+            let idx = (val - base) as usize;
+            let (exited_pid, _handle) = waitable.swap_remove(idx);
+            pids.remove(&exited_pid);
+            // Opportunistically drain any other handles that signaled simultaneously.
+            let mut i = 0;
+            while i < waitable.len() {
+                if unsafe { WaitForSingleObject(waitable[i].1.0, 0) } == WAIT_OBJECT_0 {
+                    let (done_pid, _h) = waitable.swap_remove(i);
+                    pids.remove(&done_pid);
+                } else {
+                    i += 1;
+                }
+            }
+        } else if wait_res == WAIT_TIMEOUT {
+            break;
+        } else {
+            // WAIT_ABANDONED or WAIT_FAILED: stop waiting and let liveness filter clean up.
+            break;
+        }
+    }
+
+    // Re-check any unwaitable PIDs once without spinning.
+    for pid in unwaitable {
+        if !is_pid_alive(pid) {
+            pids.remove(&pid);
+        }
+    }
+
+    pids.is_empty()
+}
+
+/// Kernel-object zero-polling wait for a single process `pid` to exit within `timeout`.
+/// Returns `true` if the process exited before the timeout elapsed.
+pub(in super::super) fn wait_for_single_pid_exit_kernel(pid: u32, timeout: Duration) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    let Ok(handle) = OwnedHandle::open_process(PROCESS_SYNCHRONIZE, false, pid) else {
+        return !is_pid_alive(pid);
+    };
+    let ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    let res = unsafe { WaitForSingleObject(handle.0, ms) };
+    res == WAIT_OBJECT_0
 }
 
 fn pid_visible_and_hidden_top_level_windows(pid: u32) -> (bool, Vec<HWND>) {
@@ -286,13 +399,10 @@ pub fn quit_app(entry: &DockAppEntry) -> Result<()> {
         return Ok(());
     }
 
-    // Give polite window closes up to 600ms to exit the process naturally.
-    for _ in 0..15 {
-        candidate_pids.retain(|&pid| is_pid_alive(pid));
-        if candidate_pids.is_empty() {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(40));
+    // Give polite window closes up to 600ms to exit naturally via kernel process synchronization
+    // (`PROCESS_SYNCHRONIZE` + `WaitForMultipleObjects`), returning in < 1ms once exited.
+    if wait_for_pids_exit_kernel(&mut candidate_pids, Duration::from_millis(600)) {
+        return Ok(());
     }
 
     for pid in candidate_pids {
@@ -311,11 +421,8 @@ pub fn quit_app(entry: &DockAppEntry) -> Result<()> {
                 }
             }
         }
-        for _ in 0..5 {
-            if !is_pid_alive(pid) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
+        if wait_for_single_pid_exit_kernel(pid, Duration::from_millis(250)) {
+            continue;
         }
         if is_pid_alive(pid) && !pid_visible_and_hidden_top_level_windows(pid).0 {
             let _ = crate::controls::terminate_pid_safely(pid);
@@ -361,12 +468,11 @@ pub fn quit_pids_safely(pids: &[u32], force: bool) -> Result<()> {
                 }
             }
         }
-        for _ in 0..8 {
-            if safe_pids.iter().all(|&pid| !is_pid_alive(pid)) {
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(45));
+        let mut wait_set: HashSet<u32> = safe_pids.iter().copied().collect();
+        if wait_for_pids_exit_kernel(&mut wait_set, Duration::from_millis(360)) {
+            return Ok(());
         }
+        safe_pids.retain(|pid| wait_set.contains(pid));
     }
 
     let mut terminated_any = false;

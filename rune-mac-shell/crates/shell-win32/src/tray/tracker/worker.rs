@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::System::Registry::{
     HKEY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, RegNotifyChangeKeyValue,
 };
@@ -17,6 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_registry::Key;
 
+use crate::explorer_guard::find_explorer_primary_tray_hwnd;
+use crate::process_monitor::ProcessExitMonitor;
 use crate::raii::OwnedHandle;
 use crate::{ComGuard, Result};
 
@@ -31,12 +33,12 @@ use super::super::state::{
 use super::super::tap_client::{TapClientEvent, TapClientStatus, TrayTapClient};
 use super::super::types::{
     LAST_SELF_REGISTRY_WRITE_MS, SELF_REGISTRY_WRITE_DEBOUNCE_MS,
-    TRAY_HEAVY_LIVENESS_INTERVAL_MS, TRAY_LIVENESS_SETTLE_MS, TRAY_LIVENESS_SETTLE_TIMER_ID,
-    TRAY_POLL_INTERVAL_MS, TRAY_REFRESH_TIMER_ID, TRAY_TAP_ACTIVE_FAST_POLL_MS,
-    TRAY_TAP_ACTIVE_HEAVY_LIVENESS_MS, TrayBalloonCallback, TrayIconEntry, TrayScreenRectMap,
-    WM_TRAY_APPLY_LOCAL_LAYOUT, WM_TRAY_CHECK_LIVENESS, WM_TRAY_CLEAR_BLINKING,
-    WM_TRAY_DRAIN_PROXY, WM_TRAY_DRAIN_TAP, WM_TRAY_FORCE_REFRESH, WM_TRAY_SET_PROXY_ACTIVE,
-    monotonic_ms_now, remaining_self_write_debounce_ms,
+    TRAY_HEAVY_LIVENESS_INTERVAL_MS, TRAY_POLL_INTERVAL_MS, TRAY_REFRESH_TIMER_ID,
+    TRAY_TAP_ACTIVE_FAST_POLL_MS, TRAY_TAP_ACTIVE_HEAVY_LIVENESS_MS, TrayBalloonCallback,
+    TrayIconEntry, TrayScreenRectMap, WM_TRAY_APPLY_LOCAL_LAYOUT, WM_TRAY_CHECK_LIVENESS,
+    WM_TRAY_CLEAR_BLINKING, WM_TRAY_DRAIN_PROXY, WM_TRAY_DRAIN_TAP, WM_TRAY_FORCE_REFRESH,
+    WM_TRAY_OWNER_DESTROYED, WM_TRAY_PROCESS_EXITED, WM_TRAY_SET_PROXY_ACTIVE, monotonic_ms_now,
+    remaining_self_write_debounce_ms,
 };
 use super::super::uia::release_thread_tray_uia;
 use super::com_notify::{
@@ -44,7 +46,8 @@ use super::com_notify::{
 };
 use super::watchers::{
     ActiveTrayDestroyWatch, active_tray_destroy_watch, drain_pending_tap_events,
-    open_notify_icon_watch_handles, tray_destroy_win_event_proc, trigger_state_refresh,
+    open_notify_icon_watch_handles, publish_tracker_snapshot, sync_monitored_tray_pids,
+    tray_destroy_win_event_proc, trigger_state_refresh,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -82,6 +85,8 @@ fn create_initial_tray_state(
         known_nis_exes: HashSet::new(),
         last_live_nis_exes: HashSet::new(),
         last_live_nis_pids: HashSet::new(),
+        nis_pids_by_id: HashMap::new(),
+        tracked_pids_by_id: HashMap::new(),
         nis_initialized: false,
         nis_explorer_reachable: false,
         liveness_tick_counter: 0,
@@ -118,10 +123,34 @@ fn start_tracker_tap_client(
                 .unwrap_or_else(|e| e.into_inner())
                 .push(event);
             unsafe {
-                let _ = PostThreadMessageW(tid, WM_TRAY_DRAIN_TAP, WPARAM(0), windows::Win32::Foundation::LPARAM(0));
+                let _ = PostThreadMessageW(tid, WM_TRAY_DRAIN_TAP, WPARAM(0), LPARAM(0));
             }
         }),
     )
+}
+
+fn start_tracker_process_monitor(
+    tid: u32,
+    pending_exited_pids: &Arc<Mutex<Vec<u32>>>,
+) -> Option<ProcessExitMonitor> {
+    let exited_cb = Arc::clone(pending_exited_pids);
+    match ProcessExitMonitor::start(move |pid| {
+        {
+            let mut queue = exited_cb.lock().unwrap_or_else(|e| e.into_inner());
+            if !queue.contains(&pid) {
+                queue.push(pid);
+            }
+        }
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_TRAY_PROCESS_EXITED, WPARAM(0), LPARAM(0));
+        }
+    }) {
+        Ok(mon) => Some(mon),
+        Err(err) => {
+            crate::logger::log_warn(format!("tray ProcessExitMonitor start failed: {err}"));
+            None
+        }
+    }
 }
 
 struct TrackerLoopCtx<'a> {
@@ -133,12 +162,14 @@ struct TrackerLoopCtx<'a> {
     stop_flag: &'a Arc<AtomicBool>,
     pending_proxy: &'a Arc<Mutex<Vec<PendingProxyEvent>>>,
     pending_tap: &'a Arc<Mutex<Vec<TapClientEvent>>>,
+    pending_exited_pids: &'a Arc<Mutex<Vec<u32>>>,
+    pending_destroyed_hwnds: &'a Arc<Mutex<Vec<isize>>>,
+    process_monitor: Option<&'a ProcessExitMonitor>,
     tap_active_flag: &'a Arc<AtomicBool>,
     on_tray_balloon: &'a Option<TrayBalloonCallback>,
     icon_target_px: u32,
     toolbar_only: bool,
     proxy_slot: &'a mut Option<TrayProxyThread>,
-    settle_timer_id: usize,
     last_fast_poll_tick: Instant,
     last_heavy_liveness_tick: Instant,
 }
@@ -159,6 +190,7 @@ impl TrackerLoopCtx<'_> {
                 reassert_tray_proxy_topmost(proxy_hwnd);
             }
             trigger_state_refresh(self.state, self.toolbar_only, false, true);
+            sync_monitored_tray_pids(self.state, self.process_monitor);
             self.last_heavy_liveness_tick = Instant::now();
         } else if !tap_is_active {
             trigger_state_refresh(self.state, self.toolbar_only, false, false);
@@ -182,21 +214,6 @@ impl TrackerLoopCtx<'_> {
         self.last_fast_poll_tick = Instant::now();
     }
 
-    fn arm_settle_timer(&mut self) {
-        self.settle_timer_id = unsafe {
-            SetTimer(
-                None,
-                if self.settle_timer_id != 0 {
-                    self.settle_timer_id
-                } else {
-                    TRAY_LIVENESS_SETTLE_TIMER_ID
-                },
-                TRAY_LIVENESS_SETTLE_MS,
-                None,
-            )
-        };
-    }
-
     fn handle_control_msg(&mut self, msg: &MSG) -> bool {
         if msg.message == WM_TRAY_DRAIN_TAP {
             drain_pending_tap_events(
@@ -205,10 +222,64 @@ impl TrackerLoopCtx<'_> {
                 self.on_tray_balloon,
                 self.toolbar_only,
             );
+            if self.tap_active_flag.load(Ordering::Acquire)
+                && let Some(ph) = self.proxy_slot.take()
+            {
+                self.proxy_hwnd_out.store(0, Ordering::Release);
+                ph.shutdown();
+            }
+            sync_monitored_tray_pids(self.state, self.process_monitor);
             return true;
         }
         if msg.message == WM_TRAY_DRAIN_PROXY {
             drain_pending_proxy_events(self.state, self.pending_proxy);
+            sync_monitored_tray_pids(self.state, self.process_monitor);
+            return true;
+        }
+        if msg.message == WM_TRAY_PROCESS_EXITED {
+            let exited = {
+                let mut queue = self
+                    .pending_exited_pids
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *queue)
+            };
+            if !exited.is_empty() {
+                let pending = if let Ok(mut guard) = self.state.lock() {
+                    guard
+                        .evict_exited_pids(&exited)
+                        .map(|list| (Arc::clone(&guard.on_change), list))
+                } else {
+                    None
+                };
+                if let Some((cb, list)) = pending {
+                    publish_tracker_snapshot(cb, list);
+                }
+                sync_monitored_tray_pids(self.state, self.process_monitor);
+            }
+            return true;
+        }
+        if msg.message == WM_TRAY_OWNER_DESTROYED {
+            let hwnds = {
+                let mut queue = self
+                    .pending_destroyed_hwnds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *queue)
+            };
+            if !hwnds.is_empty() {
+                let pending = if let Ok(mut guard) = self.state.lock() {
+                    guard
+                        .evict_destroyed_hwnds(&hwnds)
+                        .map(|list| (Arc::clone(&guard.on_change), list))
+                } else {
+                    None
+                };
+                if let Some((cb, list)) = pending {
+                    publish_tracker_snapshot(cb, list);
+                }
+                sync_monitored_tray_pids(self.state, self.process_monitor);
+            }
             return true;
         }
         if msg.message == WM_TRAY_APPLY_LOCAL_LAYOUT {
@@ -224,17 +295,26 @@ impl TrackerLoopCtx<'_> {
         if msg.message == WM_TRAY_FORCE_REFRESH {
             self.refresh_pending.store(false, Ordering::Release);
             trigger_state_refresh(self.state, self.toolbar_only, true, true);
+            sync_monitored_tray_pids(self.state, self.process_monitor);
             self.last_fast_poll_tick = Instant::now();
             self.last_heavy_liveness_tick = Instant::now();
-            self.arm_settle_timer();
             return true;
         }
         if msg.message == WM_TRAY_CHECK_LIVENESS {
             self.refresh_pending.store(false, Ordering::Release);
-            trigger_state_refresh(self.state, self.toolbar_only, false, true);
-            self.last_fast_poll_tick = Instant::now();
-            self.last_heavy_liveness_tick = Instant::now();
-            self.arm_settle_timer();
+            // Lightweight in-memory kernel liveness check only — never triggers a full
+            // `NotifyIconSettings` / UIA scan storm, Explorer borrow, or 160 ms follow-up timer.
+            let pending = if let Ok(mut guard) = self.state.lock() {
+                guard
+                    .check_known_liveness_fast()
+                    .map(|list| (Arc::clone(&guard.on_change), list))
+            } else {
+                None
+            };
+            if let Some((cb, list)) = pending {
+                publish_tracker_snapshot(cb, list);
+            }
+            sync_monitored_tray_pids(self.state, self.process_monitor);
             return true;
         }
         if msg.message == WM_TRAY_SET_PROXY_ACTIVE {
@@ -242,16 +322,6 @@ impl TrackerLoopCtx<'_> {
             return true;
         }
         if msg.message == WM_TIMER {
-            if self.settle_timer_id != 0 && msg.wParam.0 == self.settle_timer_id {
-                unsafe {
-                    let _ = KillTimer(None, self.settle_timer_id);
-                }
-                self.settle_timer_id = 0;
-                trigger_state_refresh(self.state, self.toolbar_only, false, true);
-                self.last_fast_poll_tick = Instant::now();
-                self.last_heavy_liveness_tick = Instant::now();
-                return true;
-            }
             self.run_periodic_poll();
             return true;
         }
@@ -260,8 +330,13 @@ impl TrackerLoopCtx<'_> {
 
     fn handle_set_proxy_active(&mut self, want_active: bool) {
         if want_active && self.proxy_slot.is_none() {
-            if let Some(proxy) = TrayProxyThread::spawn(
-                Arc::clone(self.state),
+            if self.tap_active_flag.load(Ordering::Acquire)
+                || find_explorer_primary_tray_hwnd().is_some()
+            {
+                crate::logger::log_info(
+                    "tray set_proxy_active(true) ignored in Overlay/tap mode to avoid Shell_TrayWnd conflict",
+                );
+            } else if let Some(proxy) = TrayProxyThread::spawn(
                 Arc::clone(self.screen_rects),
                 Arc::clone(self.proxy_identities),
                 self.icon_target_px,
@@ -278,6 +353,7 @@ impl TrackerLoopCtx<'_> {
             self.proxy_hwnd_out.store(0, Ordering::Release);
             ph.shutdown();
             trigger_state_refresh(self.state, self.toolbar_only, true, true);
+            sync_monitored_tray_pids(self.state, self.process_monitor);
             self.last_fast_poll_tick = Instant::now();
             self.last_heavy_liveness_tick = Instant::now();
         }
@@ -343,6 +419,7 @@ fn run_tracker_reg_watch_loop(
             } else {
                 deferred_reg_rescan_deadline = None;
                 trigger_state_refresh(ctx.state, ctx.toolbar_only, true, true);
+                sync_monitored_tray_pids(ctx.state, ctx.process_monitor);
                 ctx.last_fast_poll_tick = Instant::now();
                 ctx.last_heavy_liveness_tick = Instant::now();
             }
@@ -379,6 +456,7 @@ fn run_tracker_reg_watch_loop(
             } else {
                 deferred_reg_rescan_deadline = None;
                 trigger_state_refresh(ctx.state, ctx.toolbar_only, true, true);
+                sync_monitored_tray_pids(ctx.state, ctx.process_monitor);
                 ctx.last_fast_poll_tick = Instant::now();
                 ctx.last_heavy_liveness_tick = Instant::now();
             }
@@ -417,7 +495,7 @@ fn arm_tracker_watchers(
     stop_flag: &AtomicBool,
     tid: u32,
     proxy_identities: &Arc<RwLock<Vec<ProxyRectIdentity>>>,
-    refresh_pending: &Arc<AtomicBool>,
+    pending_destroyed_hwnds: &Arc<Mutex<Vec<isize>>>,
 ) -> (HWINEVENTHOOK, Option<(Key, OwnedHandle)>, usize) {
     if !stop_flag.load(Ordering::Acquire)
         && let Ok(mut watch_guard) = active_tray_destroy_watch().write()
@@ -425,7 +503,7 @@ fn arm_tracker_watchers(
         *watch_guard = Some(ActiveTrayDestroyWatch {
             tid,
             identities: Arc::downgrade(proxy_identities),
-            refresh_pending: Arc::downgrade(refresh_pending),
+            pending_destroyed_hwnds: Arc::downgrade(pending_destroyed_hwnds),
         });
     }
     let destroy_hook = if !stop_flag.load(Ordering::Acquire) {
@@ -459,12 +537,7 @@ fn arm_tracker_watchers(
     (destroy_hook, reg_watch, timer_id)
 }
 
-fn teardown_tracker_watchers(
-    destroy_hook: HWINEVENTHOOK,
-    tid: u32,
-    settle_timer_id: usize,
-    timer_id: usize,
-) {
+fn teardown_tracker_watchers(destroy_hook: HWINEVENTHOOK, tid: u32, timer_id: usize) {
     if !destroy_hook.is_invalid() {
         unsafe {
             let _ = UnhookWinEvent(destroy_hook);
@@ -474,11 +547,6 @@ fn teardown_tracker_watchers(
         && watch_guard.as_ref().is_some_and(|w| w.tid == tid)
     {
         *watch_guard = None;
-    }
-    if settle_timer_id != 0 {
-        unsafe {
-            let _ = KillTimer(None, settle_timer_id);
-        }
     }
     if timer_id != 0 {
         unsafe {
@@ -554,10 +622,18 @@ pub(super) fn run_tray_tracker_thread(
     };
     let toolbar_only = connection.is_none();
 
+    let pending_exited_pids: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+    let process_monitor_opt = if !stop_flag.load(Ordering::Acquire) {
+        start_tracker_process_monitor(tid, &pending_exited_pids)
+    } else {
+        None
+    };
+
     // Perform initial multi-tier enumeration BEFORE registering the `Shell_TrayWnd` proxy
     // so synchronous `WM_COPYDATA` callers never stall waiting for startup scans.
     if !stop_flag.load(Ordering::Acquire) {
         trigger_state_refresh(&state, toolbar_only, true, true);
+        sync_monitored_tray_pids(&state, process_monitor_opt.as_ref());
     }
 
     let pending_proxy: Arc<Mutex<Vec<PendingProxyEvent>>> = Arc::new(Mutex::new(Vec::new()));
@@ -565,7 +641,6 @@ pub(super) fn run_tray_tracker_thread(
     let mut proxy_hwnd_opt: Option<TrayProxyThread> =
         if enable_proxy && !stop_flag.load(Ordering::Acquire) {
             let p = TrayProxyThread::spawn(
-                Arc::clone(&state),
                 Arc::clone(&screen_rects),
                 Arc::clone(&proxy_identities),
                 icon_target_px,
@@ -593,8 +668,9 @@ pub(super) fn run_tray_tracker_thread(
             None
         };
 
+    let pending_destroyed_hwnds: Arc<Mutex<Vec<isize>>> = Arc::new(Mutex::new(Vec::new()));
     let (destroy_hook, reg_watch, timer_id) =
-        arm_tracker_watchers(&stop_flag, tid, &proxy_identities, &refresh_pending);
+        arm_tracker_watchers(&stop_flag, tid, &proxy_identities, &pending_destroyed_hwnds);
     if !defer_initial_scan {
         let _ = tx.send(Ok(tid));
     }
@@ -603,7 +679,7 @@ pub(super) fn run_tray_tracker_thread(
         broadcast_taskbar_created_and_rehide_shell();
     }
 
-    let settle_timer_id = {
+    {
         let mut loop_ctx = TrackerLoopCtx {
             state: &state,
             screen_rects: &screen_rects,
@@ -613,12 +689,14 @@ pub(super) fn run_tray_tracker_thread(
             stop_flag: &stop_flag,
             pending_proxy: &pending_proxy,
             pending_tap: &pending_tap,
+            pending_exited_pids: &pending_exited_pids,
+            pending_destroyed_hwnds: &pending_destroyed_hwnds,
+            process_monitor: process_monitor_opt.as_ref(),
             tap_active_flag: &tap_active_flag,
             on_tray_balloon: &on_tray_balloon,
             icon_target_px,
             toolbar_only,
             proxy_slot: &mut proxy_hwnd_opt,
-            settle_timer_id: 0,
             last_fast_poll_tick: Instant::now(),
             last_heavy_liveness_tick: Instant::now(),
         };
@@ -627,12 +705,12 @@ pub(super) fn run_tray_tracker_thread(
         } else {
             run_tracker_msg_fallback_loop(&mut loop_ctx);
         }
-        loop_ctx.settle_timer_id
-    };
+    }
 
-    teardown_tracker_watchers(destroy_hook, tid, settle_timer_id, timer_id);
+    teardown_tracker_watchers(destroy_hook, tid, timer_id);
 
-    // Shut down read-only tap client cleanly BEFORE tearing down the tracker thread.
+    // Stop kernel process exit monitor and read-only tap client BEFORE tearing down tracker state.
+    drop(process_monitor_opt);
     drop(tap_client_opt);
 
     if let Some(proxy) = proxy_hwnd_opt {

@@ -1039,3 +1039,299 @@ fn genie_path_b_probe_verdicts_classify_stale_iconic_blank_and_fresh_frames() {
     let _ = poll_fresh_visible_frame_verdict(false, pre, || { drains += 1; Some((1u32, 1u32, true, 1u64)) }, |f| f.3, |f| f.2);
     assert_eq!(drains, 1);
 }
+
+
+// -----------------------------------------------------------------------
+// Concurrent Multi-Session Scheduler & Focus Generation Token Tests
+// -----------------------------------------------------------------------
+
+#[test]
+fn concurrent_minimize_a_and_restore_b_advance_in_lockstep_with_single_shared_pace() {
+    use super::scheduler::{MockMultiSessionScheduler, RestoreFocusDisposition, SchedulerEvent};
+    use shell_win32::{GenieCloakPath, GenieWin32Command};
+
+    let mut sched = MockMultiSessionScheduler::new();
+    let hwnd_a = 0x5001;
+    let hwnd_b = 0x5002;
+    let dur_a = Duration::from_millis(240);
+    let dur_b = Duration::from_millis(160);
+
+    // Frame 0: A starts minimizing (visible -> waits VBlank after Frame 0) and B starts restoring
+    // (iconic -> ready immediately) on the exact same tick.
+    sched.enqueue_reversible(hwnd_a, GenieTarget::Minimized, GenieCloakPath::LayeredAlpha, false, dur_a);
+    sched.enqueue_reversible(hwnd_b, GenieTarget::Restored, GenieCloakPath::LayeredAlpha, true, dur_b);
+    assert_eq!(sched.active_count(), 2);
+
+    // Queue a PreCapture while busy -> must be deferred without stalling the active loop.
+    sched.queue_pre_capture(0x5003);
+    assert_eq!(sched.deferred_pre_captures, vec![0x5003]);
+
+    // First shared frame: B draws immediately while A waits for Frame 0 DWM flush;
+    // end of frame executes a SINGLE shared pace_frame(require_dwm_flush = true).
+    sched.step_frame(1.0 / 60.0);
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::DrawFrame { hwnd, .. } if *hwnd == hwnd_b
+        )),
+        "B must advance immediately on frame 0 without waiting for A's Frame 0 flush"
+    );
+    assert!(
+        !sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::AfterFrame0 { hwnd, .. } if *hwnd == hwnd_a
+        )),
+        "A must NOT cloak before Frame 0 has been DWM-flushed"
+    );
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::SharedPaceFrame { frame_index: 0, require_dwm_flush: true, active_count: 2 }
+        )),
+        "both concurrent slots share exactly ONE pace_frame per tick with DWM flush"
+    );
+
+    // Second frame: A runs on_after_frame0 (CloakWindow) and BOTH A & B draw in the same frame.
+    sched.step_frame(1.0 / 60.0);
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::AfterFrame0 { hwnd, commands }
+                if *hwnd == hwnd_a && commands == &vec![GenieWin32Command::CloakWindow]
+        )),
+        "A cloaks only AFTER Frame 0's shared DWM flush"
+    );
+
+    // Run remaining frames until both settle independently (B finishes earlier than A).
+    let mut b_closed_while_a_active = false;
+    for _ in 0..40 {
+        if sched.is_idle() {
+            break;
+        }
+        sched.step_frame(1.0 / 60.0);
+        if sched.active_count() == 1
+            && sched.events.iter().any(|e| matches!(e, SchedulerEvent::CloseSlot { hwnd } if *hwnd == hwnd_b))
+            && !sched.events.iter().any(|e| matches!(e, SchedulerEvent::CloseSlot { hwnd } if *hwnd == hwnd_a))
+        {
+            b_closed_while_a_active = true;
+        }
+    }
+    assert!(sched.is_idle(), "scheduler returns to 0%-CPU idle once all slots finish");
+    assert!(b_closed_while_a_active, "B settles and closes independently while A keeps flying");
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::RestoreHandoff {
+                hwnd,
+                disposition: RestoreFocusDisposition::RestoreUncloakAndFocus
+            } if *hwnd == hwnd_b
+        )),
+        "B kept the latest focus_gen and claims foreground focus on handoff"
+    );
+}
+
+#[test]
+fn superseded_restore_uncloaks_safely_without_stealing_focus_from_newer_click() {
+    use super::scheduler::{MockMultiSessionScheduler, RestoreFocusDisposition, SchedulerEvent};
+    use shell_win32::GenieCloakPath;
+
+    let mut sched = MockMultiSessionScheduler::new();
+    let hwnd_a = 0x6001;
+    let hwnd_b = 0x6002;
+
+    // Click A to restore (longer duration so A finishes after B is clicked).
+    let gen_a = sched.enqueue_reversible(
+        hwnd_a,
+        GenieTarget::Restored,
+        GenieCloakPath::LayeredAlpha,
+        true,
+        Duration::from_millis(200),
+    );
+    sched.step_frame(1.0 / 60.0);
+    sched.step_frame(1.0 / 60.0);
+
+    // Mid-flight, user clicks B to restore -> focus_gen advances; A's token is superseded!
+    let gen_b = sched.enqueue_reversible(
+        hwnd_b,
+        GenieTarget::Restored,
+        GenieCloakPath::LayeredAlpha,
+        true,
+        Duration::from_millis(260),
+    );
+    assert!(gen_b > gen_a);
+    assert!(!sched.clock.is_current(gen_a));
+    assert!(sched.clock.is_current(gen_b));
+
+    for _ in 0..40 {
+        if sched.is_idle() {
+            break;
+        }
+        sched.step_frame(1.0 / 60.0);
+    }
+    assert!(sched.is_idle());
+
+    // A MUST still complete its handoff (uncloak + close slot, zero invisible zombie window)
+    // yet MUST NOT steal focus from B!
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::RestoreHandoff {
+                hwnd,
+                disposition: RestoreFocusDisposition::RestoreUncloakWithoutFocus
+            } if *hwnd == hwnd_a
+        )),
+        "superseded A must uncloak/restore WITHOUT stealing foreground focus"
+    );
+    assert!(
+        sched.events.iter().any(|e| matches!(e, SchedulerEvent::CloseSlot { hwnd } if *hwnd == hwnd_a)),
+        "A's slot is closed cleanly"
+    );
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::RestoreHandoff {
+                hwnd,
+                disposition: RestoreFocusDisposition::RestoreUncloakAndFocus
+            } if *hwnd == hwnd_b
+        )),
+        "B holds the latest focus_gen and receives foreground focus"
+    );
+}
+
+#[test]
+fn in_place_reversal_of_a_updates_focus_gen_without_disturbing_concurrent_b() {
+    use super::scheduler::{MockMultiSessionScheduler, RestoreFocusDisposition, SchedulerEvent};
+    use shell_win32::{GenieClickIntent, GenieCloakPath};
+
+    let mut sched = MockMultiSessionScheduler::new();
+    let hwnd_a = 0x7001;
+    let hwnd_b = 0x7002;
+    let dur = Duration::from_millis(260);
+
+    // A minimizes while B restores concurrently.
+    sched.enqueue_reversible(hwnd_a, GenieTarget::Minimized, GenieCloakPath::LayeredAlpha, false, dur);
+    sched.enqueue_reversible(hwnd_b, GenieTarget::Restored, GenieCloakPath::LayeredAlpha, true, dur);
+    for _ in 0..6 {
+        sched.step_frame(1.0 / 60.0);
+    }
+    assert_eq!(sched.active_count(), 2);
+
+    // User clicks A mid-flight -> A reverses in place toward Restored and claims the latest focus_gen,
+    // superseding B's restore focus_gen without disrupting B's smooth flight.
+    let intent = sched.click_reverse_in_place(hwnd_a, dur, dur);
+    assert!(matches!(intent, GenieClickIntent::Reversed(f) if f.new_target == GenieTarget::Restored));
+
+    let b_u_before = sched.registry.peek(hwnd_b).u().expect("B still animating");
+    sched.step_frame(1.0 / 60.0);
+    let b_u_after = sched.registry.peek(hwnd_b).u().expect("B keeps advancing smoothly");
+    assert!(b_u_after < b_u_before, "reversing A never stalls or snaps concurrent B");
+
+    for _ in 0..60 {
+        if sched.is_idle() {
+            break;
+        }
+        sched.step_frame(1.0 / 60.0);
+    }
+    assert!(sched.is_idle());
+
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::RestoreHandoff {
+                hwnd,
+                disposition: RestoreFocusDisposition::RestoreUncloakAndFocus
+            } if *hwnd == hwnd_a
+        )),
+        "reversed A owns the newest focus_gen and takes focus"
+    );
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::RestoreHandoff {
+                hwnd,
+                disposition: RestoreFocusDisposition::RestoreUncloakWithoutFocus
+            } if *hwnd == hwnd_b
+        )),
+        "B finishes cleanly without stealing focus back from reversed A"
+    );
+}
+
+#[test]
+fn concurrent_unhide_and_focus_respects_focus_generation_and_never_blocks_siblings() {
+    use super::scheduler::{MockMultiSessionScheduler, RestoreFocusDisposition, SchedulerEvent, UnhideFocusDisposition};
+    use shell_win32::GenieCloakPath;
+
+    let mut sched = MockMultiSessionScheduler::new();
+    let hwnd_unhide = 0x8001;
+    let hwnd_restore = 0x8002;
+
+    // Start UnhideAndFocus for app A, then immediately click app B to restore.
+    sched.enqueue_unhide(hwnd_unhide, Duration::from_millis(120));
+    sched.step_frame(1.0 / 60.0);
+    sched.enqueue_reversible(
+        hwnd_restore,
+        GenieTarget::Restored,
+        GenieCloakPath::LayeredAlpha,
+        true,
+        Duration::from_millis(180),
+    );
+    assert_eq!(sched.active_count(), 2, "UnhideAndFocus runs concurrently alongside Restore");
+
+    for _ in 0..40 {
+        if sched.is_idle() {
+            break;
+        }
+        sched.step_frame(1.0 / 60.0);
+    }
+    assert!(sched.is_idle());
+
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::UnhideHandoff {
+                hwnd,
+                disposition: UnhideFocusDisposition::UnhideOnlyWithoutFocus
+            } if *hwnd == hwnd_unhide
+        )),
+        "superseded UnhideAndFocus still unhides windows (no hidden zombies) without stealing focus"
+    );
+    assert!(
+        sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::RestoreHandoff {
+                hwnd,
+                disposition: RestoreFocusDisposition::RestoreUncloakAndFocus
+            } if *hwnd == hwnd_restore
+        )),
+        "newer Restore B claims foreground focus"
+    );
+}
+
+#[test]
+fn min_animate_suppressor_refcount_stays_suppressed_while_concurrent_sessions_overlap() {
+    let ops = Arc::new(MockMinAnimateOps::new(1));
+    let state = Arc::new(MinAnimateState::with_idle_exit_grace(
+        Arc::clone(&ops),
+        Duration::from_millis(50),
+    ));
+
+    // Concurrent sessions A and B both acquire suppression guards.
+    let guard_a = state.acquire_with_delay(Duration::from_millis(20));
+    let guard_b = state.acquire_with_delay(Duration::from_millis(20));
+    assert_eq!(ops.current(), 0, "system minimize animation suppressed while A and B are active");
+
+    // Session A settles and drops its guard first -> system animation MUST remain suppressed
+    // while Session B is still active!
+    drop(guard_a);
+    std::thread::sleep(Duration::from_millis(35));
+    assert_eq!(
+        ops.current(),
+        0,
+        "dropping A's guard must NOT prematurely restore iMinAnimate while concurrent B holds a guard"
+    );
+
+    // Session B settles -> delayed restore fires cleanly after grace window.
+    drop(guard_b);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(ops.current(), 1, "iMinAnimate restored once the last concurrent session finishes");
+}

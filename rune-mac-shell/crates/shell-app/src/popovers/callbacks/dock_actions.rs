@@ -19,6 +19,7 @@ fn handle_dock_focus_action(hwnd_str: &str, runtime: &Arc<ShellRuntime>) {
     let Ok(hwnd) = hwnd_str.parse::<isize>() else {
         return;
     };
+    let focus_gen = runtime.advance_focus_intent_gen();
     let is_minimized = unsafe { IsIconic(HWND(hwnd as *mut _)) }.as_bool();
     let relaunch_path = runtime.relaunch_path_for_app(None, hwnd);
     let animations_disabled = runtime.are_window_animations_disabled();
@@ -29,23 +30,30 @@ fn handle_dock_focus_action(hwnd_str: &str, runtime: &Arc<ShellRuntime>) {
             .current_motion_config()
             .measured
             .unminimize_genie_ms;
-        client.restore(
+        client.restore_with_focus_gen(
             hwnd,
             relaunch_path,
             icon_rect,
             dock_hwnd,
             duration_ms,
             false,
+            focus_gen,
         );
         return;
     }
     thread::spawn(move || {
         if is_minimized {
             let _suppress = animations_disabled.then(MinAnimateSuppressor::suppress);
-            if let Err(err) = restore_or_reopen_hwnd(hwnd, relaunch_path.as_deref()) {
-                eprintln!("[shell-app] restore_or_reopen_hwnd failed: {err}");
+            if shell_win32::is_focus_intent_current(focus_gen) {
+                if let Err(err) = restore_or_reopen_hwnd(hwnd, relaunch_path.as_deref()) {
+                    eprintln!("[shell-app] restore_or_reopen_hwnd failed: {err}");
+                }
+            } else {
+                crate::genie_actor::restore_window_no_activate(hwnd);
             }
-        } else if let Err(err) = focus_specific_hwnd(hwnd) {
+        } else if shell_win32::is_focus_intent_current(focus_gen)
+            && let Err(err) = focus_specific_hwnd(hwnd)
+        {
             eprintln!("[shell-app] focus_specific_hwnd failed: {err}");
         }
     });
@@ -57,6 +65,7 @@ fn handle_dock_entry_action(action_id: &str, runtime: &Arc<ShellRuntime>) -> boo
 
     if let Some(app_id) = action_id.strip_prefix("dock:show_main:") {
         if let Some(entry) = lookup_entry(app_id) {
+            let _ = runtime.advance_focus_intent_gen();
             let target = crate::os_services::AppTargetSpec {
                 app_id: entry.app_id.clone(),
                 title: entry.title.clone(),
@@ -74,6 +83,7 @@ fn handle_dock_entry_action(action_id: &str, runtime: &Arc<ShellRuntime>) -> boo
         }
     } else if let Some(app_id) = action_id.strip_prefix("dock:new_window:") {
         if let Some(entry) = lookup_entry(app_id) {
+            let _ = runtime.advance_focus_intent_gen();
             let target = crate::os_services::AppTargetSpec {
                 app_id: entry.app_id.clone(),
                 title: entry.title.clone(),

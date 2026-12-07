@@ -1,6 +1,6 @@
 //! D3D11 / DirectComposition device setup, HLSL shader compilation, pipeline states, and crop helpers.
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::HINSTANCE;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
@@ -17,22 +17,19 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11SamplerState,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
-use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
-};
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
-    DXGI_FORMAT_R32G32_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R32G32_FLOAT,
 };
-use windows::Win32::Graphics::Dxgi::{
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
-};
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIFactory2};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
 use windows_core::{Interface, PCSTR, s};
 
 use crate::{CompositorError, Result};
 
 use super::geometry::GENIE_MESH_ROWS;
+use super::window::ensure_genie_window_class;
 
 pub(super) const SWAPCHAIN_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 pub(super) const MSAA_SAMPLES: u32 = 4;
@@ -213,52 +210,72 @@ pub(super) unsafe fn create_d3d11_device_and_context()
     Ok((dev, ctx))
 }
 
-pub(super) unsafe fn create_composition_swapchain(
-    hwnd: HWND,
-    dev: &ID3D11Device,
-) -> Result<(
-    IDXGISwapChain1,
-    IDCompositionDevice,
-    IDCompositionTarget,
-    IDCompositionVisual,
-)> {
-    let dxgi: IDXGIDevice = dev
-        .cast()
-        .map_err(|e| CompositorError::win32("IDXGIDevice cast", e.to_string()))?;
-    let factory: IDXGIFactory2 = unsafe { dxgi.GetAdapter() }
-        .and_then(|a| unsafe { a.GetParent() })
-        .map_err(|e| CompositorError::win32("IDXGIFactory2", e.to_string()))?;
+/// Shared D3D11 hardware device, DirectComposition device, and shader pipeline reused across all
+/// concurrently animating [`super::slot_surface::GenieSlotSurface`] instances.
+pub(super) struct GenieGpuPipeline {
+    pub(super) hinst: HINSTANCE,
+    pub(super) dev: ID3D11Device,
+    pub(super) ctx: ID3D11DeviceContext,
+    pub(super) factory: IDXGIFactory2,
+    pub(super) dcomp: IDCompositionDevice,
+    pub(super) vs: ID3D11VertexShader,
+    pub(super) ps: ID3D11PixelShader,
+    pub(super) layout: ID3D11InputLayout,
+    pub(super) vbuf: ID3D11Buffer,
+    pub(super) cbuf: ID3D11Buffer,
+    pub(super) sampler: ID3D11SamplerState,
+    pub(super) raster: ID3D11RasterizerState,
+    pub(super) blend: ID3D11BlendState,
+}
 
-    let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
-        Width: 8,
-        Height: 8,
-        Format: SWAPCHAIN_FORMAT,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-        BufferCount: 3,
-        Scaling: DXGI_SCALING_STRETCH,
-        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-        ..Default::default()
-    };
-    let swap = unsafe { factory.CreateSwapChainForComposition(dev, &sc_desc, None) }
-        .map_err(|e| CompositorError::win32("CreateSwapChainForComposition", e.to_string()))?;
+impl GenieGpuPipeline {
+    pub(super) fn new() -> Result<Self> {
+        let hinst_mod = unsafe { GetModuleHandleW(None) }
+            .map_err(|e| CompositorError::win32("GetModuleHandleW", e.to_string()))?;
+        let hinst: HINSTANCE = hinst_mod.into();
+        ensure_genie_window_class(hinst);
 
-    let dcomp: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi) }
-        .map_err(|e| CompositorError::win32("DCompositionCreateDevice", e.to_string()))?;
-    let target = unsafe { dcomp.CreateTargetForHwnd(hwnd, true) }
-        .map_err(|e| CompositorError::win32("CreateTargetForHwnd(Genie)", e.to_string()))?;
-    let visual = unsafe { dcomp.CreateVisual() }
-        .map_err(|e| CompositorError::win32("CreateVisual(Genie)", e.to_string()))?;
-    unsafe { visual.SetContent(&swap) }
-        .and_then(|_| unsafe { target.SetRoot(&visual) })
-        .and_then(|_| unsafe { dcomp.Commit() })
-        .map_err(|e| CompositorError::win32("DCompCommit(Genie)", e.to_string()))?;
+        let (dev, ctx) = unsafe { create_d3d11_device_and_context() }?;
+        let dxgi: IDXGIDevice = dev
+            .cast()
+            .map_err(|e| CompositorError::win32("IDXGIDevice cast", e.to_string()))?;
+        let factory: IDXGIFactory2 = unsafe { dxgi.GetAdapter() }
+            .and_then(|a| unsafe { a.GetParent() })
+            .map_err(|e| CompositorError::win32("IDXGIFactory2", e.to_string()))?;
+        let dcomp: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi) }
+            .map_err(|e| CompositorError::win32("DCompositionCreateDevice", e.to_string()))?;
+        let states = unsafe { create_pipeline_states(&dev) }?;
 
-    Ok((swap, dcomp, target, visual))
+        Ok(Self {
+            hinst,
+            dev,
+            ctx,
+            factory,
+            dcomp,
+            vs: states.vs,
+            ps: states.ps,
+            layout: states.layout,
+            vbuf: states.vbuf,
+            cbuf: states.cbuf,
+            sampler: states.sampler,
+            raster: states.raster,
+            blend: states.blend,
+        })
+    }
+
+    #[inline]
+    pub(super) fn commit(&self) {
+        let _ = unsafe { self.dcomp.Commit() };
+    }
+
+    pub(super) fn pump_messages(&self) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+    }
 }
 
 unsafe fn create_shaders_and_layout(

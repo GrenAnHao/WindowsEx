@@ -6,14 +6,16 @@ mod enumerate;
 mod events;
 mod fullscreen;
 mod geometry;
+mod registry;
 mod system_status;
 
 pub use actions::{
     CycleWindowCandidate, activate_or_toggle_app, close_all_windows,
     close_all_windows_for_app_hwnd, cycle_foreground_app_windows, force_grant_window_foreground,
-    force_quit_app, force_quit_app_by_hwnd, launch_new_window, launch_path_deelevated,
-    minimize_all_windows, minimize_all_windows_for_app_hwnd, quit_app, quit_pids_safely,
-    restore_window_preserve_others, select_next_cycle_window,
+    force_quit_app, force_quit_app_by_hwnd, launch_new_window, launch_new_window_with_result,
+    launch_path_deelevated, launch_path_deelevated_with_result, minimize_all_windows,
+    minimize_all_windows_for_app_hwnd, promote_launched_window_to_foreground, quit_app,
+    quit_pids_safely, restore_window_preserve_others, select_next_cycle_window,
 };
 pub(crate) use actions::{
     activate_non_minimized_hwnd, focus_window_hwnd, post_polite_close_to_hwnd,
@@ -75,6 +77,11 @@ pub use geometry::{
     query_usable_desktop_rect_for_hwnd, query_usable_desktop_rect_for_hwnd_on_active_dock,
     rect_overlaps_dock_resting_zone, rect_spans_workarea_height, usable_desktop_rect,
     usable_desktop_rect_for_monitor,
+};
+
+pub use registry::{
+    TrackedWindowRecord, WindowLifecycleCallback, WindowLifecycleEvent, WindowRegistry,
+    WindowUpsertOutcome,
 };
 
 pub use system_status::{

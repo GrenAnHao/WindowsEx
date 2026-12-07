@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SwitchToThisWindow,
+    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SwitchToThisWindow,
 };
 use windows::core::BOOL;
 
@@ -329,25 +329,57 @@ pub fn force_grant_window_foreground(hwnd: isize, target_pid: u32) -> bool {
     asfw_target || fg_ok
 }
 
-/// Brings an already non-minimized window (`!IsIconic`) to the foreground without ever issuing
-/// `SW_RESTORE` or `SC_RESTORE` (and never invoking `SwitchToThisWindow` on an iconic window).
-pub(crate) fn activate_non_minimized_hwnd(target: HWND) {
+/// Unified non-minimized foreground promotion core enforcing all anti-re-minimize and
+/// anti-hung-thread invariants:
+/// 1. Verifies `IsWindow`, `!IsIconic`, and `!IsHungAppWindow` (plus `IsWindowVisible` when
+///    `require_visible` is true).
+/// 2. Grants `AllowSetForegroundWindow` to `expected_pid`, `owner_pid`, and `ASFW_ANY`.
+/// 3. Attempts pure `SetForegroundWindow` + `BringWindowToTop` first (zero thread attachment).
+/// 4. Only if blocked by Windows `ForegroundLockTimeout`, executes a single controlled
+///    `AttachThreadInput` handoff (skipping hung foreground threads) WITHOUT calling
+///    `BringWindowToTop` while attached, detaches unconditionally, and self-heals if Windows
+///    minimized the window during activation.
+fn promote_non_minimized_hwnd_core(
+    target: HWND,
+    expected_pid: Option<u32>,
+    require_visible: bool,
+) -> bool {
     unsafe {
-        if target.0.is_null() || !IsWindow(Some(target)).as_bool() || IsIconic(target).as_bool() {
-            return;
+        if target.0.is_null()
+            || !IsWindow(Some(target)).as_bool()
+            || (require_visible && !IsWindowVisible(target).as_bool())
+            || IsIconic(target).as_bool()
+            || IsHungAppWindow(target).as_bool()
+        {
+            return false;
+        }
+
+        if GetForegroundWindow() == target {
+            return true;
         }
 
         let mut owner_pid: u32 = 0;
         let target_tid = GetWindowThreadProcessId(target, Some(&mut owner_pid));
-        let _ = AllowSetForegroundWindow(if owner_pid != 0 { owner_pid } else { ASFW_ANY });
+        if let Some(pid) = expected_pid
+            && pid != 0
+        {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        if owner_pid != 0 {
+            let _ = AllowSetForegroundWindow(owner_pid);
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+
         if SetForegroundWindow(target).as_bool() {
             let _ = BringWindowToTop(target);
-            return;
+            if GetForegroundWindow() == target {
+                return true;
+            }
         }
 
         let fg = GetForegroundWindow();
         let cur_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.0.is_null() {
+        let fg_tid = if !fg.0.is_null() && !IsHungAppWindow(fg).as_bool() {
             GetWindowThreadProcessId(fg, None)
         } else {
             0
@@ -378,13 +410,49 @@ pub(crate) fn activate_non_minimized_hwnd(target: HWND) {
             let _ = AttachThreadInput(cur_tid, fg_tid, false);
         }
 
-        // Self-healing safety net: this function exists to activate a RESTORED window, so if any
-        // of the activation steps above left it minimized after the input queues were detached,
+        // Self-healing safety net: this function exists to activate a non-minimized window, so if
+        // any of the activation steps above left it minimized after the input queues were detached,
         // issue exactly one more atomic `SC_RESTORE` rather than stranding a minimized window.
         if IsIconic(target).as_bool() {
             let _ = crate::dock_click::restore_minimized_window_atomic(target.0 as isize);
         }
+
+        GetForegroundWindow() == target
     }
+}
+
+/// Authoritative foreground promotion primitive for newly launched or single-instance-awakened
+/// windows.
+///
+/// Validates `IsWindow` / `IsWindowVisible` / `!IsHungAppWindow`, restores atomically if iconic,
+/// grants `AllowSetForegroundWindow(pid_or_any)`, tries pure `SetForegroundWindow` +
+/// `BringWindowToTop`, and only on `ForegroundLockTimeout` refusal performs a single controlled
+/// `AttachThreadInput` handoff sharing all anti-re-minimize invariants with
+/// [`activate_non_minimized_hwnd`].
+pub fn promote_launched_window_to_foreground(hwnd: isize, expected_pid: Option<u32>) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let target = HWND(hwnd as *mut c_void);
+    if !unsafe { IsWindow(Some(target)) }.as_bool()
+        || !unsafe { IsWindowVisible(target) }.as_bool()
+        || unsafe { IsHungAppWindow(target) }.as_bool()
+    {
+        return false;
+    }
+    if unsafe { IsIconic(target) }.as_bool() {
+        let _ = crate::dock_click::restore_minimized_window_atomic(hwnd);
+        if unsafe { IsIconic(target) }.as_bool() {
+            return false;
+        }
+    }
+    promote_non_minimized_hwnd_core(target, expected_pid, true)
+}
+
+/// Brings an already non-minimized window (`!IsIconic`) to the foreground without ever issuing
+/// `SW_RESTORE` or `SC_RESTORE` (and never invoking `SwitchToThisWindow` on an iconic window).
+pub(crate) fn activate_non_minimized_hwnd(target: HWND) {
+    let _ = promote_non_minimized_hwnd_core(target, None, false);
 }
 
 /// Restores `target` if minimized via the single-command atomic restore path (never firing

@@ -29,7 +29,7 @@ pub(in crate::tray) use events::TrayProxyWindowData;
 
 pub(crate) use window::{
     emergency_destroy_tray_proxy, has_active_tray_proxy, promote_active_tray_proxy_zorder,
-    reassert_tray_proxy_topmost,
+    reassert_tray_proxy_topmost, should_enable_tray_proxy,
 };
 pub(in crate::tray) use window::{ACTIVE_PROXY_TRAY_HWND, TrayProxyThread};
 #[cfg(test)]
@@ -43,7 +43,9 @@ pub(crate) use wire::{
 };
 pub(in crate::tray) use wire::{is_excluded_proxy_exe, resolve_exe_path_for_hwnd};
 #[cfg(test)]
-pub(in crate::tray) use wire::{explorer_copydata_timeout_ms, lookup_proxy_screen_rect};
+pub(in crate::tray) use wire::{
+    explorer_copydata_timeout_ms, explorer_tray_notify_timeout_ms, lookup_proxy_screen_rect,
+};
 
 #[cfg(test)]
 pub(in crate::tray) use wnd_proc::tray_proxy_wnd_proc;

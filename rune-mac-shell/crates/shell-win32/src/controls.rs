@@ -49,19 +49,21 @@ use crate::{Result, ShellWin32Error, utf16_slice_to_string};
 mod shell_actions;
 
 #[cfg(test)]
-use shell_actions::should_use_parent_working_dir;
+use shell_actions::{extract_process_id_and_close, should_use_parent_working_dir};
 pub use shell_actions::{
-    allow_set_foreground_window_any, current_os_version, has_file_association, lock_workstation,
-    open_computer_management, open_device_manager, open_disk_management, open_event_viewer,
-    open_file_explorer, open_installed_apps, open_network_adapters_cpl, open_network_connections,
-    open_path_safely, open_power_options, open_run_dialog, open_settings_uri,
+    LaunchResult, allow_set_foreground_window_any, allow_set_foreground_window_pid,
+    current_os_version, has_file_association, lock_workstation, open_computer_management,
+    open_device_manager, open_disk_management, open_event_viewer, open_file_explorer,
+    open_installed_apps, open_network_adapters_cpl, open_network_connections, open_path_safely,
+    open_path_safely_with_result, open_power_options, open_run_dialog, open_settings_uri,
     open_system_about_settings, open_system_information, open_system_settings, open_task_manager,
     open_terminal, open_windows_search, query_system_min_animate, query_system_reduce_motion,
     query_system_reduce_transparency, query_system_window_animations_disabled,
     read_apps_use_light_theme, read_enable_transparency, read_system_uses_light_theme,
     resolve_reduce_transparency, resolve_system_window_animations_disabled,
     resolve_terminal_executable, resolve_terminal_executable_with, restart_system,
-    reveal_in_explorer, shutdown_system, sign_out_user, sleep_system, toggle_show_desktop,
+    reveal_in_explorer, shell_execute_with_result, shutdown_system, sign_out_user, sleep_system,
+    toggle_show_desktop,
 };
 
 // ---------------------------------------------------------------------------
@@ -781,7 +783,9 @@ mod tests {
     fn open_settings_uri_rejects_empty() {
         assert!(open_settings_uri("   ").is_err());
         assert!(open_path_safely(Path::new("   ")).is_err());
+        assert!(open_path_safely_with_result(Path::new("   ")).is_err());
         assert!(reveal_in_explorer(Path::new("")).is_err());
+        assert_eq!(extract_process_id_and_close(HANDLE::default()), None);
         let _ = query_system_reduce_motion();
         let _ = PathBuf::from("ok");
     }

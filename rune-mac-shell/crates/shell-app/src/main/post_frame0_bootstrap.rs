@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use shell_compositor::{
     CompositorHotkeySpec, GlobalHotkeyGuard, HOTKEY_MOD_ALT, HOTKEY_MOD_NOREPEAT,
@@ -12,8 +12,8 @@ use shell_compositor::{
 use shell_win32::{
     ComGuard, DEFAULT_SPOTLIGHT_SCAN_DELAY_MS, DockSnapshot, GenieMinimizeHook,
     GlobalHotkeyListener, HotkeySpec, InstanceReplaceListener, TrayTracker, WindowFlashEvent,
-    WindowTracker, cycle_foreground_app_windows, log_info, log_warn, prune_dead_app_hidden_hwnds,
-    query_recycle_bin_async, take_pending_genie_recapture_hwnd,
+    WindowLifecycleEvent, WindowTracker, cycle_foreground_app_windows, log_info, log_warn,
+    prune_dead_app_hidden_hwnds, query_recycle_bin_async, take_pending_genie_recapture_hwnd,
 };
 
 use crate::app::dock_compositor::{
@@ -307,6 +307,104 @@ fn start_recycle_workarea_and_wallpaper(ctx: &BootstrapContext) {
     }
 }
 
+/// Minimum focus dwell duration before triggering low-priority background Genie pre-capture,
+/// ensuring transient focus hops during window destruction never stall `WindowTracker`.
+const FOREGROUND_PRE_CAPTURE_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// Single-flight debounced dispatcher moving Genie foreground `pre_capture` strictly off the
+/// synchronous `WindowTracker` callback path onto the Windows MTA thread pool (`0 Hz` when idle).
+struct DebouncedForegroundPreCapturer {
+    pending: Mutex<Option<(isize, Instant)>>,
+    worker_running: AtomicBool,
+}
+
+impl DebouncedForegroundPreCapturer {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(None),
+            worker_running: AtomicBool::new(false),
+        }
+    }
+
+    fn schedule(
+        self: &Arc<Self>,
+        hwnd: isize,
+        rt: Arc<ShellRuntime>,
+        stop: Arc<AtomicBool>,
+    ) {
+        if hwnd == 0 || stop.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some((hwnd, Instant::now() + FOREGROUND_PRE_CAPTURE_DEBOUNCE));
+        }
+        if self
+            .worker_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let debouncer = Arc::clone(self);
+        crate::os_services::thread_pool::submit_mta(move || {
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    *debouncer.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    debouncer.worker_running.store(false, Ordering::Release);
+                    return;
+                }
+                let next_entry = *debouncer.pending.lock().unwrap_or_else(|e| e.into_inner());
+                let Some((target_hwnd, deadline)) = next_entry else {
+                    debouncer.worker_running.store(false, Ordering::Release);
+                    let recheck = debouncer
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some();
+                    if recheck
+                        && debouncer
+                            .worker_running
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    return;
+                };
+                let now = Instant::now();
+                if now < deadline {
+                    thread::sleep(
+                        deadline
+                            .saturating_duration_since(now)
+                            .min(Duration::from_millis(40)),
+                    );
+                    continue;
+                }
+                // Consume only if still targeting the same (or older) deadline.
+                let ready_hwnd = {
+                    let mut slot = debouncer.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    match *slot {
+                        Some((h, d)) if h == target_hwnd && Instant::now() >= d => {
+                            *slot = None;
+                            Some(h)
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(h) = ready_hwnd
+                    && !stop.load(Ordering::Acquire)
+                    && !rt.are_window_animations_disabled()
+                    && rt.active_foreground_target_hwnd() == Some(h)
+                    && let Some(client) = rt.genie_client()
+                {
+                    client.pre_capture(h);
+                }
+            }
+        });
+    }
+}
+
 fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveServices>>) {
     // 2. Live SHELLHOOK + WinEvent window tracker -> updates Dock, MenuBar, & foreground target
     if ctx.stop_boot.load(Ordering::Acquire) {
@@ -316,17 +414,22 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
     let rt_geo = Arc::clone(&ctx.rt_boot);
     let rt_shell = Arc::clone(&ctx.rt_boot);
     let rt_flash = Arc::clone(&ctx.rt_boot);
+    let rt_lifecycle = Arc::clone(&ctx.rt_boot);
+    let stop_precap = Arc::clone(&ctx.stop_boot);
     let dock_comp_for_tracker = Arc::clone(&ctx.dock_comp_boot);
     let last_pre_captured_fg_hwnd = AtomicIsize::new(0);
+    let precap_debouncer = Arc::new(DebouncedForegroundPreCapturer::new());
     let last_total_tracked_hwnds = AtomicUsize::new(0);
     let last_tracked_hwnd_fingerprint = AtomicU64::new(0);
-    match WindowTracker::start_with_all_callbacks_and_flash(
+    match WindowTracker::start_with_lifecycle_callbacks(
         move |snap: &DockSnapshot| {
             handle_window_tracker_snapshot(
                 snap,
                 &rt_tracker,
                 &dock_comp_for_tracker,
                 &last_pre_captured_fg_hwnd,
+                &precap_debouncer,
+                &stop_precap,
                 &last_total_tracked_hwnds,
                 &last_tracked_hwnd_fingerprint,
             );
@@ -349,6 +452,9 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
         move |ev: &WindowFlashEvent| {
             let _ = rt_flash.handle_window_flash_event(ev);
         },
+        move |ev: &WindowLifecycleEvent| {
+            rt_lifecycle.handle_window_lifecycle_event(ev);
+        },
     ) {
         Ok(tracker) => {
             let tracker_arc = Arc::new(tracker);
@@ -370,11 +476,14 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_window_tracker_snapshot(
     snap: &DockSnapshot,
     rt_tracker: &Arc<ShellRuntime>,
     dock_comp_for_tracker: &Arc<Mutex<DockCompositorState>>,
     last_pre_captured_fg_hwnd: &AtomicIsize,
+    precap_debouncer: &Arc<DebouncedForegroundPreCapturer>,
+    stop_precap: &Arc<AtomicBool>,
     last_total_tracked_hwnds: &AtomicUsize,
     last_tracked_hwnd_fingerprint: &AtomicU64,
 ) {
@@ -390,9 +499,6 @@ fn handle_window_tracker_snapshot(
     }
     let prev_hwnds = last_total_tracked_hwnds.swap(total_hwnds, Ordering::AcqRel);
     let prev_fp = last_tracked_hwnd_fingerprint.swap(fp, Ordering::AcqRel);
-    if total_hwnds != prev_hwnds || fp != prev_fp {
-        rt_tracker.request_tray_refresh();
-    }
     if (total_hwnds < prev_hwnds || fp != prev_fp)
         && let Some(client) = rt_tracker.genie_client()
     {
@@ -400,7 +506,13 @@ fn handle_window_tracker_snapshot(
     }
     rt_tracker.update_from_snapshot(snap);
     sync_dock_snapshot_layout_and_ui(snap, rt_tracker, dock_comp_for_tracker);
-    sync_menubar_foreground_from_snapshot(snap, rt_tracker, last_pre_captured_fg_hwnd);
+    sync_menubar_foreground_from_snapshot(
+        snap,
+        rt_tracker,
+        last_pre_captured_fg_hwnd,
+        precap_debouncer,
+        stop_precap,
+    );
 }
 
 fn sync_dock_snapshot_layout_and_ui(
@@ -494,6 +606,8 @@ fn sync_menubar_foreground_from_snapshot(
     snap: &DockSnapshot,
     rt_tracker: &Arc<ShellRuntime>,
     last_pre_captured_fg_hwnd: &AtomicIsize,
+    precap_debouncer: &Arc<DebouncedForegroundPreCapturer>,
+    stop_precap: &Arc<AtomicBool>,
 ) {
     let is_own_fg = rt_tracker.is_own_hwnd(snap.foreground.hwnd);
     let manageable_fg = rt_tracker.active_foreground_target_hwnd().is_some();
@@ -507,9 +621,12 @@ fn sync_menubar_foreground_from_snapshot(
             && !rt_tracker.are_window_animations_disabled()
             && last_pre_captured_fg_hwnd.swap(snap.foreground.hwnd, Ordering::AcqRel)
                 != snap.foreground.hwnd
-            && let Some(client) = rt_tracker.genie_client()
         {
-            client.pre_capture(snap.foreground.hwnd);
+            precap_debouncer.schedule(
+                snap.foreground.hwnd,
+                Arc::clone(rt_tracker),
+                Arc::clone(stop_precap),
+            );
         }
         rt_tracker.broadcast_to_all_menubars_if(move |state| {
             if state.active_app_name == app_name && state.active_window_title == window_title {

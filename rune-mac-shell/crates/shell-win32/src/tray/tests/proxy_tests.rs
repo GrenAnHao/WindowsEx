@@ -14,7 +14,6 @@ fn tray_proxy_thread_never_blocks_shell_notify_icon_while_state_is_locked() {
     let state = Arc::new(Mutex::new(empty_tray_state_for_test()));
     let pending: Arc<Mutex<Vec<PendingProxyEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let proxy = TrayProxyThread::spawn(
-        Arc::clone(&state),
         Arc::new(RwLock::new(TrayScreenRectMap::default())),
         Arc::new(RwLock::new(Vec::new())),
         32,
@@ -117,9 +116,24 @@ fn tray_proxy_thread_never_blocks_shell_notify_icon_while_state_is_locked() {
         "queued NIM_ADD must be merged once the tracker releases TrayState"
     );
 
-    // Idle tracker: the fast path applies synchronously (NIM_DELETE visible immediately).
+    // Hard real-time contract: even when `TrayState` is unlocked, `WM_COPYDATA(NIM_DELETE)`
+    // strictly enqueues into `pending` + wakes `WM_TRAY_DRAIN_PROXY` without locking `TrayState`.
     let deleted = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
     assert!(deleted.as_bool());
+    assert_eq!(
+        pending.lock().unwrap().len(),
+        1,
+        "NIM_DELETE must enqueue asynchronously without locking TrayState"
+    );
+    let woke_del = unsafe {
+        PeekMessageW(&mut msg, None, WM_TRAY_DRAIN_PROXY, WM_TRAY_DRAIN_PROXY, PM_REMOVE)
+    };
+    assert!(
+        woke_del.as_bool(),
+        "NIM_DELETE must wake the tracker with WM_TRAY_DRAIN_PROXY"
+    );
+    drain_pending_proxy_events(&state, &pending);
+    assert!(pending.lock().unwrap().is_empty());
     assert!(
         !state
             .lock()
@@ -403,14 +417,17 @@ fn shell_tray_proxy_roundtrips_real_shell_notify_icon_and_forwards_left_and_righ
     assert!(set_ver.as_bool(), "Shell_NotifyIconW(NIM_SETVERSION) must succeed");
 
     let mut found_entry = None;
-    for _ in 0..20 {
+    for _ in 0..40 {
         let snap = tracker.snapshot();
         if let Some(e) = snap
             .into_iter()
             .find(|e| e.hwnd == owner_hwnd.0 as isize && e.uid == 42)
         {
+            let ready = e.version == NOTIFYICON_VERSION_4;
             found_entry = Some(e);
-            break;
+            if ready {
+                break;
+            }
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -572,7 +589,6 @@ fn lookup_proxy_rect_exe_fallback_and_unbound_dead_process_pruning() {
         guid: None,
         exe_key,
         pid: 0,
-        tid: 0,
     }]));
     let expected_rect = ScreenRectPx::new(1980, 0, 2016, 42);
     let mut rect_map = TrayScreenRectMap::default();
@@ -657,6 +673,8 @@ fn lookup_proxy_rect_exe_fallback_and_unbound_dead_process_pruning() {
         known_nis_exes: HashSet::new(),
         last_live_nis_exes: HashSet::new(),
         last_live_nis_pids: HashSet::new(),
+        nis_pids_by_id: HashMap::new(),
+        tracked_pids_by_id: HashMap::new(),
         nis_initialized: true,
         nis_explorer_reachable: false,
         liveness_tick_counter: 0,
@@ -731,54 +749,12 @@ fn tray_proxy_wnd_proc_survives_reentrant_destroy_and_callback_panic_without_uaf
         .expect("CreateWindowExW(TrayProxyDataSafety)")
     };
 
-    let drops = Arc::new(AtomicUsize::new(0));
-    let canary = DropCanary(Arc::clone(&drops));
-    let state = Arc::new(Mutex::new(TrayState {
-        tap_items: HashMap::new(),
-        tap_order: Vec::new(),
-        tap_visuals: HashMap::new(),
-        tap_active: false,
-        proxy_items: HashMap::new(),
-        proxy_order: Vec::new(),
-        proxy_visuals: HashMap::new(),
-        com_items: HashMap::new(),
-        com_order: Vec::new(),
-        deleted_identities: HashSet::new(),
-        toolbar_scanner: TrayScanner::new(32),
-        png_cache: HashMap::new(),
-        path_icon_cache: HashMap::new(),
-        cached_nis_items: Vec::new(),
-        cached_ui_order_by_identity: HashMap::new(),
-        cached_promoted_by_identity: HashMap::new(),
-        cached_uia_hints: Vec::new(),
-        cached_show_all_tray_icons: false,
-        local_order_hints: HashMap::new(),
-        pending_local_override: Arc::new(Mutex::new(None)),
-        pending_blink_clears: Arc::new(Mutex::new(Vec::new())),
-        known_nis_exes: HashSet::new(),
-        last_live_nis_exes: HashSet::new(),
-        last_live_nis_pids: HashSet::new(),
-        nis_initialized: true,
-        nis_explorer_reachable: false,
-        liveness_tick_counter: 0,
-        strict_live_only: true,
-        initial_summary_logged: true,
-        last_logged_membership: Vec::new(),
-        icon_target_px: 32,
-        nis_explorer_verified_ids: HashSet::new(),
-        hermetic_nis_cache: true,
-        shared_snapshot: Arc::new(RwLock::new(Vec::new())),
-        proxy_identities: Arc::new(RwLock::new(Vec::new())),
-        on_change: Arc::new(move |_| {
-            let _ = &canary;
-        }),
-    }));
+    let pending_queue = Arc::new(Mutex::new(Vec::new()));
     let data = Arc::new(TrayProxyWindowData {
-        state,
         screen_rects: Arc::new(RwLock::new(TrayScreenRectMap::default())),
         proxy_identities: Arc::new(RwLock::new(Vec::new())),
         icon_target_px: 32,
-        pending: Arc::new(Mutex::new(Vec::new())),
+        pending: Arc::clone(&pending_queue),
         tracker_tid: 0,
         tap_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
@@ -794,14 +770,14 @@ fn tray_proxy_wnd_proc_survives_reentrant_destroy_and_callback_panic_without_uaf
     }
     assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
     assert_eq!(
-        drops.load(Ordering::Acquire),
-        0,
+        Arc::strong_count(&pending_queue),
+        2,
         "TrayProxyWindowData must stay alive while outer stack frame holds Arc"
     );
     assert_eq!(outer_data.icon_target_px, 32);
     drop(outer_data);
     assert_eq!(
-        drops.load(Ordering::Acquire),
+        Arc::strong_count(&pending_queue),
         1,
         "TrayProxyWindowData must drop exactly once after outer Arc releases"
     );
@@ -856,9 +832,30 @@ fn tray_proxy_wnd_proc_survives_reentrant_destroy_and_callback_panic_without_uaf
         guidItem: GUID::from_u128(0x91A2B3C4_D5E6_4789_A012_3456789ABCDE),
         ..Default::default()
     };
+    let proxy_hwnd_typed = HWND(tracker.proxy_hwnd().expect("proxy hwnd") as *mut c_void);
+    let hits_before_add = panic_hits.load(Ordering::Acquire);
     unsafe {
+        let _ = reassert_tray_proxy_topmost(proxy_hwnd_typed);
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+    for _ in 0..40 {
+        if panic_hits.load(Ordering::Acquire) > hits_before_add {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    let hits_before_del = panic_hits.load(Ordering::Acquire);
+    unsafe {
+        let _ = reassert_tray_proxy_topmost(proxy_hwnd_typed);
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+    for _ in 0..40 {
+        if panic_hits.load(Ordering::Acquire) > hits_before_del {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    unsafe {
         let _ = DestroyWindow(owner_hwnd);
     }
     assert!(panic_hits.load(Ordering::Acquire) >= 2);
@@ -971,10 +968,14 @@ fn taskbar_created_filter_copydata_timeouts_and_self_write_debounce_rules() {
     assert!(!should_skip_taskbar_created_target(400, 100, 200, "wallpaper64.exe"));
     assert!(!should_skip_taskbar_created_target(401, 100, 200, "sodamusic.exe"));
 
-    // COPYDATA forwarding timeouts.
-    assert_eq!(explorer_copydata_timeout_ms(COPYDATA_APPBAR), 1000);
-    assert_eq!(explorer_copydata_timeout_ms(COPYDATA_TRAY_NOTIFY), 200);
+    // COPYDATA forwarding timeouts (hard real-time bounds: never 200ms/1000ms stalls).
+    assert_eq!(explorer_copydata_timeout_ms(COPYDATA_APPBAR), 100);
+    assert_eq!(explorer_copydata_timeout_ms(COPYDATA_TRAY_NOTIFY), 40);
     assert_eq!(explorer_copydata_timeout_ms(COPYDATA_TRAY_GET_RECT), 40);
+    assert_eq!(explorer_tray_notify_timeout_ms(NIM_DELETE.0, false), 0);
+    assert_eq!(explorer_tray_notify_timeout_ms(NIM_ADD.0, false), 0);
+    assert_eq!(explorer_tray_notify_timeout_ms(NIM_DELETE.0, true), 15);
+    assert_eq!(explorer_tray_notify_timeout_ms(NIM_ADD.0, true), 40);
 
     // Self-write registry debounce window (250 ms).
     assert_eq!(remaining_self_write_debounce_ms(0, 1000, SELF_REGISTRY_WRITE_DEBOUNCE_MS), 0);
@@ -994,4 +995,19 @@ fn taskbar_created_filter_copydata_timeouts_and_self_write_debounce_rules() {
         remaining_self_write_debounce_ms(1000, 1500, SELF_REGISTRY_WRITE_DEBOUNCE_MS),
         0
     );
+}
+
+#[test]
+fn should_enable_tray_proxy_is_orthogonal_for_overlay_tap_and_standalone_modes() {
+    // Overlay mode (explorer Shell_TrayWnd alive): NEVER create a competing Shell_TrayWnd proxy.
+    assert!(!should_enable_tray_proxy(TrayProxyMode::Persistent, true, false));
+    assert!(!should_enable_tray_proxy(TrayProxyMode::Persistent, true, true));
+    assert!(!should_enable_tray_proxy(TrayProxyMode::OnDemand, true, false));
+
+    // Read-only tray_tap.dll enabled: NEVER register a competing Shell_TrayWnd proxy.
+    assert!(!should_enable_tray_proxy(TrayProxyMode::Persistent, false, true));
+
+    // Standalone shell mode (no Explorer tray host, no tray_tap): Persistent enables proxy, OnDemand defers.
+    assert!(should_enable_tray_proxy(TrayProxyMode::Persistent, false, false));
+    assert!(!should_enable_tray_proxy(TrayProxyMode::OnDemand, false, false));
 }

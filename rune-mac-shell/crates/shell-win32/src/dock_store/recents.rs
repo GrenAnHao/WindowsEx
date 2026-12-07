@@ -1,12 +1,18 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::window_tracker::{PinnedShortcut, normalize_app_id, normalize_path_key};
-use crate::{Result, ShellWin32Error};
+use crate::{Result, ShellWin32Error, is_process_shutting_down};
 
 use super::json::{JsonCursor, atomic_write_json_file, json_escape_str};
 
 /// Maximum number of recently quit unpinned applications retained in [`RecentAppStore`].
 pub const MAX_RECENT_APPS: usize = 3;
+
+/// Default background write-coalescing debounce window for [`RecentAppStore`] (`300 ms`).
+pub const RECENT_STORE_SAVE_DEBOUNCE_MS: u64 = 300;
 
 /// Maximum number of recently launched applications retained in [`AppsRecentStore`].
 pub const MAX_APPS_LAUNCHER_RECENTS: usize = 6;
@@ -164,12 +170,222 @@ pub fn decode_recents_json(input: &str) -> Result<Vec<RecentAppRecord>> {
     Ok(out)
 }
 
+struct AsyncRecentWriterInner {
+    pending_json: Option<String>,
+    scheduled_gen: u64,
+    written_gen: u64,
+    deadline: Option<Instant>,
+    flush_requested: bool,
+    shutdown: bool,
+    worker_started: bool,
+    last_error: Option<ShellWin32Error>,
+}
+
+struct AsyncRecentWriterState {
+    path: PathBuf,
+    debounce: Duration,
+    inner: Mutex<AsyncRecentWriterInner>,
+    cv: Condvar,
+}
+
+struct AsyncRecentDiskWriter {
+    state: Arc<AsyncRecentWriterState>,
+    worker_handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for AsyncRecentDiskWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncRecentDiskWriter")
+            .field("path", &self.state.path)
+            .field("debounce_ms", &self.state.debounce.as_millis())
+            .finish()
+    }
+}
+
+impl AsyncRecentDiskWriter {
+    fn new(path: PathBuf, debounce: Duration) -> Self {
+        Self {
+            state: Arc::new(AsyncRecentWriterState {
+                path,
+                debounce,
+                inner: Mutex::new(AsyncRecentWriterInner {
+                    pending_json: None,
+                    scheduled_gen: 0,
+                    written_gen: 0,
+                    deadline: None,
+                    flush_requested: false,
+                    shutdown: false,
+                    worker_started: false,
+                    last_error: None,
+                }),
+                cv: Condvar::new(),
+            }),
+            worker_handle: Mutex::new(None),
+        }
+    }
+
+    fn ensure_worker_started_locked(&self, guard: &mut AsyncRecentWriterInner) {
+        if guard.worker_started || guard.shutdown {
+            return;
+        }
+        let state_clone = Arc::clone(&self.state);
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("shell-win32-recent-store-writer".into())
+            .spawn(move || run_recent_store_writer_loop(state_clone))
+        {
+            guard.worker_started = true;
+            if let Ok(mut slot) = self.worker_handle.lock() {
+                *slot = Some(handle);
+            }
+        }
+    }
+
+    /// Schedules a debounced asynchronous atomic write on the background thread (zero disk I/O on
+    /// the calling thread).
+    fn schedule_write(&self, json: String) {
+        let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.pending_json = Some(json);
+        guard.scheduled_gen = guard.scheduled_gen.saturating_add(1);
+        guard.deadline = Some(Instant::now() + self.state.debounce);
+        self.ensure_worker_started_locked(&mut guard);
+        self.state.cv.notify_all();
+    }
+
+    /// Flushes any pending debounced write synchronously and waits until it hits disk.
+    fn flush(&self) -> Result<()> {
+        let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let target_gen = guard.scheduled_gen;
+        if guard.pending_json.is_none() && guard.written_gen >= target_gen {
+            return guard.last_error.clone().map_or(Ok(()), Err);
+        }
+        if !guard.worker_started {
+            if let Some(json) = guard.pending_json.take() {
+                guard.deadline = None;
+                drop(guard);
+                let res = atomic_write_json_file(&self.state.path, &json, "dock_recents.json");
+                let mut g = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.written_gen = g.written_gen.max(target_gen);
+                g.last_error = res.as_ref().err().cloned();
+                self.state.cv.notify_all();
+                return res;
+            }
+            return Ok(());
+        }
+        guard.flush_requested = true;
+        self.state.cv.notify_all();
+        while guard.written_gen < target_gen && !guard.shutdown {
+            guard = self.state.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        guard.last_error.clone().map_or(Ok(()), Err)
+    }
+
+    /// Persists `json` immediately and atomically without racing with the background writer.
+    fn save_now(&self, json: String) -> Result<()> {
+        let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.worker_started {
+            guard.pending_json = None;
+            guard.deadline = None;
+            guard.scheduled_gen = guard.scheduled_gen.saturating_add(1);
+            let target_gen = guard.scheduled_gen;
+            drop(guard);
+            let res = atomic_write_json_file(&self.state.path, &json, "dock_recents.json");
+            let mut g = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.written_gen = g.written_gen.max(target_gen);
+            g.last_error = res.as_ref().err().cloned();
+            return res;
+        }
+        guard.pending_json = Some(json);
+        guard.scheduled_gen = guard.scheduled_gen.saturating_add(1);
+        guard.deadline = None;
+        guard.flush_requested = true;
+        let target_gen = guard.scheduled_gen;
+        self.state.cv.notify_all();
+        while guard.written_gen < target_gen && !guard.shutdown {
+            guard = self.state.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        guard.last_error.clone().map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for AsyncRecentDiskWriter {
+    fn drop(&mut self) {
+        if is_process_shutting_down() {
+            return;
+        }
+        {
+            let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            guard.flush_requested = true;
+            self.state.cv.notify_all();
+        }
+        if let Ok(mut slot) = self.worker_handle.lock()
+            && let Some(handle) = slot.take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_recent_store_writer_loop(state: Arc<AsyncRecentWriterState>) {
+    loop {
+        let payload = {
+            let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if guard.pending_json.is_none() {
+                    if guard.shutdown {
+                        return;
+                    }
+                    guard = state.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                if guard.shutdown || guard.flush_requested {
+                    let target_gen = guard.scheduled_gen;
+                    let json = guard.pending_json.take().unwrap_or_default();
+                    guard.deadline = None;
+                    guard.flush_requested = false;
+                    break (target_gen, json);
+                }
+                let now = Instant::now();
+                let target = guard.deadline.unwrap_or(now);
+                if now >= target {
+                    let target_gen = guard.scheduled_gen;
+                    let json = guard.pending_json.take().unwrap_or_default();
+                    guard.deadline = None;
+                    break (target_gen, json);
+                }
+                let wait_for = target.saturating_duration_since(now);
+                let (next_guard, _) = state
+                    .cv
+                    .wait_timeout(guard, wait_for)
+                    .unwrap_or_else(|e| e.into_inner());
+                guard = next_guard;
+            }
+        };
+
+        let (target_gen, json) = payload;
+        let res = atomic_write_json_file(&state.path, &json, "dock_recents.json");
+        {
+            let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.written_gen = guard.written_gen.max(target_gen);
+            guard.last_error = res.err();
+            state.cv.notify_all();
+        }
+    }
+}
+
 /// Persistent MRU store of up to [`MAX_RECENT_APPS`] (3) recently quit unpinned applications
 /// backed by `%APPDATA%\rune-mac-shell\dock_recents.json`.
+///
+/// Mutating operations (`record_quit`, `prune_pinned`, `remove`, `clear`) update in-memory state
+/// immediately and coalesce disk persistence onto a lazy background writer thread (`300 ms`
+/// debounce) so window-close callbacks perform zero synchronous disk I/O. Dropping the store
+/// flushes any pending write gracefully; callers and tests may also invoke [`Self::flush`] or
+/// [`Self::save_now`].
 #[derive(Debug, Clone)]
 pub struct RecentAppStore {
     path: PathBuf,
     recents: Vec<RecentAppRecord>,
+    writer: Arc<AsyncRecentDiskWriter>,
 }
 
 impl RecentAppStore {
@@ -192,29 +408,51 @@ impl RecentAppStore {
 
     /// Loads recent apps from a custom `path`, or initializes an empty list without disk I/O.
     pub fn load_or_empty_at(path: PathBuf) -> Self {
-        if path.exists()
+        Self::load_or_empty_with_debounce(path, Duration::from_millis(RECENT_STORE_SAVE_DEBOUNCE_MS))
+    }
+
+    pub(crate) fn load_or_empty_with_debounce(path: PathBuf, debounce: Duration) -> Self {
+        let recents = if path.exists()
             && let Ok(text) = std::fs::read_to_string(&path)
             && let Ok(recents) = decode_recents_json(&text)
         {
-            return Self { path, recents };
-        }
+            recents
+        } else {
+            Vec::new()
+        };
+        let writer = Arc::new(AsyncRecentDiskWriter::new(path.clone(), debounce));
         Self {
             path,
-            recents: Vec::new(),
+            recents,
+            writer,
         }
     }
 
-    /// Atomically persists the recent applications list to disk.
+    /// Atomically persists the current recent applications list to disk synchronously.
+    pub fn save_now(&self) -> Result<()> {
+        self.writer.save_now(encode_recents_json(&self.recents))
+    }
+
+    /// Alias for [`Self::save_now`] retained for backward compatibility.
     pub fn save(&self) -> Result<()> {
-        atomic_write_json_file(
-            &self.path,
-            &encode_recents_json(&self.recents),
-            "dock_recents.json",
-        )
+        self.save_now()
+    }
+
+    /// Immediately flushes any pending debounced asynchronous disk write and waits for completion.
+    pub fn flush(&self) -> Result<()> {
+        self.writer.flush()
+    }
+
+    fn schedule_async_save(&self) {
+        self.writer
+            .schedule_write(encode_recents_json(&self.recents));
     }
 
     /// Records a recently quit unpinned app in MRU order (index 0 = most recent), deduplicated by
     /// `app_id` and capped at [`MAX_RECENT_APPS`].
+    ///
+    /// Updates in-memory state synchronously and schedules a debounced (`300 ms`) background disk
+    /// write (zero synchronous disk I/O on the calling thread).
     ///
     /// If `record` matches any shortcut in `pinned`, it is NOT added (and any stale matching
     /// recent entry is pruned), returning `Ok(false)`.
@@ -231,52 +469,44 @@ impl RecentAppStore {
         let prev = self.recents.clone();
         if pinned.iter().any(|p| recent_matches_pin(&record, p)) {
             self.recents.retain(|r| !recents_same_identity(r, &record));
-            if self.recents != prev
-                && let Err(err) = self.save()
-            {
-                self.recents = prev;
-                return Err(err);
+            if self.recents != prev {
+                self.schedule_async_save();
             }
             return Ok(false);
         }
 
-        self.recents
-            .retain(|r| !recents_same_identity(r, &record) && !pinned.iter().any(|p| recent_matches_pin(r, p)));
+        self.recents.retain(|r| {
+            !recents_same_identity(r, &record) && !pinned.iter().any(|p| recent_matches_pin(r, p))
+        });
         self.recents.insert(0, record);
         self.recents.truncate(MAX_RECENT_APPS);
 
         if self.recents == prev {
             return Ok(false);
         }
-        if let Err(err) = self.save() {
-            self.recents = prev;
-            return Err(err);
-        }
+        self.schedule_async_save();
         Ok(true)
     }
 
-    /// Prunes any recent entries that now belong to `pinned`, saving atomically only if changed.
+    /// Prunes any recent entries that now belong to `pinned`, scheduling async persistence if changed.
     pub fn prune_pinned(&mut self, pinned: &[PinnedShortcut]) -> Result<bool> {
-        let prev = self.recents.clone();
+        let prev_len = self.recents.len();
         self.recents
             .retain(|r| !pinned.iter().any(|p| recent_matches_pin(r, p)));
-        if self.recents.len() == prev.len() {
+        if self.recents.len() == prev_len {
             return Ok(false);
         }
-        if let Err(err) = self.save() {
-            self.recents = prev;
-            return Err(err);
-        }
+        self.schedule_async_save();
         Ok(true)
     }
 
-    /// Removes a recent app by `app_id` (case-insensitive) and atomically persists if removed.
+    /// Removes a recent app by `app_id` (case-insensitive) and schedules async persistence if removed.
     pub fn remove(&mut self, app_id: &str) -> Result<bool> {
         let target = normalize_app_id(app_id);
         if target.is_empty() {
             return Ok(false);
         }
-        let prev = self.recents.clone();
+        let prev_len = self.recents.len();
         self.recents.retain(|r| {
             let id_match = normalize_app_id(&r.app_id) == target;
             let exe_match = r
@@ -285,26 +515,20 @@ impl RecentAppStore {
                 .is_some_and(|e| normalize_path_key(e) == target);
             !(id_match || exe_match)
         });
-        if self.recents.len() == prev.len() {
+        if self.recents.len() == prev_len {
             return Ok(false);
         }
-        if let Err(err) = self.save() {
-            self.recents = prev;
-            return Err(err);
-        }
+        self.schedule_async_save();
         Ok(true)
     }
 
-    /// Clears all recent apps and atomically persists if non-empty.
+    /// Clears all recent apps and schedules async persistence if non-empty.
     pub fn clear(&mut self) -> Result<bool> {
         if self.recents.is_empty() {
             return Ok(false);
         }
-        let prev = std::mem::take(&mut self.recents);
-        if let Err(err) = self.save() {
-            self.recents = prev;
-            return Err(err);
-        }
+        self.recents.clear();
+        self.schedule_async_save();
         Ok(true)
     }
 

@@ -2,17 +2,18 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::ERROR_CANCELLED;
+use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE};
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::{
     EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN, ExitWindowsEx, LockWorkStation,
     SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER,
 };
+use windows::Win32::System::Threading::GetProcessId;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::{
     ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_EXECUTABLE, AssocQueryStringW, ILCreateFromPathW,
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
-    ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    SHOpenFolderAndSelectItems, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, ASFW_ANY, AllowSetForegroundWindow, SPI_GETANIMATION,
@@ -23,7 +24,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, w};
 use windows_registry::CURRENT_USER;
 use windows_version::OsVersion;
 
-use crate::raii::OwnedPidl;
+use crate::raii::{OwnedHandle, OwnedPidl};
 use crate::{ComGuard, Result, ShellWin32Error};
 
 const PERSONALIZE_REG_KEY: &str =
@@ -75,12 +76,33 @@ pub fn has_file_association(path: &Path) -> bool {
     (hr.is_ok() || hr.0 == 1) && cch > 1
 }
 
+/// Outcome of launching an application, shortcut, file, or URI via Win32 Shell execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LaunchResult {
+    /// Child process ID when `ShellExecuteExW` created a new process (`SEE_MASK_NOCLOSEPROCESS`),
+    /// or `None` when activation was handled via DDE/IPC/existing single-instance host or
+    /// Explorer COM de-elevation.
+    pub pid: Option<u32>,
+}
+
 /// Grants foreground activation permission to spawned child processes before closing a shell
 /// launcher overlay (`AllowSetForegroundWindow(ASFW_ANY)`).
 pub fn allow_set_foreground_window_any() {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
+}
+
+/// Grants foreground activation permission to `pid` (or `ASFW_ANY` when `pid == 0`).
+pub fn allow_set_foreground_window_pid(pid: u32) -> bool {
+    let target = if pid != 0 { pid } else { ASFW_ANY };
+    unsafe { AllowSetForegroundWindow(target) }.is_ok()
+}
+
+pub(super) fn extract_process_id_and_close(handle: HANDLE) -> Option<u32> {
+    let owned = OwnedHandle::from_raw(handle)?;
+    let pid = unsafe { GetProcessId(owned.0) };
+    (pid != 0).then_some(pid)
 }
 
 /// Returns `true` when `path` is a direct executable/script whose working directory should default
@@ -116,6 +138,12 @@ fn resolve_shell_execute_working_dir(file: &str) -> Option<PathBuf> {
 /// Opens a file, directory, or URI safely via `ShellExecuteExW`, pre-checking regular files with
 /// [`has_file_association`] and falling back to `notepad.exe` when no association exists.
 pub fn open_path_safely(path: &Path) -> Result<()> {
+    open_path_safely_with_result(path).map(|_| ())
+}
+
+/// Opens a file, directory, or URI safely via `ShellExecuteExW` (`SEE_MASK_NOCLOSEPROCESS`),
+/// returning the spawned child [`LaunchResult`] (and closing the process handle safely via RAII).
+pub fn open_path_safely_with_result(path: &Path) -> Result<LaunchResult> {
     let raw = path.to_string_lossy();
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -123,14 +151,29 @@ pub fn open_path_safely(path: &Path) -> Result<()> {
             "open_path_safely path cannot be empty".into(),
         ));
     }
-    shell_execute(trimmed, None)
+    shell_execute_with_result(None, trimmed, None)
 }
 
 fn shell_execute(file: &str, params: Option<&str>) -> Result<()> {
-    shell_execute_with_verb(None, file, params)
+    shell_execute_with_verb(None, file, params).map(|_| ())
 }
 
-fn shell_execute_with_verb(verb: Option<&str>, file: &str, params: Option<&str>) -> Result<()> {
+/// Executes `file` with optional `verb` and `params` via `ShellExecuteExW` using
+/// `SEE_MASK_NOCLOSEPROCESS`, extracting the spawned child PID (if any) and closing the kernel
+/// process handle via [`OwnedHandle`].
+pub fn shell_execute_with_result(
+    verb: Option<&str>,
+    file: &str,
+    params: Option<&str>,
+) -> Result<LaunchResult> {
+    shell_execute_with_verb(verb, file, params)
+}
+
+fn shell_execute_with_verb(
+    verb: Option<&str>,
+    file: &str,
+    params: Option<&str>,
+) -> Result<LaunchResult> {
     if verb.is_none() && params.is_none() && !file.eq_ignore_ascii_case("notepad.exe") {
         let candidate = Path::new(file);
         if candidate.is_file() && !has_file_association(candidate) {
@@ -142,11 +185,12 @@ fn shell_execute_with_verb(verb: Option<&str>, file: &str, params: Option<&str>)
     let wide_verb = verb.map(HSTRING::from);
     let wide_file = HSTRING::from(file);
     let wide_params = params.map(HSTRING::from);
-    let wide_dir = resolve_shell_execute_working_dir(file).map(|dir| HSTRING::from(dir.as_os_str()));
+    let wide_dir =
+        resolve_shell_execute_working_dir(file).map(|dir| HSTRING::from(dir.as_os_str()));
 
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
         lpVerb: wide_verb
             .as_ref()
             .map(|v| PCWSTR(v.as_ptr()))
@@ -164,12 +208,14 @@ fn shell_execute_with_verb(verb: Option<&str>, file: &str, params: Option<&str>)
         ..Default::default()
     };
     if let Err(err) = unsafe { ShellExecuteExW(&mut sei) } {
+        let _ = OwnedHandle::from_raw(sei.hProcess);
+        sei.hProcess = HANDLE::default();
         if let Some(explicit_verb) = verb {
             // Never retry after an explicit `runas` UAC refusal (`ERROR_CANCELLED`).
             if explicit_verb.eq_ignore_ascii_case("runas")
                 && err.code() == ERROR_CANCELLED.to_hresult()
             {
-                return Ok(());
+                return Ok(LaunchResult::default());
             }
             return Err(ShellWin32Error::win32("ShellExecuteExW", err));
         }
@@ -177,7 +223,8 @@ fn shell_execute_with_verb(verb: Option<&str>, file: &str, params: Option<&str>)
         unsafe { ShellExecuteExW(&mut sei) }
             .map_err(|e| ShellWin32Error::win32("ShellExecuteExW", e))?;
     }
-    Ok(())
+    let pid = extract_process_id_and_close(sei.hProcess);
+    Ok(LaunchResult { pid })
 }
 
 /// Opens Windows Settings (`ms-settings:`).
@@ -294,7 +341,7 @@ pub fn resolve_terminal_executable() -> String {
 pub fn open_terminal(elevated: bool) -> Result<()> {
     let exe = resolve_terminal_executable();
     let verb = if elevated { "runas" } else { "open" };
-    shell_execute_with_verb(Some(verb), &exe, None)
+    shell_execute_with_verb(Some(verb), &exe, None).map(|_| ())
 }
 
 /// Opens a new File Explorer window (matching Windows `Win+X` File Explorer CLSID).

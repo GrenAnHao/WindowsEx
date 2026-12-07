@@ -1190,3 +1190,57 @@ use super::*;
             vec![(0x7003, ShowWindowCmd::ShowNormal)]
         );
     }
+
+    #[test]
+    fn shortcut_meta_cache_hits_and_invalidates_on_file_change() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rune_shortcut_meta_cache_test_{}.lnk",
+            std::process::id()
+        ));
+        let _ = std::fs::write(&tmp, b"v1");
+
+        let mut calls = 0usize;
+        let first = super::identity::resolve_shortcut_target_meta_cached_with(&tmp, |_| {
+            calls += 1;
+            shell_win32::ShortcutTargetMeta {
+                exe_path: Some(PathBuf::from(r"C:\Apps\Demo.exe")),
+                ..Default::default()
+            }
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(first.exe_path, Some(PathBuf::from(r"C:\Apps\Demo.exe")));
+
+        // Second lookup with unchanged file metadata hits cache without invoking COM resolver.
+        let second = super::identity::resolve_shortcut_target_meta_cached_with(&tmp, |_| {
+            calls += 1;
+            shell_win32::ShortcutTargetMeta {
+                exe_path: Some(PathBuf::from(r"C:\Apps\Wrong.exe")),
+                ..Default::default()
+            }
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(second.exe_path, Some(PathBuf::from(r"C:\Apps\Demo.exe")));
+
+        // Modifying file length/mtime invalidates the cache entry cleanly.
+        let _ = std::fs::write(&tmp, b"v2-longer-content");
+        let third = super::identity::resolve_shortcut_target_meta_cached_with(&tmp, |_| {
+            calls += 1;
+            shell_win32::ShortcutTargetMeta {
+                exe_path: Some(PathBuf::from(r"C:\Apps\Updated.exe")),
+                ..Default::default()
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(third.exe_path, Some(PathBuf::from(r"C:\Apps\Updated.exe")));
+
+        // Non-.lnk paths bypass cache & resolver entirely.
+        let exe_path = std::path::Path::new(r"C:\Apps\Direct.exe");
+        let non_lnk = super::identity::resolve_shortcut_target_meta_cached_with(exe_path, |_| {
+            calls += 1;
+            shell_win32::ShortcutTargetMeta::default()
+        });
+        assert_eq!(calls, 2);
+        assert!(non_lnk.exe_path.is_none());
+
+        let _ = std::fs::remove_file(&tmp);
+    }

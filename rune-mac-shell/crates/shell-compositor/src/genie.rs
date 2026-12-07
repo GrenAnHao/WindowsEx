@@ -5,6 +5,7 @@
 //! paced via `DwmGetCompositionTimingInfo` VBlank steps and immediately releasing GPU buffers
 //! (`ResizeBuffers(0, 1, 1)`) when each transition ends.
 
+mod compositor;
 mod d3d11_pipeline;
 mod geometry;
 mod handoff;
@@ -12,8 +13,11 @@ mod overlay;
 mod pacing;
 mod placeholder;
 mod playback;
+mod pool;
+mod slot_surface;
 mod window;
 
+pub use compositor::{GenieSlotOpenParams, GpuGenieCompositor};
 pub use geometry::{
     GENIE_MESH_ROWS, GenieLook, GenieRect, compute_genie_mesh_rows, compute_genie_mesh_rows_into,
     eval_genie_asymmetric_bezier,
@@ -27,6 +31,7 @@ pub use handoff::{
 pub use overlay::GpuGenieOverlay;
 pub use pacing::{compute_genie_wall_progress, query_next_vblank_s, wait_next_vblank};
 pub use placeholder::synthesize_genie_placeholder_bgra;
+pub use pool::{MAX_CONCURRENT_GENIE_SLOTS, select_fastest_refresh_period_s};
 pub use window::{GENIE_OVERLAY_EX_STYLE_BITS, genie_overlay_ex_style};
 
 #[cfg(test)]

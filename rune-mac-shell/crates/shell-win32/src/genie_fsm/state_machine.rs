@@ -285,6 +285,7 @@ pub struct GenieWindowFsm {
     omega: f32,
     flips: u32,
     dock_slot_override: Option<(f64, f64, f64, f64)>,
+    focus_gen_override: Option<u64>,
     sc_restore_at: Option<Instant>,
     settled_at: Option<Instant>,
 }
@@ -308,6 +309,7 @@ impl GenieWindowFsm {
             omega: 0.0,
             flips: 0,
             dock_slot_override: None,
+            focus_gen_override: None,
             sc_restore_at: None,
             settled_at: None,
         }
@@ -407,6 +409,17 @@ impl GenieWindowFsm {
         self.dock_slot_override = slot;
     }
 
+    /// Latest focus-intent generation supplied by an in-place click reversal, if any.
+    #[inline]
+    pub fn take_focus_gen_override(&mut self) -> Option<u64> {
+        self.focus_gen_override.take()
+    }
+
+    #[inline]
+    pub fn set_focus_gen_override(&mut self, focus_gen: Option<u64>) {
+        self.focus_gen_override = focus_gen;
+    }
+
     /// Idle -> Animating at origin u heading to target. Returns false when a session is live.
     pub fn begin(&mut self, target: GenieTarget, u: f32, duration: Duration) -> bool {
         if self.phase.is_active() {
@@ -426,6 +439,7 @@ impl GenieWindowFsm {
         self.forward_elapsed = 0.0;
         self.omega = 0.0;
         self.dock_slot_override = None;
+        self.focus_gen_override = None;
         self.sc_restore_at = None;
         self.settled_at = None;
         true
@@ -530,6 +544,7 @@ impl GenieWindowFsm {
         self.forward_elapsed = 0.0;
         self.omega = 0.0;
         self.dock_slot_override = None;
+        self.focus_gen_override = None;
         self.sc_restore_at = None;
         self.settled_at = Some(now);
     }

@@ -1,10 +1,13 @@
 //! Three-tier app identity resolution, shortcut penetration, and OS exemptions.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use shell_win32::{
-    extract_msix_package_family_name, normalize_helper_exe_path, normalize_path_key,
-    resolve_shortcut_target_meta,
+    ShortcutTargetMeta, extract_msix_package_family_name, normalize_helper_exe_path,
+    normalize_path_key, resolve_shortcut_target_meta,
 };
 
 /// Multi-instance IM clients that lack a native single-instance `CreateMutex` guard and must
@@ -26,12 +29,97 @@ pub struct AppTargetSpec {
     pub squirrel_process_start: Option<String>,
 }
 
+/// Maximum entries retained in the `.lnk` shortcut target metadata cache.
+const MAX_SHORTCUT_META_CACHE_ENTRIES: usize = 512;
+
+#[derive(Debug, Clone)]
+struct CachedShortcutMeta {
+    mtime: Option<SystemTime>,
+    file_len: u64,
+    meta: ShortcutTargetMeta,
+}
+
+static SHORTCUT_META_CACHE: OnceLock<Mutex<HashMap<String, CachedShortcutMeta>>> = OnceLock::new();
+
+/// Resolves `.lnk` shortcut target metadata (`exe_path`, `aumid`, `--profile-directory`,
+/// Squirrel `--processStart`) using an in-memory `(normalized_path, mtime, file_len)` cache so
+/// repeated Dock/Launcher/Spotlight clicks avoid synchronous STA COM (`IShellLinkW`) latency.
+pub fn resolve_shortcut_target_meta_cached(path: &Path) -> ShortcutTargetMeta {
+    resolve_shortcut_target_meta_cached_with(path, resolve_shortcut_target_meta)
+}
+
+pub(super) fn resolve_shortcut_target_meta_cached_with<F>(
+    path: &Path,
+    resolver: F,
+) -> ShortcutTargetMeta
+where
+    F: FnOnce(&Path) -> ShortcutTargetMeta,
+{
+    let is_lnk = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    if !is_lnk {
+        return ShortcutTargetMeta::default();
+    }
+
+    let key = normalize_path_key(path);
+    if key.is_empty() {
+        return ShortcutTargetMeta::default();
+    }
+    let Ok(fs_meta) = std::fs::metadata(path) else {
+        let mut cache = SHORTCUT_META_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.remove(&key);
+        return ShortcutTargetMeta::default();
+    };
+    let mtime = fs_meta.modified().ok();
+    let file_len = fs_meta.len();
+
+    {
+        let cache = SHORTCUT_META_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get_key_value(&key).map(|(_, v)| v)
+            && entry.mtime == mtime
+            && entry.file_len == file_len
+        {
+            return entry.meta.clone();
+        }
+    }
+
+    let resolved = resolver(path);
+    {
+        let mut cache = SHORTCUT_META_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_SHORTCUT_META_CACHE_ENTRIES && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(
+            key,
+            CachedShortcutMeta {
+                mtime,
+                file_len,
+                meta: resolved.clone(),
+            },
+        );
+    }
+    resolved
+}
+
 impl AppTargetSpec {
     /// Builds an [`AppTargetSpec`] and enriches `.lnk` shortcut target metadata (`exe_path`,
-    /// `aumid`, Chromium `--profile-directory`, Squirrel `--processStart`).
+    /// `aumid`, Chromium `--profile-directory`, Squirrel `--processStart`) via
+    /// [`resolve_shortcut_target_meta_cached`].
     ///
-    /// Note: calls STA Shell COM (`IShellLinkW`) when `launch_path` is an existing `.lnk`; run on
-    /// a UI/STA or dedicated `shell-app-activate` worker thread (never inside `submit_mta`).
+    /// Note: on a cache miss, calls STA Shell COM (`IShellLinkW`) when `launch_path` is an
+    /// existing `.lnk`; run on a UI/STA or dedicated `shell-app-activate` worker thread (never
+    /// inside `submit_mta`).
     pub fn from_dock_fields(
         app_id: String,
         title: String,
@@ -41,7 +129,7 @@ impl AppTargetSpec {
     ) -> Self {
         let meta = launch_path
             .as_deref()
-            .map(resolve_shortcut_target_meta)
+            .map(resolve_shortcut_target_meta_cached)
             .unwrap_or_default();
         let resolved_exe = exe_path.or(meta.exe_path);
         let resolved_aumid = crate::state::resolve_uwp_aumid(

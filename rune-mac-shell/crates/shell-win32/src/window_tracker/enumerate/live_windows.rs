@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, InternalGetWindowText, IsIconic,
-    IsWindowVisible,
+    IsWindow, IsWindowVisible,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -26,6 +26,7 @@ use crate::{
     ComGuard, PKEY_APP_USER_MODEL_ID, PKEY_APP_USER_MODEL_RELAUNCH_COMMAND, utf16_slice_to_string,
 };
 
+use super::super::registry::TrackedWindowRecord;
 use super::super::system_status::filetime_to_u64;
 use super::filter::{
     WindowFilterInput, has_tasklist_deleted_prop, is_manageable_foreground_window,
@@ -251,76 +252,81 @@ pub(in super::super) fn resolve_effective_pid(hwnd: HWND, class_name: &str, host
     }
 }
 
-/// Enumerates all current top-level taskbar-eligible windows using exact Windows Taskbar rules.
-pub fn enumerate_taskbar_windows() -> Vec<RunningWindowInfo> {
-    let _com = ComGuard::init_sta();
-    let current_pid = unsafe { GetCurrentProcessId() };
-
-    struct EnumState {
-        current_pid: u32,
-        results: Vec<RunningWindowInfo>,
+/// Queries a single top-level `HWND` against exact Windows Taskbar eligibility rules and returns
+/// `Some(TrackedWindowRecord)` if eligible, or `None` if dead, hidden, cloaked, or ineligible.
+///
+/// Used by both full baseline [`enumerate_taskbar_window_records`] and O(1) incremental WinEvent
+/// updates so only the affected window ever invokes DWM, process identity, or `IPropertyStore`.
+pub(in super::super) fn query_single_taskbar_window_record(
+    hwnd: HWND,
+    current_pid: u32,
+) -> Option<TrackedWindowRecord> {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return None;
+    }
+    let raw = hwnd.0 as isize;
+    let is_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    let app_hidden = crate::dock_click::is_hwnd_app_hidden(raw);
+    if !is_visible && !app_hidden {
+        return None;
+    }
+    if has_tasklist_deleted_prop(raw) {
+        return None;
     }
 
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let state = unsafe { &mut *(lparam.0 as *mut EnumState) };
-        let raw = hwnd.0 as isize;
+    let mut host_pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut host_pid));
+    }
+    let is_own_process = host_pid == current_pid;
+    let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
+        .map(|h| !h.0.is_null())
+        .unwrap_or(false);
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    let cloaked = read_dwm_cloaked(hwnd);
+    let class_name = read_window_class(hwnd);
 
-        let is_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-        let app_hidden = crate::dock_click::is_hwnd_app_hidden(raw);
-        if !is_visible && !app_hidden {
-            return BOOL(1);
-        }
-        if has_tasklist_deleted_prop(raw) {
-            return BOOL(1);
-        }
+    let filter = WindowFilterInput {
+        is_visible: is_visible || app_hidden,
+        has_owner,
+        ex_style,
+        cloaked,
+        is_own_process,
+        class_name: &class_name,
+    };
+    if !is_taskbar_eligible_window(&filter) {
+        return None;
+    }
 
-        let mut host_pid: u32 = 0;
-        unsafe {
-            let _ = GetWindowThreadProcessId(hwnd, Some(&mut host_pid));
-        }
-        let is_own_process = host_pid == state.current_pid;
-        let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
-            .map(|h| !h.0.is_null())
-            .unwrap_or(false);
-        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        let cloaked = read_dwm_cloaked(hwnd);
-        let class_name = read_window_class(hwnd);
+    let title = read_window_title(hwnd);
+    let effective_pid = resolve_effective_pid(hwnd, &class_name, host_pid);
+    let (exe_path, proc_aumid) = query_process_exe_and_aumid(effective_pid);
+    let (win_aumid, profile_directory) = query_window_app_identity(hwnd);
 
-        let filter = WindowFilterInput {
-            is_visible: is_visible || app_hidden,
-            has_owner,
-            ex_style,
-            cloaked,
-            is_own_process,
-            class_name: &class_name,
-        };
-        if !is_taskbar_eligible_window(&filter) {
-            return BOOL(1);
-        }
+    let window_aumid = win_aumid
+        .map(|s| normalize_app_id(&s))
+        .filter(|s| !s.is_empty());
+    let process_aumid = proc_aumid
+        .map(|s| normalize_app_id(&s))
+        .filter(|s| !s.is_empty());
 
-        let title = read_window_title(hwnd);
-        let effective_pid = resolve_effective_pid(hwnd, &class_name, host_pid);
-        let (exe_path, proc_aumid) = query_process_exe_and_aumid(effective_pid);
-        let (win_aumid, profile_directory) = query_window_app_identity(hwnd);
+    let exe_key = exe_path
+        .as_deref()
+        .map(normalize_path_key)
+        .filter(|s| !s.is_empty());
+    let aumid_key = window_aumid.clone().or_else(|| process_aumid.clone());
 
-        let window_aumid = win_aumid
-            .map(|s| normalize_app_id(&s))
-            .filter(|s| !s.is_empty());
-        let process_aumid = proc_aumid
-            .map(|s| normalize_app_id(&s))
-            .filter(|s| !s.is_empty());
+    let app_id = aumid_key
+        .clone()
+        .or_else(|| exe_key.clone())
+        .unwrap_or_else(|| format!("hwnd:{raw}"));
 
-        let app_id = window_aumid
-            .clone()
-            .or_else(|| process_aumid.clone())
-            .or_else(|| exe_path.as_deref().map(normalize_path_key))
-            .unwrap_or_else(|| format!("hwnd:{}", hwnd.0 as isize));
+    let app_name = friendly_app_name(exe_path.as_deref(), &title);
+    let is_minimized = unsafe { IsIconic(hwnd) }.as_bool();
 
-        let app_name = friendly_app_name(exe_path.as_deref(), &title);
-        let is_minimized = unsafe { IsIconic(hwnd) }.as_bool();
-
-        state.results.push(RunningWindowInfo {
-            hwnd: hwnd.0 as isize,
+    Some(TrackedWindowRecord {
+        info: RunningWindowInfo {
+            hwnd: raw,
             app_id,
             window_aumid,
             process_aumid,
@@ -329,8 +335,28 @@ pub fn enumerate_taskbar_windows() -> Vec<RunningWindowInfo> {
             exe_path,
             profile_directory,
             is_minimized,
-        });
+        },
+        pid: effective_pid,
+        exe_key,
+        aumid_key,
+    })
+}
 
+/// Enumerates all current top-level taskbar-eligible windows into full [`TrackedWindowRecord`]s.
+pub(in super::super) fn enumerate_taskbar_window_records() -> Vec<TrackedWindowRecord> {
+    let _com = ComGuard::init_sta();
+    let current_pid = unsafe { GetCurrentProcessId() };
+
+    struct EnumState {
+        current_pid: u32,
+        results: Vec<TrackedWindowRecord>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut EnumState) };
+        if let Some(record) = query_single_taskbar_window_record(hwnd, state.current_pid) {
+            state.results.push(record);
+        }
         BOOL(1)
     }
 
@@ -345,6 +371,14 @@ pub fn enumerate_taskbar_windows() -> Vec<RunningWindowInfo> {
         );
     }
     state.results
+}
+
+/// Enumerates all current top-level taskbar-eligible windows using exact Windows Taskbar rules.
+pub fn enumerate_taskbar_windows() -> Vec<RunningWindowInfo> {
+    enumerate_taskbar_window_records()
+        .into_iter()
+        .map(|r| r.info)
+        .collect()
 }
 
 /// Queries the current foreground window metadata for the Top MenuBar.

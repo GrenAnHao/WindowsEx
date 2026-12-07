@@ -423,8 +423,12 @@ pub fn activate_application_with_args(aumid: &str, arguments: Option<&str>) -> R
     let args_pw = args_h
         .as_ref()
         .map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
-    unsafe { manager.ActivateApplication(&aumid_h, args_pw, AO_NONE) }
-        .map_err(|e| format!("ActivateApplication({clean}) failed: {e}"))
+    let pid = unsafe { manager.ActivateApplication(&aumid_h, args_pw, AO_NONE) }
+        .map_err(|e| format!("ActivateApplication({clean}) failed: {e}"))?;
+    if pid != 0 {
+        let _ = shell_win32::allow_set_foreground_window_pid(pid);
+    }
+    Ok(pid)
 }
 
 /// Launches a packaged or registered application by `aumid` with no arguments.

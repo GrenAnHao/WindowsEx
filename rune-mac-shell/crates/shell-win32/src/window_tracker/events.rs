@@ -31,7 +31,8 @@ pub(super) use hooks::tracker_hwnd_slot;
 
 #[cfg(test)]
 pub(super) use state::{
-    TrackerMutableState, TrackerWindowState, needs_liveness_rescan, store_tracker_state,
+    TrackerMutableState, TrackerWindowState, apply_single_hwnd_record, needs_liveness_rescan,
+    store_tracker_state,
 };
 
 pub use tracker::WindowTracker;

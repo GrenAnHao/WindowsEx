@@ -94,6 +94,7 @@ impl HandoffFrameVerdict {
 /// Always drains any queued frame so WGC's 2-buffer pool never stalls, and returns
 /// [`HandoffFrameVerdict::FreshVisible`] **only** when the target is non-iconic AND the frame is
 /// brand-new (`frame_seq > pre_restore_frame_seq`) AND it carries visible content.
+#[cfg(test)]
 pub(super) fn poll_fresh_visible_frame_verdict<F>(
     is_iconic: bool,
     pre_restore_frame_seq: u64,
@@ -256,6 +257,8 @@ impl LiveCaptureSlot {
     /// frame with visible non-empty content (Path B Restore hold). Always drains the mailbox;
     /// rejects iconic `160x28` stubs, historical pre-restore pool frames and blank fresh frames
     /// so none of them can prematurely end `HandoffHold`.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(super) fn poll_visible_ready(
         &mut self,
         hwnd: isize,

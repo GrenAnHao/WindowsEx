@@ -570,3 +570,129 @@ fn genie_fsm_and_compositor_asymmetric_curves_stay_identical() {
         );
     }
 }
+
+#[test]
+fn visible_minimize_never_cloaks_or_minimizes_before_frame0_is_on_screen() {
+    let mut planner_a =
+        GenieHandoffPlanner::new(GenieCloakPath::LayeredAlpha, false, 1, GenieTarget::Minimized);
+    assert!(
+        planner_a.on_session_start().is_empty(),
+        "Path A minimize must keep real window visible until Frame 0 overlay is presented and flushed"
+    );
+    assert_eq!(
+        planner_a.on_after_frame0(GenieTarget::Minimized, 0.0),
+        vec![GenieWin32Command::CloakWindow]
+    );
+
+    let mut planner_b =
+        GenieHandoffPlanner::new(GenieCloakPath::Uncloakable, false, 1, GenieTarget::Minimized);
+    assert!(planner_b.on_session_start().is_empty());
+    assert_eq!(
+        planner_b.on_after_frame0(GenieTarget::Minimized, 0.0),
+        vec![GenieWin32Command::MinimizePrimaryNow]
+    );
+
+    // Restoring an already-iconic window CAN cloak cleanly before Frame 0 with zero desktop flash.
+    let mut restore_a =
+        GenieHandoffPlanner::new(GenieCloakPath::LayeredAlpha, true, 1, GenieTarget::Restored);
+    assert_eq!(restore_a.on_session_start(), vec![GenieWin32Command::CloakWindow]);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Multi-window concurrent switching & focus-generation anti-stealing spec
+// ---------------------------------------------------------------------------
+
+#[test]
+fn concurrent_two_window_registry_and_focus_clock_prevent_stale_focus_steal() {
+    let registry = GenieRegistry::new();
+    let clock = shell_win32::FocusIntentClock::new();
+    let hwnd_a: isize = 0x2000_0001;
+    let hwnd_b: isize = 0x2000_0002;
+
+    // 1) User clicks Dock icon A (minimized) -> A starts restoring with focus_gen = 1.
+    let gen_a = clock.next();
+    assert!(registry.begin_session(hwnd_a, GenieTarget::Restored, 1.0, UNMIN_MS));
+    assert!(clock.is_current(gen_a));
+
+    // Advance A by 4 frames (~66 ms).
+    for _ in 0..4 {
+        let t = registry.tick(hwnd_a, FRAME);
+        assert!(!t.converged);
+    }
+
+    // 2) Before A finishes, user clicks Dock icon B (minimized) -> focus_gen advances to 2,
+    //    and B opens concurrently while A stays animating in the same registry.
+    let gen_b = clock.next();
+    assert!(registry.begin_session(hwnd_b, GenieTarget::Restored, 1.0, UNMIN_MS));
+    assert_eq!(registry.active_hwnds().len(), 2);
+    assert!(
+        !clock.is_current(gen_a),
+        "clicking B immediately supersedes A's focus token so A will NOT steal focus on handoff"
+    );
+    assert!(clock.is_current(gen_b));
+
+    // 3) Both A and B tick concurrently on the shared frame loop; A converges first.
+    let mut a_settled = false;
+    let mut b_settled = false;
+    for _ in 0..120 {
+        if !a_settled {
+            let ta = registry.tick(hwnd_a, FRAME);
+            if ta.converged {
+                assert!(!clock.is_current(gen_a), "A settles without claiming focus");
+                assert!(registry.settle_if_unchanged(hwnd_a, ta.generation, Instant::now()));
+                a_settled = true;
+            }
+        }
+        if !b_settled {
+            let tb = registry.tick(hwnd_b, FRAME);
+            if tb.converged {
+                assert!(clock.is_current(gen_b), "B settles WITH foreground focus");
+                assert!(registry.settle_if_unchanged(hwnd_b, tb.generation, Instant::now()));
+                b_settled = true;
+            }
+        }
+        if a_settled && b_settled {
+            break;
+        }
+    }
+    assert!(a_settled && b_settled);
+    assert!(registry.active_hwnds().is_empty());
+}
+
+#[test]
+fn reversing_window_a_mid_flight_claims_focus_gen_without_touching_concurrent_window_b() {
+    let registry = GenieRegistry::new();
+    let clock = shell_win32::FocusIntentClock::new();
+    let hwnd_a: isize = 0x3000_0001;
+    let hwnd_b: isize = 0x3000_0002;
+
+    // A minimizes (gen 1) and B restores (gen 2) concurrently.
+    let _gen_a_min = clock.next();
+    assert!(registry.begin_session(hwnd_a, GenieTarget::Minimized, 0.0, MIN_MS));
+    let gen_b_res = clock.next();
+    assert!(registry.begin_session(hwnd_b, GenieTarget::Restored, 1.0, UNMIN_MS));
+
+    for _ in 0..5 {
+        registry.tick(hwnd_a, FRAME);
+        registry.tick(hwnd_b, FRAME);
+    }
+    let b_phase_before = registry.peek(hwnd_b);
+
+    // User clicks A again mid-flight -> A reverses toward Restored, clock advances to 3,
+    // B's FSM state is untouched, and B's focus_gen is superseded.
+    let intent = shell_win32::resolve_dock_click_genie_intent_with_clock(
+        &registry,
+        &[hwnd_a],
+        MIN_MS,
+        UNMIN_MS,
+        Some(SLOT),
+        &clock,
+    );
+    assert!(matches!(intent, GenieClickIntent::Reversed(f) if f.new_target == GenieTarget::Restored));
+    assert_eq!(registry.peek(hwnd_b), b_phase_before, "reversing A never perturbs concurrent B");
+    assert!(!clock.is_current(gen_b_res), "B's focus_gen is superseded by A's reversal click");
+    let a_override = registry
+        .take_focus_gen_override(hwnd_a)
+        .expect("A carries updated focus_gen");
+    assert!(clock.is_current(a_override));
+}

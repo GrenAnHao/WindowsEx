@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Shell::NIM_SETVERSION;
+use windows::Win32::UI::Shell::{NIM_DELETE, NIM_SETVERSION};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use windows::core::GUID;
 
@@ -14,7 +14,7 @@ use super::super::click::{
 use super::super::enumerate::sanitize_tray_tooltip;
 use super::super::state::{ProxyRectIdentity, format_guid};
 use super::super::types::{
-    COPYDATA_APPBAR, COPYDATA_TRAY_NOTIFY, NIF_GUID_FLAG, NIF_TIP_FLAG, SHELL_TRAY_DATA_SIGNATURE,
+    COPYDATA_APPBAR, NIF_GUID_FLAG, NIF_TIP_FLAG, SHELL_TRAY_DATA_SIGNATURE,
     TrayScreenRectMap, classify_explorer_allowlisted_guid,
 };
 
@@ -236,11 +236,28 @@ pub(in crate::tray) fn lookup_proxy_screen_rect(
                 .flatten()
         })
         .or_else(|| {
-            // Fallback when `NotifyIconSettings` had `hwnd == 0` (or picked a different candidate
-            // window) while the app queries `Shell_NotifyIconGetRect` with its real tray `hWnd`
-            // during hover dwell (`PtInRect` check): match by normalized executable path!
+            // Fast zero-`OpenProcess` fallback by owning PID first, falling back to normalized
+            // executable path only for `COPYDATA_TRAY_GET_RECT` when an unbound NIS row has `pid == 0`.
             if query.hwnd == 0 {
                 return None;
+            }
+            let mut query_pid: u32 = 0;
+            unsafe {
+                let _ = GetWindowThreadProcessId(
+                    HWND(query.hwnd as *mut c_void),
+                    Some(&mut query_pid),
+                );
+            }
+            if query_pid != 0
+                && let Some(matched) = ids
+                    .iter()
+                    .find(|item| item.hwnd == 0 && item.pid == query_pid)
+                    .or_else(|| ids.iter().find(|item| item.pid == query_pid))
+            {
+                if matched.hwnd == 0 {
+                    record_learned_rect_query_owner(&matched.id, query.hwnd, query.uid);
+                }
+                return Some(matched.id.clone());
             }
             let raw_exe = resolve_exe_path_for_hwnd(query.hwnd);
             if raw_exe.is_empty() {
@@ -272,12 +289,32 @@ pub(in crate::tray) fn lookup_proxy_screen_rect(
         .or(rects.chevron)
 }
 
+/// Bounded Explorer forwarding timeout for generic `WM_COPYDATA` messages.
 #[inline]
 pub(in crate::tray) fn explorer_copydata_timeout_ms(dw_data: usize) -> u32 {
     if dw_data == COPYDATA_APPBAR {
-        1000
-    } else if dw_data == COPYDATA_TRAY_NOTIFY {
-        200
+        100
+    } else {
+        40
+    }
+}
+
+/// Hard real-time timeout policy for forwarding `COPYDATA_TRAY_NOTIFY` to Explorer.
+///
+/// - When Explorer's native tray is hidden or absent (`!explorer_rendering`), returns `0` so the
+///   proxy NEVER stalls exiting or busy UI threads waiting on a hidden/non-rendering Explorer.
+/// - Even while Explorer's tray is visible (e.g. explicit tests), `NIM_DELETE` is capped at
+///   `15 ms` (never `200 ms` / `1000 ms`) and other notify messages at `40 ms`.
+#[inline]
+pub(in crate::tray) fn explorer_tray_notify_timeout_ms(
+    dw_message: u32,
+    explorer_rendering: bool,
+) -> u32 {
+    if !explorer_rendering {
+        return 0;
+    }
+    if dw_message == NIM_DELETE.0 {
+        15
     } else {
         40
     }

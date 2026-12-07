@@ -117,7 +117,6 @@ pub(in crate::tray) struct ProxyRectIdentity {
     pub(in crate::tray) guid: Option<String>,
     pub(in crate::tray) exe_key: String,
     pub(in crate::tray) pid: u32,
-    pub(in crate::tray) tid: u32,
 }
 
 #[derive(Clone)]
@@ -210,6 +209,11 @@ pub(in crate::tray) struct TrayState {
     pub(in crate::tray) known_nis_exes: HashSet<String>,
     pub(in crate::tray) last_live_nis_exes: HashSet<String>,
     pub(in crate::tray) last_live_nis_pids: HashSet<u32>,
+    /// Non-Explorer process PIDs associated with each cached `NotifyIconSettings` row (`entry.id`).
+    pub(in crate::tray) nis_pids_by_id: HashMap<String, Vec<u32>>,
+    /// Last known owner PID per live tray slot `id` so kernel exit events can evict icons even
+    /// after `GetWindowThreadProcessId` on a destroyed `HWND` returns `0`.
+    pub(in crate::tray) tracked_pids_by_id: HashMap<String, u32>,
     pub(in crate::tray) nis_initialized: bool,
     pub(in crate::tray) nis_explorer_reachable: bool,
     pub(in crate::tray) liveness_tick_counter: u32,

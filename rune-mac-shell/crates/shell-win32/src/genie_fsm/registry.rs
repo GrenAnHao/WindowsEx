@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::focus_clock::FocusIntentClock;
 use super::state_machine::{
     DOCK_CLICK_BOUNCE_FILTER_MS, GenieFlip, GeniePhase, GenieTarget, GenieTick, GenieWindowFsm,
 };
@@ -64,14 +65,38 @@ impl GenieRegistry {
         flip_duration: Duration,
         dock_slot: Option<(f64, f64, f64, f64)>,
     ) -> Option<GenieFlip> {
+        self.request_flip_with_focus_gen(hwnd, flip_duration, dock_slot, None)
+    }
+
+    /// Like [`Self::request_flip`], optionally attaching a fresh focus-intent generation token
+    /// when a live session reverses so the actor updates focus ownership on its next frame.
+    pub fn request_flip_with_focus_gen(
+        &self,
+        hwnd: isize,
+        flip_duration: Duration,
+        dock_slot: Option<(f64, f64, f64, f64)>,
+        focus_gen: Option<u64>,
+    ) -> Option<GenieFlip> {
         self.with(hwnd, |f| {
             f.set_dock_slot_override(dock_slot);
-            match f.phase() {
+            let flipped = match f.phase() {
                 GeniePhase::Animating { target, .. } => f.flip(target.flipped(), flip_duration),
                 GeniePhase::HandoffHold { .. } => f.cancel_hold_to_minimize(flip_duration),
                 GeniePhase::Idle => None,
+            };
+            if flipped.is_some() && focus_gen.is_some() {
+                f.set_focus_gen_override(focus_gen);
             }
+            flipped
         })
+    }
+
+    pub fn set_focus_gen_override(&self, hwnd: isize, focus_gen: Option<u64>) {
+        self.with(hwnd, |f| f.set_focus_gen_override(focus_gen));
+    }
+
+    pub fn take_focus_gen_override(&self, hwnd: isize) -> Option<u64> {
+        self.with(hwnd, GenieWindowFsm::take_focus_gen_override)
     }
 
     pub fn tick(&self, hwnd: isize, dt: f32) -> GenieTick {
@@ -174,6 +199,48 @@ pub fn resolve_dock_click_genie_intent(
     unminimize_duration: Duration,
     dock_slot: Option<(f64, f64, f64, f64)>,
 ) -> GenieClickIntent {
+    resolve_dock_click_genie_intent_inner(
+        registry,
+        hwnds,
+        minimize_duration,
+        unminimize_duration,
+        dock_slot,
+        None,
+    )
+}
+
+/// Like [`resolve_dock_click_genie_intent`], but when a live session reverses in place it
+/// advances `clock` synchronously and attaches the new focus-intent generation to the reversed
+/// HWND so the Genie actor reflects the new focus ownership on its next frame.
+///
+/// When all `hwnds` are [`GeniePhase::Idle`], `clock` is NOT advanced (the caller's subsequent
+/// action dispatch advances it instead).
+pub fn resolve_dock_click_genie_intent_with_clock(
+    registry: &GenieRegistry,
+    hwnds: &[isize],
+    minimize_duration: Duration,
+    unminimize_duration: Duration,
+    dock_slot: Option<(f64, f64, f64, f64)>,
+    clock: &FocusIntentClock,
+) -> GenieClickIntent {
+    resolve_dock_click_genie_intent_inner(
+        registry,
+        hwnds,
+        minimize_duration,
+        unminimize_duration,
+        dock_slot,
+        Some(clock),
+    )
+}
+
+fn resolve_dock_click_genie_intent_inner(
+    registry: &GenieRegistry,
+    hwnds: &[isize],
+    minimize_duration: Duration,
+    unminimize_duration: Duration,
+    dock_slot: Option<(f64, f64, f64, f64)>,
+    clock: Option<&FocusIntentClock>,
+) -> GenieClickIntent {
     for &hwnd in hwnds {
         if hwnd == 0 {
             continue;
@@ -189,7 +256,20 @@ pub fn resolve_dock_click_genie_intent(
         } else {
             unminimize_duration
         };
-        let flipped = registry.request_flip(hwnd, flip_duration, dock_slot);
+        let flipped = registry.with(hwnd, |f| {
+            f.set_dock_slot_override(dock_slot);
+            let res = match f.phase() {
+                GeniePhase::Animating { target, .. } => f.flip(target.flipped(), flip_duration),
+                GeniePhase::HandoffHold { .. } => f.cancel_hold_to_minimize(flip_duration),
+                GeniePhase::Idle => None,
+            };
+            if res.is_some()
+                && let Some(c) = clock
+            {
+                f.set_focus_gen_override(Some(c.next()));
+            }
+            res
+        });
         return match (phase, flipped) {
             (GeniePhase::HandoffHold { .. }, Some(f)) => GenieClickIntent::HoldCancelled(f),
             (_, Some(f)) => GenieClickIntent::Reversed(f),

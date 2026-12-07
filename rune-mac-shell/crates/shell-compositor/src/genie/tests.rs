@@ -250,7 +250,8 @@ fn render_genie_gpu_contact_sheet_and_verify_invariants() {
     let mut resolve_opt = None;
     let mut staging_opt = None;
     unsafe {
-        gpu.dev
+        gpu.pipeline
+            .dev
             .CreateTexture2D(
                 &D3D11_TEXTURE2D_DESC {
                     Width: panel_w,
@@ -269,7 +270,8 @@ fn render_genie_gpu_contact_sheet_and_verify_invariants() {
                 Some(&mut resolve_opt),
             )
             .expect("CreateTexture2D resolve");
-        gpu.dev
+        gpu.pipeline
+            .dev
             .CreateTexture2D(
                 &D3D11_TEXTURE2D_DESC {
                     Width: panel_w,
@@ -311,12 +313,14 @@ fn render_genie_gpu_contact_sheet_and_verify_invariants() {
 
         let mut panel_bgra = vec![0u8; (panel_w * panel_h * 4) as usize];
         unsafe {
-            let msaa_tex = &gpu.msaa.as_ref().expect("msaa target").0;
-            gpu.ctx
+            let msaa_tex = &gpu.surface.msaa.as_ref().expect("msaa target").0;
+            gpu.pipeline
+                .ctx
                 .ResolveSubresource(&resolve_tex, 0, msaa_tex, 0, SWAPCHAIN_FORMAT);
-            gpu.ctx.CopyResource(&staging, &resolve_tex);
+            gpu.pipeline.ctx.CopyResource(&staging, &resolve_tex);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            gpu.ctx
+            gpu.pipeline
+                .ctx
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .expect("Map staging");
             let pitch = mapped.RowPitch as usize;
@@ -330,7 +334,7 @@ fn render_genie_gpu_contact_sheet_and_verify_invariants() {
                 panel_bgra[d..d + panel_w as usize * 4]
                     .copy_from_slice(&src[s..s + panel_w as usize * 4]);
             }
-            gpu.ctx.Unmap(&staging, 0);
+            gpu.pipeline.ctx.Unmap(&staging, 0);
         }
 
         // Verify pixel-level invariants on the actual GPU output:
@@ -755,6 +759,7 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
 
     // 1. Immediate-context multithread protection (WGC frames arrive from a worker thread).
     let mt: ID3D10Multithread = gpu
+        .pipeline
         .ctx
         .cast()
         .expect("ID3D11DeviceContext -> ID3D10Multithread");
@@ -790,6 +795,7 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
     gpu.update_texture_bgra(&seed, panel_w, panel_h)
         .expect("update_texture_bgra");
     let seed_tex = gpu
+        .surface
         .active_texture
         .as_ref()
         .expect("seed texture")
@@ -797,8 +803,8 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
         .clone();
 
     // 3. Same-dimension GPU source: hot-swap MUST reuse the sheet texture object.
-    let dev = gpu.dev.clone();
-    let ctx = gpu.ctx.clone();
+    let dev = gpu.pipeline.dev.clone();
+    let ctx = gpu.pipeline.ctx.clone();
     let make_src = |w: u32, h: u32, fill: [u8; 4]| -> ID3D11Texture2D {
         let mut opt = None;
         unsafe {
@@ -846,7 +852,8 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
     gpu.update_texture_from_d3d11(&live_full, None)
         .expect("hot-swap full frame");
     assert!(
-        gpu.active_texture
+        gpu.surface
+            .active_texture
             .as_ref()
             .is_some_and(|t| t.tex == seed_tex && t.width == panel_w && t.height == panel_h),
         "same-dimension live frame MUST reuse the existing sheet texture"
@@ -858,6 +865,7 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
     gpu.update_texture_from_d3d11(&live_big, Some(crop))
         .expect("hot-swap cropped frame");
     let active = gpu
+        .surface
         .active_texture
         .as_ref()
         .expect("cropped sheet texture");
@@ -867,7 +875,8 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
     // 5. Read the sheet back: sampled pixels must be the cropped source fill.
     let mut staging_opt = None;
     unsafe {
-        gpu.dev
+        gpu.pipeline
+            .dev
             .CreateTexture2D(
                 &D3D11_TEXTURE2D_DESC {
                     Width: 128,
@@ -893,9 +902,11 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
     unsafe {
         // The sheet carries a full mip chain (`MipLevels = 0` + `GENERATE_MIPS`), so copy
         // mip level 0 explicitly (CopyResource would demand identical descriptions).
-        gpu.ctx
+        gpu.pipeline
+            .ctx
             .CopySubresourceRegion(&staging, 0, 0, 0, 0, &active.tex, 0, None);
-        gpu.ctx
+        gpu.pipeline
+            .ctx
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .expect("Map(staging)");
     }
@@ -911,7 +922,7 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
             );
         }
     }
-    unsafe { gpu.ctx.Unmap(&staging, 0) };
+    unsafe { gpu.pipeline.ctx.Unmap(&staging, 0) };
 
     // 6. Path B opaque underlay: the snapshot takes over the underlay slot, the live slot is
     //    vacated until the first live frame, and release_buffers drops everything again.
@@ -929,12 +940,422 @@ fn gpu_d3d11_multithread_and_live_texture_hotswap_reuse_and_crop() {
     assert!(gpu.has_live_texture());
     gpu.draw_active_frame(&rows, look, (0.0, 0.0), 1.0)
         .expect("draw_active_frame over underlay");
-    assert!(gpu.underlay_texture.is_some());
+    assert!(gpu.surface.underlay_texture.is_some());
     gpu.end_live_underlay();
     assert!(!gpu.live_underlay_active());
     gpu.release_buffers();
     assert!(
-        gpu.underlay_texture.is_none(),
+        gpu.surface.underlay_texture.is_none(),
         "release_buffers drops the underlay"
     );
+}
+
+#[test]
+fn slot_pool_enforces_capacity_reuses_same_hwnd_and_recycles_idle_slots() {
+    use super::pool::{
+        DEFAULT_IDLE_POOL_CAPACITY, SlotAcquireError, SlotAcquireKind, SlotPool,
+    };
+
+    let mut next_id = 1u32;
+    let mut released_ids = Vec::new();
+    let mut pool: SlotPool<u32> = SlotPool::new(3);
+    assert_eq!(pool.max_slots(), 3);
+    assert_eq!(pool.active_len(), 0);
+    assert_eq!(pool.idle_len(), 0);
+
+    // Zero HWND is rejected cleanly.
+    assert!(matches!(
+        pool.acquire::<()>(0, || Ok(999)),
+        Err(Ok(SlotAcquireError::InvalidHwnd))
+    ));
+
+    // Acquire up to capacity (3).
+    for (hwnd, expected_id) in [(101isize, 1u32), (202, 2), (303, 3)] {
+        let (slot, kind) = pool
+            .acquire::<()>(hwnd, || {
+                let id = next_id;
+                next_id += 1;
+                Ok(id)
+            })
+            .expect("acquire within capacity");
+        assert_eq!(*slot, expected_id);
+        assert_eq!(kind, SlotAcquireKind::CreatedFresh);
+    }
+    assert_eq!(pool.active_len(), 3);
+
+    // Same HWND re-entry updates in place without consuming capacity.
+    let (reused, kind) = pool
+        .acquire::<()>(202, || panic!("same active HWND must not allocate"))
+        .expect("reuse active HWND");
+    assert_eq!(*reused, 2);
+    assert_eq!(kind, SlotAcquireKind::ReusedActive);
+    assert_eq!(pool.active_len(), 3);
+
+    // 4th distinct HWND is rejected with CapacityReached while existing 3 stay intact.
+    assert!(matches!(
+        pool.acquire::<()>(404, || Ok(99)),
+        Err(Ok(SlotAcquireError::CapacityReached { max_slots: 3 }))
+    ));
+    assert_eq!(pool.active_len(), 3);
+
+    // Independent release of 101 moves surface #1 to idle pool without touching 202 or 303.
+    assert!(pool.release(101, |id| released_ids.push(*id)));
+    assert!(!pool.release(101, |_| panic!("double release must be no-op")));
+    assert_eq!(released_ids, vec![1]);
+    assert_eq!(pool.active_len(), 2);
+    assert_eq!(pool.idle_len(), 1);
+    assert_eq!(pool.get_active(202), Some(&2));
+    assert_eq!(pool.get_active(303), Some(&3));
+
+    // New HWND 404 pops recycled surface #1 from the idle pool with zero fresh allocation.
+    let (recycled, kind) = pool
+        .acquire::<()>(404, || panic!("should recycle idle surface"))
+        .expect("acquire from idle pool");
+    assert_eq!(*recycled, 1);
+    assert_eq!(kind, SlotAcquireKind::ReusedIdle);
+    assert_eq!(pool.active_len(), 3);
+    assert_eq!(pool.idle_len(), 0);
+
+    // Verify bounded idle pool capacity when releasing more than DEFAULT_IDLE_POOL_CAPACITY slots.
+    let mut big_pool: SlotPool<usize> = SlotPool::new(MAX_CONCURRENT_GENIE_SLOTS);
+    assert_eq!(big_pool.max_slots(), MAX_CONCURRENT_GENIE_SLOTS);
+    for i in 1..=MAX_CONCURRENT_GENIE_SLOTS {
+        let (_, kind) = big_pool.acquire::<()>(i as isize, || Ok(i)).unwrap();
+        assert_eq!(kind, SlotAcquireKind::CreatedFresh);
+    }
+    for i in 1..=MAX_CONCURRENT_GENIE_SLOTS {
+        assert!(big_pool.release(i as isize, |_| {}));
+    }
+    assert_eq!(big_pool.active_len(), 0);
+    assert_eq!(big_pool.idle_len(), DEFAULT_IDLE_POOL_CAPACITY);
+
+    let mut dropped = 0usize;
+    big_pool.drain_idle(|_| dropped += 1);
+    assert_eq!(dropped, DEFAULT_IDLE_POOL_CAPACITY);
+    assert_eq!(big_pool.idle_len(), 0);
+
+    // Clamp bounds: 0 -> 1, oversized -> MAX_CONCURRENT_GENIE_SLOTS.
+    assert_eq!(SlotPool::<u8>::new(0).max_slots(), 1);
+    assert_eq!(
+        SlotPool::<u8>::new(99).max_slots(),
+        MAX_CONCURRENT_GENIE_SLOTS
+    );
+}
+
+#[test]
+fn slot_area_and_fastest_refresh_period_selection_invariants() {
+    use super::pool::{compute_slot_area, slot_area_covers_rect};
+
+    let win = GenieRect {
+        x: 100.0,
+        y: 80.0,
+        w: 600.0,
+        h: 400.0,
+    };
+    let icon = GenieRect {
+        x: 360.0,
+        y: 900.0,
+        w: 48.0,
+        h: 48.0,
+    };
+    let (ox, oy, ow, oh) = compute_slot_area(win, icon);
+    assert_eq!((ox, oy, ow, oh), (92, 72, 616, 884));
+    assert!(slot_area_covers_rect((ox, oy), (ow, oh), icon));
+
+    // Slightly shifted Dock icon still fits inside the 8px padded area -> zero swapchain resize.
+    let nudged_icon = GenieRect {
+        x: 364.0,
+        y: 902.0,
+        w: 48.0,
+        h: 48.0,
+    };
+    assert!(slot_area_covers_rect((ox, oy), (ow, oh), nudged_icon));
+
+    // Far-shifted Dock icon outside the slot surface bounds -> triggers per-slot expansion only.
+    let far_icon = GenieRect {
+        x: 920.0,
+        y: 900.0,
+        w: 48.0,
+        h: 48.0,
+    };
+    assert!(!slot_area_covers_rect((ox, oy), (ow, oh), far_icon));
+
+    // Tiny degenerate rects still satisfy DXGI 8x8 minimum extent.
+    let tiny = GenieRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+    let (_, _, tw, th) = compute_slot_area(tiny, tiny);
+    assert!(tw >= 8 && th >= 8);
+
+    // Fastest monitor period selection across heterogeneous displays (60 Hz + 144 Hz + 240 Hz).
+    let fastest = select_fastest_refresh_period_s([
+        1.0 / 60.0,
+        f64::NAN,
+        0.0,
+        -0.01,
+        1.0 / 144.0,
+        1.0 / 240.0,
+    ])
+    .expect("valid fastest period");
+    assert!((fastest - 1.0 / 240.0).abs() < 1e-6);
+    assert_eq!(select_fastest_refresh_period_s([f64::NAN, 0.0, -1.0]), None);
+}
+
+#[test]
+fn gpu_compositor_concurrent_multi_slot_isolation_and_lifecycle() {
+    use windows::Win32::Graphics::Direct3D11::{D3D11_CPU_ACCESS_WRITE, D3D11_USAGE_DYNAMIC};
+
+    let Ok(mut comp) = GpuGenieCompositor::with_max_slots(3) else {
+        return;
+    };
+    assert_eq!(comp.max_slots(), 3);
+    assert_eq!(comp.active_slot_count(), 0);
+    assert_eq!(comp.idle_slot_count(), 0);
+
+    // Shared D3D11 device must have multithread protection enabled for zero-copy WGC capture.
+    let mt: ID3D10Multithread = comp
+        .d3d11_context()
+        .cast()
+        .expect("ID3D11DeviceContext -> ID3D10Multithread");
+    unsafe {
+        assert!(mt.GetMultithreadProtected().as_bool());
+    }
+
+    let make_bgra = |w: u32, h: u32, fill: [u8; 4]| -> Vec<u8> {
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for px in buf.as_chunks_mut::<4>().0 {
+            *px = fill;
+        }
+        buf
+    };
+    let bgra_a = make_bgra(160, 120, [0x20, 0x40, 0xE0, 255]);
+    let bgra_b = make_bgra(200, 140, [0x20, 0xC0, 0x40, 255]);
+    let bgra_c = make_bgra(120, 100, [0xE0, 0x80, 0x20, 255]);
+
+    let win_a = GenieRect {
+        x: 40.0,
+        y: 40.0,
+        w: 160.0,
+        h: 120.0,
+    };
+    let icon_a = GenieRect {
+        x: 100.0,
+        y: 360.0,
+        w: 44.0,
+        h: 44.0,
+    };
+    let win_b = GenieRect {
+        x: 320.0,
+        y: 60.0,
+        w: 200.0,
+        h: 140.0,
+    };
+    let icon_b = GenieRect {
+        x: 380.0,
+        y: 360.0,
+        w: 44.0,
+        h: 44.0,
+    };
+    let win_c = GenieRect {
+        x: 600.0,
+        y: 80.0,
+        w: 120.0,
+        h: 100.0,
+    };
+    let icon_c = GenieRect {
+        x: 640.0,
+        y: 360.0,
+        w: 44.0,
+        h: 44.0,
+    };
+
+    // Open slot A.
+    comp.open_slot(
+        101,
+        GenieSlotOpenParams {
+            initial_bgra: &bgra_a,
+            tex_w: 160,
+            tex_h: 120,
+            initial_live_texture: None,
+            win: win_a,
+            icon: icon_a,
+            look: GenieLook::flat(win_a.w, win_a.h),
+            initial_u: 0.0,
+            reduce_motion: false,
+            insert_after_hwnd: 0,
+        },
+    )
+    .expect("open slot A");
+    assert_eq!(comp.active_slot_count(), 1);
+    assert!(comp.has_slot(101));
+    assert!(comp.slot_has_live_texture(101));
+    let hwnd_a = comp.slot_overlay_hwnd(101).expect("slot A overlay HWND");
+    let size_a_before = comp.slot_surface_size(101).expect("slot A size");
+
+    // Open slot B concurrently: must get its own overlay HWND and never resize slot A.
+    comp.open_slot(
+        202,
+        GenieSlotOpenParams {
+            initial_bgra: &bgra_b,
+            tex_w: 200,
+            tex_h: 140,
+            initial_live_texture: None,
+            win: win_b,
+            icon: icon_b,
+            look: GenieLook::flat(win_b.w, win_b.h),
+            initial_u: 1.0,
+            reduce_motion: false,
+            insert_after_hwnd: 0,
+        },
+    )
+    .expect("open slot B");
+    assert_eq!(comp.active_slot_count(), 2);
+    let hwnd_b = comp.slot_overlay_hwnd(202).expect("slot B overlay HWND");
+    assert_ne!(hwnd_a, hwnd_b, "concurrent slots must own distinct overlay HWNDs");
+    assert_eq!(
+        comp.slot_surface_size(101),
+        Some(size_a_before),
+        "opening slot B must never resize slot A's swapchain"
+    );
+
+    let rects = comp.active_window_rects();
+    assert_eq!(rects.len(), 2);
+    assert!(rects.contains(&(40, 40, 200, 160)));
+    assert!(rects.contains(&(320, 60, 520, 200)));
+
+    // Render A (morphing) and B (entering HandoffHold -> reversing out before any WGC arrives).
+    comp.draw_slot_frame(101, 0.35, 1.0, false, None, None)
+        .expect("draw slot A morph");
+    assert!(comp.set_slot_live_underlay(202, true));
+    assert!(!comp.slot_has_live_texture(202));
+    comp.draw_slot_frame(202, 0.0, 1.0, true, None, Some(0))
+        .expect("draw slot B hold with underlay only");
+    // Interrupt hold before any live WGC frame arrives: underlay snapshot is promoted back seamlessly.
+    comp.draw_slot_frame(202, 0.25, 1.0, false, None, None)
+        .expect("draw slot B after mid-hold reversal");
+    assert!(comp.slot_has_live_texture(202));
+
+    // Zero-copy live GPU texture update on slot A via shared device.
+    let mut src_opt = None;
+    unsafe {
+        comp.d3d11_device()
+            .CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Width: 160,
+                    Height: 120,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: SWAPCHAIN_FORMAT,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DYNAMIC,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut src_opt),
+            )
+            .expect("CreateTexture2D live src");
+    }
+    comp.update_slot_live_texture(
+        101,
+        LiveTextureUpdate {
+            texture: src_opt.expect("live src"),
+            crop: None,
+        },
+    )
+    .expect("update_slot_live_texture");
+
+    // Open slot C (hits capacity 3), then 4th distinct window D must fail with capacity error.
+    comp.open_slot(
+        303,
+        GenieSlotOpenParams {
+            initial_bgra: &bgra_c,
+            tex_w: 120,
+            tex_h: 100,
+            initial_live_texture: None,
+            win: win_c,
+            icon: icon_c,
+            look: GenieLook::flat(win_c.w, win_c.h),
+            initial_u: 0.0,
+            reduce_motion: true,
+            insert_after_hwnd: 0,
+        },
+    )
+    .expect("open slot C");
+    assert_eq!(comp.active_slot_count(), 3);
+    assert!(
+        comp.open_slot(
+            404,
+            GenieSlotOpenParams {
+                initial_bgra: &bgra_c,
+                tex_w: 120,
+                tex_h: 100,
+                initial_live_texture: None,
+                win: win_c,
+                icon: icon_c,
+                look: GenieLook::flat(win_c.w, win_c.h),
+                initial_u: 0.0,
+                reduce_motion: false,
+                insert_after_hwnd: 0,
+            },
+        )
+        .is_err(),
+        "exceeding max_slots must return Err"
+    );
+
+    // Close slot A independently -> B & C continue undisturbed, A's surface enters idle pool.
+    comp.close_slot(101);
+    assert_eq!(comp.active_slot_count(), 2);
+    assert_eq!(comp.idle_slot_count(), 1);
+    assert!(!comp.has_slot(101));
+    assert_eq!(comp.slot_overlay_hwnd(202), Some(hwnd_b));
+    comp.draw_slot_frame(202, 0.5, 1.0, false, None, None)
+        .expect("slot B continues after A closes");
+    comp.draw_slot_frame(303, 0.5, 1.0, false, None, None)
+        .expect("slot C continues after A closes");
+
+    // Opening slot D reuses A's pooled lightweight HWND/SwapChain without creating a new HWND.
+    comp.open_slot(
+        404,
+        GenieSlotOpenParams {
+            initial_bgra: &bgra_a,
+            tex_w: 160,
+            tex_h: 120,
+            initial_live_texture: None,
+            win: win_a,
+            icon: icon_a,
+            look: GenieLook::flat(win_a.w, win_a.h),
+            initial_u: 0.0,
+            reduce_motion: false,
+            insert_after_hwnd: 0,
+        },
+    )
+    .expect("open slot D reusing idle pool");
+    assert_eq!(comp.idle_slot_count(), 0);
+    assert_eq!(comp.active_slot_count(), 3);
+    assert_eq!(
+        comp.slot_overlay_hwnd(404),
+        Some(hwnd_a),
+        "slot D should recycle slot A's pooled overlay HWND"
+    );
+
+    comp.pump_all_messages();
+    comp.commit();
+
+    // Closing every active slot releases timer guard and moves surfaces to idle pool.
+    comp.close_slot(202);
+    comp.close_slot(303);
+    comp.close_slot(404);
+    assert_eq!(comp.active_slot_count(), 0);
+    assert_eq!(comp.idle_slot_count(), 3);
+
+    comp.release_idle_slots();
+    assert_eq!(comp.idle_slot_count(), 0);
 }

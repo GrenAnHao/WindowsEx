@@ -17,8 +17,8 @@ pub(crate) use json::{atomic_write_json_file, json_escape_str};
 pub use pins::{PinStore, decode_pins_json, encode_pins_json};
 pub use recents::{
     APPS_LAUNCHER_APP_ID, AppsRecentRecord, AppsRecentStore, MAX_APPS_LAUNCHER_RECENTS,
-    MAX_RECENT_APPS, RecentAppRecord, RecentAppStore, decode_apps_recent_json,
-    decode_recents_json, encode_apps_recent_json, encode_recents_json,
+    MAX_RECENT_APPS, RECENT_STORE_SAVE_DEBOUNCE_MS, RecentAppRecord, RecentAppStore,
+    decode_apps_recent_json, decode_recents_json, encode_apps_recent_json, encode_recents_json,
 };
 pub use recycle_bin::{
     AsyncRecycleBinWatcher, RecycleBinStatus, empty_recycle_bin, extract_recycle_bin_icon,

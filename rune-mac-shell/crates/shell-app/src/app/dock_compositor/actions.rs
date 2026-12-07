@@ -7,14 +7,14 @@ use shell_compositor::current_pointer_modifiers;
 use shell_ui::{DockState, is_virtual_apps_launcher_id};
 use shell_win32::{
     DockClickAction, DockClickInput, DockModifiers, MinAnimateSuppressor, MonitorMetrics,
-    Win32WindowActionOps, cancel_previous_tray_menu_owner, capture_window_bgra, decide_dock_click,
-    execute_dock_click, restore_or_reopen_hwnd,
+    Win32WindowActionOps, allow_set_foreground_window_any, cancel_previous_tray_menu_owner,
+    capture_window_bgra, decide_dock_click, execute_dock_click, restore_or_reopen_hwnd,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LWIN, VK_RWIN, VK_SHIFT,
 };
 
-use crate::genie_actor::{GenieActorClient, minimize_hwnd_group_direct};
+use crate::genie_actor::{GenieActorClient, minimize_hwnd_group_direct, restore_window_no_activate};
 use crate::popovers::PopoverController;
 use crate::state::ShellRuntime;
 
@@ -39,6 +39,7 @@ fn execute_shift_new_instance_click(
     dock_handle: &rune::AppHandle<DockState>,
     wake_surface: &dyn Fn(),
 ) {
+    let _ = rt_click.advance_focus_intent_gen();
     let entry_opt = rt_click.find_dock_entry_by_app_id(app_id);
     let (title, exe_path, launch_path, is_running) = match entry_opt {
         Some(ref e) => (
@@ -56,6 +57,8 @@ fn execute_shift_new_instance_click(
         launch_path,
         ..Default::default()
     };
+    allow_set_foreground_window_any();
+    let tx_id = rt_click.begin_launch_transaction(&target);
     if !is_running && !rt_click.effective_reduce_motion() {
         let bounce_id = app_id.to_string();
         rt_click.mark_app_launch_bouncing(&bounce_id, true);
@@ -66,7 +69,13 @@ fn execute_shift_new_instance_click(
         });
         wake_surface();
     }
-    crate::os_services::launch_new_instance_async("Dock-ShiftClick", target);
+    crate::os_services::launch_new_instance_from_runtime(
+        "Dock-ShiftClick",
+        Arc::clone(rt_click),
+        target,
+        Some(tx_id),
+        None,
+    );
 }
 
 fn try_reverse_active_genie_session(app_id: &str, rt_click: &Arc<ShellRuntime>) -> bool {
@@ -78,12 +87,13 @@ fn try_reverse_active_genie_session(app_id: &str, rt_click: &Arc<ShellRuntime>) 
         return false;
     };
     let cfg = rt_click.current_motion_config();
-    let intent = shell_win32::resolve_dock_click_genie_intent(
+    let intent = shell_win32::resolve_dock_click_genie_intent_with_clock(
         shell_win32::global_genie_registry(),
         &hwnds,
         Duration::from_millis(u64::from(cfg.measured.minimize_genie_ms)),
         Duration::from_millis(u64::from(cfg.measured.unminimize_genie_ms)),
         Some(rt_click.dock_slot_screen_rect_px(Some(app_id), primary)),
+        shell_win32::global_focus_intent_clock(),
     );
     if let Some(flip) = intent.flip() {
         // Dock indicator bookkeeping mirrors the new logical target.
@@ -103,6 +113,7 @@ fn launch_dock_app_or_reopen(
     rt_click: &Arc<ShellRuntime>,
     dock_handle: &rune::AppHandle<DockState>,
 ) {
+    let _ = rt_click.advance_focus_intent_gen();
     let entry_opt = rt_click.find_dock_entry_by_app_id(&input.app_id);
     let title = entry_opt
         .as_ref()
@@ -116,6 +127,8 @@ fn launch_dock_app_or_reopen(
         launch_path: input.launch_path.clone(),
         ..Default::default()
     };
+    allow_set_foreground_window_any();
+    let tx_id = rt_click.begin_launch_transaction(&target);
     let on_cold_launch = (input.launch_anim_enabled && !input.is_foreground_app).then(|| {
         let rt_cold = Arc::clone(rt_click);
         let dh_cold = dock_handle.clone();
@@ -132,12 +145,14 @@ fn launch_dock_app_or_reopen(
         });
         cb
     });
-    crate::os_services::activate_or_launch_from_runtime(
+    crate::os_services::activate_or_launch_from_runtime_with_tx(
         "Dock",
         Arc::clone(rt_click),
         target,
         false,
+        Some(tx_id),
         on_cold_launch,
+        None,
     );
 }
 
@@ -147,6 +162,7 @@ fn dispatch_dock_click_with_genie(
     client: &GenieActorClient,
     relaunch_path: Option<&Path>,
     rt_click: &Arc<ShellRuntime>,
+    focus_gen: u64,
     pre_hide_hwnds: &mut Vec<isize>,
 ) -> bool {
     let dock_hwnd = rt_click.dock_hwnd();
@@ -161,11 +177,21 @@ fn dispatch_dock_click_with_genie(
             let hwnds = all_hwnds.clone();
             let icon_rect = rt_click.dock_slot_screen_rect_px(Some(app_id), p_hwnd);
             let duration_ms = rt_click.current_motion_config().measured.minimize_genie_ms;
+            // Claim the FSM synchronously on the UI thread before spawning the async
+            // PrintWindow capture so a rapid second click on this same icon reverses cleanly,
+            // while clicks on other apps launch concurrently without waiting on this capture.
+            shell_win32::global_genie_registry().begin_session(
+                p_hwnd,
+                shell_win32::GenieTarget::Minimized,
+                shell_win32::GENIE_U_RESTORED,
+                Duration::from_millis(u64::from(duration_ms.max(80))),
+            );
             let client_min = client.clone();
             crate::os_services::thread_pool::submit_mta(move || {
                 if client_min.are_animations_disabled() {
                     let _suppress = MinAnimateSuppressor::suppress();
                     minimize_hwnd_group_direct(p_hwnd, &hwnds);
+                    shell_win32::global_genie_registry().settle(p_hwnd, Instant::now());
                     return;
                 }
                 let snap = capture_window_bgra(p_hwnd);
@@ -188,13 +214,14 @@ fn dispatch_dock_click_with_genie(
                 .current_motion_config()
                 .measured
                 .unminimize_genie_ms;
-            client.restore(
+            client.restore_with_focus_gen(
                 *hwnd,
                 relaunch_path.map(Path::to_path_buf),
                 icon_rect,
                 dock_hwnd,
                 duration_ms,
                 false,
+                focus_gen,
             );
             true
         }
@@ -209,7 +236,7 @@ fn dispatch_dock_click_with_genie(
                 .current_motion_config()
                 .measured
                 .unminimize_genie_ms;
-            client.unhide_and_focus(
+            client.unhide_and_focus_with_focus_gen(
                 *focus_hwnd,
                 unhide_hwnds.clone(),
                 z_order_back_to_front.clone(),
@@ -217,6 +244,7 @@ fn dispatch_dock_click_with_genie(
                 dock_hwnd,
                 duration_ms,
                 false,
+                focus_gen,
             );
             true
         }
@@ -295,11 +323,14 @@ pub(crate) fn execute_dock_app_click(
         });
         return;
     }
-    let press_snapshot = rt_click.take_dock_press_snapshot();
+    let press_snapshot = rt_click
+        .take_dock_press_snapshot()
+        .filter(|snap| snap.pressed_app_id.as_deref().is_none_or(|id| id == app_id));
     if let Ok(mut ctrl) = pop_for_dock_click.lock() {
         ctrl.close(rt_click);
     }
     if is_virtual_apps_launcher_id(app_id) {
+        let _ = rt_click.advance_focus_intent_gen();
         rt_click.toggle_apps_launcher(trigger_monitor);
         return;
     }
@@ -337,6 +368,7 @@ pub(crate) fn execute_dock_app_click(
         return;
     }
 
+    let focus_gen = rt_click.advance_focus_intent_gen();
     let mut pre_hide_hwnds: Vec<isize> = Vec::new();
     let animations_disabled = rt_click.are_window_animations_disabled();
     let genie_client = (!animations_disabled).then(|| rt_click.genie_client()).flatten();
@@ -348,6 +380,7 @@ pub(crate) fn execute_dock_app_click(
             client,
             relaunch_path.as_deref(),
             rt_click,
+            focus_gen,
             &mut pre_hide_hwnds,
         )
     } else {
@@ -361,6 +394,13 @@ pub(crate) fn execute_dock_app_click(
         DockClickAction::RestoreMostRecentlyMinimized { hwnd } => Some(hwnd),
         _ => None,
     };
+    let is_pure_activate_without_unhide = matches!(
+        action,
+        DockClickAction::ActivateAppPreservingZOrder {
+            ref unhide_hwnds,
+            ..
+        } if unhide_hwnds.is_empty()
+    );
     thread::spawn(move || {
         if !animations_disabled
             && let Some(ref client) = genie_client
@@ -373,9 +413,16 @@ pub(crate) fn execute_dock_app_click(
         }
         if let Some(hwnd) = non_genie_restore_hwnd {
             let _suppress = animations_disabled.then(MinAnimateSuppressor::suppress);
-            if let Err(err) = restore_or_reopen_hwnd(hwnd, relaunch_path.as_deref()) {
-                eprintln!("[shell-app] restore_or_reopen_hwnd failed: {err}");
+            if shell_win32::is_focus_intent_current(focus_gen) {
+                if let Err(err) = restore_or_reopen_hwnd(hwnd, relaunch_path.as_deref()) {
+                    eprintln!("[shell-app] restore_or_reopen_hwnd failed: {err}");
+                }
+            } else {
+                restore_window_no_activate(hwnd);
             }
+            return;
+        }
+        if is_pure_activate_without_unhide && !shell_win32::is_focus_intent_current(focus_gen) {
             return;
         }
         let _suppress = animations_disabled.then(MinAnimateSuppressor::suppress);
@@ -426,6 +473,9 @@ pub(crate) fn execute_dock_app_middle_click(
     if !rt_click.accept_middle_click_for_app(&keys, Instant::now()) {
         return;
     }
+    let _ = rt_click.advance_focus_intent_gen();
+    allow_set_foreground_window_any();
+    let tx_id = rt_click.begin_launch_transaction(&target);
     if !is_running && !is_bg_resident && !rt_click.effective_reduce_motion() {
         let bounce_id = app_id.to_string();
         rt_click.mark_app_launch_bouncing(&bounce_id, true);
@@ -436,5 +486,11 @@ pub(crate) fn execute_dock_app_middle_click(
         });
         wake_surface();
     }
-    crate::os_services::launch_new_instance_async("Dock-MiddleClick", target);
+    crate::os_services::launch_new_instance_from_runtime(
+        "Dock-MiddleClick",
+        Arc::clone(rt_click),
+        target,
+        Some(tx_id),
+        None,
+    );
 }

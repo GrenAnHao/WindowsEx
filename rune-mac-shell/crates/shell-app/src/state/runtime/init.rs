@@ -461,6 +461,21 @@ impl ShellRuntime {
             .and_then(|guard| guard.clone())
     }
 
+    /// Synchronously advances the global focus-intent generation at the moment of a user
+    /// window-switch / launch / restore / minimize action so any older in-flight Genie restore
+    /// animation cannot steal foreground focus upon completion.
+    #[inline]
+    pub fn advance_focus_intent_gen(&self) -> u64 {
+        shell_win32::next_focus_intent_gen()
+    }
+
+    /// Reads the current global focus-intent generation without advancing it.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn current_focus_intent_gen(&self) -> u64 {
+        shell_win32::current_focus_intent_gen()
+    }
+
     /// Returns the active [`UiLocale`].
     #[inline]
     pub fn locale(&self) -> UiLocale {
@@ -563,6 +578,9 @@ impl ShellRuntime {
             .store(false, Ordering::SeqCst);
         if let Some(flag) = self.workarea_stop_flag() {
             flag.store(true, Ordering::SeqCst);
+        }
+        if let Ok(store) = self.recent_store.lock() {
+            let _ = store.flush();
         }
         if !self.is_headless {
             shell_win32::emergency_restore_all();

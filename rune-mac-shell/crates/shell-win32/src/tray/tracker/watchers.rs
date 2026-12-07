@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{
@@ -7,18 +6,18 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::CreateEventW;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, EVENT_OBJECT_DESTROY, GetWindowThreadProcessId, OBJID_WINDOW, PostThreadMessageW,
+    CHILDID_SELF, EVENT_OBJECT_DESTROY, OBJID_WINDOW, PostThreadMessageW,
 };
 use windows_registry::{CURRENT_USER, Key};
 
+use crate::process_monitor::ProcessExitMonitor;
 use crate::raii::OwnedHandle;
 
 use super::super::proxy::resolve_exe_path_for_hwnd;
 use super::super::state::{ProxyRectIdentity, TrayChangeCallback, TrayState};
 use super::super::tap_client::{TapClientEvent, TapClientStatus};
 use super::super::types::{
-    ShellTrayBalloonEvent, TrayBalloonCallback, TrayIconEntry, WM_TRAY_CHECK_LIVENESS,
-    WM_TRAY_FORCE_REFRESH,
+    ShellTrayBalloonEvent, TrayBalloonCallback, TrayIconEntry, WM_TRAY_OWNER_DESTROYED,
 };
 
 pub(super) fn trigger_state_refresh(
@@ -99,7 +98,7 @@ pub(super) fn open_notify_icon_watch_handles() -> Option<(Key, OwnedHandle)> {
 pub(super) struct ActiveTrayDestroyWatch {
     pub(super) tid: u32,
     pub(super) identities: Weak<RwLock<Vec<ProxyRectIdentity>>>,
-    pub(super) refresh_pending: Weak<AtomicBool>,
+    pub(super) pending_destroyed_hwnds: Weak<Mutex<Vec<isize>>>,
 }
 
 static ACTIVE_TRAY_DESTROY_WATCH: OnceLock<RwLock<Option<ActiveTrayDestroyWatch>>> = OnceLock::new();
@@ -114,7 +113,7 @@ pub(super) unsafe extern "system" fn tray_destroy_win_event_proc(
     hwnd: HWND,
     id_object: i32,
     id_child: i32,
-    event_thread: u32,
+    _event_thread: u32,
     _event_time: u32,
 ) {
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
@@ -124,14 +123,7 @@ pub(super) unsafe extern "system" fn tray_destroy_win_event_proc(
         return;
     }
     let raw = hwnd.0 as isize;
-    let mut destroyed_pid: u32 = 0;
-    unsafe {
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut destroyed_pid));
-    }
-    if destroyed_pid == 0 && event_thread != 0 {
-        destroyed_pid = OwnedHandle::query_pid_from_tid(event_thread);
-    }
-    if destroyed_pid != 0 && destroyed_pid == crate::window_tracker::current_process_id_cached() {
+    if raw == 0 {
         return;
     }
     let Ok(guard) = active_tray_destroy_watch().read() else {
@@ -143,41 +135,51 @@ pub(super) unsafe extern "system" fn tray_destroy_win_event_proc(
     let Some(ids_arc) = watch.identities.upgrade() else {
         return;
     };
-    let (direct_hwnd_match, liveness_candidate) = ids_arc
+    // Strictly match ONLY exact known tray owner HWNDs: closing ordinary application windows
+    // must NEVER wake the tray tracker or trigger NIS / UIA scans (process exits are caught
+    // instantaneously by kernel `ProcessExitMonitor`).
+    let direct_hwnd_match = ids_arc
         .read()
         .ok()
-        .map(|ids| {
-            let direct = ids.iter().any(|item| item.hwnd == raw);
-            let candidate = direct
-                || ids.iter().any(|item| {
-                    item.hwnd == 0
-                        || (event_thread != 0 && item.tid == event_thread)
-                        || (destroyed_pid != 0 && item.pid == destroyed_pid)
-                });
-            (direct, candidate)
-        })
-        .unwrap_or((false, false));
-    if !liveness_candidate {
+        .is_some_and(|ids| ids.iter().any(|item| item.hwnd == raw));
+    if !direct_hwnd_match {
         return;
     }
-    let msg_id = if direct_hwnd_match {
-        WM_TRAY_FORCE_REFRESH
-    } else {
-        WM_TRAY_CHECK_LIVENESS
-    };
     let tid = watch.tid;
-    let Some(pending_arc) = watch.refresh_pending.upgrade() else {
+    let Some(pending_arc) = watch.pending_destroyed_hwnds.upgrade() else {
         return;
     };
     drop(guard);
-    if tid != 0
-        && pending_arc
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        && unsafe { PostThreadMessageW(tid, msg_id, WPARAM(0), LPARAM(0)) }.is_err()
     {
-        pending_arc.store(false, Ordering::Release);
+        let mut queue = pending_arc.lock().unwrap_or_else(|e| e.into_inner());
+        if !queue.contains(&raw) {
+            queue.push(raw);
+        }
     }
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_TRAY_OWNER_DESTROYED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+pub(super) fn sync_monitored_tray_pids(
+    state: &Arc<Mutex<TrayState>>,
+    monitor: Option<&ProcessExitMonitor>,
+) {
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let desired = if let Ok(guard) = state.lock() {
+        guard.collect_monitored_pids()
+    } else {
+        return;
+    };
+    monitor.sync_pids(&desired);
+}
+
+pub(super) fn publish_tracker_snapshot(cb: TrayChangeCallback, list: Vec<TrayIconEntry>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(list)));
 }
 
 pub(super) fn drain_pending_tap_events(

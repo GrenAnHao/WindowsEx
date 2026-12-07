@@ -25,7 +25,6 @@ pub const IID_ITRAY_NOTIFY_LEGACY: GUID = GUID::from_u128(0xFB852B2C_6BAD_4605_9
 pub(in crate::tray) const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_C000_000000000046);
 
 pub(in crate::tray) const TRAY_REFRESH_TIMER_ID: usize = 0x7001;
-pub(in crate::tray) const TRAY_LIVENESS_SETTLE_TIMER_ID: usize = 0x7002;
 /// Fast incremental System Tray sampling cadence (`120 ms`, ~8.3 Hz): walks the three
 /// `ToolbarWindow32` containers with a persistent `explorer.exe` handle and `0` GDI allocations
 /// when `(raw_hicon, i_bitmap, dw_state)` are unchanged, capturing real-time unread message blinks
@@ -38,12 +37,11 @@ pub(in crate::tray) const TRAY_HEAVY_LIVENESS_INTERVAL_MS: u64 = 1500;
 pub(in crate::tray) const EXPLORER_SYNC_PROBE_STRIDE: u32 = 3;
 pub(in crate::tray) const EXPLORER_UIA_ONLY_PROBE_STRIDE: u32 = 5;
 pub(in crate::tray) const PROXY_EXPLORER_MISSING_PRUNE_THRESHOLD: u8 = 2;
-pub(in crate::tray) const TRAY_LIVENESS_SETTLE_MS: u32 = 160;
 pub(in crate::tray) const WM_TRAY_FORCE_REFRESH: u32 = WM_USER + 0x310;
 pub(in crate::tray) const WM_TRAY_CHECK_LIVENESS: u32 = WM_USER + 0x312;
 pub(in crate::tray) const WM_TRAY_SET_PROXY_ACTIVE: u32 = WM_USER + 0x311;
 /// Posted by the `Shell_TrayWnd` proxy thread to the tracker thread when proxy `WM_COPYDATA`
-/// events were queued because `TrayState` was busy (never blocking `Shell_NotifyIconW` callers).
+/// events were queued (hard real-time enqueue, never blocking `Shell_NotifyIconW` callers).
 pub(in crate::tray) const WM_TRAY_DRAIN_PROXY: u32 = WM_USER + 0x313;
 /// Posted when the user drags/reorders icons inside the MenuBar so `TrayState` absorbs the new
 /// zone & order immediately before any in-flight `NIM_MODIFY` or registry write settles.
@@ -54,6 +52,12 @@ pub(in crate::tray) const WM_TRAY_CLEAR_BLINKING: u32 = WM_USER + 0x315;
 /// Posted by [`TrayTapClient`](super::super::tap_client::TrayTapClient) when read-only tap events
 /// arrived on the NamedPipe and are ready to merge into `TrayState` on the tracker STA thread.
 pub(in crate::tray) const WM_TRAY_DRAIN_TAP: u32 = WM_USER + 0x316;
+/// Posted by [`ProcessExitMonitor`](crate::process_monitor::ProcessExitMonitor) when a tracked
+/// tray owner process exits (kernel `PROCESS_SYNCHRONIZE` wait, zero polling).
+pub(in crate::tray) const WM_TRAY_PROCESS_EXITED: u32 = WM_USER + 0x317;
+/// Posted by the targeted `EVENT_OBJECT_DESTROY` WinEvent hook only when an exact known tray
+/// owner `HWND` is destroyed (never on unrelated top-level windows).
+pub(in crate::tray) const WM_TRAY_OWNER_DESTROYED: u32 = WM_USER + 0x318;
 /// Relaxed fast-tick interval (`1000 ms`) while `tray_tap.dll` is actively pushing real-time
 /// `Shell_NotifyIconW` updates (still advances Ghost Hold & blink idle timers without 8.3 Hz scans).
 pub(in crate::tray) const TRAY_TAP_ACTIVE_FAST_POLL_MS: u32 = 1_000;

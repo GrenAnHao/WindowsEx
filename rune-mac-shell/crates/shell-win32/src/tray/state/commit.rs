@@ -310,6 +310,14 @@ impl TrayState {
         self.known_nis_exes = scan.known_exe_names;
         self.last_live_nis_exes = scan.live_exe_names;
         self.last_live_nis_pids = scan.live_pids;
+        self.nis_pids_by_id = scan.pids_by_id;
+        let live_nis_ids: HashSet<&str> = self
+            .cached_nis_items
+            .iter()
+            .map(|m| m.entry.id.as_str())
+            .collect();
+        self.nis_pids_by_id
+            .retain(|id, _| live_nis_ids.contains(id.as_str()));
         self.nis_explorer_reachable = scan.explorer_reachable;
         self.nis_initialized = true;
     }
@@ -613,18 +621,21 @@ impl TrayState {
         }
     }
 
-    fn sync_proxy_identities(&self, merged_rows: &[(TrayIconEntry, Option<usize>, bool)]) {
+    fn sync_proxy_identities(&mut self, merged_rows: &[(TrayIconEntry, Option<usize>, bool)]) {
         // Sync identity lookup table for `Shell_NotifyIconGetRect` (`dwData == 3`) and `EVENT_OBJECT_DESTROY`
         // liveness watch before visibility filtering so hidden or unbound (`hwnd == 0`) icons remain tracked.
         let build_rect_identity = |e: &TrayIconEntry| -> ProxyRectIdentity {
-            let (pid, tid) = if e.hwnd != 0 {
+            let pid = if e.hwnd != 0 {
                 let mut p: u32 = 0;
-                let t = unsafe {
-                    GetWindowThreadProcessId(HWND(e.hwnd as *mut c_void), Some(&mut p))
-                };
-                (p, t)
+                unsafe {
+                    let _ = GetWindowThreadProcessId(HWND(e.hwnd as *mut c_void), Some(&mut p));
+                }
+                p
             } else {
-                (0, 0)
+                self.nis_pids_by_id
+                    .get(&e.id)
+                    .and_then(|pids| pids.first().copied())
+                    .unwrap_or(0)
             };
             let exe_key = if !e.exe_name.is_empty() {
                 normalize_path_key(&resolve_notify_icon_exe_path(&e.exe_name))
@@ -638,7 +649,6 @@ impl TrayState {
                 guid: e.guid.clone(),
                 exe_key,
                 pid,
-                tid,
             }
         };
         let mut identities =
@@ -659,6 +669,20 @@ impl TrayState {
         if let Ok(mut id_guard) = self.proxy_identities.write() {
             *id_guard = identities;
         }
+
+        // Maintain `tracked_pids_by_id` from live identities so kernel `ProcessExitMonitor`
+        // notifications can evict icons even after `GetWindowThreadProcessId(dead_hwnd)` returns 0.
+        let mut active_ids_for_pids: HashSet<String> = HashSet::new();
+        if let Ok(id_guard) = self.proxy_identities.read() {
+            for item in id_guard.iter() {
+                active_ids_for_pids.insert(item.id.clone());
+                if item.pid != 0 {
+                    self.tracked_pids_by_id.insert(item.id.clone(), item.pid);
+                }
+            }
+        }
+        self.tracked_pids_by_id
+            .retain(|id, _| active_ids_for_pids.contains(id));
     }
 
     fn commit_snapshot_if_changed(&mut self, list: Vec<TrayIconEntry>) -> Option<Vec<TrayIconEntry>> {

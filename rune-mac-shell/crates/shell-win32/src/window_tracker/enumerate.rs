@@ -26,7 +26,10 @@ pub(crate) use live_windows::{
     has_window_title_nonblocking, query_process_exe_and_aumid, query_window_aumid,
     read_window_title_nonblocking,
 };
-pub(super) use live_windows::{read_dwm_cloaked, read_window_class, resolve_effective_pid};
+pub(super) use live_windows::{
+    enumerate_taskbar_window_records, query_single_taskbar_window_record, read_dwm_cloaked,
+    read_window_class, resolve_effective_pid,
+};
 
 pub use matching::{best_pinned_match, pinned_match_score};
 pub use merge::{DockOrderTracker, merge_pinned_and_running};

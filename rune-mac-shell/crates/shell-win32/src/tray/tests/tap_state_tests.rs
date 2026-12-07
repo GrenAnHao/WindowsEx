@@ -28,6 +28,8 @@ fn make_hermetic_state() -> TrayState {
         known_nis_exes: HashSet::new(),
         last_live_nis_exes: HashSet::new(),
         last_live_nis_pids: HashSet::new(),
+        nis_pids_by_id: HashMap::new(),
+        tracked_pids_by_id: HashMap::new(),
         nis_initialized: true,
         nis_explorer_reachable: false,
         liveness_tick_counter: 0,

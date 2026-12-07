@@ -18,6 +18,7 @@ pub(super) fn wire_notification_callbacks(
     let rt_nc_activate = Arc::clone(runtime);
     let pop_nc_activate = Arc::clone(popovers);
     callbacks.on_activate_notification = Some(Arc::new(move |id: u32| {
+        let _ = rt_nc_activate.advance_focus_intent_gen();
         if let Ok(mut ctrl) = pop_nc_activate.lock() {
             ctrl.close(&rt_nc_activate);
         }

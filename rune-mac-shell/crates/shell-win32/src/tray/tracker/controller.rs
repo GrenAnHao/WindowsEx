@@ -5,11 +5,12 @@ use std::thread::JoinHandle;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
 
+use crate::explorer_guard::find_explorer_primary_tray_hwnd;
 use crate::window_tracker::ScreenRectPx;
 use crate::{Result, ShellWin32Error};
 
 use super::super::click::register_active_tray_screen_rects;
-use super::super::proxy::ACTIVE_PROXY_TRAY_HWND;
+use super::super::proxy::{ACTIVE_PROXY_TRAY_HWND, should_enable_tray_proxy};
 use super::super::state::{LocalTrayLayoutEntry, TrayChangeCallback, TrayClearBlinkTarget};
 use super::super::tap_client::{TapClientStatus, emergency_stop_tray_tap};
 use super::super::types::{
@@ -69,14 +70,22 @@ impl TrayTracker {
         F: Fn(Vec<TrayIconEntry>) + Send + Sync + 'static,
     {
         let strict_live_only = !cfg!(test);
-        let enable_proxy = !cfg!(test) && mode == TrayProxyMode::Persistent;
+        let explorer_tray_present = find_explorer_primary_tray_hwnd().is_some();
+        let effective_tap = enable_tray_tap && !cfg!(test);
+        let enable_proxy = !cfg!(test)
+            && should_enable_tray_proxy(mode, explorer_tray_present, effective_tap);
+        if !cfg!(test) && mode == TrayProxyMode::Persistent && !enable_proxy {
+            crate::logger::log_info(format!(
+                "tray proxy disabled in Overlay/tap mode (explorer_tray_present={explorer_tray_present}, tray_tap={effective_tap})"
+            ));
+        }
         Self::start_with_proxy_internal(
             on_change,
             enable_proxy,
             strict_live_only,
             enable_proxy,
             true,
-            enable_tray_tap && !cfg!(test),
+            effective_tap,
             on_tray_balloon,
         )
     }
@@ -91,7 +100,14 @@ impl TrayTracker {
         F: Fn(Vec<TrayIconEntry>) + Send + Sync + 'static,
     {
         let strict_live_only = !cfg!(test);
-        let enable_proxy = !cfg!(test) && mode == TrayProxyMode::Persistent;
+        let explorer_tray_present = find_explorer_primary_tray_hwnd().is_some();
+        let enable_proxy =
+            !cfg!(test) && should_enable_tray_proxy(mode, explorer_tray_present, false);
+        if !cfg!(test) && mode == TrayProxyMode::Persistent && !enable_proxy {
+            crate::logger::log_info(
+                "tray proxy disabled in Overlay mode (explorer Shell_TrayWnd is alive)",
+            );
+        }
         Self::start_with_proxy_internal(
             on_change,
             enable_proxy,

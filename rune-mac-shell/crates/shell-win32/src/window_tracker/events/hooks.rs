@@ -1,6 +1,6 @@
 //! Global WinEvent callback state, atomic flags, tray hover preemption, and `win_event_proc`.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -19,9 +19,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::super::enumerate::{is_shell_desktop_or_taskbar_class, read_window_class};
 use super::coalescing::{
-    WM_TRACKER_GEOMETRY, WM_TRACKER_WINEVENT, frame_event_bit, is_focus_or_minimize_win_event,
-    is_geometry_win_event, is_lifecycle_win_event, should_ignore_win_event_window,
+    WM_TRACKER_GEOMETRY, WM_TRACKER_WINEVENT, is_focus_or_minimize_win_event,
+    should_ignore_win_event_window,
 };
+
+/// Maximum queued incremental WinEvents before degrading to a single baseline resync.
+const MAX_QUEUED_WIN_EVENTS: usize = 256;
 
 /// Real-time WinEvent preemption callback invoked by `WindowTracker`'s persistent `win_event_proc`
 /// when a hovered tray icon's owning process (or a native `#32768` popup menu) emits
@@ -29,16 +32,26 @@ use super::coalescing::{
 /// `EVENT_SYSTEM_MENUPOPUPSTART` (`0x0006`): `(event, pid, hwnd)`.
 pub type TrayHoverWinEventCallback = Arc<dyn Fn(u32, u32, isize) + Send + Sync>;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct QueuedWinEvent {
+    pub(super) event: u32,
+    pub(super) hwnd: isize,
+    pub(super) pid: u32,
+}
+
+#[derive(Default)]
+struct WinEventQueue {
+    events: VecDeque<QueuedWinEvent>,
+    overflow_needs_resync: bool,
+}
+
 static ACTIVE_TRACKER_HWND: OnceLock<Mutex<isize>> = OnceLock::new();
 static TRAY_HOVER_WATCH_PID: AtomicU32 = AtomicU32::new(0);
 static TRAY_HOVER_WATCH_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HOVER_WATCH_CB: OnceLock<Mutex<Option<TrayHoverWinEventCallback>>> = OnceLock::new();
-pub(super) static WINEVENT_DEBOUNCE_PENDING: AtomicBool = AtomicBool::new(false);
-pub(super) static WINEVENT_LIFECYCLE_PENDING: AtomicBool = AtomicBool::new(false);
+static WINEVENT_QUEUE: OnceLock<Mutex<WinEventQueue>> = OnceLock::new();
+static WINEVENT_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 pub(super) static WINEVENT_GEOMETRY_PENDING: AtomicBool = AtomicBool::new(false);
-pub(super) static WINEVENT_FRAME_PENDING: AtomicBool = AtomicBool::new(false);
-pub(super) static WINEVENT_FRAME_EVENT_BITS: AtomicU32 = AtomicU32::new(0);
-pub(super) static WINEVENT_FRAME_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 
 pub(super) static PENDING_GENIE_RECAPTURE_HWND: AtomicIsize = AtomicIsize::new(0);
 pub(super) static WINDOW_MOVESIZE_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -46,6 +59,55 @@ pub(super) static WINDOW_MOVESIZE_HWND: AtomicIsize = AtomicIsize::new(0);
 static CACHED_CURRENT_PID: AtomicU32 = AtomicU32::new(0);
 static FOREGROUND_LOCATION_DIRTY: AtomicBool = AtomicBool::new(false);
 static EXTERNAL_FOREGROUND_ZORDER_DIRTY: AtomicBool = AtomicBool::new(false);
+
+fn winevent_queue_slot() -> &'static Mutex<WinEventQueue> {
+    WINEVENT_QUEUE.get_or_init(|| Mutex::new(WinEventQueue::default()))
+}
+
+fn enqueue_incremental_win_event(event: u32, hwnd: isize, pid: u32) {
+    {
+        let mut q = winevent_queue_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if q.events.len() >= MAX_QUEUED_WIN_EVENTS {
+            q.events.clear();
+            q.overflow_needs_resync = true;
+        } else {
+            q.events.push_back(QueuedWinEvent { event, hwnd, pid });
+        }
+    }
+    if WINEVENT_WAKE_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let target_raw = *tracker_hwnd_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if target_raw != 0 {
+            let posted = unsafe {
+                PostMessageW(
+                    Some(HWND(target_raw as *mut c_void)),
+                    WM_TRACKER_WINEVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+            if posted.is_err() {
+                WINEVENT_WAKE_PENDING.store(false, Ordering::Release);
+            }
+        } else {
+            WINEVENT_WAKE_PENDING.store(false, Ordering::Release);
+        }
+    }
+}
+
+pub(super) fn drain_incremental_win_events() -> (Vec<QueuedWinEvent>, bool) {
+    WINEVENT_WAKE_PENDING.store(false, Ordering::Release);
+    let mut q = winevent_queue_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let overflow = std::mem::replace(&mut q.overflow_needs_resync, false);
+    let events = q.events.drain(..).collect();
+    (events, overflow)
+}
 
 pub(in super::super) fn tracker_hwnd_slot() -> &'static Mutex<isize> {
     ACTIVE_TRACKER_HWND.get_or_init(|| Mutex::new(0))
@@ -57,12 +119,15 @@ fn tray_hover_watch_cb_slot() -> &'static Mutex<Option<TrayHoverWinEventCallback
 }
 
 pub(super) fn reset_tracker_global_flags() {
-    WINEVENT_DEBOUNCE_PENDING.store(false, Ordering::Release);
-    WINEVENT_LIFECYCLE_PENDING.store(false, Ordering::Release);
+    {
+        let mut q = winevent_queue_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        q.events.clear();
+        q.overflow_needs_resync = false;
+    }
+    WINEVENT_WAKE_PENDING.store(false, Ordering::Release);
     WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
-    WINEVENT_FRAME_PENDING.store(false, Ordering::Release);
-    WINEVENT_FRAME_EVENT_BITS.store(0, Ordering::Release);
-    WINEVENT_FRAME_FOREGROUND_HWND.store(0, Ordering::Release);
     FOREGROUND_LOCATION_DIRTY.store(false, Ordering::Release);
     EXTERNAL_FOREGROUND_ZORDER_DIRTY.store(false, Ordering::Release);
 }
@@ -349,31 +414,7 @@ pub(super) unsafe extern "system" fn win_event_proc(
     }
 
     if is_focus_or_minimize_win_event(event) {
-        if event == EVENT_SYSTEM_FOREGROUND && raw != 0 {
-            WINEVENT_FRAME_FOREGROUND_HWND.store(raw, Ordering::Release);
-        }
-        WINEVENT_FRAME_EVENT_BITS.fetch_or(frame_event_bit(event), Ordering::AcqRel);
-        if WINEVENT_FRAME_PENDING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            let target_raw = *tracker_hwnd_slot().lock().unwrap_or_else(|e| e.into_inner());
-            if target_raw != 0 {
-                let posted = unsafe {
-                    PostMessageW(
-                        Some(HWND(target_raw as *mut c_void)),
-                        WM_TRACKER_WINEVENT,
-                        WPARAM(event as usize),
-                        LPARAM(raw),
-                    )
-                };
-                if posted.is_err() {
-                    WINEVENT_FRAME_PENDING.store(false, Ordering::Release);
-                }
-            } else {
-                WINEVENT_FRAME_PENDING.store(false, Ordering::Release);
-            }
-        }
+        enqueue_incremental_win_event(event, raw, pid);
         return;
     }
 
@@ -382,16 +423,22 @@ pub(super) unsafe extern "system" fn win_event_proc(
             if event == EVENT_OBJECT_CREATE && !unsafe { IsWindowVisible(hwnd) }.as_bool() {
                 return;
             }
-            let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-            let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
-                .map(|h| !h.0.is_null())
-                .unwrap_or(false);
-            if should_ignore_win_event_window(true, false, ex_style, has_owner, false) {
-                return;
-            }
-            let class_name = read_window_class(hwnd);
-            if is_shell_desktop_or_taskbar_class(&class_name) {
-                return;
+            if event == EVENT_OBJECT_CLOAKED {
+                if !is_tracked_window_hwnd(raw) {
+                    return;
+                }
+            } else {
+                let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+                let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
+                    .map(|h| !h.0.is_null())
+                    .unwrap_or(false);
+                if should_ignore_win_event_window(true, false, ex_style, has_owner, false) {
+                    return;
+                }
+                let class_name = read_window_class(hwnd);
+                if is_shell_desktop_or_taskbar_class(&class_name) {
+                    return;
+                }
             }
         }
         EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY => {
@@ -411,39 +458,12 @@ pub(super) unsafe extern "system" fn win_event_proc(
                 return;
             }
         }
+        EVENT_SYSTEM_MOVESIZEEND => {
+            post_geometry_event(event, hwnd);
+            return;
+        }
         _ => {}
     }
-    let latch = if is_lifecycle_win_event(event) {
-        &WINEVENT_LIFECYCLE_PENDING
-    } else {
-        &WINEVENT_DEBOUNCE_PENDING
-    };
-    if latch
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        if is_geometry_win_event(event) {
-            post_geometry_event(event, hwnd);
-        }
-        return;
-    }
-    let target_raw = *tracker_hwnd_slot().lock().unwrap_or_else(|e| e.into_inner());
-    if target_raw != 0 {
-        let posted = unsafe {
-            PostMessageW(
-                Some(HWND(target_raw as *mut c_void)),
-                WM_TRACKER_WINEVENT,
-                WPARAM(event as usize),
-                LPARAM(raw),
-            )
-        };
-        if posted.is_err() {
-            latch.store(false, Ordering::Release);
-            if is_geometry_win_event(event) {
-                post_geometry_event(event, hwnd);
-            }
-        }
-    } else {
-        latch.store(false, Ordering::Release);
-    }
+
+    enqueue_incremental_win_event(event, raw, pid);
 }

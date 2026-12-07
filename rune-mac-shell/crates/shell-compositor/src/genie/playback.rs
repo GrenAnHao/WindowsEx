@@ -1,8 +1,6 @@
 //! VSync-paced Genie transition loops, Path A/B handoffs, and reversible session playback.
 
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::ValidateRect;
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow};
 
 use crate::timer::{HighResTimerPeriodGuard, HighResWaitTimer, query_monitor_refresh_period_s};
 use crate::{CompositorError, Result};
@@ -149,11 +147,7 @@ impl GpuGenieOverlay {
             strategy,
             callbacks,
         );
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
-            let _ = ValidateRect(Some(self.hwnd), None);
-        }
-        self.release_buffers();
+        self.surface.hide_and_release(&self.pipeline);
         res
     }
 
@@ -189,16 +183,12 @@ impl GpuGenieOverlay {
             insert_after_hwnd,
             controller,
         );
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
-            let _ = ValidateRect(Some(self.hwnd), None);
-        }
-        self.release_buffers();
+        self.surface.hide_and_release(&self.pipeline);
         res
     }
 
     fn poll_controller_live_frame(&mut self, controller: &mut dyn GenieSessionController) {
-        if let Some(update) = controller.poll_live_frame(&self.dev, &self.ctx) {
+        if let Some(update) = controller.poll_live_frame(&self.pipeline.dev, &self.pipeline.ctx) {
             let _ = self.update_texture_from_d3d11(&update.texture, update.crop);
         }
     }
@@ -228,7 +218,7 @@ impl GpuGenieOverlay {
         }
         // Pull an already-arrived live WGC texture before Frame 0 when available.
         self.poll_controller_live_frame(controller);
-        if self.active_texture.is_none() {
+        if !self.surface.has_live_texture() {
             return Err(CompositorError::win32(
                 "GenieTextureUpload",
                 "missing initial BGRA buffer and no active GPU texture",
@@ -261,19 +251,16 @@ impl GpuGenieOverlay {
             compute_genie_mesh_rows_into(win, icon, f64::from(u0), &mut rows_scratch);
             self.draw_active_frame(&rows_scratch, look, origin, alpha0)?;
         }
-        unsafe {
-            let _ = self._dcomp.Commit();
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-        }
-        self.pump_messages();
+        self.reveal_overlay_frame0(insert_after_hwnd);
         let mut last_present = std::time::Instant::now();
 
-        // Path B minimize: keep the pixel-exact Frame 0 on screen one DWM cycle before the real
-        // window vanishes underneath it (zero empty-wallpaper flash).
+        // Keep the pixel-exact Frame 0 on screen for one DWM composition cycle BEFORE the real
+        // window is cloaked (Path A) or minimized (Path B) underneath it (zero empty-wallpaper
+        // flash).
         if controller.waits_vblank_after_frame0() {
             let _ = wait_dwm_flush_or_vblank(&wait_timer, monitor_period_s, &mut last_present);
         }
-        controller.on_after_frame0(&self.dev);
+        controller.on_after_frame0(&self.pipeline.dev);
 
         let mut holding = false;
         let mut dwm_flushed = false;
@@ -285,7 +272,11 @@ impl GpuGenieOverlay {
             }
             self.poll_controller_live_frame(controller);
             let now = std::time::Instant::now();
-            let step = controller.tick(&self.dev, &self.ctx, GenieSessionFrame { now, dwm_flushed });
+            let step = controller.tick(
+                &self.pipeline.dev,
+                &self.pipeline.ctx,
+                GenieSessionFrame { now, dwm_flushed },
+            );
             match step {
                 GenieSessionStep::Render { u, opacity } => {
                     if holding {
@@ -311,7 +302,7 @@ impl GpuGenieOverlay {
                             look.radius + (look.radius.max(12.0) - look.radius) * u;
                         self.draw_active_frame(&rows_scratch, frame_look, origin, tail_alpha)?;
                     }
-                    let _ = unsafe { self._dcomp.Commit() };
+                    self.pipeline.commit();
                     pace_genie_frame(&wait_timer, monitor_period_s, &mut last_present);
                     dwm_flushed = false;
                 }
@@ -333,7 +324,7 @@ impl GpuGenieOverlay {
                     } else {
                         self.draw_hold_frame(&hold_rows, look, origin, opacity)?;
                     }
-                    let _ = unsafe { self._dcomp.Commit() };
+                    self.pipeline.commit();
                     // Flush AFTER the frame is committed so the next tick sees it composed.
                     dwm_flushed =
                         wait_dwm_flush_or_vblank(&wait_timer, monitor_period_s, &mut last_present);
@@ -356,7 +347,7 @@ impl GpuGenieOverlay {
 
     fn poll_and_apply_live_frame(&mut self, callbacks: &mut GenieAnimationCallbacks<'_>) {
         if let Some(poll) = callbacks.on_poll_live_frame.as_deref_mut()
-            && let Some(update) = poll(&self.dev, &self.ctx)
+            && let Some(update) = poll(&self.pipeline.dev, &self.pipeline.ctx)
         {
             let _ = self.update_texture_from_d3d11(&update.texture, update.crop);
         }
@@ -374,18 +365,18 @@ impl GpuGenieOverlay {
         monitor_period_s: Option<f64>,
         last_present: &mut std::time::Instant,
     ) -> Result<()> {
-        let _ = unsafe { self._dcomp.Commit() };
+        self.pipeline.commit();
         match strategy {
             GenieHandoffStrategy::PathAMinimizeAtEnd
             | GenieHandoffStrategy::PathBMinimizeImmediate => {
                 if let Some(cb) = callbacks.on_end_handoff.take() {
-                    cb(&self.dev);
+                    cb(&self.pipeline.dev);
                 }
                 Ok(())
             }
             GenieHandoffStrategy::PathARestoreCloaked => {
                 if let Some(cb) = callbacks.on_end_handoff.take() {
-                    cb(&self.dev);
+                    cb(&self.pipeline.dev);
                 }
                 // Wait for DWM to composite the uncloaked real window at opacity 255 BEFORE hiding
                 // the Genie overlay so the transition is pixel-exact with zero flash.
@@ -404,7 +395,7 @@ impl GpuGenieOverlay {
                 // WeChat) cannot flash above our `opacity == 1.0` cover.
                 self.ensure_overlay_z_order(0);
                 if let Some(cb) = callbacks.on_end_handoff.take() {
-                    cb(&self.dev);
+                    cb(&self.pipeline.dev);
                 }
                 // Re-assert `HWND_TOPMOST` immediately after `SW_RESTORE`/`SetForegroundWindow`
                 // in case activation promoted a `WS_EX_TOPMOST` target above the overlay.
@@ -445,7 +436,7 @@ impl GpuGenieOverlay {
             // latch), then draw it over the opaque underlay at full opacity.
             self.poll_and_apply_live_frame(callbacks);
             self.draw_hold_frame(final_rows, look, origin, fsm.opacity())?;
-            let _ = unsafe { self._dcomp.Commit() };
+            self.pipeline.commit();
 
             // Probe WGC FIRST, then flush: a brand-new frame observed before this `DwmFlush()` is
             // guaranteed to be composited by DWM before the overlay starts dissolving, so the
@@ -453,7 +444,7 @@ impl GpuGenieOverlay {
             let wgc_new_frame = callbacks
                 .poll_handoff_ready
                 .as_deref_mut()
-                .is_some_and(|poll| poll(&self.dev, &self.ctx));
+                .is_some_and(|poll| poll(&self.pipeline.dev, &self.pipeline.ctx));
             let dwm_flushed =
                 wait_dwm_flush_or_vblank(wait_timer, monitor_period_s, last_present);
             let elapsed_ms = hold_started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
@@ -466,7 +457,7 @@ impl GpuGenieOverlay {
             self.poll_and_apply_live_frame(callbacks);
             let (alpha, next_phase) = fsm.advance_dissolve_frame();
             self.draw_hold_frame(final_rows, look, origin, alpha)?;
-            let _ = unsafe { self._dcomp.Commit() };
+            self.pipeline.commit();
             let _ = wait_dwm_flush_or_vblank(wait_timer, monitor_period_s, last_present);
             if next_phase == HandoffPhase::Complete {
                 break;
@@ -483,6 +474,7 @@ impl GpuGenieOverlay {
         look: GenieLook,
         origin: (f64, f64),
         duration_ms: u32,
+        insert_after_hwnd: isize,
         strategy: GenieHandoffStrategy,
         callbacks: &mut GenieAnimationCallbacks<'_>,
         wait_timer: &HighResWaitTimer,
@@ -493,18 +485,14 @@ impl GpuGenieOverlay {
         let static_rows = compute_genie_mesh_rows(win, icon, 0.0);
         let init_alpha = if reverse { 0.0 } else { 1.0 };
         self.draw_active_frame(&static_rows, look, origin, init_alpha)?;
-        unsafe {
-            let _ = self._dcomp.Commit();
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-        }
-        self.pump_messages();
+        self.reveal_overlay_frame0(insert_after_hwnd);
         let mut last_present = std::time::Instant::now();
 
         if matches!(strategy, GenieHandoffStrategy::PathBMinimizeImmediate) {
             let _ = wait_dwm_flush_or_vblank(wait_timer, monitor_period_s, &mut last_present);
         }
         if let Some(cb) = callbacks.on_after_frame0.take() {
-            cb(&self.dev);
+            cb(&self.pipeline.dev);
         }
 
         let started = std::time::Instant::now();
@@ -559,7 +547,7 @@ impl GpuGenieOverlay {
         }
         // Pull an already-arrived live WGC texture before Frame 0 when available.
         self.poll_and_apply_live_frame(&mut callbacks);
-        if self.active_texture.is_none() {
+        if !self.surface.has_live_texture() {
             return Err(CompositorError::win32(
                 "GenieTextureUpload",
                 "missing initial BGRA buffer and no active GPU texture",
@@ -580,6 +568,7 @@ impl GpuGenieOverlay {
                 look,
                 origin,
                 duration_ms,
+                insert_after_hwnd,
                 strategy,
                 &mut callbacks,
                 &wait_timer,
@@ -593,11 +582,7 @@ impl GpuGenieOverlay {
         compute_genie_mesh_rows_into(win, icon, p0, &mut rows_scratch);
         let alpha0 = smoothstep((1.0 - p0) / 0.22) as f32;
         self.draw_active_frame(&rows_scratch, look, origin, alpha0)?;
-        unsafe {
-            let _ = self._dcomp.Commit();
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-        }
-        self.pump_messages();
+        self.reveal_overlay_frame0(insert_after_hwnd);
         let mut last_present = std::time::Instant::now();
 
         // In Path B Minimize, wait 1 DWM composition cycle so the pixel-exact Genie Frame 0 is
@@ -606,7 +591,7 @@ impl GpuGenieOverlay {
             let _ = wait_dwm_flush_or_vblank(&wait_timer, monitor_period_s, &mut last_present);
         }
         if let Some(cb) = callbacks.on_after_frame0.take() {
-            cb(&self.dev);
+            cb(&self.pipeline.dev);
         }
 
         let total_secs = (f64::from(duration_ms.max(80))) / 1000.0;

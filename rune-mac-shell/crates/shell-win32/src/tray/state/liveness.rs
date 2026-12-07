@@ -1,20 +1,23 @@
 //! Liveness rescan predicates, Ghost Hold / blink idle timer progression, pending blink
 //! clear absorption, and local drag-reorder layout override absorption for [`TrayState`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
-use crate::explorer_guard::find_explorer_primary_tray_hwnd;
+use crate::explorer_guard::{find_explorer_primary_tray_hwnd, shell_owner_pid};
+use crate::process_monitor::is_process_alive;
+use crate::window_tracker::current_process_id_cached;
 
 use super::super::enumerate::{
     is_entry_registered_in_explorer, is_windows_show_all_tray_icons_enabled,
     snapshot_running_exe_pids,
 };
 use super::super::types::{
-    TRAY_GHOST_HOLD_MS, TrayRuntimeKey, find_bluetooth_notification_area_hwnd,
-    is_bluetooth_notification_area_enabled, resolve_notify_icon_exe_path,
+    TRAY_GHOST_HOLD_MS, TrayIconEntry, TrayRuntimeKey, explorer_tray_is_rendering,
+    find_bluetooth_notification_area_hwnd, is_bluetooth_notification_area_enabled,
+    resolve_notify_icon_exe_path,
 };
 use super::super::uia::{
     matches_explorer_uia_hint, query_explorer_live_uia_tray_hints, uia_match_exe_stem,
@@ -94,9 +97,11 @@ impl TrayState {
                 }
             }
         }
-        // Fast check 4 (every ~3.0s, only if any UIA-only NIS item exists): verify UIA presence.
+        // Fast check 4 (every ~3.0s, only while Explorer's own tray is actually rendering and any
+        // UIA-only NIS item exists): verify UIA presence without ever borrowing or scanning a
+        // hidden Explorer XAML tree.
         if check_explorer_uia_only
-            && find_explorer_primary_tray_hwnd().is_some()
+            && explorer_tray_is_rendering()
             && self
                 .cached_nis_items
                 .iter()
@@ -304,5 +309,257 @@ impl TrayState {
             }
         }
         true
+    }
+
+    /// Collects all non-Explorer, non-self process IDs currently backing known tray icons so
+    /// [`ProcessExitMonitor`](crate::process_monitor::ProcessExitMonitor) can watch them via
+    /// kernel `PROCESS_SYNCHRONIZE` handles without polling.
+    pub(in crate::tray) fn collect_monitored_pids(&self) -> HashSet<u32> {
+        let self_pid = current_process_id_cached();
+        let explorer_pid = shell_owner_pid().unwrap_or(0);
+        let mut out = HashSet::new();
+        let mut insert_if_watchable = |pid: u32| {
+            if pid != 0 && pid != self_pid && (explorer_pid == 0 || pid != explorer_pid) {
+                out.insert(pid);
+            }
+        };
+        for &pid in self.tracked_pids_by_id.values() {
+            insert_if_watchable(pid);
+        }
+        for pids in self.nis_pids_by_id.values() {
+            for &pid in pids {
+                insert_if_watchable(pid);
+            }
+        }
+        for &pid in &self.last_live_nis_pids {
+            insert_if_watchable(pid);
+        }
+        out
+    }
+
+    /// Immediately evicts all tray entries owned by `exited_pids` (kernel-notified via
+    /// `ProcessExitMonitor`) using pure in-memory bookkeeping — zero Toolhelp32 snapshots, zero
+    /// registry scans, zero cross-process UIA, and zero Explorer borrows.
+    pub(in crate::tray) fn evict_exited_pids(
+        &mut self,
+        exited_pids: &[u32],
+    ) -> Option<Vec<TrayIconEntry>> {
+        if exited_pids.is_empty() {
+            return None;
+        }
+        let exited: HashSet<u32> = exited_pids.iter().copied().filter(|&p| p != 0).collect();
+        if exited.is_empty() {
+            return None;
+        }
+        let mut evicted_any = false;
+        let is_dead_entry = |id: &str, hwnd: isize, tracked_pids: &HashMap<String, u32>| -> bool {
+            if let Some(&pid) = tracked_pids.get(id)
+                && exited.contains(&pid)
+            {
+                return true;
+            }
+            hwnd != 0 && !unsafe { IsWindow(Some(HWND(hwnd as *mut c_void))) }.as_bool()
+        };
+
+        let dead_tap: Vec<String> = self
+            .tap_items
+            .iter()
+            .filter(|(k, rec)| is_dead_entry(k, rec.entry.hwnd, &self.tracked_pids_by_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in dead_tap {
+            self.tap_items.remove(&key);
+            self.tap_visuals.remove(&key);
+            self.tap_order.retain(|k| k != &key);
+            self.tracked_pids_by_id.remove(&key);
+            evicted_any = true;
+        }
+
+        let dead_proxy: Vec<String> = self
+            .proxy_items
+            .iter()
+            .filter(|(k, rec)| is_dead_entry(k, rec.entry.hwnd, &self.tracked_pids_by_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in dead_proxy {
+            self.proxy_items.remove(&key);
+            self.proxy_visuals.remove(&key);
+            self.proxy_order.retain(|k| k != &key);
+            self.tracked_pids_by_id.remove(&key);
+            evicted_any = true;
+        }
+
+        let dead_com: Vec<String> = self
+            .com_items
+            .iter()
+            .filter(|(k, entry)| is_dead_entry(k, entry.hwnd, &self.tracked_pids_by_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in dead_com {
+            self.com_items.remove(&key);
+            self.com_order.retain(|k| k != &key);
+            self.tracked_pids_by_id.remove(&key);
+            evicted_any = true;
+        }
+
+        let mut evicted_nis_ids: Vec<String> = Vec::new();
+        self.cached_nis_items.retain(|meta| {
+            let id = &meta.entry.id;
+            let mut should_evict = false;
+            if let Some(pids) = self.nis_pids_by_id.get_mut(id) {
+                let had_pids = !pids.is_empty();
+                pids.retain(|p| !exited.contains(p));
+                if had_pids && pids.is_empty() {
+                    should_evict = true;
+                }
+            }
+            if !should_evict {
+                let has_remaining_nis_pid = self
+                    .nis_pids_by_id
+                    .get(id)
+                    .is_some_and(|pids| !pids.is_empty());
+                if !has_remaining_nis_pid
+                    && is_dead_entry(id, meta.entry.hwnd, &self.tracked_pids_by_id)
+                {
+                    should_evict = true;
+                }
+            }
+            if should_evict {
+                evicted_nis_ids.push(id.clone());
+                evicted_any = true;
+            }
+            !should_evict
+        });
+        for id in evicted_nis_ids {
+            self.nis_pids_by_id.remove(&id);
+            self.tracked_pids_by_id.remove(&id);
+        }
+
+        self.last_live_nis_pids.retain(|p| !exited.contains(p));
+
+        if evicted_any {
+            self.rebuild_and_commit(false, false, false)
+        } else {
+            None
+        }
+    }
+
+    /// Immediately evicts tray entries whose exact owner `HWND` was destroyed without running a
+    /// full `NotifyIconSettings` / UIA rescan.
+    pub(in crate::tray) fn evict_destroyed_hwnds(
+        &mut self,
+        destroyed_hwnds: &[isize],
+    ) -> Option<Vec<TrayIconEntry>> {
+        if destroyed_hwnds.is_empty() {
+            return None;
+        }
+        let dead_hwnds: HashSet<isize> = destroyed_hwnds
+            .iter()
+            .copied()
+            .filter(|&h| h != 0 && !unsafe { IsWindow(Some(HWND(h as *mut c_void))) }.as_bool())
+            .collect();
+        if dead_hwnds.is_empty() {
+            return None;
+        }
+        let mut evicted_any = false;
+
+        let dead_tap: Vec<String> = self
+            .tap_items
+            .iter()
+            .filter(|(_, rec)| dead_hwnds.contains(&rec.entry.hwnd))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in dead_tap {
+            self.tap_items.remove(&key);
+            self.tap_visuals.remove(&key);
+            self.tap_order.retain(|k| k != &key);
+            self.tracked_pids_by_id.remove(&key);
+            evicted_any = true;
+        }
+
+        let dead_proxy: Vec<String> = self
+            .proxy_items
+            .iter()
+            .filter(|(_, rec)| dead_hwnds.contains(&rec.entry.hwnd))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in dead_proxy {
+            self.proxy_items.remove(&key);
+            self.proxy_visuals.remove(&key);
+            self.proxy_order.retain(|k| k != &key);
+            self.tracked_pids_by_id.remove(&key);
+            evicted_any = true;
+        }
+
+        let dead_com: Vec<String> = self
+            .com_items
+            .iter()
+            .filter(|(_, e)| dead_hwnds.contains(&e.hwnd))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in dead_com {
+            self.com_items.remove(&key);
+            self.com_order.retain(|k| k != &key);
+            self.tracked_pids_by_id.remove(&key);
+            evicted_any = true;
+        }
+
+        let before_nis = self.cached_nis_items.len();
+        self.cached_nis_items.retain(|meta| {
+            let remove = dead_hwnds.contains(&meta.entry.hwnd);
+            if remove {
+                self.nis_pids_by_id.remove(&meta.entry.id);
+                self.tracked_pids_by_id.remove(&meta.entry.id);
+            }
+            !remove
+        });
+        if self.cached_nis_items.len() != before_nis {
+            evicted_any = true;
+        }
+
+        if evicted_any {
+            self.rebuild_and_commit(false, false, false)
+        } else {
+            None
+        }
+    }
+
+    /// Lightweight in-memory liveness check for `WM_TRAY_CHECK_LIVENESS` / `check_liveness_now()`:
+    /// probes only already-known owner HWNDs (`IsWindow`) and known owner PIDs via zero-polling
+    /// `is_process_alive` (`PROCESS_SYNCHRONIZE`), never triggering full `NotifyIconSettings`
+    /// scans, cross-process UIA walks, or Explorer borrows.
+    pub(in crate::tray) fn check_known_liveness_fast(&mut self) -> Option<Vec<TrayIconEntry>> {
+        let mut dead_pids: Vec<u32> = Vec::new();
+        let mut checked_pids: HashSet<u32> = HashSet::new();
+        for &pid in self
+            .tracked_pids_by_id
+            .values()
+            .chain(self.nis_pids_by_id.values().flatten())
+        {
+            if pid != 0 && checked_pids.insert(pid) && is_process_alive(pid) == Some(false) {
+                dead_pids.push(pid);
+            }
+        }
+        let mut latest = if !dead_pids.is_empty() {
+            self.evict_exited_pids(&dead_pids)
+        } else {
+            None
+        };
+
+        let dead_hwnds: Vec<isize> = self
+            .tap_items
+            .values()
+            .map(|r| r.entry.hwnd)
+            .chain(self.proxy_items.values().map(|r| r.entry.hwnd))
+            .chain(self.com_items.values().map(|e| e.hwnd))
+            .chain(self.cached_nis_items.iter().map(|m| m.entry.hwnd))
+            .filter(|&h| h != 0 && !unsafe { IsWindow(Some(HWND(h as *mut c_void))) }.as_bool())
+            .collect();
+        if !dead_hwnds.is_empty()
+            && let Some(list) = self.evict_destroyed_hwnds(&dead_hwnds)
+        {
+            latest = Some(list);
+        }
+        latest
     }
 }

@@ -15,8 +15,8 @@ use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics, GetTopWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
@@ -422,6 +422,7 @@ fn resolve_capture_window_geometry(hwnd: HWND, hwnd_raw: isize) -> Option<Captur
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool()
         || !unsafe { IsWindowVisible(hwnd) }.as_bool()
         || unsafe { IsIconic(hwnd) }.as_bool()
+        || unsafe { IsHungAppWindow(hwnd) }.as_bool()
     {
         return None;
     }
@@ -591,6 +592,15 @@ fn try_capture_print_window_bgra(
 
     let _src_sel = SelectedGdiObject::select(&src_dc, HGDIOBJ(src_bmp.0.0));
     unsafe {
+        // Re-validate liveness and responsiveness right before `PrintWindow` so closing or
+        // hung target windows can never stall the capture thread.
+        if !IsWindow(Some(hwnd)).as_bool()
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || IsHungAppWindow(hwnd).as_bool()
+        {
+            return None;
+        }
         let printed = PrintWindow(hwnd, src_dc.0, PRINT_WINDOW_FLAGS(2)).as_bool();
         let _ = GdiFlush();
 

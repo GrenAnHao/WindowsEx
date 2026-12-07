@@ -74,6 +74,8 @@ fn nim_delete_tombstone_evicts_cached_nis_and_resurrects_on_nim_add() {
         known_nis_exes: HashSet::new(),
         last_live_nis_exes: HashSet::new(),
         last_live_nis_pids: HashSet::new(),
+        nis_pids_by_id: HashMap::new(),
+        tracked_pids_by_id: HashMap::new(),
         nis_initialized: true,
         nis_explorer_reachable: false,
         liveness_tick_counter: 0,
@@ -307,6 +309,8 @@ fn proxy_nim_delete_of_transient_uid_preserves_sibling_nis_icon_of_same_exe() {
         known_nis_exes: HashSet::new(),
         last_live_nis_exes: HashSet::new(),
         last_live_nis_pids: HashSet::new(),
+        nis_pids_by_id: HashMap::new(),
+        tracked_pids_by_id: HashMap::new(),
         nis_initialized: true,
         nis_explorer_reachable: false,
         liveness_tick_counter: 0,
@@ -437,6 +441,8 @@ fn proxy_nim_delete_with_hwnd_evicts_unbound_and_zero_uid_cached_nis_items() {
         known_nis_exes: HashSet::new(),
         last_live_nis_exes: HashSet::new(),
         last_live_nis_pids: HashSet::new(),
+        nis_pids_by_id: HashMap::new(),
+        tracked_pids_by_id: HashMap::new(),
         nis_initialized: true,
         nis_explorer_reachable: true,
         liveness_tick_counter: 0,
@@ -773,4 +779,56 @@ fn seed_handoff_retires_explorer_seed_rows_superseded_by_live_nim_add() {
         let _ = DestroyWindow(live_a);
         let _ = DestroyWindow(live_b);
     }
+}
+
+#[test]
+fn tray_state_evict_exited_pids_clears_ghost_icons_without_nis_rescan() {
+    let mut state = empty_tray_state_for_test();
+    let nis_id = "nis:ghost_app_row".to_string();
+    let entry = TrayIconEntry {
+        id: nis_id.clone(),
+        hwnd: 0,
+        uid: 1,
+        exe_name: r"C:\Apps\GhostApp.exe".into(),
+        tooltip: "GhostApp".into(),
+        is_visible: true,
+        is_promoted: true,
+        ..Default::default()
+    };
+    state.cached_nis_items.push(NisItemMeta {
+        entry,
+        is_promoted: true,
+        explicit_reg_promoted: Some(true),
+        ui_order: Some(0),
+        rect_verified: false,
+        uia_verified: false,
+        helper_verified: false,
+        dedicated_tray_verified: false,
+        has_icon_snapshot: true,
+        explorer_allowlisted_guid: None,
+        bluetooth_live_verified: false,
+        process_live_verified: true,
+    });
+    state.nis_pids_by_id.insert(nis_id.clone(), vec![4242, 4243]);
+    state.last_live_nis_pids.extend([4242, 4243]);
+
+    let initial = state
+        .rebuild_and_commit(false, false, false)
+        .expect("seed commit");
+    assert_eq!(initial.len(), 1);
+    let monitored = state.collect_monitored_pids();
+    assert!(monitored.contains(&4242) && monitored.contains(&4243));
+
+    // Exiting only one of two sibling PIDs keeps the icon alive while removing that PID.
+    assert!(state.evict_exited_pids(&[4242]).is_none());
+    assert_eq!(state.cached_nis_items.len(), 1);
+    assert_eq!(state.nis_pids_by_id.get(&nis_id), Some(&vec![4243]));
+
+    // Exiting the final PID immediately evicts the ghost icon in memory without NIS/UIA rescan.
+    let updated = state
+        .evict_exited_pids(&[4243])
+        .expect("final pid exit must immediately emit updated snapshot");
+    assert!(updated.is_empty());
+    assert!(state.cached_nis_items.is_empty());
+    assert!(!state.nis_pids_by_id.contains_key(&nis_id));
 }

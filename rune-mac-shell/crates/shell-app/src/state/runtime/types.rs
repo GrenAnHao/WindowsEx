@@ -173,6 +173,7 @@ pub(in crate::state) struct DockClickGuardState {
     pub(in crate::state) tray_single_click_hijacked: Mutex<HashSet<String>>,
     pub(in crate::state) middle_click_debounce:
         Mutex<crate::os_services::app_activator::MiddleClickDebounceGuard>,
+    pub(in crate::state) launch_tx: crate::os_services::launch_tx::LaunchTransactionManager,
 }
 
 #[derive(Default)]

@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
     EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GetMessageW, IsWindow, KillTimer, MSG,
-    PostMessageW, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW,
+    PostMessageW, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SetTimer,
     TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -36,18 +36,21 @@ use crate::raii::OwnedCoTaskMemPtr;
 use crate::{ComGuard, Result, ShellWin32Error};
 
 use super::super::enumerate::{DockOrderTracker, DockSnapshot, ForegroundInfo};
+use super::super::registry::{WindowLifecycleCallback, WindowLifecycleEvent, WindowRegistry};
 use super::coalescing::{
-    FRAME_COALESCE_TIMER_ID, GEOMETRY_TIMER_ID, GeometryCoalescer, LIFECYCLE_SETTLE_TIMER_ID,
-    LIFECYCLE_TIMER_ID, REFRESH_TIMER_ID, SHELL_CHANGE_FOLLOWUP_TIMER_ID, SHELL_CHANGE_TIMER_ID,
-    WM_TRACKER_REFRESH, WM_TRACKER_SHELL_CHANGE, WinEventFrameCoalescer, WindowFlashEvent,
+    FRAME_COALESCE_TIMER_ID, GEOMETRY_TIMER_ID, GeometryCoalescer, LOW_FREQ_RECONCILE_MS,
+    RECONCILE_TIMER_ID, REFRESH_TIMER_ID, SHELL_CHANGE_FOLLOWUP_TIMER_ID, SHELL_CHANGE_TIMER_ID,
+    SINGLE_REPROBE_TIMER_ID, WM_TRACKER_REFRESH, WM_TRACKER_SHELL_CHANGE, WinEventFrameCoalescer,
+    WindowFlashEvent,
 };
 use super::hooks::{
     WINDOW_MOVESIZE_ACTIVE, WINDOW_MOVESIZE_HWND, reset_tracker_global_flags, tracker_hwnd_slot,
     win_event_proc,
 };
 use super::state::{
-    ChangeCallback, FlashCallback, GeometryCallback, ShellChangeCallback, TrackerMutableState,
-    TrackerWindowState, recompute_snapshot, store_tracker_state, take_tracker_state,
+    ChangeCallback, FlashCallback, GeometryCallback, ShellChangeCallback, TrackerCallbacks,
+    TrackerMutableState, TrackerWindowState, recompute_full_snapshot, store_tracker_state,
+    take_tracker_state,
 };
 use super::wnd_proc::tracker_wnd_proc;
 
@@ -67,7 +70,7 @@ pub struct WindowTracker {
 impl WindowTracker {
     /// Starts the background Shell Hook + WinEvent tracker thread.
     pub fn start() -> Result<Self> {
-        Self::start_internal(None, None, None, None)
+        Self::start_internal(None, None, None, None, None)
     }
 
     /// Starts the background tracker thread and invokes `on_change` whenever the
@@ -76,7 +79,7 @@ impl WindowTracker {
     where
         F: Fn(&DockSnapshot) + Send + Sync + 'static,
     {
-        Self::start_internal(Some(Arc::new(on_change)), None, None, None)
+        Self::start_internal(Some(Arc::new(on_change)), None, None, None, None)
     }
 
     /// Starts the background tracker thread with both a snapshot change callback (`on_change`)
@@ -90,6 +93,7 @@ impl WindowTracker {
         Self::start_internal(
             Some(Arc::new(on_change)),
             Some(Arc::new(on_geometry_change)),
+            None,
             None,
             None,
         )
@@ -112,6 +116,7 @@ impl WindowTracker {
             Some(Arc::new(on_change)),
             Some(Arc::new(on_geometry_change)),
             Some(Arc::new(on_shell_change)),
+            None,
             None,
         )
     }
@@ -136,6 +141,33 @@ impl WindowTracker {
             Some(Arc::new(on_geometry_change)),
             Some(Arc::new(on_shell_change)),
             Some(Arc::new(on_flash)),
+            None,
+        )
+    }
+
+    /// Starts the background tracker thread with all callbacks including first-millisecond
+    /// incremental [`WindowLifecycleEvent`] notifications (`on_lifecycle`) for newly shown,
+    /// destroyed, and foreground-changed windows.
+    pub fn start_with_lifecycle_callbacks<F, G, H, K, L>(
+        on_change: F,
+        on_geometry_change: G,
+        on_shell_change: H,
+        on_flash: K,
+        on_lifecycle: L,
+    ) -> Result<Self>
+    where
+        F: Fn(&DockSnapshot) + Send + Sync + 'static,
+        G: Fn() + Send + Sync + 'static,
+        H: Fn() + Send + Sync + 'static,
+        K: Fn(&WindowFlashEvent) + Send + Sync + 'static,
+        L: Fn(&WindowLifecycleEvent) + Send + Sync + 'static,
+    {
+        Self::start_internal(
+            Some(Arc::new(on_change)),
+            Some(Arc::new(on_geometry_change)),
+            Some(Arc::new(on_shell_change)),
+            Some(Arc::new(on_flash)),
+            Some(Arc::new(on_lifecycle)),
         )
     }
 
@@ -144,25 +176,25 @@ impl WindowTracker {
         on_geometry_change: Option<GeometryCallback>,
         on_shell_change: Option<ShellChangeCallback>,
         on_flash: Option<FlashCallback>,
+        on_lifecycle: Option<WindowLifecycleCallback>,
     ) -> Result<Self> {
         let snapshot = Arc::new(RwLock::new(DockSnapshot::default()));
         let snap_clone = Arc::clone(&snapshot);
         let refresh_pending = Arc::new(AtomicBool::new(false));
         let refresh_clone = Arc::clone(&refresh_pending);
         let (tx, rx) = mpsc::sync_channel::<Result<isize>>(1);
+        let callbacks = TrackerCallbacks {
+            on_change,
+            on_geometry_change,
+            on_shell_change,
+            on_flash,
+            on_lifecycle,
+        };
 
         let join_handle = thread::Builder::new()
             .name("shell-win32-window-tracker".into())
             .spawn(move || {
-                run_tracker_thread(
-                    snap_clone,
-                    on_change,
-                    on_geometry_change,
-                    on_shell_change,
-                    on_flash,
-                    refresh_clone,
-                    tx,
-                );
+                run_tracker_thread(snap_clone, callbacks, refresh_clone, tx);
             })
             .map_err(|e| ShellWin32Error::InvalidState(format!("spawn tracker thread: {e}")))?;
 
@@ -363,11 +395,11 @@ fn cleanup_tracker_thread(
                 let _ = UnhookWinEvent(hook);
             }
         }
-        let _ = KillTimer(Some(hwnd), LIFECYCLE_SETTLE_TIMER_ID);
+        let _ = KillTimer(Some(hwnd), RECONCILE_TIMER_ID);
+        let _ = KillTimer(Some(hwnd), SINGLE_REPROBE_TIMER_ID);
         let _ = KillTimer(Some(hwnd), FRAME_COALESCE_TIMER_ID);
         let _ = KillTimer(Some(hwnd), SHELL_CHANGE_FOLLOWUP_TIMER_ID);
         let _ = KillTimer(Some(hwnd), REFRESH_TIMER_ID);
-        let _ = KillTimer(Some(hwnd), LIFECYCLE_TIMER_ID);
         let _ = KillTimer(Some(hwnd), GEOMETRY_TIMER_ID);
         let _ = KillTimer(Some(hwnd), SHELL_CHANGE_TIMER_ID);
         if shell_notify_id != 0 {
@@ -397,13 +429,17 @@ fn cleanup_tracker_thread(
 
 fn run_tracker_thread(
     snapshot: Arc<RwLock<DockSnapshot>>,
-    on_change: Option<ChangeCallback>,
-    on_geometry_change: Option<GeometryCallback>,
-    on_shell_change: Option<ShellChangeCallback>,
-    on_flash: Option<FlashCallback>,
+    callbacks: TrackerCallbacks,
     refresh_pending: Arc<AtomicBool>,
     tx: mpsc::SyncSender<Result<isize>>,
 ) {
+    let TrackerCallbacks {
+        on_change,
+        on_geometry_change,
+        on_shell_change,
+        on_flash,
+        on_lifecycle,
+    } = callbacks;
     let _com = ComGuard::init_sta();
     let hwnd = match create_tracker_host_window() {
         Ok(h) => h,
@@ -426,15 +462,17 @@ fn run_tracker_thread(
         on_geometry_change,
         on_shell_change,
         on_flash,
+        on_lifecycle,
         refresh_pending,
         inner: RefCell::new(TrackerMutableState {
             pinned,
+            registry: WindowRegistry::new(),
             order_tracker: DockOrderTracker::new(),
             flashing_hwnds: HashSet::new(),
+            pending_single_reprobes: HashSet::new(),
+            last_emitted_fg_hwnd: 0,
             timer_armed: false,
             shell_change_timer_armed: false,
-            lifecycle_timer_armed: false,
-            lifecycle_trailing_dirty: false,
             frame_coalescer: WinEventFrameCoalescer::default(),
             geometry_coalescer: GeometryCoalescer::default(),
             last_geometry_rects: HashMap::new(),
@@ -460,9 +498,13 @@ fn run_tracker_thread(
 
     let hooks = install_win_event_hooks();
 
-    // Perform initial synchronous scan before signalling readiness, then drop the local strong
-    // count so `GWLP_USERDATA` holds the sole steady-state `Rc<TrackerWindowState>`.
-    recompute_snapshot(&state, false);
+    // Perform initial synchronous baseline scan into `WindowRegistry` before signalling readiness,
+    // arm the low-frequency reconciliation timer (15s), then drop the local strong count so
+    // `GWLP_USERDATA` holds the sole steady-state `Rc<TrackerWindowState>`.
+    recompute_full_snapshot(&state, false, false);
+    unsafe {
+        let _ = SetTimer(Some(hwnd), RECONCILE_TIMER_ID, LOW_FREQ_RECONCILE_MS, None);
+    }
     drop(state);
     let _ = tx.send(Ok(raw_hwnd));
 

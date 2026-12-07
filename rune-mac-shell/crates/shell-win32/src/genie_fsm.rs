@@ -24,6 +24,7 @@
 //!   exact critically damped spring (`zeta = 1`, closed-form step) whose 99 % settle time scales
 //!   with the remaining distance (`u = 0.88 -> 1.0` lands in `< 80 ms`).
 
+mod focus_clock;
 mod handoff_planner;
 mod registry;
 mod snapshot_gate;
@@ -32,6 +33,10 @@ mod state_machine;
 #[cfg(test)]
 mod tests;
 
+pub use focus_clock::{
+    FocusIntentClock, current_focus_intent_gen, global_focus_intent_clock, is_focus_intent_current,
+    next_focus_intent_gen,
+};
 pub use handoff_planner::{
     GenieCloakPath, GenieDeferredCommand, GenieHandoffFlags, GenieHandoffPlanner,
     GenieWin32Command,
@@ -39,6 +44,7 @@ pub use handoff_planner::{
 pub use registry::{
     GenieClickBounceFilter, GenieClickIntent, GenieRegistry, global_genie_click_bounce_filter_accept,
     global_genie_registry, resolve_dock_click_genie_intent,
+    resolve_dock_click_genie_intent_with_clock,
 };
 pub use snapshot_gate::{
     SnapshotVerdict, WindowSnapshotProbe, evaluate_window_snapshot, is_valid_window_snapshot,

@@ -4,12 +4,15 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::HWND;
+#[cfg(test)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MOVESIZEEND, HSHELL_HIGHBIT, HSHELL_REDRAW, HSHELL_WINDOWACTIVATED, IsWindow,
-    OBJID_WINDOW, WM_USER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_MOVESIZEEND,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    HSHELL_HIGHBIT, HSHELL_REDRAW, HSHELL_WINDOWACTIVATED, IsWindow, OBJID_WINDOW, WM_USER,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 use super::super::enumerate::DockSnapshot;
@@ -19,23 +22,27 @@ pub(in super::super) const WM_TRACKER_WINEVENT: u32 = WM_USER + 0x202;
 pub(in super::super) const WM_TRACKER_GEOMETRY: u32 = WM_USER + 0x203;
 pub(in super::super) const WM_TRACKER_SHELL_CHANGE: u32 = WM_USER + 0x204;
 pub(in super::super) const REFRESH_TIMER_ID: usize = 1;
-pub(super) const LIFECYCLE_TIMER_ID: usize = 2;
 pub(in super::super) const GEOMETRY_TIMER_ID: usize = 3;
 pub(super) const SHELL_CHANGE_TIMER_ID: usize = 4;
 pub(super) const SHELL_CHANGE_FOLLOWUP_TIMER_ID: usize = 6;
-pub(super) const LIFECYCLE_SETTLE_TIMER_ID: usize = 7;
 pub(super) const FRAME_COALESCE_TIMER_ID: usize = 8;
+pub(super) const SINGLE_REPROBE_TIMER_ID: usize = 9;
+pub(super) const RECONCILE_TIMER_ID: usize = 10;
 pub(super) const REFRESH_DEBOUNCE_MS: u32 = 45;
-pub(super) const LIFECYCLE_COALESCE_MS: u32 = 8;
-pub(super) const LIFECYCLE_SETTLE_MS: u32 = 65;
 pub(in super::super) const GEOMETRY_COALESCE_MS: u32 = 40;
 pub(super) const SHELL_CHANGE_COALESCE_MS: u32 = 25;
 pub(super) const SHELL_CHANGE_FOLLOWUP_MS: u32 = 180;
+/// Single-HWND deferred re-probe delay (`60 ms`) strictly for newly shown UWP
+/// `ApplicationFrameWindow` hosts whose child `CoreWindow` mounts shortly after `EVENT_OBJECT_SHOW`.
+pub(super) const SINGLE_REPROBE_DELAY_MS: u32 = 60;
+/// Low-frequency baseline reconciliation interval (`15 s`) catching UIPI-shielded High-IL windows
+/// or silent virtual-desktop cloak transitions without ever firing on window close.
+pub(super) const LOW_FREQ_RECONCILE_MS: u32 = 15_000;
 /// Single-frame coalescing window (`16 ms`, ~60 Hz) merging rapid bursts of
 /// `EVENT_SYSTEM_MINIMIZESTART`, `EVENT_SYSTEM_MINIMIZEEND`, and `EVENT_SYSTEM_FOREGROUND`
 /// into a single state evaluation with trailing-edge delivery so the final state is never lost.
 pub const WINEVENT_FRAME_COALESCE_MS: u32 = 16;
-const FRAME_BIT_FOREGROUND: u32 = 1 << 0;
+pub(super) const FRAME_BIT_FOREGROUND: u32 = 1 << 0;
 const FRAME_BIT_MINIMIZE_START: u32 = 1 << 1;
 const FRAME_BIT_MINIMIZE_END: u32 = 1 << 2;
 pub(in super::super) const HSHELL_RUDEAPPACTIVATED: u32 = HSHELL_WINDOWACTIVATED | HSHELL_HIGHBIT;
@@ -327,6 +334,7 @@ pub(in super::super) fn record_geometry_rect_change(
     }
 }
 
+#[cfg(test)]
 #[inline]
 pub(in super::super) fn is_lifecycle_win_event(event: u32) -> bool {
     matches!(
@@ -340,6 +348,7 @@ pub(in super::super) fn is_lifecycle_win_event(event: u32) -> bool {
     )
 }
 
+#[cfg(test)]
 #[inline]
 pub(in super::super) fn is_geometry_win_event(event: u32) -> bool {
     matches!(

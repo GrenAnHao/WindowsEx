@@ -22,6 +22,7 @@ pub mod indexer;
 pub mod interaction;
 pub mod logger;
 pub mod monitor_topology;
+pub mod process_monitor;
 pub mod raii;
 pub mod tray;
 pub mod tray_popup_detector;
@@ -48,22 +49,24 @@ pub use badges::{
     resolve_toast_icon_uri,
 };
 pub use controls::{
-    AboutPcInfo, MediaStatus, TileMode, WifiStatus, WindowAction, allow_set_foreground_window_any,
-    are_desktop_icons_visible, center_window_75_percent, close_window, compute_tiled_rect,
-    current_os_version, execute_window_action, focus_specific_hwnd, force_quit_window_process,
-    get_about_pc_summary, has_file_association, is_window_minimized, is_window_topmost,
-    lock_workstation, maximize_window, minimize_window, open_computer_management,
-    open_device_manager, open_disk_management, open_event_viewer, open_file_explorer,
-    open_installed_apps, open_network_adapters_cpl, open_network_connections, open_path_safely,
-    open_power_options, open_run_dialog, open_settings_uri, open_system_about_settings,
-    open_system_information, open_system_settings, open_task_manager, open_terminal,
-    open_windows_search, query_system_min_animate, query_system_reduce_motion,
+    AboutPcInfo, LaunchResult, MediaStatus, TileMode, WifiStatus, WindowAction,
+    allow_set_foreground_window_any, allow_set_foreground_window_pid, are_desktop_icons_visible,
+    center_window_75_percent, close_window, compute_tiled_rect, current_os_version,
+    execute_window_action, focus_specific_hwnd, force_quit_window_process, get_about_pc_summary,
+    has_file_association, is_window_minimized, is_window_topmost, lock_workstation,
+    maximize_window, minimize_window, open_computer_management, open_device_manager,
+    open_disk_management, open_event_viewer, open_file_explorer, open_installed_apps,
+    open_network_adapters_cpl, open_network_connections, open_path_safely,
+    open_path_safely_with_result, open_power_options, open_run_dialog, open_settings_uri,
+    open_system_about_settings, open_system_information, open_system_settings, open_task_manager,
+    open_terminal, open_windows_search, query_system_min_animate, query_system_reduce_motion,
     query_system_reduce_transparency, query_system_window_animations_disabled, query_wifi_status,
     read_apps_use_light_theme, read_enable_transparency, read_system_uses_light_theme,
     resolve_reduce_transparency, resolve_system_window_animations_disabled,
     resolve_terminal_executable, resolve_terminal_executable_with, restart_system,
-    reveal_in_explorer, set_desktop_icons_visible, shutdown_system, sign_out_user, sleep_system,
-    tile_window_left_half, tile_window_right_half, toggle_show_desktop, toggle_window_topmost,
+    reveal_in_explorer, set_desktop_icons_visible, shell_execute_with_result, shutdown_system,
+    sign_out_user, sleep_system, tile_window_left_half, tile_window_right_half,
+    toggle_show_desktop, toggle_window_topmost,
 };
 pub use dock_click::{
     AtomicRestoreOps, AtomicRestoreOutcome, DockClickAction, DockClickInput, DockClickOutcome,
@@ -79,13 +82,13 @@ pub use dock_store::{
     APPS_LAUNCHER_APP_ID, AppsRecentRecord, AppsRecentStore, AsyncRecycleBinWatcher,
     DEFAULT_DOCK_ICON_SIZE_DIP, DEFAULT_DOCK_MAGNIFY_PERCENT, IconOverrideStore,
     MAX_APPS_LAUNCHER_RECENTS, MAX_DOCK_ICON_SIZE_DIP, MAX_DOCK_MAGNIFY_PERCENT, MAX_RECENT_APPS,
-    MIN_DOCK_ICON_SIZE_DIP, MIN_DOCK_MAGNIFY_PERCENT, PinStore, RecentAppRecord, RecentAppStore,
-    RecycleBinStatus, SHELL_SETTINGS_SCHEMA_VERSION, ShellSettings, ShellSettingsStore,
-    decode_apps_recent_json, decode_icon_overrides_json, decode_pins_json, decode_recents_json,
-    decode_settings_json, empty_recycle_bin, encode_apps_recent_json, encode_icon_overrides_json,
-    encode_pins_json, encode_recents_json, encode_settings_json, extract_recycle_bin_icon,
-    initial_recycle_bin_status, open_recycle_bin, query_recycle_bin, query_recycle_bin_async,
-    query_recycle_bin_channel,
+    MIN_DOCK_ICON_SIZE_DIP, MIN_DOCK_MAGNIFY_PERCENT, PinStore, RECENT_STORE_SAVE_DEBOUNCE_MS,
+    RecentAppRecord, RecentAppStore, RecycleBinStatus, SHELL_SETTINGS_SCHEMA_VERSION,
+    ShellSettings, ShellSettingsStore, decode_apps_recent_json, decode_icon_overrides_json,
+    decode_pins_json, decode_recents_json, decode_settings_json, empty_recycle_bin,
+    encode_apps_recent_json, encode_icon_overrides_json, encode_pins_json, encode_recents_json,
+    encode_settings_json, extract_recycle_bin_icon, initial_recycle_bin_status, open_recycle_bin,
+    query_recycle_bin, query_recycle_bin_async, query_recycle_bin_channel,
 };
 pub use folder_stack::{
     DEFAULT_FOLDER_STACK_LIMIT, FolderStackEntry, list_recent_folder_items,
@@ -123,7 +126,7 @@ pub use genie_guards::{
     try_cloak_via_layered_alpha_with_ops,
 };
 pub use genie_fsm::{
-    DOCK_CLICK_BOUNCE_FILTER_MS, GENIE_MINIMIZE_BEZIER, GENIE_RESTORE_BEZIER,
+    DOCK_CLICK_BOUNCE_FILTER_MS, FocusIntentClock, GENIE_MINIMIZE_BEZIER, GENIE_RESTORE_BEZIER,
     GENIE_RESTORE_COMMIT_U, GENIE_REVERSAL_MIN_SETTLE_MS, GENIE_SETTLE_EPS_U, GENIE_SETTLE_EPS_V,
     GENIE_SETTLE_TAU_99, GENIE_U_MINIMIZED, GENIE_U_RESTORED, GenieClickBounceFilter,
     GenieClickIntent, GenieCloakPath, GenieDeferredCommand, GenieFlip, GenieHandoffFlags,
@@ -131,10 +134,12 @@ pub use genie_fsm::{
     GenieWindowFsm, SC_RESTORE_PRINTWINDOW_LOCKOUT_MS, SNAPSHOT_DEAD_RATIO_PCT,
     SNAPSHOT_MIN_FRAME_PX, SNAPSHOT_PROBE_GRID, SNAPSHOT_STUB_EXCLUDE_H_PX,
     SNAPSHOT_STUB_EXCLUDE_W_PX, SnapshotVerdict, WindowSnapshotProbe, critically_damped_step,
-    evaluate_window_snapshot, genie_cubic_bezier_eval, genie_forward_curve, genie_reversal_omega,
-    genie_reversal_settle_duration, global_genie_click_bounce_filter_accept, global_genie_registry,
-    is_valid_window_snapshot, is_valid_window_snapshot_with, probe_window_for_snapshot,
-    resolve_dock_click_genie_intent, window_snapshot_body_is_dead,
+    current_focus_intent_gen, evaluate_window_snapshot, genie_cubic_bezier_eval,
+    genie_forward_curve, genie_reversal_omega, genie_reversal_settle_duration,
+    global_focus_intent_clock, global_genie_click_bounce_filter_accept, global_genie_registry,
+    is_focus_intent_current, is_valid_window_snapshot, is_valid_window_snapshot_with,
+    next_focus_intent_gen, probe_window_for_snapshot, resolve_dock_click_genie_intent,
+    resolve_dock_click_genie_intent_with_clock, window_snapshot_body_is_dead,
     window_snapshot_dead_sample_counts,
 };
 pub use genie_hook::{
@@ -197,6 +202,9 @@ pub use logger::{
 pub use monitor_topology::{
     DockEdge, DockMigrationAction, DockMigrationConfig, DockMigrationController,
     DockMigrationInput, DockMigrationPhase, MonitorTopology,
+};
+pub use process_monitor::{
+    MAX_PIDS_PER_SHARD, ProcessExitCallback, ProcessExitMonitor, is_process_alive,
 };
 pub use raii::{
     DirChangeWatcher, OwnedCoTaskMemPtr, OwnedCoTaskMemPwstr, OwnedCompatDc, OwnedHBitmap,
@@ -261,11 +269,11 @@ pub use window_tracker::{
     DEFAULT_WINDOW_RESIZE_MIN_MS, DesktopWindowPlacement, DockAppEntry, DockDodgeContext,
     DockOrderTracker, DockSnapshot, DockWindowItem, DodgeWindowCandidate, ForegroundInfo,
     ForegroundWindowProps, FullscreenMonitorWindow, HSHELL_FLASH_CODE, ImmersiveHideInput,
-    MonitorWindowMode,
-    MonitorWindowProbe, OFFICIAL_WINDOW_RESIZE_SEC_PER_150PX, PinnedShortcut, RunningWindowInfo,
-    ScreenRectPx, ShortcutTargetMeta, SystemStatus, TrayHoverWinEventCallback,
-    WINEVENT_FRAME_COALESCE_MS, WinEventFrameCoalescer,
-    WindowFilterInput, WindowFlashEvent, WindowResizeAnimator, WindowTracker,
+    MonitorWindowMode, MonitorWindowProbe, OFFICIAL_WINDOW_RESIZE_SEC_PER_150PX, PinnedShortcut,
+    RunningWindowInfo, ScreenRectPx, ShortcutTargetMeta, SystemStatus, TrackedWindowRecord,
+    TrayHoverWinEventCallback, WINEVENT_FRAME_COALESCE_MS, WinEventFrameCoalescer,
+    WindowFilterInput, WindowFlashEvent, WindowLifecycleCallback, WindowLifecycleEvent,
+    WindowRegistry, WindowResizeAnimator, WindowTracker, WindowUpsertOutcome,
     activate_or_toggle_app, apply_window_placement_on_usable_desktop, best_pinned_match,
     canonical_app_family_stem, classify_monitor_window_modes, close_all_windows,
     close_all_windows_for_app_hwnd, compute_usable_desktop_window_rect,
@@ -287,21 +295,21 @@ pub use window_tracker::{
     is_primary_monitor_fullscreen, is_shell_desktop_or_taskbar_class, is_shell_flash_code,
     is_taskbar_eligible_window, is_taskbar_eligible_window_with_props,
     is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
-    is_window_movesize_active, launch_new_window, launch_path_deelevated,
-    load_pinned_taskbar_shortcuts, merge_pinned_and_running, minimize_all_windows,
-    minimize_all_windows_for_app_hwnd, normalize_helper_exe_path, normalize_path_key,
-    pinned_match_score, probe_foreground_window_mode, query_active_focus_monitor,
-    query_immersive_hide_snapshot, query_monitor_window_modes, query_primary_usable_desktop_rect,
-    query_should_dodge_maximized_windows, query_should_dodge_windows,
-    query_usable_desktop_rect_for_hwnd, query_usable_desktop_rect_for_hwnd_on_active_dock,
-    quit_app, quit_pids_safely, rect_covers_monitor, rect_covers_monitor_with_tolerance,
-    rect_overlaps_dock_resting_zone, rect_spans_workarea_height, resolve_flash_event_for_snapshot,
-    resolve_shortcut_target_meta, restore_window_preserve_others, select_next_cycle_window,
-    set_tray_hover_winevent_watch, should_accept_winevent_entry,
-    should_dispatch_tray_hover_winevent, squirrel_stub_matches,
-    take_external_foreground_zorder_dirty,
-    take_foreground_location_dirty, take_pending_genie_recapture_hwnd, usable_desktop_rect,
-    usable_desktop_rect_for_monitor,
+    is_window_movesize_active, launch_new_window, launch_new_window_with_result,
+    launch_path_deelevated, launch_path_deelevated_with_result, load_pinned_taskbar_shortcuts,
+    merge_pinned_and_running, minimize_all_windows, minimize_all_windows_for_app_hwnd,
+    normalize_helper_exe_path, normalize_path_key, pinned_match_score,
+    probe_foreground_window_mode, promote_launched_window_to_foreground,
+    query_active_focus_monitor, query_immersive_hide_snapshot, query_monitor_window_modes,
+    query_primary_usable_desktop_rect, query_should_dodge_maximized_windows,
+    query_should_dodge_windows, query_usable_desktop_rect_for_hwnd,
+    query_usable_desktop_rect_for_hwnd_on_active_dock, quit_app, quit_pids_safely,
+    rect_covers_monitor, rect_covers_monitor_with_tolerance, rect_overlaps_dock_resting_zone,
+    rect_spans_workarea_height, resolve_flash_event_for_snapshot, resolve_shortcut_target_meta,
+    restore_window_preserve_others, select_next_cycle_window, set_tray_hover_winevent_watch,
+    should_accept_winevent_entry, should_dispatch_tray_hover_winevent, squirrel_stub_matches,
+    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
+    take_pending_genie_recapture_hwnd, usable_desktop_rect, usable_desktop_rect_for_monitor,
 };
 
 /// Unified error type returned by `shell-win32` operations.

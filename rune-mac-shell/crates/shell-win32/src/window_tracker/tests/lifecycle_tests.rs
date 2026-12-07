@@ -325,15 +325,17 @@ fn tracker_wnd_proc_survives_reentrant_destroy_and_callback_panic_without_uaf() 
             }
         })),
         on_flash: None,
+        on_lifecycle: None,
         refresh_pending: Arc::new(AtomicBool::new(false)),
         inner: RefCell::new(TrackerMutableState {
             pinned: Vec::new(),
+            registry: WindowRegistry::new(),
             order_tracker: DockOrderTracker::new(),
             flashing_hwnds: HashSet::new(),
+            pending_single_reprobes: HashSet::new(),
+            last_emitted_fg_hwnd: 0,
             timer_armed: false,
             shell_change_timer_armed: false,
-            lifecycle_timer_armed: false,
-            lifecycle_trailing_dirty: false,
             frame_coalescer: WinEventFrameCoalescer::default(),
             geometry_coalescer: GeometryCoalescer::default(),
             last_geometry_rects: HashMap::new(),
@@ -491,15 +493,17 @@ fn hshell_flash_distinguishes_0x8006_from_plain_redraw_and_emits_on_flash_callba
         on_flash: Some(Arc::new(move |ev: &WindowFlashEvent| {
             received_cb.lock().unwrap().push(ev.clone());
         })),
+        on_lifecycle: None,
         refresh_pending: Arc::new(AtomicBool::new(false)),
         inner: RefCell::new(TrackerMutableState {
             pinned: Vec::new(),
+            registry: WindowRegistry::new(),
             order_tracker: DockOrderTracker::new(),
             flashing_hwnds: HashSet::new(),
+            pending_single_reprobes: HashSet::new(),
+            last_emitted_fg_hwnd: 0,
             timer_armed: false,
             shell_change_timer_armed: false,
-            lifecycle_timer_armed: false,
-            lifecycle_trailing_dirty: false,
             frame_coalescer: WinEventFrameCoalescer::default(),
             geometry_coalescer: GeometryCoalescer::default(),
             last_geometry_rects: HashMap::new(),
@@ -672,5 +676,310 @@ fn tracker_merges_rapid_minimize_and_foreground_winevents_into_single_callback()
     );
     assert_eq!(geo_hits.load(Ordering::Acquire), before + 1);
     drop(tracker);
+}
+
+#[test]
+fn window_registry_incremental_mutations_and_stable_ordering() {
+    let mk_rec = |hwnd: isize, pid: u32, title: &str, exe: &str| TrackedWindowRecord {
+        info: RunningWindowInfo {
+            hwnd,
+            app_id: exe.to_lowercase(),
+            window_aumid: None,
+            process_aumid: None,
+            title: title.into(),
+            app_name: title.into(),
+            exe_path: Some(PathBuf::from(exe)),
+            profile_directory: None,
+            is_minimized: false,
+        },
+        pid,
+        exe_key: Some(exe.to_lowercase()),
+        aumid_key: None,
+    };
+
+    let mut reg = WindowRegistry::new();
+    assert!(reg.is_empty());
+
+    // Initial baseline sync
+    let (added, removed) = reg.replace_all(vec![
+        mk_rec(0x100, 10, "Alpha", r"C:\Apps\alpha.exe"),
+        mk_rec(0x200, 20, "Beta", r"C:\Apps\beta.exe"),
+    ]);
+    assert_eq!(added.len(), 2);
+    assert!(removed.is_empty());
+    assert_eq!(reg.hwnds(), vec![0x100, 0x200]);
+
+    // O(1) upsert new window & no-op duplicate
+    assert_eq!(
+        reg.upsert(mk_rec(0x300, 30, "Gamma", r"C:\Apps\gamma.exe")),
+        (true, true)
+    );
+    assert_eq!(
+        reg.upsert(mk_rec(0x300, 30, "Gamma", r"C:\Apps\gamma.exe")),
+        (false, false)
+    );
+    assert_eq!(reg.hwnds(), vec![0x100, 0x200, 0x300]);
+
+    // O(1) title & minimized updates
+    assert!(reg.update_title(0x200, "Beta - Editing".into()));
+    assert!(!reg.update_title(0x200, "Beta - Editing".into()));
+    assert!(reg.update_minimized(0x200, true));
+    assert!(!reg.update_minimized(0x200, true));
+    let beta = reg.get(0x200).expect("beta tracked");
+    assert_eq!(beta.info.title, "Beta - Editing");
+    assert!(beta.info.is_minimized);
+
+    // O(1) removal preserves remaining deterministic order
+    let removed_rec = reg.remove(0x200).expect("beta removed");
+    assert_eq!(removed_rec.pid, 20);
+    assert!(reg.remove(0x200).is_none());
+    assert_eq!(reg.hwnds(), vec![0x100, 0x300]);
+
+    // Reconciliation replace_all preserves order_seq for survivors and reports diff
+    let (added2, removed2) = reg.replace_all(vec![
+        mk_rec(0x300, 30, "Gamma", r"C:\Apps\gamma.exe"),
+        mk_rec(0x100, 10, "Alpha", r"C:\Apps\alpha.exe"),
+        mk_rec(0x400, 40, "Delta", r"C:\Apps\delta.exe"),
+    ]);
+    assert_eq!(added2.len(), 1);
+    assert_eq!(added2[0].info.hwnd, 0x400);
+    assert!(removed2.is_empty());
+    assert_eq!(
+        reg.hwnds(),
+        vec![0x100, 0x300, 0x400],
+        "surviving windows must keep original discovery order regardless of input slice order"
+    );
+}
+
+#[test]
+fn tracker_wnd_proc_emits_lifecycle_destroyed_and_foreground_incrementally() {
+    use windows::Win32::UI::WindowsAndMessaging::HSHELL_WINDOWDESTROYED;
+
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let class_name = w!("RuneMacShellWindowTracker");
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(tracker_wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = RegisterClassExW(&wc);
+    }
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name,
+            w!("LifecycleEventTest"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW(LifecycleEventTest)")
+    };
+
+    let events = Arc::new(Mutex::new(Vec::<WindowLifecycleEvent>::new()));
+    let events_cb = Arc::clone(&events);
+    let synthetic_shellhook = WM_USER + 0x556;
+
+    let mut registry = WindowRegistry::new();
+    let _ = registry.upsert(TrackedWindowRecord {
+        info: RunningWindowInfo {
+            hwnd: 0x2222,
+            app_id: "demo.app".into(),
+            window_aumid: None,
+            process_aumid: None,
+            title: "Demo".into(),
+            app_name: "Demo".into(),
+            exe_path: Some(PathBuf::from(r"C:\Apps\demo.exe")),
+            profile_directory: None,
+            is_minimized: false,
+        },
+        pid: 4242,
+        exe_key: Some(r"c:\apps\demo.exe".into()),
+        aumid_key: None,
+    });
+
+    let state = Rc::new(TrackerWindowState {
+        wm_shellhook: synthetic_shellhook,
+        snapshot: Arc::new(RwLock::new(DockSnapshot::default())),
+        on_change: None,
+        on_geometry_change: None,
+        on_shell_change: None,
+        on_flash: None,
+        on_lifecycle: Some(Arc::new(move |ev: &WindowLifecycleEvent| {
+            events_cb.lock().unwrap().push(ev.clone());
+        })),
+        refresh_pending: Arc::new(AtomicBool::new(false)),
+        inner: RefCell::new(TrackerMutableState {
+            pinned: Vec::new(),
+            registry,
+            order_tracker: DockOrderTracker::new(),
+            flashing_hwnds: HashSet::new(),
+            pending_single_reprobes: HashSet::new(),
+            last_emitted_fg_hwnd: 0,
+            timer_armed: false,
+            shell_change_timer_armed: false,
+            frame_coalescer: WinEventFrameCoalescer::default(),
+            geometry_coalescer: GeometryCoalescer::default(),
+            last_geometry_rects: HashMap::new(),
+        }),
+    });
+
+    unsafe {
+        store_tracker_state(hwnd, Rc::clone(&state));
+        // 1. HSHELL_WINDOWDESTROYED removes 0x2222 in O(1) and emits Destroyed immediately.
+        let _ = tracker_wnd_proc(
+            hwnd,
+            synthetic_shellhook,
+            WPARAM(HSHELL_WINDOWDESTROYED as usize),
+            LPARAM(0x2222),
+        );
+        assert!(!state.inner.borrow().registry.contains(0x2222));
+
+        // 2. EVENT_SYSTEM_FOREGROUND emits ForegroundChanged immediately without waiting 16ms.
+        let _ = tracker_wnd_proc(
+            hwnd,
+            WM_TRACKER_WINEVENT,
+            WPARAM(EVENT_SYSTEM_FOREGROUND as usize),
+            LPARAM(0x3333),
+        );
+        let _ = DestroyWindow(hwnd);
+    }
+
+    let got = events.lock().unwrap();
+    assert_eq!(
+        got.as_slice(),
+        &[
+            WindowLifecycleEvent::Destroyed {
+                hwnd: 0x2222,
+                pid: 4242,
+            },
+            WindowLifecycleEvent::ForegroundChanged {
+                hwnd: 0x3333,
+                pid: 0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn uwp_application_frame_host_reprobe_identity_resolution_emits_shown_again() {
+    let events = Arc::new(Mutex::new(Vec::<WindowLifecycleEvent>::new()));
+    let events_cb = Arc::clone(&events);
+
+    let state = TrackerWindowState {
+        wm_shellhook: 0,
+        snapshot: Arc::new(RwLock::new(DockSnapshot::default())),
+        on_change: None,
+        on_geometry_change: None,
+        on_shell_change: None,
+        on_flash: None,
+        on_lifecycle: Some(Arc::new(move |ev: &WindowLifecycleEvent| {
+            events_cb.lock().unwrap().push(ev.clone());
+        })),
+        refresh_pending: Arc::new(AtomicBool::new(false)),
+        inner: RefCell::new(TrackerMutableState {
+            pinned: Vec::new(),
+            registry: WindowRegistry::new(),
+            order_tracker: DockOrderTracker::new(),
+            flashing_hwnds: HashSet::new(),
+            pending_single_reprobes: HashSet::new(),
+            last_emitted_fg_hwnd: 0,
+            timer_armed: false,
+            shell_change_timer_armed: false,
+            frame_coalescer: WinEventFrameCoalescer::default(),
+            geometry_coalescer: GeometryCoalescer::default(),
+            last_geometry_rects: HashMap::new(),
+        }),
+    };
+
+    let host_record = TrackedWindowRecord {
+        info: RunningWindowInfo {
+            hwnd: 0x4444,
+            app_id: r"c:\windows\system32\applicationframehost.exe".into(),
+            window_aumid: None,
+            process_aumid: None,
+            title: "Calculator".into(),
+            app_name: "ApplicationFrameHost".into(),
+            exe_path: Some(PathBuf::from(r"C:\Windows\System32\ApplicationFrameHost.exe")),
+            profile_directory: None,
+            is_minimized: false,
+        },
+        pid: 1000,
+        exe_key: Some(r"c:\windows\system32\applicationframehost.exe".into()),
+        aumid_key: None,
+    };
+
+    // 1. Initial SHOW before child CoreWindow attaches emits initial host Shown.
+    let o1 = super::events::apply_single_hwnd_record(&state, host_record.clone());
+    assert!(o1.was_new && o1.changed && !o1.identity_changed);
+
+    // 2. Title-only update with unchanged identity must NOT emit a redundant Shown.
+    let mut title_only = host_record;
+    title_only.info.title = "Calculator - Standard".into();
+    let o2 = super::events::apply_single_hwnd_record(&state, title_only);
+    assert!(!o2.was_new && o2.changed && !o2.identity_changed);
+    assert_eq!(events.lock().unwrap().len(), 1);
+
+    // 3. 60ms single-HWND re-probe resolves child CoreWindow -> real UWP PID/EXE/AUMID;
+    //    must emit a second WindowLifecycleEvent::Shown so LaunchTransactionManager matches!
+    let uwp_record = TrackedWindowRecord {
+        info: RunningWindowInfo {
+            hwnd: 0x4444,
+            app_id: "microsoft.windowscalculator_8wekyb3d8bbwe!app".into(),
+            window_aumid: None,
+            process_aumid: Some("microsoft.windowscalculator_8wekyb3d8bbwe!app".into()),
+            title: "Calculator - Standard".into(),
+            app_name: "CalculatorApp".into(),
+            exe_path: Some(PathBuf::from(
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator\CalculatorApp.exe",
+            )),
+            profile_directory: None,
+            is_minimized: false,
+        },
+        pid: 5678,
+        exe_key: Some(
+            r"c:\program files\windowsapps\microsoft.windowscalculator\calculatorapp.exe".into(),
+        ),
+        aumid_key: Some("microsoft.windowscalculator_8wekyb3d8bbwe!app".into()),
+    };
+    let o3 = super::events::apply_single_hwnd_record(&state, uwp_record);
+    assert!(!o3.was_new && o3.changed && o3.identity_changed);
+
+    let got = events.lock().unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got[0],
+        WindowLifecycleEvent::Shown {
+            hwnd: 0x4444,
+            pid: 1000,
+            exe_key: Some(r"c:\windows\system32\applicationframehost.exe".into()),
+            aumid_key: None,
+        }
+    );
+    assert_eq!(
+        got[1],
+        WindowLifecycleEvent::Shown {
+            hwnd: 0x4444,
+            pid: 5678,
+            exe_key: Some(
+                r"c:\program files\windowsapps\microsoft.windowscalculator\calculatorapp.exe"
+                    .into()
+            ),
+            aumid_key: Some("microsoft.windowscalculator_8wekyb3d8bbwe!app".into()),
+        }
+    );
 }
 

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::window_tracker::PinnedShortcut;
 
@@ -518,7 +519,8 @@ fn recent_app_store_mru_dedup_pin_exclusion_and_persistence() {
     let ids: Vec<&str> = store.recents().iter().map(|r| r.app_id.as_str()).collect();
     assert_eq!(ids, vec!["APP.2", "app.4", "app.3"]);
 
-    // Roundtrip from disk preserves order & metadata.
+    // Roundtrip from disk preserves order & metadata after explicit flush.
+    store.flush().expect("flush should persist debounced recents");
     let reloaded = RecentAppStore::load_or_empty_at(recents_path.clone());
     assert_eq!(reloaded.recents(), store.recents());
 
@@ -543,12 +545,77 @@ fn recent_app_store_mru_dedup_pin_exclusion_and_persistence() {
     assert_eq!(store.recents().len(), 1);
     assert_eq!(store.recents()[0].app_id, "app.3");
 
-    // Clear and verify disk roundtrip.
+    // Clear and verify disk roundtrip after explicit flush.
     assert!(store.clear().unwrap());
     assert!(!store.clear().unwrap());
+    store.flush().expect("flush after clear should persist");
     let after_clear = RecentAppStore::load_or_empty_at(recents_path.clone());
     assert!(after_clear.recents().is_empty());
 
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn recent_app_store_async_debounced_coalesces_and_flushes_on_drop() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rune-mac-shell-recent-async-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let recents_path = tmp_dir.join("dock_recents.json");
+
+    let mk_rec = |id: &str, title: &str| RecentAppRecord {
+        app_id: id.into(),
+        title: title.into(),
+        exe_path: Some(PathBuf::from(format!(r"C:\Apps\{id}.exe"))),
+        launch_path: Some(PathBuf::from(format!(r"C:\Apps\{id}.exe"))),
+    };
+
+    // 1. Rapid `record_quit` calls must NOT synchronously write to disk on the calling thread,
+    //    and must flush cleanly on Drop even before the debounce window expires.
+    {
+        let mut store =
+            RecentAppStore::load_or_empty_with_debounce(recents_path.clone(), Duration::from_secs(5));
+        assert!(store.record_quit(mk_rec("a", "App A"), &[]).unwrap());
+        assert!(store.record_quit(mk_rec("b", "App B"), &[]).unwrap());
+        assert!(
+            !recents_path.exists(),
+            "record_quit must be non-blocking and defer disk I/O to the background debounce writer"
+        );
+    }
+    let after_drop = RecentAppStore::load_or_empty_at(recents_path.clone());
+    let ids: Vec<&str> = after_drop.recents().iter().map(|r| r.app_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["b", "a"],
+        "dropping RecentAppStore must flush coalesced pending recents to disk"
+    );
+
+    // 2. Short debounce window persists automatically in the background without calling flush().
+    let _ = std::fs::remove_file(&recents_path);
+    let mut store = RecentAppStore::load_or_empty_with_debounce(
+        recents_path.clone(),
+        Duration::from_millis(60),
+    );
+    assert!(store.record_quit(mk_rec("c", "App C"), &[]).unwrap());
+    assert!(store.record_quit(mk_rec("d", "App D"), &[]).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !recents_path.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(recents_path.exists(), "background writer must persist after debounce window");
+    let reloaded = RecentAppStore::load_or_empty_at(recents_path.clone());
+    let ids: Vec<&str> = reloaded.recents().iter().map(|r| r.app_id.as_str()).collect();
+    assert_eq!(ids, vec!["d", "c"]);
+
+    // 3. `save_now()` immediately persists synchronously.
+    assert!(store.remove("d").unwrap());
+    store.save_now().expect("save_now should persist synchronously");
+    let reloaded2 = RecentAppStore::load_or_empty_at(recents_path.clone());
+    let ids2: Vec<&str> = reloaded2.recents().iter().map(|r| r.app_id.as_str()).collect();
+    assert_eq!(ids2, vec!["c"]);
+
+    drop(store);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
