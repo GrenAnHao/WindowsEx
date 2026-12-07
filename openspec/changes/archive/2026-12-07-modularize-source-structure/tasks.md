@@ -34,4 +34,4 @@
 ## 6. 验证与归档
 
 - [x] 6.1 Level 3 门禁：`cargo gc clippy --workspace --all-targets -- -D warnings`、`cargo gc test --workspace`、`cargo gc build --workspace --release --target-dir target\release-verify`。验证：结果写入合并说明；已知无关失败 `query_user_notification_state_returns_valid_enum_and_wires_policy` 单独标注。
-- [ ] 6.2 `openspec validate modularize-source-structure --strict` 通过，用户确认后归档。验证：`openspec/specs/workspace-structure/spec.md` 出现新要求，生产文件上限为 1,000 行。
+- [x] 6.2 `openspec validate modularize-source-structure --strict` 通过，用户确认后归档。验证：`openspec/specs/workspace-structure/spec.md` 出现新要求，生产文件上限为 1,000 行。
