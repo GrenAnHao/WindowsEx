@@ -74,9 +74,10 @@ pub use dock_click::{
     Win32WindowActionOps, WindowActionOps, all_hidden_app_hwnds, clear_app_hidden_hwnds,
     collect_dock_windows_for_app, decide_dock_click, execute_atomic_restore_via_window_ops,
     execute_dock_click, format_launch_file_arguments, hidden_app_hwnds, is_hwnd_app_hidden,
-    minimize_foreground_app_windows, open_files_with_app, order_minimize_hwnds_secondary_first,
-    prune_dead_app_hidden_hwnds, record_app_hidden_hwnds, restore_all_app_hidden_windows,
-    restore_minimized_window_atomic, restore_minimized_window_atomic_with, restore_or_reopen_hwnd,
+    launch_reopen_fallback, minimize_foreground_app_windows, open_files_with_app,
+    order_minimize_hwnds_secondary_first, prune_dead_app_hidden_hwnds, record_app_hidden_hwnds,
+    restore_all_app_hidden_windows, restore_minimized_window_atomic,
+    restore_minimized_window_atomic_with, restore_or_reopen_hwnd, try_activate_restored_hwnd,
 };
 pub use dock_store::{
     APPS_LAUNCHER_APP_ID, AppsRecentRecord, AppsRecentStore, AsyncRecycleBinWatcher,

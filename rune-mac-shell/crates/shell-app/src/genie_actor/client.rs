@@ -11,7 +11,9 @@ use shell_win32::{
     global_genie_registry, is_valid_window_snapshot_with, minimize_window, next_focus_intent_gen,
 };
 
-use super::routing::{minimize_hwnd_group, restore_with_focus_gate, run_unhide_handoff_gated};
+use super::routing::{
+    minimize_hwnd_group, restore_sync_with_focus_gate, run_unhide_handoff_gated,
+};
 use super::runtime_loop;
 
 pub(super) const PRE_CAPTURE_THROTTLE: Duration = Duration::from_millis(2500);
@@ -256,7 +258,7 @@ impl GenieActorClient {
     ) {
         if reduce_motion || self.are_animations_disabled() {
             let _min_anim = MinAnimateSuppressor::acquire();
-            restore_with_focus_gate(hwnd, relaunch_path.as_deref(), focus_gen);
+            restore_sync_with_focus_gate(hwnd, relaunch_path.as_deref(), focus_gen);
             return;
         }
         let icon_rect = to_genie_rect(icon_rect_px);
@@ -272,7 +274,7 @@ impl GenieActorClient {
         }) {
             eprintln!("[shell-app] genie restore queue busy ({err}); restoring directly");
             let _min_anim = MinAnimateSuppressor::acquire();
-            restore_with_focus_gate(hwnd, fallback_relaunch.as_deref(), focus_gen);
+            restore_sync_with_focus_gate(hwnd, fallback_relaunch.as_deref(), focus_gen);
         }
     }
 

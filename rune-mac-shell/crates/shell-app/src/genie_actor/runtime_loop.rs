@@ -23,7 +23,7 @@ use super::client::{GenieActorCmd, PreCaptureGate, pre_capture_gate, store_gated
 use super::routing::{
     DELAYED_PRE_CAPTURE_DELAY, GENIE_FSM_IDLE_GRACE, GenieOverlayLifecycle, GenieSessionCommand,
     PERIODIC_DEAD_HWND_PRUNE_INTERVAL, PRE_CAPTURE_PRUNE_LIMIT, SELF_MINIMIZE_SUPPRESS_WINDOW,
-    compute_next_actor_deadline, minimize_hwnd_group, restore_with_focus_gate,
+    compute_next_actor_deadline, minimize_hwnd_group, restore_sync_with_focus_gate,
     run_unhide_handoff_gated,
 };
 use super::session::ActiveGenieSession;
@@ -216,7 +216,7 @@ impl ActorRuntimeState {
                 if anim_disabled || reduce_motion {
                     {
                         let _min_anim = MinAnimateSuppressor::acquire();
-                        restore_with_focus_gate(hwnd, relaunch_path.as_deref(), focus_gen);
+                        restore_sync_with_focus_gate(hwnd, relaunch_path.as_deref(), focus_gen);
                     }
                     self.cache
                         .lock()

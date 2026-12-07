@@ -13,14 +13,24 @@ use shell_win32::{
     GenieTarget, GenieWin32Command, resolve_dock_click_genie_intent_with_clock,
 };
 
+/// Shared DWM flushes waited after presenting Frame 0 before cloaking/minimizing the live
+/// target window (`WS_EX_NOREDIRECTIONBITMAP` DComp composition margin).
+pub(crate) const FRAME0_REQUIRED_DWM_FLUSHES: u8 = 2;
+
+/// Shared DWM flushes held over a freshly uncloaked Path A window before hiding the Genie sheet
+/// (matches the legacy `DwmFlush()` tail guarantee cleanly without blocking other concurrent slots).
+pub(crate) const POST_UNCLOAK_REQUIRED_DWM_FLUSHES: u8 = 2;
+
 /// Non-blocking Frame-0 VBlank / DWM-flush synchronization gate per active Genie slot.
 ///
 /// Preserves the zero-flicker minimize invariant without stalling any other concurrent slot:
 /// - A newly opened slot whose real window is still visible (`waits_vblank_after_frame0 == true`)
-///   starts in [`Self::WaitingFirstFlush`]. Its Frame 0 overlay is already presented and shown by
-///   `open_slot`; the real window stays visible through the rest of this tick.
-/// - At the end of the tick, the shared frame pacer performs a single `DwmFlush` for all active
-///   slots, then promotes every `WaitingFirstFlush` slot to [`Self::ReadyToRunAfterFlush`].
+///   starts in [`Self::WaitingFlush`] (`remaining = FRAME0_REQUIRED_DWM_FLUSHES`). Its Frame 0
+///   overlay is already presented and shown by `open_slot`; the real window stays visible until
+///   DWM flushes finish composing Frame 0.
+/// - At the end of each tick, the shared frame pacer performs a single `DwmFlush` for all active
+///   slots and decrements `remaining`; once it reaches `0`, it promotes to
+///   [`Self::ReadyToRunAfterFlush`].
 /// - At the start of the next tick, `ReadyToRunAfterFlush` runs `on_after_frame0` (cloaking or
 ///   minimizing the real window underneath the already-composited Frame 0) and transitions to
 ///   [`Self::Done`], allowing normal frame advancement.
@@ -28,9 +38,10 @@ use shell_win32::{
 pub(crate) enum Frame0Gate {
     /// Slot is ready for normal frame-by-frame ticking (already flushed or started iconic).
     Done,
-    /// Frame 0 was presented during the current tick; wait for the shared end-of-frame DWM flush.
-    WaitingFirstFlush,
-    /// The shared DWM flush after Frame 0 completed; run `on_after_frame0` before ticking Frame 1.
+    /// Frame 0 was presented; wait `remaining` shared end-of-frame DWM flushes before hiding the
+    /// real window.
+    WaitingFlush { remaining: u8 },
+    /// The shared DWM flushes after Frame 0 completed; run `on_after_frame0` before ticking Frame 1.
     ReadyToRunAfterFlush,
 }
 
@@ -38,7 +49,9 @@ impl Frame0Gate {
     #[inline]
     pub(crate) const fn for_new_session(waits_vblank_after_frame0: bool) -> Self {
         if waits_vblank_after_frame0 {
-            Self::WaitingFirstFlush
+            Self::WaitingFlush {
+                remaining: FRAME0_REQUIRED_DWM_FLUSHES,
+            }
         } else {
             Self::Done
         }
@@ -47,7 +60,7 @@ impl Frame0Gate {
     /// Returns `true` when the shared end-of-frame pacer must request a `DwmFlush`.
     #[inline]
     pub(crate) const fn needs_dwm_flush(self) -> bool {
-        matches!(self, Self::WaitingFirstFlush)
+        matches!(self, Self::WaitingFlush { .. })
     }
 
     /// Consumes the ready-to-cloak latch at the start of the frame following Frame 0's flush.
@@ -61,11 +74,64 @@ impl Frame0Gate {
         }
     }
 
-    /// Advances `WaitingFirstFlush -> ReadyToRunAfterFlush` after the shared end-of-frame pace.
+    /// Advances `WaitingFlush { remaining }` across shared end-of-frame `DwmFlush` paces until
+    /// promoting to `ReadyToRunAfterFlush`.
     #[inline]
     pub(crate) fn on_shared_frame_paced(&mut self) {
-        if *self == Self::WaitingFirstFlush {
-            *self = Self::ReadyToRunAfterFlush;
+        if let Self::WaitingFlush { remaining } = self {
+            if *remaining > 1 {
+                *remaining -= 1;
+            } else {
+                *self = Self::ReadyToRunAfterFlush;
+            }
+        }
+    }
+}
+
+/// Non-blocking post-uncloak DWM composition gate holding the opaque `u = 0.0` Genie sheet for
+/// [`POST_UNCLOAK_REQUIRED_DWM_FLUSHES`] DWM flushes after `release_cloak()` so the overlay never
+/// disappears before DWM recomposes the real uncloaked window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FinishFlushGate {
+    flushes_remaining: u8,
+    safety_ticks_left: u8,
+}
+
+impl FinishFlushGate {
+    #[inline]
+    pub(crate) fn arm(&mut self, required_flushes: u8) {
+        self.flushes_remaining = required_flushes;
+        self.safety_ticks_left = required_flushes.saturating_mul(2).max(2);
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.flushes_remaining = 0;
+        self.safety_ticks_left = 0;
+    }
+
+    #[inline]
+    pub(crate) const fn is_active(&self) -> bool {
+        self.flushes_remaining > 0 && self.safety_ticks_left > 0
+    }
+
+    /// Advances one frame tick; returns `true` once required DWM flushes (or safety cap) complete
+    /// and clears the gate.
+    #[inline]
+    pub(crate) fn advance_on_tick(&mut self, dwm_flushed: bool) -> bool {
+        if !self.is_active() {
+            self.clear();
+            return true;
+        }
+        if dwm_flushed && self.flushes_remaining > 0 {
+            self.flushes_remaining -= 1;
+        }
+        self.safety_ticks_left = self.safety_ticks_left.saturating_sub(1);
+        if self.flushes_remaining == 0 || self.safety_ticks_left == 0 {
+            self.clear();
+            true
+        } else {
+            false
         }
     }
 }

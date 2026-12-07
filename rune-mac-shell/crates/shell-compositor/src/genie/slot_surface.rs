@@ -20,8 +20,8 @@ use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GW_HWNDPREV, GetWindow, GetWindowThreadProcessId, HMENU,
-    IsWindowVisible, LWA_ALPHA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WS_POPUP,
+    HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WS_POPUP,
 };
 use windows_core::w;
 
@@ -57,6 +57,38 @@ fn is_overlay_above_external_windows(hwnd: HWND) -> bool {
         return false;
     }
     true
+}
+
+fn is_overlay_in_expected_z_order(overlay_hwnd: HWND, z_after: HWND) -> bool {
+    if z_after == HWND_TOPMOST {
+        return is_overlay_above_external_windows(overlay_hwnd);
+    }
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let mut cur = overlay_hwnd;
+    for _ in 0..8 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            return false;
+        };
+        if prev == z_after {
+            return true;
+        }
+        if prev.0.is_null() || prev == cur || prev == overlay_hwnd {
+            return false;
+        }
+        cur = prev;
+        if unsafe { !IsWindowVisible(prev).as_bool() } {
+            continue;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(prev, Some(&mut pid));
+        }
+        if pid != 0 && pid == self_pid {
+            continue;
+        }
+        return false;
+    }
+    false
 }
 
 /// Lightweight per-window GPU overlay surface sharing a parent [`GenieGpuPipeline`].
@@ -160,10 +192,10 @@ impl GenieSlotSurface {
     }
 
     pub(super) fn ensure_z_order(&self, insert_after_hwnd: isize) {
-        if insert_after_hwnd == 0 && is_overlay_above_external_windows(self.hwnd) {
+        let z_after = resolve_overlay_z_after(insert_after_hwnd);
+        if is_overlay_in_expected_z_order(self.hwnd, z_after) {
             return;
         }
-        let z_after = resolve_overlay_z_after(insert_after_hwnd);
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,

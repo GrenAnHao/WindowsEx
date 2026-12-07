@@ -10,9 +10,9 @@ use shell_compositor::{GenieRect, GpuGenieCompositor};
 use shell_win32::{
     GenieRegistry, GenieSnapshotCache, GenieTarget, MinAnimateSuppressor, Win32WindowActionOps,
     WindowActionOps, WindowBgraSnapshot, focus_specific_hwnd, global_focus_intent_clock,
-    is_live_window, is_valid_window_snapshot_with, is_window_minimized,
+    is_live_window, is_valid_window_snapshot_with, is_window_minimized, launch_reopen_fallback,
     minimize_foreground_app_windows, minimize_window, order_minimize_hwnds_secondary_first,
-    restore_or_reopen_hwnd,
+    restore_minimized_window_atomic, restore_or_reopen_hwnd, try_activate_restored_hwnd,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
@@ -33,6 +33,9 @@ pub(super) const PATH_B_MINIMIZE_CAPTURE_TIMEOUT: Duration = Duration::from_mill
 pub(super) const MINIMIZE_SETTLE_TIMEOUT: Duration = Duration::from_millis(150);
 /// Polling interval used ONLY in emergency shutdown/error cleanup paths.
 pub(super) const MINIMIZE_SETTLE_POLL: Duration = Duration::from_millis(5);
+/// Maximum wall-clock budget to wait non-blockingly for `IsIconic(hwnd)` to clear after posting a
+/// single `WM_SYSCOMMAND(SC_RESTORE)` before invoking UIPI `ShellExecuteExW` reopen fallback.
+pub(super) const RESTORE_REOPEN_TIMEOUT: Duration = Duration::from_millis(240);
 /// Idle timeout after the last Genie animation before releasing the shared D3D11
 /// `GpuGenieCompositor` device.
 pub(super) const GENIE_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -471,10 +474,69 @@ pub(crate) fn restore_window_no_activate(hwnd: isize) {
     }
 }
 
-/// Restores `hwnd` respecting its focus-intent generation token: if `focus_gen` is still current,
-/// restores and focuses normally (`restore_or_reopen_hwnd`); otherwise restores without stealing
-/// foreground focus (`SW_SHOWNOACTIVATE`) so no minimized/invisible zombie window lingers.
-pub(super) fn restore_with_focus_gate(
+/// Issues a strictly non-blocking atomic restore (or `SW_SHOWNOACTIVATE` when `focus_gen` has
+/// already been superseded), returning `true` iff `hwnd` is already live and non-iconic. Never
+/// calls `thread::sleep` on the Genie actor loop thread.
+pub(super) fn issue_restore_non_blocking(hwnd: isize, focus_gen: u64) -> bool {
+    if hwnd == 0 || !is_live_window(hwnd) {
+        return true;
+    }
+    match evaluate_restore_focus(global_focus_intent_clock(), focus_gen) {
+        RestoreFocusDisposition::RestoreUncloakAndFocus => {
+            if let Ok(outcome) = restore_minimized_window_atomic(hwnd)
+                && outcome == shell_win32::AtomicRestoreOutcome::AlreadyRestoredFocused
+            {
+                return true;
+            }
+            try_activate_restored_hwnd(hwnd)
+        }
+        RestoreFocusDisposition::RestoreUncloakWithoutFocus => {
+            restore_window_no_activate(hwnd);
+            !is_window_minimized(hwnd)
+        }
+    }
+}
+
+/// Polls non-blockingly once per compositor frame while waiting for an async `SC_RESTORE` to leave
+/// `IsIconic(hwnd)`. Returns:
+/// - `Some(true)` once `!IsIconic` (activating `hwnd` iff `focus_gen` is still current),
+/// - `Some(false)` when `deadline` expired while still minimized (offloading any `relaunch_path`
+///   UIPI fallback onto a dedicated STA thread so the render loop never blocks),
+/// - `None` while still settling cleanly without sleeping.
+pub(super) fn poll_non_blocking_restore_settle(
+    hwnd: isize,
+    focus_gen: u64,
+    deadline: Instant,
+    now: Instant,
+    relaunch_path: Option<&Path>,
+) -> Option<bool> {
+    if hwnd == 0 || !is_live_window(hwnd) {
+        return Some(true);
+    }
+    let should_focus = evaluate_restore_focus(global_focus_intent_clock(), focus_gen).should_focus();
+    if !is_window_minimized(hwnd) {
+        if should_focus {
+            let _ = try_activate_restored_hwnd(hwnd);
+        }
+        return Some(true);
+    }
+    if now < deadline {
+        return None;
+    }
+    if should_focus && let Some(target) = relaunch_path {
+        let owned = target.to_path_buf();
+        let _ = std::thread::Builder::new()
+            .name("rune-genie-reopen".to_string())
+            .spawn(move || {
+                let _ = launch_reopen_fallback(&owned);
+            });
+    }
+    Some(false)
+}
+
+/// Synchronous restore used ONLY by emergency/abort cleanup when shutting down a broken slot so
+/// a minimized window never remains stuck behind an aborted session.
+pub(super) fn restore_sync_with_focus_gate(
     hwnd: isize,
     relaunch_path: Option<&Path>,
     focus_gen: u64,
@@ -623,7 +685,7 @@ pub(super) fn run_genie_session_bypass(
         match target {
             GenieTarget::Minimized => minimize_hwnd_group(hwnd, all_hwnds),
             GenieTarget::Restored => {
-                restore_with_focus_gate(hwnd, relaunch_path, focus_gen);
+                restore_sync_with_focus_gate(hwnd, relaunch_path, focus_gen);
             }
         }
     }

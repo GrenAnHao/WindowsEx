@@ -1091,7 +1091,18 @@ fn concurrent_minimize_a_and_restore_b_advance_in_lockstep_with_single_shared_pa
         "both concurrent slots share exactly ONE pace_frame per tick with DWM flush"
     );
 
-    // Second frame: A runs on_after_frame0 (CloakWindow) and BOTH A & B draw in the same frame.
+    // Second frame: still waiting on the 2nd shared DWM flush so DComp Frame 0 scanout finishes
+    // safely before CloakWindow hides the real window underneath.
+    sched.step_frame(1.0 / 60.0);
+    assert!(
+        !sched.events.iter().any(|e| matches!(
+            e,
+            SchedulerEvent::AfterFrame0 { hwnd, .. } if *hwnd == hwnd_a
+        )),
+        "A waits 2 shared DWM flushes before cloaking Frame 0"
+    );
+
+    // Third frame: A runs on_after_frame0 (CloakWindow) and BOTH A & B draw in the same frame.
     sched.step_frame(1.0 / 60.0);
     assert!(
         sched.events.iter().any(|e| matches!(
@@ -1099,7 +1110,7 @@ fn concurrent_minimize_a_and_restore_b_advance_in_lockstep_with_single_shared_pa
             SchedulerEvent::AfterFrame0 { hwnd, commands }
                 if *hwnd == hwnd_a && commands == &vec![GenieWin32Command::CloakWindow]
         )),
-        "A cloaks only AFTER Frame 0's shared DWM flush"
+        "A cloaks only AFTER Frame 0's shared DWM flushes"
     );
 
     // Run remaining frames until both settle independently (B finishes earlier than A).
@@ -1334,4 +1345,54 @@ fn min_animate_suppressor_refcount_stays_suppressed_while_concurrent_sessions_ov
     drop(guard_b);
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!(ops.current(), 1, "iMinAnimate restored once the last concurrent session finishes");
+}
+
+#[test]
+fn frame0_and_finish_flush_gates_enforce_multi_flush_composition_and_safety_cap() {
+    use super::routing::{issue_restore_non_blocking, poll_non_blocking_restore_settle};
+    use super::scheduler::{
+        FRAME0_REQUIRED_DWM_FLUSHES, FinishFlushGate, Frame0Gate,
+        POST_UNCLOAK_REQUIRED_DWM_FLUSHES,
+    };
+
+    let mut frame0 = Frame0Gate::for_new_session(true);
+    assert_eq!(
+        frame0,
+        Frame0Gate::WaitingFlush {
+            remaining: FRAME0_REQUIRED_DWM_FLUSHES
+        }
+    );
+    assert!(frame0.needs_dwm_flush());
+    assert!(!frame0.take_ready_after_frame0());
+    frame0.on_shared_frame_paced();
+    assert!(frame0.needs_dwm_flush(), "still waits for 2nd DWM flush");
+    assert!(!frame0.take_ready_after_frame0());
+    frame0.on_shared_frame_paced();
+    assert_eq!(frame0, Frame0Gate::ReadyToRunAfterFlush);
+    assert!(frame0.take_ready_after_frame0());
+    assert_eq!(frame0, Frame0Gate::Done);
+
+    let mut finish = FinishFlushGate::default();
+    finish.arm(POST_UNCLOAK_REQUIRED_DWM_FLUSHES);
+    assert!(finish.is_active());
+    assert!(!finish.advance_on_tick(true));
+    assert!(finish.is_active());
+    assert!(finish.advance_on_tick(true));
+    assert!(!finish.is_active());
+
+    // Even if DwmFlush repeatedly fails (`dwm_flushed == false`), safety cap guarantees release.
+    finish.arm(2);
+    for _ in 0..3 {
+        assert!(!finish.advance_on_tick(false));
+    }
+    assert!(finish.advance_on_tick(false));
+    assert!(!finish.is_active());
+
+    // Non-blocking restore primitives handle invalid HWNDs immediately with zero sleep.
+    let start = Instant::now();
+    assert!(issue_restore_non_blocking(0, 1));
+    assert_eq!(
+        poll_non_blocking_restore_settle(0, 1, start + Duration::from_millis(240), start, None),
+        Some(true)
+    );
 }

@@ -341,6 +341,19 @@ impl LiveCaptureSlot {
             cap.close();
         }
     }
+
+    /// Drains any leased frame immediately and offloads WinRT `GraphicsCaptureSession::Close` /
+    /// `Direct3D11CaptureFramePool::Close` teardown onto the MTA pool so restore handoff never
+    /// hitches on the animation compositor thread.
+    pub(super) fn close_async(&mut self) {
+        self.last_frame = None;
+        self.first_visible_latched = false;
+        self.start_attempted = false;
+        self.last_handoff_ready = false;
+        if let Some(cap) = self.capture.take() {
+            cap.close_async();
+        }
+    }
 }
 
 impl Drop for LiveCaptureSlot {

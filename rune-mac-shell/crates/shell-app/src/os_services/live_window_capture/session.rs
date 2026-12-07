@@ -273,6 +273,27 @@ impl LiveWindowCapture {
         self.direct3d_device = None;
         self.device = None;
     }
+
+    /// Stops frame delivery synchronously (`close_and_drain`) and offloads WinRT `Close()` +
+    /// COM interface release onto an MTA worker thread so render loops never stall on teardown.
+    pub fn close_async(mut self) {
+        let drained = self.mailbox.close_and_drain();
+        drop(drained);
+        if is_process_shutting_down() {
+            self.close();
+            return;
+        }
+        // SAFETY: `LiveWindowCapture` was initialized under `MtaComGuard` (`COINIT_MULTITHREADED`)
+        // using multithread-enabled D3D11 + free-threaded WGC objects, and `submit_mta` enters
+        // `MtaComGuard` before running `close()` / dropping them on an MTA worker thread.
+        struct SendWgcClose(LiveWindowCapture);
+        unsafe impl Send for SendWgcClose {}
+        let send_cap = SendWgcClose(self);
+        super::super::thread_pool::submit_mta(move || {
+            let mut wrap = send_cap;
+            wrap.0.close();
+        });
+    }
 }
 
 impl Drop for LiveWindowCapture {

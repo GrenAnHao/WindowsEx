@@ -26,5 +26,6 @@ pub use restore_ops::{
 };
 pub use win32_ops::{
     Win32WindowActionOps, collect_dock_windows_for_app, format_launch_file_arguments,
-    minimize_foreground_app_windows, open_files_with_app, restore_or_reopen_hwnd,
+    launch_reopen_fallback, minimize_foreground_app_windows, open_files_with_app,
+    restore_or_reopen_hwnd, try_activate_restored_hwnd,
 };

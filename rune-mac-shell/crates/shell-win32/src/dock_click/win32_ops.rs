@@ -401,6 +401,27 @@ fn launch_path_shell_execute(path: &Path, params: Option<&str>) -> Result<()> {
         .map_err(|e| ShellWin32Error::win32("ShellExecuteExW", e))
 }
 
+/// Non-blocking activation helper for a window that has already left `IsIconic`: returns
+/// `true` if `hwnd` is live and non-minimized (after activating it), or `false` if it is still
+/// minimized or invalid (never calls `thread::sleep`).
+pub fn try_activate_restored_hwnd(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let h = HWND(hwnd as *mut c_void);
+    if !unsafe { IsWindow(Some(h)) }.as_bool() || unsafe { IsIconic(h) }.as_bool() {
+        return false;
+    }
+    activate_non_minimized_hwnd(h);
+    true
+}
+
+/// Launches `path` via `ShellExecuteExW` as a UIPI / dead-HWND reopen fallback. Callers on
+/// time-critical render loops must invoke this from an STA background worker thread.
+pub fn launch_reopen_fallback(path: &Path) -> Result<()> {
+    launch_path_shell_execute(path, None)
+}
+
 /// Restores `hwnd` if minimized and focuses it; if `hwnd` remains `IsIconic` due to Windows UIPI
 /// (e.g., an elevated `High`-integrity app such as `Argus-admin` clicked from a `Medium`-integrity
 /// shell), falls back to launching `fallback_launch_path` so the elevated single-instance process
@@ -411,7 +432,7 @@ pub fn restore_or_reopen_hwnd(
 ) -> Result<bool> {
     if hwnd == 0 {
         if let Some(target) = fallback_launch_path {
-            launch_path_shell_execute(target, None)?;
+            launch_reopen_fallback(target)?;
             return Ok(true);
         }
         return Err(ShellWin32Error::InvalidState("null HWND".into()));
@@ -419,7 +440,7 @@ pub fn restore_or_reopen_hwnd(
     let h = HWND(hwnd as *mut c_void);
     if !unsafe { IsWindow(Some(h)) }.as_bool() {
         if let Some(target) = fallback_launch_path {
-            launch_path_shell_execute(target, None)?;
+            launch_reopen_fallback(target)?;
             return Ok(true);
         }
         return Err(ShellWin32Error::NotFound(format!(
@@ -430,8 +451,7 @@ pub fn restore_or_reopen_hwnd(
     let outcome = restore_minimized_window_atomic(hwnd)?;
 
     if outcome != AtomicRestoreOutcome::AlreadyRestoredFocused {
-        if !unsafe { IsIconic(h) }.as_bool() {
-            activate_non_minimized_hwnd(h);
+        if try_activate_restored_hwnd(hwnd) {
             return Ok(false);
         }
         // Elevated apps (e.g. `argus-admin.exe`) process `WM_SYSCOMMAND(SC_RESTORE)` asynchronously.
@@ -440,15 +460,14 @@ pub fn restore_or_reopen_hwnd(
         // or `SC_RESTORE` once the single atomic restore command has been posted.
         for _ in 0..16 {
             thread::sleep(Duration::from_millis(15));
-            if !unsafe { IsIconic(h) }.as_bool() {
-                activate_non_minimized_hwnd(h);
+            if try_activate_restored_hwnd(hwnd) {
                 return Ok(false);
             }
         }
         if unsafe { IsIconic(h) }.as_bool()
             && let Some(target) = fallback_launch_path
         {
-            launch_path_shell_execute(target, None)?;
+            launch_reopen_fallback(target)?;
             return Ok(true);
         }
     }
