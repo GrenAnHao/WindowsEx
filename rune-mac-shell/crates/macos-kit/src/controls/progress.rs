@@ -276,6 +276,151 @@ fn resolve_progress_colors(
     }
 }
 
+fn build_progress_header(
+    theme: &MacTheme,
+    enabled: bool,
+    label: Option<String>,
+    show_percentage: bool,
+    clamped: Option<f32>,
+) -> El {
+    let palette = theme.palette();
+    let mut hdr = row().key("header").w_full().gap(8.0).center_y().a11y_hidden();
+    if let Some(l) = label {
+        hdr = hdr.child(
+            text(l)
+                .key("label")
+                .font(MacTypography::control_label(theme.control_size, false))
+                .color(if enabled {
+                    palette.label_primary
+                } else {
+                    palette.label_tertiary
+                }),
+        );
+    }
+    hdr = hdr.child(spacer());
+    if let (true, Some(v)) = (show_percentage, clamped) {
+        hdr = hdr.child(
+            text(format!("{}%", (v * 100.0).round()))
+                .key("pct")
+                .font(
+                    MacTypography::control_label(theme.control_size, false)
+                        .tabular_nums(),
+                )
+                .color(if enabled {
+                    palette.label_secondary
+                } else {
+                    palette.label_tertiary
+                }),
+        );
+    }
+    hdr
+}
+
+fn build_progress_track(
+    theme: &MacTheme,
+    bar_h: f32,
+    clamped: Option<f32>,
+    enabled: bool,
+    colors: &ProgressColors,
+    vib_blend: FigmaBlendMode,
+) -> El {
+    // Fixed `0.5 DIP` track outline (`4347:9852`, `1.0 DIP` under High Contrast) via inset
+    // stroke on a dedicated unclipped overlay sibling so it never snaps up to `1.0 DIP` at 1x
+    // DPI and never mixes outer shadow + `clip_rounded`.
+    let outline_w = if theme.high_contrast {
+        1.0
+    } else {
+        PROGRESS_OUTLINE_WIDTH_DIP
+    };
+
+    let mut track_clip = row()
+        .key("track-clip")
+        .w_full()
+        .h(bar_h)
+        .radius(CAPSULE_RADIUS_DIP)
+        .clip_rounded(CAPSULE_RADIUS_DIP)
+        .a11y_hidden();
+    track_clip = if colors.blend_track_over_glass {
+        apply_vibrant_blend(track_clip, theme, colors.track_fill, vib_blend)
+    } else {
+        track_clip.fill(colors.track_fill)
+    };
+
+    let det_motion = MacMotion::resolve(PROGRESS_DETERMINATE_SPRING, theme.reduce_motion);
+
+    track_clip = track_clip.child(match clamped {
+        Some(v) => {
+            // Official `121:12208` (`486:10444`, `487:177`): ALWAYS enforce `.min_w(bar_h)`
+            // even at `v == 0.0` so the leading `0%` origin dot (`bar_h × bar_h`) is visible.
+            let mut f = el()
+                .key("fill")
+                .h_full()
+                .w_frac(v)
+                .min_w(bar_h)
+                .radius(CAPSULE_RADIUS_DIP)
+                .token_motion(det_motion)
+                .a11y_hidden();
+            f = if colors.blend_fill_over_glass {
+                apply_vibrant_blend(f, theme, colors.fill_color, vib_blend)
+            } else {
+                f.fill(colors.fill_color)
+            };
+            f
+        }
+        None => {
+            // Official `Linear - Indeterminate` (`488:144`): `48%` mask width with clean
+            // 2-stop linear transparency gradient (`0.0 -> 1.0`) to rounded solid leading head.
+            let comet = el()
+                .key("fill")
+                .h_full()
+                .w_frac(PROGRESS_INDETERMINATE_COMET_FRAC)
+                .radius(CAPSULE_RADIUS_DIP)
+                .linear_gradient(
+                    FRAC_PI_2,
+                    [
+                        (0.0, colors.fill_color.alpha(0.0)),
+                        (1.0, colors.fill_color),
+                    ],
+                )
+                .a11y_hidden();
+            if theme.reduce_motion || !enabled {
+                row()
+                    .key("fill-static-host")
+                    .w_full()
+                    .h_full()
+                    .center()
+                    .a11y_hidden()
+                    .child(comet)
+            } else {
+                comet.looping(LoopSpec::slide(1.35, [-0.95, 0.0], [2.05, 0.0]))
+            }
+        }
+    });
+
+    let track_outline = el()
+        .key("track-outline")
+        .w_full()
+        .h(bar_h)
+        .absolute(0.0, 0.0)
+        .radius(CAPSULE_RADIUS_DIP)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 0.0,
+            spread: outline_w,
+            color: colors.track_outline,
+            inset: true,
+        })
+        .a11y_hidden();
+
+    el().key("track")
+        .w_full()
+        .h(bar_h)
+        .a11y_hidden()
+        .child(track_clip)
+        .child(track_outline)
+}
+
 /// Linear macOS 27 determinate or indeterminate progress bar (`Small 6pt` / `Medium 10pt`).
 pub struct MacProgressBar {
     value: Option<f32>,
@@ -364,7 +509,6 @@ impl MacProgressBar {
         let eff_theme = resolved_theme(theme, self.size, self.context);
         let eff_state = effective_state(self.state, self.disabled);
         let enabled = eff_state != ControlState::Disabled;
-        let palette = eff_theme.palette();
 
         let bar_sz = self
             .bar_size
@@ -398,141 +542,29 @@ impl MacProgressBar {
             root = root
                 .range_value(f64::from(v), 0.0, 1.0)
                 .a11y_value(format!("{}%", (v * 100.0).round()));
-        } else if let Some(l) = &self.label {
+        }
+        if let Some(l) = &self.label {
             root = root.label(l.clone());
         }
 
         if self.label.is_some() || (self.show_percentage && clamped.is_some()) {
-            let mut hdr = row().key("header").w_full().gap(8.0).center_y().a11y_hidden();
-            if let Some(l) = self.label {
-                root = root.label(l.clone());
-                hdr = hdr.child(
-                    text(l)
-                        .key("label")
-                        .font(MacTypography::control_label(eff_theme.control_size, false))
-                        .color(if enabled {
-                            palette.label_primary
-                        } else {
-                            palette.label_tertiary
-                        }),
-                );
-            }
-            hdr = hdr.child(spacer());
-            if let (true, Some(v)) = (self.show_percentage, clamped) {
-                hdr = hdr.child(
-                    text(format!("{}%", (v * 100.0).round()))
-                        .key("pct")
-                        .font(
-                            MacTypography::control_label(eff_theme.control_size, false)
-                                .tabular_nums(),
-                        )
-                        .color(if enabled {
-                            palette.label_secondary
-                        } else {
-                            palette.label_tertiary
-                        }),
-                );
-            }
-            root = root.child(hdr);
+            root = root.child(build_progress_header(
+                &eff_theme,
+                enabled,
+                self.label,
+                self.show_percentage,
+                clamped,
+            ));
         }
 
-        // Fixed `0.5 DIP` track outline (`4347:9852`, `1.0 DIP` under High Contrast) via inset
-        // stroke on a dedicated unclipped overlay sibling so it never snaps up to `1.0 DIP` at 1x
-        // DPI and never mixes outer shadow + `clip_rounded`.
-        let outline_w = if eff_theme.high_contrast {
-            1.0
-        } else {
-            PROGRESS_OUTLINE_WIDTH_DIP
-        };
-
-        let mut track_clip = row()
-            .key("track-clip")
-            .w_full()
-            .h(bar_h)
-            .radius(CAPSULE_RADIUS_DIP)
-            .clip_rounded(CAPSULE_RADIUS_DIP)
-            .a11y_hidden();
-        track_clip = if colors.blend_track_over_glass {
-            apply_vibrant_blend(track_clip, &eff_theme, colors.track_fill, vib_blend)
-        } else {
-            track_clip.fill(colors.track_fill)
-        };
-
-        let det_motion = MacMotion::resolve(PROGRESS_DETERMINATE_SPRING, eff_theme.reduce_motion);
-
-        track_clip = track_clip.child(match clamped {
-            Some(v) => {
-                // Official `121:12208` (`486:10444`, `487:177`): ALWAYS enforce `.min_w(bar_h)`
-                // even at `v == 0.0` so the leading `0%` origin dot (`bar_h × bar_h`) is visible.
-                let mut f = el()
-                    .key("fill")
-                    .h_full()
-                    .w_frac(v)
-                    .min_w(bar_h)
-                    .radius(CAPSULE_RADIUS_DIP)
-                    .token_motion(det_motion)
-                    .a11y_hidden();
-                f = if colors.blend_fill_over_glass {
-                    apply_vibrant_blend(f, &eff_theme, colors.fill_color, vib_blend)
-                } else {
-                    f.fill(colors.fill_color)
-                };
-                f
-            }
-            None => {
-                // Official `Linear - Indeterminate` (`488:144`): `48%` mask width with clean
-                // 2-stop linear transparency gradient (`0.0 -> 1.0`) to rounded solid leading head.
-                let comet = el()
-                    .key("fill")
-                    .h_full()
-                    .w_frac(PROGRESS_INDETERMINATE_COMET_FRAC)
-                    .radius(CAPSULE_RADIUS_DIP)
-                    .linear_gradient(
-                        FRAC_PI_2,
-                        [
-                            (0.0, colors.fill_color.alpha(0.0)),
-                            (1.0, colors.fill_color),
-                        ],
-                    )
-                    .a11y_hidden();
-                if eff_theme.reduce_motion || !enabled {
-                    row()
-                        .key("fill-static-host")
-                        .w_full()
-                        .h_full()
-                        .center()
-                        .a11y_hidden()
-                        .child(comet)
-                } else {
-                    comet.looping(LoopSpec::slide(1.35, [-0.95, 0.0], [2.05, 0.0]))
-                }
-            }
-        });
-
-        let track_outline = el()
-            .key("track-outline")
-            .w_full()
-            .h(bar_h)
-            .absolute(0.0, 0.0)
-            .radius(CAPSULE_RADIUS_DIP)
-            .box_shadow(Shadow {
-                x: 0.0,
-                y: 0.0,
-                blur: 0.0,
-                spread: outline_w,
-                color: colors.track_outline,
-                inset: true,
-            })
-            .a11y_hidden();
-
-        let track = el()
-            .key("track")
-            .w_full()
-            .h(bar_h)
-            .a11y_hidden()
-            .child(track_clip)
-            .child(track_outline);
-
+        let track = build_progress_track(
+            &eff_theme,
+            bar_h,
+            clamped,
+            enabled,
+            &colors,
+            vib_blend,
+        );
         root.child(track)
     }
 }

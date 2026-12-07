@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rune::{Align, Color, Drag, El, Phase, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Drag, El, Icon, Phase, Tx, col, el, icon, row, text};
 
 use crate::icons::MacIcon;
 use crate::interaction::{
@@ -198,6 +198,240 @@ impl MacStepperInteraction {
 
 type ChangeFn = Rc<dyn Fn(&mut dyn std::any::Any, f64, &mut Tx)>;
 type BindStepperFn = Box<dyn FnOnce(El, El, El) -> (El, El, El)>;
+
+struct StepperHalfArgs<'a> {
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    corners: [f32; 4],
+    fill: Color,
+    can_step: bool,
+    eff_state: ControlState,
+    theme: &'a MacTheme,
+}
+
+fn stepper_half_bg(
+    theme: &MacTheme,
+    enabled: bool,
+    eff_state: ControlState,
+    is_pressed: bool,
+) -> Color {
+    let base_ink = if theme.dark { Color::WHITE } else { Color::BLACK };
+    if theme.reduce_transparency {
+        return match (theme.dark, enabled, is_pressed) {
+            (true, false, _) => srgb_rgba(44, 46, 52, 0.95),
+            (true, true, true) => srgb_rgba(78, 80, 90, 0.98),
+            (true, true, false) => srgb_rgba(56, 58, 66, 0.97),
+            (false, false, _) => srgb_rgba(234, 236, 240, 0.95),
+            (false, true, true) => srgb_rgba(202, 204, 212, 0.98),
+            (false, true, false) => srgb_rgba(226, 228, 234, 0.97),
+        };
+    }
+    let alpha = if !enabled {
+        0.04
+    } else if is_pressed {
+        0.16
+    } else if eff_state == ControlState::Hover {
+        0.11
+    } else {
+        0.08
+    };
+    base_ink.alpha(alpha)
+}
+
+fn build_stepper_half(args: StepperHalfArgs<'_>) -> El {
+    let theme = args.theme;
+    let sz = theme.control_size;
+    let palette = theme.palette();
+    let h = GLOBAL_HEIGHT.for_size(sz);
+    let rocker_w = STEPPER_WIDTH.for_size(sz);
+    // Official `Stepper/Font Size (538:13204)`: `8 / 9 / 12 / 12 / 12 pt` (no `11.0` clamp!).
+    let chev_sz = STEPPER_FONT_SIZE.for_size(sz);
+    let half_h = h * 0.5;
+    let over_glass = theme.context == SurfaceContext::OverGlass;
+    let base_ink = if theme.dark { Color::WHITE } else { Color::BLACK };
+    let vib_blend = if theme.dark {
+        FigmaBlendMode::LinearDodge
+    } else {
+        FigmaBlendMode::LinearBurn
+    };
+    let hover_delta = base_ink.alpha(if over_glass { 0.04 } else { 0.03 });
+    let press_delta = base_ink.alpha(0.08);
+
+    let mut btn = el()
+        .key(args.key)
+        .role("button")
+        .label(args.label)
+        .w(rocker_w)
+        .h(half_h)
+        .center()
+        .corners(args.corners)
+        .continuous_corners()
+        .focusable(false)
+        .disabled(!args.can_step)
+        .child(
+            icon(args.glyph, chev_sz)
+                .color(if args.can_step {
+                    palette.label_primary
+                } else {
+                    palette.label_tertiary
+                })
+                .a11y_hidden(),
+        );
+    if over_glass && !theme.reduce_transparency {
+        btn = apply_vibrant_blend(btn, theme, args.fill, vib_blend);
+    } else {
+        btn = btn.fill(args.fill);
+    }
+    if args.can_step && args.eff_state == ControlState::Rest {
+        btn = btn.hover(hover_delta).press(press_delta);
+    }
+    btn
+}
+
+fn build_stepper_rocker(
+    theme: &MacTheme,
+    layout: StepperLayout,
+    enabled: bool,
+    up_btn: El,
+    down_btn: El,
+) -> El {
+    let sz = theme.control_size;
+    let h = GLOBAL_HEIGHT.for_size(sz);
+    let rocker_w = STEPPER_WIDTH.for_size(sz);
+    let radius = STEPPER_RADIUS.for_size(sz);
+    let sep_w = STEPPER_SEPARATOR_WIDTH.for_size(sz);
+    let base_ink = if theme.dark { Color::WHITE } else { Color::BLACK };
+    let rocker_corners = if layout == StepperLayout::InsideField {
+        [0.0, radius, radius, 0.0]
+    } else {
+        [radius; 4]
+    };
+
+    // Official `Separator (121:12090)`: fixed `sep_w × 1.0 DIP` (`14×1.0` at Medium),
+    // `r = 10` capsule ends, `#000@0.12` Light / `#FFF@0.14` Dark (`0.06` Disabled).
+    let sep_alpha = if !enabled {
+        0.06
+    } else if theme.dark {
+        0.14
+    } else {
+        0.12
+    };
+    let sep = el()
+        .key("stepper-sep")
+        .size(sep_w, 1.0)
+        .absolute((rocker_w - sep_w) * 0.5, (h - 1.0) * 0.5)
+        .radius(10.0)
+        .fill(base_ink.alpha(sep_alpha))
+        .a11y_hidden();
+
+    let mut rocker = col()
+        .key("rocker")
+        .w(rocker_w)
+        .h(h)
+        .corners(rocker_corners)
+        .continuous_corners()
+        .child(up_btn)
+        .child(down_btn)
+        .child(sep);
+
+    if theme.high_contrast || theme.reduce_transparency {
+        let hc_border = base_ink.alpha(if theme.high_contrast { 0.48 } else { 0.24 });
+        rocker = rocker.border(theme.hairline_dip(), hc_border);
+    }
+    rocker
+}
+
+fn build_stepper_layout_root(
+    root: El,
+    rocker: El,
+    layout: StepperLayout,
+    formatted: String,
+    enabled: bool,
+    theme: &MacTheme,
+) -> El {
+    let sz = theme.control_size;
+    let palette = theme.palette();
+    let (total_w, h) = MacStepper::layout_dimensions(layout, sz);
+    let rocker_w = STEPPER_WIDTH.for_size(sz);
+    let radius = STEPPER_RADIUS.for_size(sz);
+    let field_w = (total_w - rocker_w).max(0.0);
+    let base_ink = if theme.dark { Color::WHITE } else { Color::BLACK };
+
+    // Official `Text Field (540:4632)`: Disabled drops field fill to 0.50 (`>= 0.95` under RT)
+    // while keeping `Labels/Primary` numeric readability without whole-widget `layer_opacity`.
+    let field_fill = if theme.reduce_transparency {
+        if theme.dark {
+            srgb_rgba(30, 31, 36, if enabled { 0.98 } else { 0.95 })
+        } else {
+            srgb_rgba(255, 255, 255, if enabled { 0.99 } else { 0.95 })
+        }
+    } else if theme.dark {
+        srgb_rgba(30, 30, 30, if enabled { 1.0 } else { 0.50 })
+    } else {
+        srgb_rgba(255, 255, 255, if enabled { 1.0 } else { 0.50 })
+    };
+    let field_border = if theme.high_contrast {
+        base_ink.alpha(0.45)
+    } else if theme.dark {
+        Color::WHITE.alpha(0.04)
+    } else {
+        Color::BLACK.alpha(0.08)
+    };
+    let num_style = MacTypography::control_label(sz, false).tabular_nums();
+    let num_fg = if enabled {
+        palette.label_primary
+    } else {
+        palette.label_primary.alpha(0.75)
+    };
+
+    match layout {
+        StepperLayout::NoField => root.child(rocker),
+        StepperLayout::InsideField => {
+            // `540:1629`: flush square-left rocker (`r = [0, r, r, 0]`) with ZERO vertical divider.
+            let num_box = row()
+                .key("stepper-field")
+                .grow(1.0)
+                .h(h)
+                .center()
+                .child(
+                    text(formatted)
+                        .key("stepper-value")
+                        .font(num_style)
+                        .color(num_fg)
+                        .align(Align::Center)
+                        .a11y_hidden(),
+                );
+            root.radius(radius)
+                .continuous_corners()
+                .fill(field_fill)
+                .border(1.0, field_border)
+                .child(num_box)
+                .child(rocker)
+        }
+        StepperLayout::OutsideField => {
+            let gap = STEPPER_OUTSIDE_FIELD_W_DIP - STEPPER_INSIDE_FIELD_W_DIP;
+            let outside_field_w = (field_w - gap).max(24.0);
+            let num_box = row()
+                .key("stepper-field")
+                .size(outside_field_w, h)
+                .center()
+                .radius(radius)
+                .continuous_corners()
+                .fill(field_fill)
+                .border(1.0, field_border)
+                .child(
+                    text(formatted)
+                        .key("stepper-value")
+                        .font(num_style)
+                        .color(num_fg)
+                        .align(Align::Center)
+                        .a11y_hidden(),
+                );
+            root.gap(gap).child(num_box).child(rocker)
+        }
+    }
+}
 
 /// Official macOS 27 numeric stepper (`NoField`, `InsideField`, `OutsideField`) with split
 /// `ClickedUp`/`ClickedDown` shading, `HoldRepeater`, and `8px`-per-step vertical drag scrubbing.
@@ -491,7 +725,6 @@ impl MacStepper {
         let eff_theme = resolved_theme(theme, self.size, self.context);
         let eff_state = effective_state(self.state, self.disabled);
         let enabled = eff_state != ControlState::Disabled;
-        let palette = eff_theme.palette();
         let sz = eff_theme.control_size;
 
         let (lo, hi) = if !self.range.start().is_finite() || !self.range.end().is_finite() {
@@ -504,13 +737,7 @@ impl MacStepper {
         let clamped = Self::step_value(self.value, 0, lo, hi, self.step, false);
 
         let (total_w, h) = Self::layout_dimensions(self.layout, sz);
-        let rocker_w = STEPPER_WIDTH.for_size(sz);
         let radius = STEPPER_RADIUS.for_size(sz);
-        let sep_w = STEPPER_SEPARATOR_WIDTH.for_size(sz);
-        // Official `Stepper/Font Size (538:13204)`: `8 / 9 / 12 / 12 / 12 pt` (no `11.0` clamp!).
-        let chev_sz = STEPPER_FONT_SIZE.for_size(sz);
-        let half_h = h * 0.5;
-        let field_w = (total_w - rocker_w).max(0.0);
         let formatted = format!("{:.prec$}", clamped, prec = self.decimals);
 
         let active_pressed_part = if !enabled {
@@ -523,49 +750,8 @@ impl MacStepper {
             StepperPressPart::None
         };
 
-        let over_glass = eff_theme.context == SurfaceContext::OverGlass;
-        let base_ink = if eff_theme.dark {
-            Color::WHITE
-        } else {
-            Color::BLACK
-        };
-        let vib_blend = if eff_theme.dark {
-            FigmaBlendMode::LinearDodge
-        } else {
-            FigmaBlendMode::LinearBurn
-        };
-
-        // Official `Button BG (541:2456)`: split top & bottom halves, `0.08` rest, `0.16` pressed
-        // half only (opposite stays `0.08`), `0.04` disabled, ZERO outer stroke.
-        let half_bg = |is_pressed: bool| -> Color {
-            if eff_theme.reduce_transparency {
-                return match (eff_theme.dark, enabled, is_pressed) {
-                    (true, false, _) => srgb_rgba(44, 46, 52, 0.95),
-                    (true, true, true) => srgb_rgba(78, 80, 90, 0.98),
-                    (true, true, false) => srgb_rgba(56, 58, 66, 0.97),
-                    (false, false, _) => srgb_rgba(234, 236, 240, 0.95),
-                    (false, true, true) => srgb_rgba(202, 204, 212, 0.98),
-                    (false, true, false) => srgb_rgba(226, 228, 234, 0.97),
-                };
-            }
-            let alpha = if !enabled {
-                0.04
-            } else if is_pressed {
-                0.16
-            } else if eff_state == ControlState::Hover {
-                0.11
-            } else {
-                0.08
-            };
-            base_ink.alpha(alpha)
-        };
-
         let can_inc = enabled && (self.wrap || clamped < hi - 1e-9);
         let can_dec = enabled && (self.wrap || clamped > lo + 1e-9);
-        let arrow_fg = palette.label_primary;
-        let hover_delta = base_ink.alpha(if over_glass { 0.04 } else { 0.03 });
-        let press_delta = base_ink.alpha(0.08);
-
         let is_inside_field = self.layout == StepperLayout::InsideField;
         let top_corners = if is_inside_field {
             [0.0, radius, 0.0, 0.0]
@@ -577,72 +763,37 @@ impl MacStepper {
         } else {
             [0.0, 0.0, radius, radius]
         };
-        let rocker_corners = if is_inside_field {
-            [0.0, radius, radius, 0.0]
-        } else {
-            [radius; 4]
-        };
 
-        let up_fill = half_bg(active_pressed_part == StepperPressPart::Up);
-        let down_fill = half_bg(active_pressed_part == StepperPressPart::Down);
-
-        let mut up_btn = el()
-            .key("stepper-up")
-            .role("button")
-            .label(eff_theme.tr("Increment", "增加"))
-            .w(rocker_w)
-            .h(half_h)
-            .center()
-            .corners(top_corners)
-            .continuous_corners()
-            .focusable(false)
-            .disabled(!can_inc)
-            .child(
-                icon(&MacIcon::CHEVRON_UP, chev_sz)
-                    .color(if can_inc {
-                        arrow_fg
-                    } else {
-                        palette.label_tertiary
-                    })
-                    .a11y_hidden(),
-            );
-        if over_glass && !eff_theme.reduce_transparency {
-            up_btn = apply_vibrant_blend(up_btn, &eff_theme, up_fill, vib_blend);
-        } else {
-            up_btn = up_btn.fill(up_fill);
-        }
-        if can_inc && eff_state == ControlState::Rest {
-            up_btn = up_btn.hover(hover_delta).press(press_delta);
-        }
-
-        let mut down_btn = el()
-            .key("stepper-down")
-            .role("button")
-            .label(eff_theme.tr("Decrement", "减少"))
-            .w(rocker_w)
-            .h(half_h)
-            .center()
-            .corners(bot_corners)
-            .continuous_corners()
-            .focusable(false)
-            .disabled(!can_dec)
-            .child(
-                icon(&MacIcon::CHEVRON_DOWN, chev_sz)
-                    .color(if can_dec {
-                        arrow_fg
-                    } else {
-                        palette.label_tertiary
-                    })
-                    .a11y_hidden(),
-            );
-        if over_glass && !eff_theme.reduce_transparency {
-            down_btn = apply_vibrant_blend(down_btn, &eff_theme, down_fill, vib_blend);
-        } else {
-            down_btn = down_btn.fill(down_fill);
-        }
-        if can_dec && eff_state == ControlState::Rest {
-            down_btn = down_btn.hover(hover_delta).press(press_delta);
-        }
+        let mut up_btn = build_stepper_half(StepperHalfArgs {
+            key: "stepper-up",
+            label: eff_theme.tr("Increment", "增加"),
+            glyph: &MacIcon::CHEVRON_UP,
+            corners: top_corners,
+            fill: stepper_half_bg(
+                &eff_theme,
+                enabled,
+                eff_state,
+                active_pressed_part == StepperPressPart::Up,
+            ),
+            can_step: can_inc,
+            eff_state,
+            theme: &eff_theme,
+        });
+        let mut down_btn = build_stepper_half(StepperHalfArgs {
+            key: "stepper-down",
+            label: eff_theme.tr("Decrement", "减少"),
+            glyph: &MacIcon::CHEVRON_DOWN,
+            corners: bot_corners,
+            fill: stepper_half_bg(
+                &eff_theme,
+                enabled,
+                eff_state,
+                active_pressed_part == StepperPressPart::Down,
+            ),
+            can_step: can_dec,
+            eff_state,
+            theme: &eff_theme,
+        });
 
         let mut root = row()
             .role("spinbutton")
@@ -677,112 +828,15 @@ impl MacStepper {
             down_btn = d;
         }
 
-        // Official `Separator (121:12090)`: fixed `sep_w × 1.0 DIP` (`14×1.0` at Medium),
-        // `r = 10` capsule ends, `#000@0.12` Light / `#FFF@0.14` Dark (`0.06` Disabled).
-        let sep_alpha = if !enabled {
-            0.06
-        } else if eff_theme.dark {
-            0.14
-        } else {
-            0.12
-        };
-        let sep_color = base_ink.alpha(sep_alpha);
-        let sep = el()
-            .key("stepper-sep")
-            .size(sep_w, 1.0)
-            .absolute((rocker_w - sep_w) * 0.5, (h - 1.0) * 0.5)
-            .radius(10.0)
-            .fill(sep_color)
-            .a11y_hidden();
-
-        let mut rocker = col()
-            .key("rocker")
-            .w(rocker_w)
-            .h(h)
-            .corners(rocker_corners)
-            .continuous_corners()
-            .child(up_btn)
-            .child(down_btn)
-            .child(sep);
-
-        if eff_theme.high_contrast || eff_theme.reduce_transparency {
-            let hc_border = base_ink.alpha(if eff_theme.high_contrast { 0.48 } else { 0.24 });
-            rocker = rocker.border(eff_theme.hairline_dip(), hc_border);
-        }
-
-        // Official `Text Field (540:4632)`: Disabled drops field fill to 0.50 (`>= 0.95` under RT)
-        // while keeping `Labels/Primary` numeric readability without whole-widget `layer_opacity`.
-        let field_fill = if eff_theme.reduce_transparency {
-            if eff_theme.dark {
-                srgb_rgba(30, 31, 36, if enabled { 0.98 } else { 0.95 })
-            } else {
-                srgb_rgba(255, 255, 255, if enabled { 0.99 } else { 0.95 })
-            }
-        } else if eff_theme.dark {
-            srgb_rgba(30, 30, 30, if enabled { 1.0 } else { 0.50 })
-        } else {
-            srgb_rgba(255, 255, 255, if enabled { 1.0 } else { 0.50 })
-        };
-        let field_border = if eff_theme.high_contrast {
-            base_ink.alpha(0.45)
-        } else if eff_theme.dark {
-            Color::WHITE.alpha(0.04)
-        } else {
-            Color::BLACK.alpha(0.08)
-        };
-        let num_style = MacTypography::control_label(sz, false).tabular_nums();
-        let num_fg = if enabled {
-            palette.label_primary
-        } else {
-            palette.label_primary.alpha(0.75)
-        };
-
-        let root = match self.layout {
-            StepperLayout::NoField => root.child(rocker),
-            StepperLayout::InsideField => {
-                // `540:1629`: flush square-left rocker (`r = [0, r, r, 0]`) with ZERO vertical divider.
-                let num_box = row()
-                    .key("stepper-field")
-                    .grow(1.0)
-                    .h(h)
-                    .center()
-                    .child(
-                        text(formatted)
-                            .key("stepper-value")
-                            .font(num_style)
-                            .color(num_fg)
-                            .align(Align::Center)
-                            .a11y_hidden(),
-                    );
-                root.radius(radius)
-                    .continuous_corners()
-                    .fill(field_fill)
-                    .border(1.0, field_border)
-                    .child(num_box)
-                    .child(rocker)
-            }
-            StepperLayout::OutsideField => {
-                let gap = STEPPER_OUTSIDE_FIELD_W_DIP - STEPPER_INSIDE_FIELD_W_DIP;
-                let outside_field_w = (field_w - gap).max(24.0);
-                let num_box = row()
-                    .key("stepper-field")
-                    .size(outside_field_w, h)
-                    .center()
-                    .radius(radius)
-                    .continuous_corners()
-                    .fill(field_fill)
-                    .border(1.0, field_border)
-                    .child(
-                        text(formatted)
-                            .key("stepper-value")
-                            .font(num_style)
-                            .color(num_fg)
-                            .align(Align::Center)
-                            .a11y_hidden(),
-                    );
-                root.gap(gap).child(num_box).child(rocker)
-            }
-        };
+        let rocker = build_stepper_rocker(&eff_theme, self.layout, enabled, up_btn, down_btn);
+        let root = build_stepper_layout_root(
+            root,
+            rocker,
+            self.layout,
+            formatted,
+            enabled,
+            &eff_theme,
+        );
 
         apply_focus_ring_state(
             root,

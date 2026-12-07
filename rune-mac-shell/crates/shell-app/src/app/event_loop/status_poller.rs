@@ -1,0 +1,153 @@
+//! Lightweight background 1 Hz clock, deferred tooltip release, and on-demand Control
+//! Center telemetry poller.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use shell_ui::UiLocale;
+use shell_win32::{
+    ComGuard, format_macos_datetime_localized, get_system_status_localized,
+    trim_process_working_set,
+};
+
+use crate::popovers::PopoverController;
+use crate::state::ShellRuntime;
+use crate::watchdog::{UiStage, enter_ui_stage};
+
+use super::super::bootstrap::{apply_system_status, push_control_center_update_if_open};
+
+pub(crate) fn spawn_status_and_media_poller(
+    stop_flag: Arc<AtomicBool>,
+    runtime: Arc<ShellRuntime>,
+    popovers: Arc<Mutex<PopoverController>>,
+) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name("shell-app-status-ticker".into())
+        .spawn(move || {
+            let _com = ComGuard::init_mta();
+            // Sync desktop icon visibility off the Frame-0 critical path immediately on startup.
+            runtime.sync_desktop_icons_visible_from_os();
+
+            let mut last_clock_sig: Option<(UiLocale, String)> = None;
+            let mut tick_count: u64 = 0;
+            while !stop_flag.load(Ordering::Acquire) {
+                if tick_count == 1 {
+                    runtime.refresh_brightness_only();
+                } else if tick_count == 2 {
+                    runtime.warm_about_pc_cache();
+                }
+                let locale = runtime.locale();
+                let cc_open = runtime.is_control_center_open();
+                let _media_woken = runtime.take_media_refresh_requested();
+
+                poll_deferred_tooltip_release(&runtime, &popovers);
+                sync_status_clock_tick(&runtime, locale, &mut last_clock_sig);
+
+                // On-demand lightweight CPU / Memory telemetry strictly while Control Center is
+                // open (brightness is probed asynchronously per triggering `HMONITOR` on open so
+                // external DDC/CI I2C buses are never hammered at 1 Hz).
+                if cc_open {
+                    poll_control_center_telemetry(&runtime, &popovers, locale);
+                }
+
+                // Action Center toasts & Dock unread badges are event-driven via `WpnEvent`
+                // (0 Hz idle polling; no periodic `wpndatabase.db` polling loop).
+
+                // One-shot post-startup working-set trim (~4s after launch once initial GPU
+                // shaders, DirectWrite tables, and background Start Menu indexing settle).
+                if tick_count == 4 {
+                    let _ = trim_process_working_set();
+                }
+
+                tick_count = tick_count.wrapping_add(1);
+                runtime.wait_status_tick(Duration::from_millis(1000));
+            }
+        })
+        .expect("spawn shell-app-status-ticker")
+}
+
+fn poll_deferred_tooltip_release(
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+) {
+    if runtime.take_due_tooltip_release()
+        && runtime
+            .tooltip_release_ui_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        let rt_tip = Arc::clone(runtime);
+        let pop_tip = Arc::clone(popovers);
+        runtime.popover_handle.update(move |_, _| {
+            let _stage = enter_ui_stage(UiStage::WindowLifecycle);
+            rt_tip
+                .tooltip_release_ui_pending
+                .store(false, Ordering::Release);
+            if let Ok(mut p) = pop_tip.try_lock() {
+                p.poll_deferred_release(&rt_tip);
+            }
+        });
+    }
+}
+
+fn sync_status_clock_tick(
+    runtime: &ShellRuntime,
+    locale: UiLocale,
+    last_clock_sig: &mut Option<(UiLocale, String)>,
+) {
+    // Lightweight local clock tick (`GetLocalTime`, < 0.05 ms; zero hardware audio,
+    // battery, Wi-Fi, Bluetooth, or GSMTC polling — all driven by `OsServicesHub`).
+    let formatted_datetime = format_macos_datetime_localized(locale == UiLocale::ZhCn);
+    let next_clock_sig = (locale, formatted_datetime.clone());
+    let clock_dirty = last_clock_sig.as_ref() != Some(&next_clock_sig);
+    if !clock_dirty {
+        return;
+    }
+    {
+        let mut guard = runtime
+            .last_system_status
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.formatted_datetime = formatted_datetime;
+    }
+    if runtime
+        .status_ui_pending
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        *last_clock_sig = Some(next_clock_sig);
+        runtime.status_ui_pending.store(false, Ordering::Release);
+        let active_locale = runtime.locale();
+        let latest = runtime
+            .last_system_status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        runtime.broadcast_to_all_menubars_if(move |state| {
+            let _stage = enter_ui_stage(UiStage::StatusApply);
+            apply_system_status(state, &latest, active_locale)
+        });
+        runtime.wake_all_menubar_surfaces();
+    }
+}
+
+fn poll_control_center_telemetry(
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+    locale: UiLocale,
+) {
+    let telemetry = get_system_status_localized(locale == UiLocale::ZhCn);
+    {
+        let mut guard = runtime
+            .last_system_status
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.memory_load_percent = telemetry.memory_load_percent;
+        guard.memory_used_mb = telemetry.memory_used_mb;
+        guard.memory_total_mb = telemetry.memory_total_mb;
+        guard.cpu_usage_percent = telemetry.cpu_usage_percent;
+    }
+    push_control_center_update_if_open(runtime, popovers);
+}

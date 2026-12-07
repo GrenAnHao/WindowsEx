@@ -1,0 +1,4 @@
+# Source size budget baseline: openspec/specs/workspace-structure/spec.md
+# Entries may only be removed or lowered. After shrinking a legacy item, tighten with:
+#   $env:UPDATE_SIZE_BASELINE='1'; cargo gc test -p shell-app --test architecture_lints size_budget
+# Format: <kind> <value> <path-or-crate>

@@ -18,6 +18,7 @@
 //!    [`OutsideClickDismissGuard`] with live `VK_MENU` (`Alt`) tracking.
 //! 5. [`hotkey`] — RAII global and window-scoped Win32 `RegisterHotKey` guards (including
 //!    `Alt + ~` / `VK_OEM_3`).
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 pub mod backdrop;
 pub mod genie;

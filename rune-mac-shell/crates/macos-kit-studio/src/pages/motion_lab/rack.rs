@@ -18,17 +18,8 @@ use super::layout::{LAB_RACK_WIDTH_DIP, LAB_TIME_SCALES, neutral_pill_colors};
 // 4. Right Fixed 320 DIP Independently Scrollable Tuning Rack
 // ---------------------------------------------------------------------------
 
-pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
-    let theme = &state.theme;
-    let ui_theme = theme
-        .with_size(ControlSize::Small)
-        .with_context(SurfaceContext::ContentArea);
-    let pal = ui_theme.palette();
-    let hairline = ui_theme.hairline_dip();
-    let zh = theme.language == MacLanguage::Zh;
-
-    // --- Sticky Header (Crisp equal-flex neutral pill strips — zero live_rect indicator drift) ---
-    let strip_bg = if theme.reduce_transparency {
+fn rack_strip_bg(theme: &MacTheme) -> Color {
+    if theme.reduce_transparency {
         if theme.dark {
             srgb_rgba(34, 38, 48, 0.98)
         } else {
@@ -38,7 +29,13 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
         Color::WHITE.alpha(0.07)
     } else {
         Color::BLACK.alpha(0.06)
-    };
+    }
+}
+
+fn build_active_lock_seg(state: &StudioState, strip_bg: Color) -> El {
+    let theme = &state.theme;
+    let hairline = theme.hairline_dip();
+    let zh = theme.language == MacLanguage::Zh;
     let active_lock_idx = match state.lab_spec.physics.active_lock {
         None => 0,
         Some(v) if v < 0.75 => 1,
@@ -90,7 +87,12 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
                 ),
         );
     }
+    lock_seg
+}
 
+fn build_time_scale_seg(state: &StudioState, strip_bg: Color) -> El {
+    let theme = &state.theme;
+    let hairline = theme.hairline_dip();
     let ts_idx = LAB_TIME_SCALES
         .iter()
         .position(|&t| (t - state.lab_spec.physics.time_scale).abs() < 0.02);
@@ -132,6 +134,16 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
                 ),
         );
     }
+    ts_seg
+}
+
+fn build_rack_sticky_header(state: &StudioState, ui_theme: &MacTheme) -> El {
+    let theme = &state.theme;
+    let pal = ui_theme.palette();
+    let hairline = ui_theme.hairline_dip();
+    let strip_bg = rack_strip_bg(theme);
+    let lock_seg = build_active_lock_seg(state, strip_bg);
+    let ts_seg = build_time_scale_seg(state, strip_bg);
 
     let reset_btn = row()
         .key("lab-reset-all-btn")
@@ -188,7 +200,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
                 }),
         );
 
-    let sticky_header = col()
+    col()
         .key("lab-rack-sticky-header")
         .w_full()
         .px(12.0)
@@ -246,13 +258,13 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
                         .w(36.0),
                 )
                 .child(el().grow(1.0).min_w(0.0).child(ts_seg)),
-        );
+        )
+}
 
-    // --- Scrollable 3 Collapsible Drawers ---
+fn build_profile_strip(state: &StudioState, ui_theme: &MacTheme) -> El {
+    let theme = &state.theme;
+    let hairline = ui_theme.hairline_dip();
     let opt = state.lab_spec.optical;
-    let phys = state.lab_spec.physics;
-
-    // 5-profile selector strip inside Drawer 0
     let mut prof_strip = row()
         .key("lab-profile-strip")
         .w_full()
@@ -291,13 +303,19 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
                 ),
         );
     }
+    prof_strip
+}
 
-    let drawer0_body = col()
+fn build_drawer0_body(state: &StudioState, ui_theme: &MacTheme) -> El {
+    let opt = state.lab_spec.optical;
+    let prof_strip = build_profile_strip(state, ui_theme);
+
+    col()
         .w_full()
         .gap(3.0)
         .child(prof_strip)
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "bezel-width",
             LabParamId::BezelWidthPx,
             ui_theme.tr("Bezel", "倒角宽"),
@@ -308,7 +326,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.bezel_width_px = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "thickness",
             LabParamId::GlassThicknessPx,
             ui_theme.tr("Thick", "厚度"),
@@ -319,7 +337,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.glass_thickness_px = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "ior",
             LabParamId::Ior,
             "IOR",
@@ -330,7 +348,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.ior = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "lip-mix",
             LabParamId::LipMix,
             "Lip Mix",
@@ -341,7 +359,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.lip_mix = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "frost-blur",
             LabParamId::FrostBlurDip,
             ui_theme.tr("Blur", "模糊"),
@@ -352,7 +370,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.frost_blur_dip = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "frost-mix",
             LabParamId::FrostMix,
             ui_theme.tr("Frost", "雾度"),
@@ -363,7 +381,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.frost_mix = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "tint-alpha",
             LabParamId::TintAlpha,
             ui_theme.tr("Tint", "底色"),
@@ -374,7 +392,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.tint_alpha = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "squircle-n",
             LabParamId::SquircleN,
             "Squircle n",
@@ -383,13 +401,16 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             5.0,
             format!("{:.1}", opt.squircle_n),
             |s, v| s.lab_spec.optical.squircle_n = v,
-        ));
+        ))
+}
 
-    let drawer1_body = col()
+fn build_drawer1_body(state: &StudioState, ui_theme: &MacTheme) -> El {
+    let opt = state.lab_spec.optical;
+    col()
         .w_full()
         .gap(3.0)
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "dispersion",
             LabParamId::Dispersion,
             ui_theme.tr("Disperse", "色散"),
@@ -400,7 +421,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.dispersion = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "light-angle",
             LabParamId::LightAngleDeg,
             ui_theme.tr("Angle", "光角"),
@@ -411,7 +432,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.light_angle_deg = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "spec-opacity",
             LabParamId::SpecularOpacity,
             ui_theme.tr("Specular", "清漆"),
@@ -422,7 +443,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.specular_opacity = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "spec-falloff",
             LabParamId::SpecularFalloff,
             ui_theme.tr("Falloff", "锐度"),
@@ -433,7 +454,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.specular_falloff = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "spec-sat",
             LabParamId::SpecularSaturation,
             ui_theme.tr("Chroma", "色度"),
@@ -444,7 +465,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.optical.specular_saturation = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "opp-rim",
             LabParamId::OppositeRimGain,
             ui_theme.tr("BackRim", "背光"),
@@ -453,13 +474,16 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             1.0,
             format!("{:.2}", opt.opposite_rim_gain),
             |s, v| s.lab_spec.optical.opposite_rim_gain = v,
-        ));
+        ))
+}
 
-    let drawer2_body = col()
+fn build_drawer2_body(state: &StudioState, ui_theme: &MacTheme) -> El {
+    let phys = state.lab_spec.physics;
+    col()
         .w_full()
         .gap(3.0)
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "press-resp",
             LabParamId::PressResponseS,
             ui_theme.tr("Press T", "按压周期"),
@@ -470,7 +494,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.press_response_s = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "press-damp",
             LabParamId::PressDamping,
             ui_theme.tr("Press ζ", "按压阻尼"),
@@ -481,7 +505,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.press_damping = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "settle-resp",
             LabParamId::SettleResponseS,
             ui_theme.tr("Settle T", "收敛周期"),
@@ -492,7 +516,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.settle_response_s = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "settle-damp",
             LabParamId::SettleDamping,
             ui_theme.tr("Settle ζ", "收敛阻尼"),
@@ -503,7 +527,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.settle_damping = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "lens-expand",
             LabParamId::LensExpandScale,
             ui_theme.tr("Expand", "透镜膨胀"),
@@ -514,7 +538,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.lens_expand_scale = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "vel-stretch",
             LabParamId::VelocityStretch,
             ui_theme.tr("Stretch", "速度拉伸"),
@@ -525,7 +549,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.velocity_stretch = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "rubber-lim",
             LabParamId::RubberLimit,
             ui_theme.tr("BandLim", "拉筋上限"),
@@ -536,7 +560,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.rubber_limit = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "rubber-coeff",
             LabParamId::RubberCoeff,
             ui_theme.tr("BandK", "拉筋系数"),
@@ -547,7 +571,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.rubber_coeff = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "jelly-damp",
             LabParamId::JellyDamping,
             ui_theme.tr("Jelly ζ", "果冻阻尼"),
@@ -558,7 +582,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             |s, v| s.lab_spec.physics.jelly_damping = v,
         ))
         .child(build_param_row(
-            &ui_theme,
+            ui_theme,
             "liquid-merge",
             LabParamId::LiquidMergePx,
             ui_theme.tr("Merge", "液桥融合"),
@@ -567,7 +591,66 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
             48.0,
             format!("{:.0}px", phys.liquid_merge_px),
             |s, v| s.lab_spec.physics.liquid_merge_px = v,
-        ));
+        ))
+}
+
+fn build_rack_sticky_footer(theme: &MacTheme, ui_theme: &MacTheme) -> El {
+    let hairline = ui_theme.hairline_dip();
+    let copy_btn = MacButton::new(ui_theme.tr("Copy Rust", "复制 Rust 常量"))
+        .key("lab-copy-rust-btn")
+        .size(ControlSize::Small)
+        .on_press_tx(|s: &mut StudioState, tx: &mut Tx| {
+            let code = s.lab_spec.to_rust_constants_snippet();
+            tx.copy(code);
+            let msg = s
+                .theme
+                .tr("Copied Rust constant", "已复制 Rust 常量")
+                .to_owned();
+            s.set_lab_toast(msg);
+        })
+        .build(ui_theme);
+
+    let save_btn = MacButton::new(ui_theme.tr("Save Config", "保存至 motion_config"))
+        .key("lab-save-config-btn")
+        .size(ControlSize::Small)
+        .on_press(|s: &mut StudioState| {
+            if let Err(err) = s.save_lab_preset_to_motion_config() {
+                s.set_lab_toast(format!("Save failed: {err}"));
+            }
+        })
+        .build(ui_theme);
+
+    row()
+        .key("lab-rack-sticky-footer")
+        .w_full()
+        .h(46.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides(
+            [hairline, 0.0, 0.0, 0.0],
+            if theme.dark {
+                Color::WHITE.alpha(0.12)
+            } else {
+                Color::BLACK.alpha(0.10)
+            },
+        )
+        .child(el().grow(1.0).min_w(0.0).child(copy_btn))
+        .child(el().grow(1.0).min_w(0.0).child(save_btn))
+}
+
+pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let ui_theme = theme
+        .with_size(ControlSize::Small)
+        .with_context(SurfaceContext::ContentArea);
+    let pal = ui_theme.palette();
+    let hairline = ui_theme.hairline_dip();
+
+    let sticky_header = build_rack_sticky_header(state, &ui_theme);
+    let drawer0_body = build_drawer0_body(state, &ui_theme);
+    let drawer1_body = build_drawer1_body(state, &ui_theme);
+    let drawer2_body = build_drawer2_body(state, &ui_theme);
 
     let scroll_body = col()
         .w_full()
@@ -612,48 +695,7 @@ pub(super) fn build_right_tuning_rack(state: &StudioState) -> El {
         .grow(1.0)
         .build(&ui_theme);
 
-    // --- Sticky Footer ---
-    let copy_btn = MacButton::new(ui_theme.tr("Copy Rust", "复制 Rust 常量"))
-        .key("lab-copy-rust-btn")
-        .size(ControlSize::Small)
-        .on_press_tx(|s: &mut StudioState, tx: &mut Tx| {
-            let code = s.lab_spec.to_rust_constants_snippet();
-            tx.copy(code);
-            let msg = s
-                .theme
-                .tr("Copied Rust constant", "已复制 Rust 常量")
-                .to_owned();
-            s.set_lab_toast(msg);
-        })
-        .build(&ui_theme);
-
-    let save_btn = MacButton::new(ui_theme.tr("Save Config", "保存至 motion_config"))
-        .key("lab-save-config-btn")
-        .size(ControlSize::Small)
-        .on_press(|s: &mut StudioState| {
-            if let Err(err) = s.save_lab_preset_to_motion_config() {
-                s.set_lab_toast(format!("Save failed: {err}"));
-            }
-        })
-        .build(&ui_theme);
-
-    let sticky_footer = row()
-        .key("lab-rack-sticky-footer")
-        .w_full()
-        .h(46.0)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides(
-            [hairline, 0.0, 0.0, 0.0],
-            if theme.dark {
-                Color::WHITE.alpha(0.12)
-            } else {
-                Color::BLACK.alpha(0.10)
-            },
-        )
-        .child(el().grow(1.0).min_w(0.0).child(copy_btn))
-        .child(el().grow(1.0).min_w(0.0).child(save_btn));
+    let sticky_footer = build_rack_sticky_footer(theme, &ui_theme);
 
     let (top_bg, bot_bg, div_c) = if theme.reduce_transparency {
         if theme.dark {

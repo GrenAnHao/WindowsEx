@@ -652,6 +652,194 @@ pub struct DataSinkGuard {
     dispatch_join: Option<JoinHandle<()>>,
 }
 
+unsafe fn attempt_datasink_reconnect(
+    sink: &INotificationControllerDataSink,
+    ctrl: &mut Option<INotificationController>,
+    cookie: &mut u32,
+    ctrl_rx: &mpsc::Receiver<CtrlCmd>,
+    raw_tx_com: &mpsc::Sender<RawEvent>,
+    mode_com: &AtomicU8,
+) -> Option<mpsc::SyncSender<()>> {
+    // Coalesce burst platform-ready signals.
+    while let Ok(next_cmd) = ctrl_rx.try_recv() {
+        if let CtrlCmd::Stop(ack) = next_cmd {
+            return Some(ack);
+        }
+    }
+
+    unsafe { disconnect_controller(ctrl, cookie) };
+    let mut reconnected = false;
+    for (attempt, &delay_ms) in RECONNECT_BACKOFF_MS.iter().enumerate() {
+        match ctrl_rx.recv_timeout(Duration::from_millis(delay_ms)) {
+            Ok(CtrlCmd::Stop(ack)) => return Some(ack),
+            Ok(CtrlCmd::Reconnect) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        match unsafe { connect_controller(sink) } {
+            Ok((new_ctrl, new_cookie)) => {
+                *ctrl = Some(new_ctrl);
+                *cookie = new_cookie;
+                store_mode(mode_com, WpnSourceMode::DataSink);
+                shell_win32::log_info(format!(
+                    "wpn::datasink WNF reconnect succeeded on attempt {} (cookie={new_cookie})",
+                    attempt + 1
+                ));
+                let _ = raw_tx_com.send(RawEvent::ReconnectCatchUp);
+                reconnected = true;
+                break;
+            }
+            Err(hr) => {
+                shell_win32::log_warn(format!(
+                    "wpn::datasink WNF reconnect attempt {}/{} failed (hr=0x{:08x})",
+                    attempt + 1,
+                    RECONNECT_BACKOFF_MS.len(),
+                    hr.0 as u32
+                ));
+            }
+        }
+    }
+    if !reconnected {
+        store_mode(mode_com, WpnSourceMode::DirectoryFallback);
+        shell_win32::log_warn(
+            "wpn::datasink WNF reconnect exhausted retries; staying in DirectoryFallback mode",
+        );
+    }
+    None
+}
+
+fn spawn_datasink_com_thread(
+    mode_com: Arc<AtomicU8>,
+    raw_tx_com: mpsc::Sender<RawEvent>,
+    ctrl_tx_wnf: mpsc::Sender<CtrlCmd>,
+    ctrl_rx: mpsc::Receiver<CtrlCmd>,
+    init_tx: mpsc::SyncSender<WpnSourceMode>,
+) -> Result<JoinHandle<()>, String> {
+    thread::Builder::new()
+        .name("wpn-datasink-mta".into())
+        .spawn(move || unsafe {
+            let co_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let need_uninit = co_hr.is_ok() && co_hr != RPC_E_CHANGED_MODE;
+
+            let sink: INotificationControllerDataSink = DataSinkCallback {
+                tx: Mutex::new(raw_tx_com.clone()),
+            }
+            .into();
+
+            let (mut ctrl, mut cookie) = match connect_controller(&sink) {
+                Ok((c, ck)) => {
+                    store_mode(&mode_com, WpnSourceMode::DataSink);
+                    shell_win32::log_info(format!(
+                        "wpn::datasink RegisterDataSink succeeded (cookie={ck})"
+                    ));
+                    let _ = init_tx.send(WpnSourceMode::DataSink);
+                    (Some(c), ck)
+                }
+                Err(hr) => {
+                    store_mode(&mode_com, WpnSourceMode::DirectoryFallback);
+                    shell_win32::log_warn(format!(
+                        "wpn::datasink COM RegisterDataSink failed (hr=0x{:08x}); falling back to ReadDirectoryChangesW + 200ms debounce",
+                        hr.0 as u32
+                    ));
+                    let _ = init_tx.send(WpnSourceMode::DirectoryFallback);
+                    (None, 0)
+                }
+            };
+
+            let wnf_sub = match WnfSubscription::subscribe_platform_ready(move || {
+                let _ = ctrl_tx_wnf.send(CtrlCmd::Reconnect);
+            }) {
+                Ok(sub) => Some(sub),
+                Err(status) => {
+                    shell_win32::log_warn(format!(
+                        "wpn::datasink WNF_WPN_USER_PLATFORM_READY subscription failed (status=0x{:08x})",
+                        status as u32
+                    ));
+                    None
+                }
+            };
+
+            let mut pending_stop: Option<mpsc::SyncSender<()>> = None;
+            while let Ok(cmd) = ctrl_rx.recv() {
+                match cmd {
+                    CtrlCmd::Reconnect => {
+                        if let Some(ack) = attempt_datasink_reconnect(
+                            &sink,
+                            &mut ctrl,
+                            &mut cookie,
+                            &ctrl_rx,
+                            &raw_tx_com,
+                            &mode_com,
+                        ) {
+                            pending_stop = Some(ack);
+                            break;
+                        }
+                    }
+                    CtrlCmd::Stop(ack) => {
+                        pending_stop = Some(ack);
+                        break;
+                    }
+                }
+            }
+
+            // Strict Design D2 teardown order:
+            // 1. Unsubscribe WNF (waits for in-flight WNF callbacks),
+            // 2. UnregisterSink + release controller,
+            // 3. Release sink,
+            // 4. CoUninitialize.
+            drop(wnf_sub);
+            disconnect_controller(&mut ctrl, &mut cookie);
+            if !is_process_shutting_down() {
+                drop(sink);
+                if need_uninit {
+                    CoUninitialize();
+                }
+            } else {
+                std::mem::forget(sink);
+            }
+
+            if let Some(ack) = pending_stop {
+                let _ = ack.send(());
+            }
+        })
+        .map_err(|e| format!("spawn wpn-datasink-mta thread failed: {e}"))
+}
+
+fn spawn_datasink_dispatch_thread(
+    mode_dispatch: Arc<AtomicU8>,
+    baseline_id: u32,
+    remove_native_after_read: bool,
+    raw_rx: mpsc::Receiver<RawEvent>,
+    on_event: impl Fn(WpnEvent) + Send + Sync + 'static,
+) -> Result<JoinHandle<()>, String> {
+    thread::Builder::new()
+        .name("wpn-event-dispatch".into())
+        .spawn(move || {
+            let _com = MtaComGuard::enter();
+            unsafe {
+                let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            }
+
+            let runner = DispatchRunner {
+                mode: &mode_dispatch,
+                last_id: baseline_id,
+                seen: HashSet::new(),
+                remove_native_after_read,
+                self_removed: SelfRemovedTracker::new(
+                    SELF_REMOVED_TTL,
+                    SELF_REMOVED_MAX_ENTRIES,
+                ),
+                wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
+                toasts_since: wpndb::toasts_since,
+                toasts_since_retry: wpndb::toasts_since_with_retry,
+                toast_by_id: wpndb::toast_by_id,
+                remove_native: try_remove_native_notification,
+                on_event,
+            };
+            runner.run(&raw_rx);
+        })
+        .map_err(|e| format!("spawn wpn-event-dispatch thread failed: {e}"))
+}
+
 impl DataSinkGuard {
     /// Starts the WPN event pipeline:
     /// 1. Captures baseline `wpndb::max_toast_id()` prior to registration.
@@ -671,143 +859,13 @@ impl DataSinkGuard {
         let (ctrl_tx, ctrl_rx) = mpsc::channel::<CtrlCmd>();
         let (init_tx, init_rx) = mpsc::sync_channel::<WpnSourceMode>(1);
 
-        let raw_tx_com = raw_tx.clone();
-        let ctrl_tx_wnf = ctrl_tx.clone();
-        let mode_com = Arc::clone(&mode);
-
-        let com_join = thread::Builder::new()
-            .name("wpn-datasink-mta".into())
-            .spawn(move || unsafe {
-                let co_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let need_uninit = co_hr.is_ok() && co_hr != RPC_E_CHANGED_MODE;
-
-                let sink: INotificationControllerDataSink = DataSinkCallback {
-                    tx: Mutex::new(raw_tx_com.clone()),
-                }
-                .into();
-
-                let (mut ctrl, mut cookie) = match connect_controller(&sink) {
-                    Ok((c, ck)) => {
-                        store_mode(&mode_com, WpnSourceMode::DataSink);
-                        shell_win32::log_info(format!(
-                            "wpn::datasink RegisterDataSink succeeded (cookie={ck})"
-                        ));
-                        let _ = init_tx.send(WpnSourceMode::DataSink);
-                        (Some(c), ck)
-                    }
-                    Err(hr) => {
-                        store_mode(&mode_com, WpnSourceMode::DirectoryFallback);
-                        shell_win32::log_warn(format!(
-                            "wpn::datasink COM RegisterDataSink failed (hr=0x{:08x}); falling back to ReadDirectoryChangesW + 200ms debounce",
-                            hr.0 as u32
-                        ));
-                        let _ = init_tx.send(WpnSourceMode::DirectoryFallback);
-                        (None, 0)
-                    }
-                };
-
-                let wnf_sub = match WnfSubscription::subscribe_platform_ready(move || {
-                    let _ = ctrl_tx_wnf.send(CtrlCmd::Reconnect);
-                }) {
-                    Ok(sub) => Some(sub),
-                    Err(status) => {
-                        shell_win32::log_warn(format!(
-                            "wpn::datasink WNF_WPN_USER_PLATFORM_READY subscription failed (status=0x{:08x})",
-                            status as u32
-                        ));
-                        None
-                    }
-                };
-
-                let mut pending_stop: Option<mpsc::SyncSender<()>> = None;
-                while let Ok(cmd) = ctrl_rx.recv() {
-                    match cmd {
-                        CtrlCmd::Reconnect => {
-                            // Coalesce burst platform-ready signals.
-                            let mut stop_during_drain = None;
-                            while let Ok(next_cmd) = ctrl_rx.try_recv() {
-                                if let CtrlCmd::Stop(ack) = next_cmd {
-                                    stop_during_drain = Some(ack);
-                                    break;
-                                }
-                            }
-                            if let Some(ack) = stop_during_drain {
-                                pending_stop = Some(ack);
-                                break;
-                            }
-
-                            disconnect_controller(&mut ctrl, &mut cookie);
-                            let mut reconnected = false;
-                            for (attempt, &delay_ms) in RECONNECT_BACKOFF_MS.iter().enumerate() {
-                                match ctrl_rx.recv_timeout(Duration::from_millis(delay_ms)) {
-                                    Ok(CtrlCmd::Stop(ack)) => {
-                                        pending_stop = Some(ack);
-                                        break;
-                                    }
-                                    Ok(CtrlCmd::Reconnect) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                                }
-                                match connect_controller(&sink) {
-                                    Ok((new_ctrl, new_cookie)) => {
-                                        ctrl = Some(new_ctrl);
-                                        cookie = new_cookie;
-                                        store_mode(&mode_com, WpnSourceMode::DataSink);
-                                        shell_win32::log_info(format!(
-                                            "wpn::datasink WNF reconnect succeeded on attempt {} (cookie={new_cookie})",
-                                            attempt + 1
-                                        ));
-                                        let _ = raw_tx_com.send(RawEvent::ReconnectCatchUp);
-                                        reconnected = true;
-                                        break;
-                                    }
-                                    Err(hr) => {
-                                        shell_win32::log_warn(format!(
-                                            "wpn::datasink WNF reconnect attempt {}/{} failed (hr=0x{:08x})",
-                                            attempt + 1,
-                                            RECONNECT_BACKOFF_MS.len(),
-                                            hr.0 as u32
-                                        ));
-                                    }
-                                }
-                            }
-                            if pending_stop.is_some() {
-                                break;
-                            }
-                            if !reconnected {
-                                store_mode(&mode_com, WpnSourceMode::DirectoryFallback);
-                                shell_win32::log_warn(
-                                    "wpn::datasink WNF reconnect exhausted retries; staying in DirectoryFallback mode",
-                                );
-                            }
-                        }
-                        CtrlCmd::Stop(ack) => {
-                            pending_stop = Some(ack);
-                            break;
-                        }
-                    }
-                }
-
-                // Strict Design D2 teardown order:
-                // 1. Unsubscribe WNF (waits for in-flight WNF callbacks),
-                // 2. UnregisterSink + release controller,
-                // 3. Release sink,
-                // 4. CoUninitialize.
-                drop(wnf_sub);
-                disconnect_controller(&mut ctrl, &mut cookie);
-                if !is_process_shutting_down() {
-                    drop(sink);
-                    if need_uninit {
-                        CoUninitialize();
-                    }
-                } else {
-                    std::mem::forget(sink);
-                }
-
-                if let Some(ack) = pending_stop {
-                    let _ = ack.send(());
-                }
-            })
-            .map_err(|e| format!("spawn wpn-datasink-mta thread failed: {e}"))?;
+        let com_join = spawn_datasink_com_thread(
+            Arc::clone(&mode),
+            raw_tx.clone(),
+            ctrl_tx.clone(),
+            ctrl_rx,
+            init_tx,
+        )?;
 
         let _initial_mode = init_rx
             .recv_timeout(Duration::from_secs(5))
@@ -827,34 +885,13 @@ impl DataSinkGuard {
             }
         };
 
-        let mode_dispatch = Arc::clone(&mode);
-        let dispatch_join = thread::Builder::new()
-            .name("wpn-event-dispatch".into())
-            .spawn(move || {
-                let _com = MtaComGuard::enter();
-                unsafe {
-                    let _ = RoInitialize(RO_INIT_MULTITHREADED);
-                }
-
-                let runner = DispatchRunner {
-                    mode: &mode_dispatch,
-                    last_id: baseline_id,
-                    seen: HashSet::new(),
-                    remove_native_after_read,
-                    self_removed: SelfRemovedTracker::new(
-                        SELF_REMOVED_TTL,
-                        SELF_REMOVED_MAX_ENTRIES,
-                    ),
-                    wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
-                    toasts_since: wpndb::toasts_since,
-                    toasts_since_retry: wpndb::toasts_since_with_retry,
-                    toast_by_id: wpndb::toast_by_id,
-                    remove_native: try_remove_native_notification,
-                    on_event,
-                };
-                runner.run(&raw_rx);
-            })
-            .map_err(|e| format!("spawn wpn-event-dispatch thread failed: {e}"))?;
+        let dispatch_join = spawn_datasink_dispatch_thread(
+            Arc::clone(&mode),
+            baseline_id,
+            remove_native_after_read,
+            raw_rx,
+            on_event,
+        )?;
 
         Ok(Self {
             mode,
@@ -906,327 +943,4 @@ impl Drop for DataSinkGuard {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::mem::size_of;
-
-    use super::wpn_com_iface::{
-        INotificationControllerDataSink_Vtbl, INotificationController_Vtbl,
-    };
-    use super::*;
-
-    #[test]
-    fn com_interface_iids_and_vtable_slot_counts_match_win11_26200() {
-        assert_eq!(
-            INotificationController::IID,
-            GUID::from_u128(0x2537_D644_8C2F_4449_B8B6_1092_8822_630C)
-        );
-        assert_eq!(
-            INotificationControllerDataSink::IID,
-            GUID::from_u128(0x13C6_456C_C8EB_4F83_91B8_9D42_5F54_6210)
-        );
-        // 3 IUnknown + 6 business slots = 9 pointers through UnregisterSink.
-        assert_eq!(
-            size_of::<INotificationController_Vtbl>(),
-            9 * size_of::<usize>()
-        );
-        // 3 IUnknown + 3 callback slots = 6 pointers.
-        assert_eq!(
-            size_of::<INotificationControllerDataSink_Vtbl>(),
-            6 * size_of::<usize>()
-        );
-    }
-
-    #[test]
-    fn data_sink_callback_emits_hint_for_single_and_none_for_batch_delete() {
-        let (tx, rx) = mpsc::channel();
-        let sink: INotificationControllerDataSink = DataSinkCallback {
-            tx: Mutex::new(tx),
-        }
-        .into();
-
-        let id_w: Vec<u16> = "564\0".encode_utf16().collect();
-        let entry_ptr: *const u16 = id_w.as_ptr();
-        let items_ptr = (&entry_ptr as *const *const u16).cast::<c_void>();
-
-        unsafe {
-            assert_eq!(
-                wpn_com_iface::call_notifications_added(&sink, 1, items_ptr, 1),
-                S_OK
-            );
-            assert_eq!(
-                wpn_com_iface::call_notifications_updated(&sink, 1, items_ptr, 1),
-                S_OK
-            );
-            assert_eq!(
-                wpn_com_iface::call_notifications_deleted(&sink, 1, items_ptr, 1),
-                S_OK
-            );
-            // Batch clear (count > 1) MUST emit Deleted(None) without reading items.
-            assert_eq!(
-                wpn_com_iface::call_notifications_deleted(&sink, 1, std::ptr::null(), 3),
-                S_OK
-            );
-        }
-
-        assert_eq!(rx.try_recv().unwrap(), RawEvent::Added(Some(564)));
-        assert_eq!(rx.try_recv().unwrap(), RawEvent::Updated(Some(564)));
-        assert_eq!(rx.try_recv().unwrap(), RawEvent::Deleted(Some(564)));
-        assert_eq!(rx.try_recv().unwrap(), RawEvent::Deleted(None));
-    }
-
-    #[test]
-    fn self_removed_tracker_filters_loopback_expires_and_rolls_back_on_error() {
-        let mut tracker = SelfRemovedTracker::new(Duration::from_secs(10), 4);
-        let t0 = Instant::now();
-
-        tracker.mark_pending_at(100, t0);
-        assert!(tracker.consume_if_self_removed_at(100, t0 + Duration::from_secs(1)));
-        // Second deletion of the same id is NOT swallowed once consumed.
-        assert!(!tracker.consume_if_self_removed_at(100, t0 + Duration::from_secs(2)));
-        // Unrelated deletion passes through.
-        assert!(!tracker.consume_if_self_removed_at(200, t0 + Duration::from_secs(2)));
-
-        // Unmark on RemoveNotification failure allows real deletions through.
-        tracker.mark_pending_at(300, t0);
-        tracker.unmark(300);
-        assert!(!tracker.consume_if_self_removed_at(300, t0 + Duration::from_secs(1)));
-
-        // Expired entries are pruned cleanly.
-        tracker.mark_pending_at(400, t0);
-        assert!(!tracker.consume_if_self_removed_at(400, t0 + Duration::from_secs(11)));
-    }
-
-    fn make_test_toast_row(id: u32, title: &str, body: &str) -> ToastRow {
-        ToastRow {
-            id,
-            handler_id: 1,
-            aumid: "com.test.wpn".into(),
-            parent_id: None,
-            payload: format!(
-                "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual></toast>"
-            ),
-            tag: format!("tag-{id}"),
-            group: String::new(),
-            arrival_time: 0,
-            display_name: Some("TestApp".into()),
-            handler_icon_uri: None,
-            handler_launch_args: None,
-        }
-    }
-
-    #[test]
-    fn wal_watchdog_grace_window_preserves_datasink_when_added_arrives_within_30ms() {
-        let mode = Arc::new(AtomicU8::new(MODE_DATASINK));
-        let (raw_tx, raw_rx) = mpsc::channel();
-        let db_rows = Arc::new(Mutex::new(vec![make_test_toast_row(101, "live-2", "Burst body")]));
-        let emitted = Arc::new(Mutex::new(Vec::<WpnEvent>::new()));
-
-        let mode_worker = Arc::clone(&mode);
-        let db_since = Arc::clone(&db_rows);
-        let db_retry = Arc::clone(&db_rows);
-        let db_by_id = Arc::clone(&db_rows);
-        let emitted_worker = Arc::clone(&emitted);
-
-        let started = Instant::now();
-        let worker = thread::spawn(move || {
-            let runner = DispatchRunner {
-                mode: &mode_worker,
-                last_id: 100,
-                seen: HashSet::new(),
-                remove_native_after_read: false,
-                self_removed: SelfRemovedTracker::new(SELF_REMOVED_TTL, SELF_REMOVED_MAX_ENTRIES),
-                wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
-                toasts_since: move |since: u32, _: usize| {
-                    db_since
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|r| r.id > since)
-                        .cloned()
-                        .collect()
-                },
-                toasts_since_retry: move |since: u32, _: usize| {
-                    db_retry
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|r| r.id > since)
-                        .cloned()
-                        .collect()
-                },
-                toast_by_id: move |id: u32| {
-                    db_by_id
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .find(|r| r.id == id)
-                        .cloned()
-                },
-                remove_native: |_: u32, _: &mut SelfRemovedTracker| {},
-                on_event: move |ev: WpnEvent| {
-                    emitted_worker.lock().unwrap().push(ev);
-                },
-            };
-            runner.run(&raw_rx);
-        });
-
-        // WAL debounce expires right before DataSink's in-flight LRPC Added arrives 30 ms later.
-        raw_tx.send(RawEvent::WalActivity).unwrap();
-        thread::sleep(Duration::from_millis(30));
-        raw_tx.send(RawEvent::Added(Some(101))).unwrap();
-        raw_tx.send(RawEvent::Shutdown).unwrap();
-        worker.join().unwrap();
-
-        let elapsed = started.elapsed();
-        assert_eq!(
-            load_mode(&mode),
-            WpnSourceMode::DataSink,
-            "in-flight DataSink Added within grace window must NOT downgrade to DirectoryFallback"
-        );
-        assert!(
-            elapsed < Duration::from_millis(160),
-            "receiving Added should exit the 180ms grace window immediately (elapsed={elapsed:?})"
-        );
-        let events = emitted.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            WpnEvent::Added(n) => {
-                assert_eq!(n.id, 101);
-                assert_eq!(n.title, "live-2");
-                assert_eq!(n.body, "Burst body");
-            }
-            other => panic!("expected WpnEvent::Added(101), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn wal_watchdog_switches_to_directory_fallback_after_silent_grace_timeout() {
-        let mode = Arc::new(AtomicU8::new(MODE_DATASINK));
-        let (raw_tx, raw_rx) = mpsc::channel();
-        let (ev_tx, ev_rx) = mpsc::sync_channel::<WpnEvent>(4);
-        let db_rows = Arc::new(Mutex::new(vec![make_test_toast_row(102, "zombie", "Missed by DataSink")]));
-
-        let mode_worker = Arc::clone(&mode);
-        let db_since = Arc::clone(&db_rows);
-        let db_retry = Arc::clone(&db_rows);
-        let db_by_id = Arc::clone(&db_rows);
-
-        let started = Instant::now();
-        let worker = thread::spawn(move || {
-            let mut self_removed =
-                SelfRemovedTracker::new(SELF_REMOVED_TTL, SELF_REMOVED_MAX_ENTRIES);
-            // Simulate a pending self-removed loopback Deleted for prior notification 100.
-            self_removed.mark_pending_at(100, Instant::now());
-            let runner = DispatchRunner {
-                mode: &mode_worker,
-                last_id: 100,
-                seen: HashSet::new(),
-                remove_native_after_read: false,
-                self_removed,
-                wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
-                toasts_since: move |since: u32, _: usize| {
-                    db_since
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|r| r.id > since)
-                        .cloned()
-                        .collect()
-                },
-                toasts_since_retry: move |since: u32, _: usize| {
-                    db_retry
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|r| r.id > since)
-                        .cloned()
-                        .collect()
-                },
-                toast_by_id: move |id: u32| {
-                    db_by_id
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .find(|r| r.id == id)
-                        .cloned()
-                },
-                remove_native: |_: u32, _: &mut SelfRemovedTracker| {},
-                on_event: move |ev: WpnEvent| {
-                    let _ = ev_tx.send(ev);
-                },
-            };
-            runner.run(&raw_rx);
-        });
-
-        // WAL fires and only a loopback Deleted(100) arrives; DataSink never delivers Added(102).
-        raw_tx.send(RawEvent::WalActivity).unwrap();
-        thread::sleep(Duration::from_millis(20));
-        raw_tx.send(RawEvent::Deleted(Some(100))).unwrap();
-
-        let caught = ev_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("watchdog must catch missed toast after 180ms grace window");
-        let elapsed = started.elapsed();
-
-        assert!(
-            elapsed >= Duration::from_millis(150),
-            "watchdog must wait the grace window before downgrading (elapsed={elapsed:?})"
-        );
-        assert_eq!(
-            load_mode(&mode),
-            WpnSourceMode::DirectoryFallback,
-            "silent DataSink past grace timeout must switch to DirectoryFallback"
-        );
-        match caught {
-            WpnEvent::Added(n) => {
-                assert_eq!(n.id, 102);
-                assert_eq!(n.title, "zombie");
-            }
-            other => panic!("expected WpnEvent::Added(102), got {other:?}"),
-        }
-
-        raw_tx.send(RawEvent::Shutdown).unwrap();
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn wal_watchdog_ignores_benign_wal_activity_without_waiting_or_downgrading() {
-        let mode = Arc::new(AtomicU8::new(MODE_DATASINK));
-        let (raw_tx, raw_rx) = mpsc::channel();
-        let emitted = Arc::new(Mutex::new(Vec::<WpnEvent>::new()));
-
-        let mode_worker = Arc::clone(&mode);
-        let emitted_worker = Arc::clone(&emitted);
-
-        let started = Instant::now();
-        let worker = thread::spawn(move || {
-            let runner = DispatchRunner {
-                mode: &mode_worker,
-                last_id: 100,
-                seen: HashSet::new(),
-                remove_native_after_read: false,
-                self_removed: SelfRemovedTracker::new(SELF_REMOVED_TTL, SELF_REMOVED_MAX_ENTRIES),
-                wal_grace: WAL_WATCHDOG_DATASINK_GRACE,
-                toasts_since: |_: u32, _: usize| Vec::new(),
-                toasts_since_retry: |_: u32, _: usize| Vec::new(),
-                toast_by_id: |_: u32| None,
-                remove_native: |_: u32, _: &mut SelfRemovedTracker| {},
-                on_event: move |ev: WpnEvent| {
-                    emitted_worker.lock().unwrap().push(ev);
-                },
-            };
-            runner.run(&raw_rx);
-        });
-
-        raw_tx.send(RawEvent::WalActivity).unwrap();
-        raw_tx.send(RawEvent::Shutdown).unwrap();
-        worker.join().unwrap();
-
-        assert_eq!(load_mode(&mode), WpnSourceMode::DataSink);
-        assert!(emitted.lock().unwrap().is_empty());
-        assert!(
-            started.elapsed() < Duration::from_millis(100),
-            "benign WAL activity with 0 pending rows should skip the 180ms grace wait"
-        );
-    }
-}
+mod tests;

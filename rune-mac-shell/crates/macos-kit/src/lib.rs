@@ -5,6 +5,7 @@
 //! `OverGlass` contexts, `Reduce Transparency`, `Reduce Motion`, and bilingual `En / Zh` UI.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 pub mod chrome;
 pub mod containers;

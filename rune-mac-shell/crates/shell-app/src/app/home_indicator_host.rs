@@ -177,6 +177,16 @@ impl PendingUiOp {
     }
 }
 
+struct IndicatorSyncEnv {
+    mono_ms: u64,
+    cursor_opt: Option<(i32, i32)>,
+    immersive_hidden: bool,
+    left_button_down: bool,
+    light_bg: bool,
+    reduce_tp: bool,
+    reduce_motion: bool,
+}
+
 /// Manages lightweight per-display `HomeIndicator` overlay windows across all connected monitors.
 #[derive(Default)]
 pub(crate) struct HomeIndicatorHost {
@@ -184,16 +194,7 @@ pub(crate) struct HomeIndicatorHost {
 }
 
 impl HomeIndicatorHost {
-    /// Reconciles mounted Home Indicator windows against live [`MonitorTopology`] on Rune's UI thread.
-    pub(crate) fn reconcile_on_ui_thread(&mut self, runtime: &Arc<ShellRuntime>) {
-        let displays: Vec<DisplayDescriptor> = enumerate_all_monitor_metrics();
-        if displays.is_empty() {
-            return;
-        }
-        runtime.refresh_monitor_topology(displays.clone());
-        let topology = runtime.current_monitor_topology();
-
-        let live_monitors: HashSet<isize> = displays.iter().map(|d| d.hmonitor).collect();
+    fn remove_stale_instances(&mut self, live_monitors: &HashSet<isize>, runtime: &ShellRuntime) {
         let removed_keys: Vec<isize> = self
             .instances
             .keys()
@@ -229,6 +230,133 @@ impl HomeIndicatorHost {
                 handle.close();
             }
         }
+    }
+
+    fn sync_existing_instance_geometry(
+        existing_arc: &Arc<Mutex<HomeIndicatorInstance>>,
+        desc: DisplayDescriptor,
+        next_geom: HomeIndicatorMonitorGeometry,
+        ui_updates: &mut Vec<PendingUiOp>,
+    ) {
+        let mut inst = existing_arc.lock().unwrap_or_else(|e| e.into_inner());
+        if inst.descriptor.metrics != desc.metrics || inst.geometry != next_geom {
+            inst.descriptor = desc;
+            inst.geometry = next_geom;
+            let size_dip = (
+                (next_geom.window_rect_px.width() as f32) / next_geom.dpi_scale.max(0.5),
+                (next_geom.window_rect_px.height() as f32) / next_geom.dpi_scale.max(0.5),
+            );
+            ui_updates.push(PendingUiOp::SyncSize {
+                ui: inst.ui_handle.clone(),
+                size_dip,
+            });
+        }
+    }
+
+    fn build_indicator_window_spec(
+        desc: DisplayDescriptor,
+        next_geom: HomeIndicatorMonitorGeometry,
+        init_flags: (bool, bool, bool),
+        runtime: &Arc<ShellRuntime>,
+    ) -> (Arc<Mutex<HomeIndicatorInstance>>, WindowSpec<HomeIndicatorState>) {
+        let (init_light, init_rt, init_rm) = init_flags;
+        let hmon = desc.hmonitor;
+        let init_size_dip = (
+            (next_geom.window_rect_px.width() as f32) / next_geom.dpi_scale.max(0.5),
+            (next_geom.window_rect_px.height() as f32) / next_geom.dpi_scale.max(0.5),
+        );
+        let spec = AppSpec {
+            poll: Some(home_indicator_poll),
+            ..AppSpec::new(
+                "Rune Home Indicator",
+                (
+                    HOME_INDICATOR_WINDOW_WIDTH_DIP,
+                    HOME_INDICATOR_WINDOW_HEIGHT_DIP,
+                ),
+                HomeIndicatorState::default,
+                home_indicator_view,
+            )
+        };
+        let app = App::new(spec)
+            .compositor(macos_optical::OpticalCompositor::new())
+            .frame_latency(1)
+            .init(move || {
+                let mut st = HomeIndicatorState::new(init_size_dip);
+                st.sync_flags(init_light, false, init_rt, init_rm);
+                st
+            })
+            .on_window_geometry(|state, geom, _| {
+                let scale = if geom.scale_factor.is_finite() && geom.scale_factor > 0.0 {
+                    geom.scale_factor as f32
+                } else {
+                    1.0
+                };
+                let prev_size = state.window_size;
+                let w_dip = (geom.physical_size.0 as f32) / scale;
+                let h_dip = (geom.physical_size.1 as f32) / scale;
+                state.set_window_size((w_dip, h_dip));
+                (prev_size.0 - w_dip).abs() > 0.25 || (prev_size.1 - h_dip).abs() > 0.25
+            });
+
+        let ui_handle = app.handle();
+        let inst_arc = Arc::new(Mutex::new(HomeIndicatorInstance::new(
+            desc,
+            next_geom,
+            ui_handle,
+        )));
+
+        let inst_weak = Arc::downgrade(&inst_arc);
+        let rt_weak = Arc::downgrade(runtime);
+        let win_rect = next_geom.window_rect_px;
+        let win_spec = WindowSpec::from_app(format!("home_indicator_{hmon:x}"), app)
+            .configured_options(shell_overlay_window_options(
+                (win_rect.left, win_rect.top),
+                Some((
+                    win_rect.width().max(1) as u32,
+                    win_rect.height().max(1) as u32,
+                )),
+                true,
+                false,
+            ))
+            .on_created(move |handle| {
+                let Some(hwnd) = extract_win32_hwnd(&handle) else {
+                    return;
+                };
+                let hook = build_pointer_event_hook(
+                    hmon,
+                    Weak::clone(&inst_weak),
+                    Weak::clone(&rt_weak),
+                );
+                let Ok(surface) = HomeIndicatorSurfaceController::attach(hwnd, Some(hook)) else {
+                    return;
+                };
+                if let Some(inst_arc) = inst_weak.upgrade() {
+                    let mut inst = inst_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    inst.surface = Some(surface);
+                }
+                if let Some(rt) = rt_weak.upgrade() {
+                    rt.register_home_indicator_hwnd(hmon, hwnd);
+                    rt.notify_autohide_poller();
+                }
+                log_info(format!(
+                    "home_indicator created hmon=0x{hmon:x} hwnd=0x{hwnd:x} win={win_rect:?}"
+                ));
+            });
+
+        (inst_arc, win_spec)
+    }
+
+    /// Reconciles mounted Home Indicator windows against live [`MonitorTopology`] on Rune's UI thread.
+    pub(crate) fn reconcile_on_ui_thread(&mut self, runtime: &Arc<ShellRuntime>) {
+        let displays: Vec<DisplayDescriptor> = enumerate_all_monitor_metrics();
+        if displays.is_empty() {
+            return;
+        }
+        runtime.refresh_monitor_topology(displays.clone());
+        let topology = runtime.current_monitor_topology();
+
+        let live_monitors: HashSet<isize> = displays.iter().map(|d| d.hmonitor).collect();
+        self.remove_stale_instances(&live_monitors, runtime);
 
         let mut ui_updates: Vec<PendingUiOp> = Vec::new();
         let mut to_open: Vec<(
@@ -237,114 +365,28 @@ impl HomeIndicatorHost {
             WindowSpec<HomeIndicatorState>,
         )> = Vec::new();
 
-        let init_light = runtime.is_menubar_light_wallpaper();
-        let init_rt = runtime.effective_reduce_transparency();
-        let init_rm = runtime.effective_reduce_motion();
+        let init_flags = (
+            runtime.is_menubar_light_wallpaper(),
+            runtime.effective_reduce_transparency(),
+            runtime.effective_reduce_motion(),
+        );
 
         for desc in displays.iter().copied() {
             let next_geom = compute_home_indicator_geometry(&desc, &topology);
             if let Some(existing_arc) = self.instances.get(&desc.hmonitor) {
-                let mut inst = existing_arc.lock().unwrap_or_else(|e| e.into_inner());
-                if inst.descriptor.metrics != desc.metrics || inst.geometry != next_geom {
-                    inst.descriptor = desc;
-                    inst.geometry = next_geom;
-                    let size_dip = (
-                        (next_geom.window_rect_px.width() as f32) / next_geom.dpi_scale.max(0.5),
-                        (next_geom.window_rect_px.height() as f32) / next_geom.dpi_scale.max(0.5),
-                    );
-                    ui_updates.push(PendingUiOp::SyncSize {
-                        ui: inst.ui_handle.clone(),
-                        size_dip,
-                    });
-                }
+                Self::sync_existing_instance_geometry(
+                    existing_arc,
+                    desc,
+                    next_geom,
+                    &mut ui_updates,
+                );
                 continue;
             }
 
             let hmon = desc.hmonitor;
-            let init_size_dip = (
-                (next_geom.window_rect_px.width() as f32) / next_geom.dpi_scale.max(0.5),
-                (next_geom.window_rect_px.height() as f32) / next_geom.dpi_scale.max(0.5),
-            );
-            let spec = AppSpec {
-                poll: Some(home_indicator_poll),
-                ..AppSpec::new(
-                    "Rune Home Indicator",
-                    (
-                        HOME_INDICATOR_WINDOW_WIDTH_DIP,
-                        HOME_INDICATOR_WINDOW_HEIGHT_DIP,
-                    ),
-                    HomeIndicatorState::default,
-                    home_indicator_view,
-                )
-            };
-            let app = App::new(spec)
-                .compositor(macos_optical::OpticalCompositor::new())
-                .frame_latency(1)
-                .init(move || {
-                    let mut st = HomeIndicatorState::new(init_size_dip);
-                    st.sync_flags(init_light, false, init_rt, init_rm);
-                    st
-                })
-                .on_window_geometry(|state, geom, _| {
-                    let scale = if geom.scale_factor.is_finite() && geom.scale_factor > 0.0 {
-                        geom.scale_factor as f32
-                    } else {
-                        1.0
-                    };
-                    let prev_size = state.window_size;
-                    let w_dip = (geom.physical_size.0 as f32) / scale;
-                    let h_dip = (geom.physical_size.1 as f32) / scale;
-                    state.set_window_size((w_dip, h_dip));
-                    (prev_size.0 - w_dip).abs() > 0.25 || (prev_size.1 - h_dip).abs() > 0.25
-                });
-
-            let ui_handle = app.handle();
-            let inst_arc = Arc::new(Mutex::new(HomeIndicatorInstance::new(
-                desc,
-                next_geom,
-                ui_handle,
-            )));
+            let (inst_arc, win_spec) =
+                Self::build_indicator_window_spec(desc, next_geom, init_flags, runtime);
             self.instances.insert(hmon, Arc::clone(&inst_arc));
-
-            let inst_weak = Arc::downgrade(&inst_arc);
-            let rt_weak = Arc::downgrade(runtime);
-            let win_rect = next_geom.window_rect_px;
-            let win_spec = WindowSpec::from_app(format!("home_indicator_{hmon:x}"), app)
-                .configured_options(shell_overlay_window_options(
-                    (win_rect.left, win_rect.top),
-                    Some((
-                        win_rect.width().max(1) as u32,
-                        win_rect.height().max(1) as u32,
-                    )),
-                    true,
-                    false,
-                ))
-                .on_created(move |handle| {
-                    let Some(hwnd) = extract_win32_hwnd(&handle) else {
-                        return;
-                    };
-                    let hook = build_pointer_event_hook(
-                        hmon,
-                        Weak::clone(&inst_weak),
-                        Weak::clone(&rt_weak),
-                    );
-                    let Ok(surface) = HomeIndicatorSurfaceController::attach(hwnd, Some(hook))
-                    else {
-                        return;
-                    };
-                    if let Some(inst_arc) = inst_weak.upgrade() {
-                        let mut inst = inst_arc.lock().unwrap_or_else(|e| e.into_inner());
-                        inst.surface = Some(surface);
-                    }
-                    if let Some(rt) = rt_weak.upgrade() {
-                        rt.register_home_indicator_hwnd(hmon, hwnd);
-                        rt.notify_autohide_poller();
-                    }
-                    log_info(format!(
-                        "home_indicator created hmon=0x{hmon:x} hwnd=0x{hwnd:x} win={win_rect:?}"
-                    ));
-                });
-
             to_open.push((hmon, inst_arc, win_spec));
         }
 
@@ -355,6 +397,200 @@ impl HomeIndicatorHost {
             let handle = rune::open_window(win_spec);
             let mut inst = inst_arc.lock().unwrap_or_else(|e| e.into_inner());
             inst.window_handle = Some(handle);
+        }
+    }
+
+    fn sync_instance_visual_flags(
+        inst: &mut HomeIndicatorInstance,
+        env: &IndicatorSyncEnv,
+        is_fs_here: bool,
+        ui_ops: &mut Vec<PendingUiOp>,
+    ) {
+        if !inst.has_presented_flags
+            || inst.last_light_bg != env.light_bg
+            || inst.last_fullscreen_mode != is_fs_here
+            || inst.last_reduce_transparency != env.reduce_tp
+            || inst.last_reduce_motion != env.reduce_motion
+        {
+            inst.has_presented_flags = true;
+            inst.last_light_bg = env.light_bg;
+            inst.last_fullscreen_mode = is_fs_here;
+            inst.last_reduce_transparency = env.reduce_tp;
+            inst.last_reduce_motion = env.reduce_motion;
+            ui_ops.push(PendingUiOp::SyncFlags {
+                ui: inst.ui_handle.clone(),
+                light_bg: env.light_bg,
+                fullscreen_mode: is_fs_here,
+                reduce_transparency: env.reduce_tp,
+                reduce_motion: env.reduce_motion,
+            });
+        }
+    }
+
+    fn evaluate_instance_recheck(
+        hmon: isize,
+        inst: &mut HomeIndicatorInstance,
+        env: &IndicatorSyncEnv,
+        ui_ops: &mut Vec<PendingUiOp>,
+        wake_requests: &mut Vec<isize>,
+    ) -> bool {
+        if inst.pending_recheck_deadline_ms.is_none() {
+            return false;
+        }
+        let bottom = inst.geometry.monitor_rect_px.bottom;
+        let decision = inst.wake_machine.evaluate_recheck(
+            env.mono_ms,
+            env.cursor_opt,
+            bottom,
+            env.left_button_down,
+            env.immersive_hidden,
+        );
+        match decision {
+            HomeIndicatorWakeDecision::WakeNow => {
+                inst.pending_recheck_deadline_ms = None;
+                inst.want_visible = false;
+                inst.hide_window_after_ms = Some(
+                    env.mono_ms
+                        .saturating_add(HOME_INDICATOR_WAKE_MORPH_HIDE_DELAY_MS),
+                );
+                inst.waking_dock_until_ms =
+                    Some(env.mono_ms.saturating_add(HOME_INDICATOR_POST_WAKE_SUPPRESS_MS));
+                if let Some(ref surface) = inst.surface {
+                    surface.prepare_release_hit_keep_visible();
+                }
+                ui_ops.push(PendingUiOp::BeginWakeMorph(inst.ui_handle.clone()));
+                wake_requests.push(hmon);
+                true
+            }
+            HomeIndicatorWakeDecision::PendingRecheck { deadline_ms } => {
+                inst.pending_recheck_deadline_ms = Some(deadline_ms);
+                true
+            }
+            HomeIndicatorWakeDecision::CancelledPassThrough
+            | HomeIndicatorWakeDecision::SuppressedLeftDrag
+            | HomeIndicatorWakeDecision::SuppressedImmersive
+            | HomeIndicatorWakeDecision::Idle => {
+                inst.pending_recheck_deadline_ms = None;
+                false
+            }
+        }
+    }
+
+    fn update_instance_visibility(
+        inst: &mut HomeIndicatorInstance,
+        mono_ms: u64,
+        dock_expanded_here: bool,
+        immersive_hidden: bool,
+        waking_suppressed: bool,
+        ui_ops: &mut Vec<PendingUiOp>,
+        win32_actions: &mut Vec<(HomeIndicatorSurfaceAction, Option<isize>)>,
+    ) -> bool {
+        let want_visible = !dock_expanded_here && !immersive_hidden && !waking_suppressed;
+        let prev_want_visible = inst.want_visible;
+        let prev_immersive = inst.immersive_hidden;
+        inst.want_visible = want_visible;
+        inst.immersive_hidden = immersive_hidden;
+
+        let mut needs_fast_tick = false;
+        if want_visible {
+            inst.hide_window_after_ms = None;
+            let geom = inst.geometry;
+            let was_surface_visible = inst.surface.as_ref().is_some_and(|s| s.is_visible());
+            let hit_client = RectPx::new(
+                geom.pill_hit_client_rect_px.0,
+                geom.pill_hit_client_rect_px.1,
+                geom.pill_hit_client_rect_px.2,
+                geom.pill_hit_client_rect_px.3,
+            );
+            let win_rect = screen_rect_to_rect_px(geom.window_rect_px);
+            if let Some(ref mut surface) = inst.surface {
+                let action =
+                    surface.prepare_show_action(win_rect, Some(hit_client), geom.dpi_scale);
+                let raise_hwnd = (!was_surface_visible).then(|| surface.hwnd());
+                if !matches!(action, HomeIndicatorSurfaceAction::None) || raise_hwnd.is_some() {
+                    win32_actions.push((action, raise_hwnd));
+                }
+            }
+            let has_surface = inst.surface.is_some();
+            if has_surface && !was_surface_visible {
+                ui_ops.push(PendingUiOp::Show {
+                    ui: inst.ui_handle.clone(),
+                    position: (win_rect.left, win_rect.top),
+                });
+            }
+            if has_surface && (!was_surface_visible || (!prev_want_visible && prev_immersive)) {
+                if prev_immersive && !immersive_hidden {
+                    ui_ops.push(PendingUiOp::SetImmersiveSuppressed(
+                        inst.ui_handle.clone(),
+                        false,
+                    ));
+                } else {
+                    ui_ops.push(PendingUiOp::BeginEmerge(inst.ui_handle.clone()));
+                }
+            }
+        } else {
+            inst.pending_recheck_deadline_ms = None;
+            if !prev_immersive && immersive_hidden && prev_want_visible {
+                if let Some(ref surface) = inst.surface {
+                    surface.prepare_release_hit_keep_visible();
+                }
+                inst.hide_window_after_ms =
+                    Some(mono_ms.saturating_add(HOME_INDICATOR_IMMERSIVE_HIDE_DELAY_MS));
+                ui_ops.push(PendingUiOp::SetImmersiveSuppressed(
+                    inst.ui_handle.clone(),
+                    true,
+                ));
+            } else if !inst.was_dock_expanded_here && dock_expanded_here && prev_want_visible {
+                if let Some(ref surface) = inst.surface {
+                    surface.prepare_release_hit_keep_visible();
+                }
+                inst.hide_window_after_ms =
+                    Some(mono_ms.saturating_add(HOME_INDICATOR_WAKE_MORPH_HIDE_DELAY_MS));
+                ui_ops.push(PendingUiOp::BeginWakeMorph(inst.ui_handle.clone()));
+            }
+
+            let morph_elapsed = inst
+                .hide_window_after_ms
+                .is_none_or(|deadline| mono_ms >= deadline);
+            if morph_elapsed {
+                inst.hide_window_after_ms = None;
+                inst.wake_machine.reset();
+                if let Some(ref mut surface) = inst.surface {
+                    let action = surface.prepare_hide_action();
+                    if !matches!(action, HomeIndicatorSurfaceAction::None) {
+                        win32_actions.push((action, None));
+                        ui_ops.push(PendingUiOp::SnapHidden(inst.ui_handle.clone()));
+                    }
+                }
+            } else {
+                needs_fast_tick = true;
+            }
+        }
+
+        inst.was_dock_expanded_here = dock_expanded_here;
+        needs_fast_tick
+    }
+
+    fn dispatch_pending_ops_unlocked(
+        runtime: &Arc<ShellRuntime>,
+        mono_ms: u64,
+        wake_requests: Vec<isize>,
+        ui_ops: Vec<PendingUiOp>,
+        win32_actions: Vec<(HomeIndicatorSurfaceAction, Option<isize>)>,
+    ) {
+        for hmon in wake_requests {
+            runtime.request_home_indicator_dock_wake(hmon, mono_ms);
+        }
+        for op in ui_ops {
+            op.apply();
+        }
+        for (action, raise_hwnd) in win32_actions {
+            let _ = action.apply_unlocked();
+            if let Some(hwnd) = raise_hwnd
+                && hwnd != 0
+            {
+                let _ = ensure_shell_overlay_topmost(hwnd);
+            }
         }
     }
 
@@ -388,10 +624,15 @@ impl HomeIndicatorHost {
             .load(std::sync::atomic::Ordering::Acquire);
         let dock_hide_progress = runtime.dock_hide_progress();
         let dock_fs_hidden = fs_monitors.contains(&active_dock_hmon) && dock_hidden;
-        let light_bg = runtime.is_menubar_light_wallpaper();
-        let reduce_tp = runtime.effective_reduce_transparency();
-        let reduce_motion = runtime.effective_reduce_motion();
-        let left_button_down = is_left_mouse_button_down();
+        let env = IndicatorSyncEnv {
+            mono_ms,
+            cursor_opt,
+            immersive_hidden,
+            left_button_down: is_left_mouse_button_down(),
+            light_bg: runtime.is_menubar_light_wallpaper(),
+            reduce_tp: runtime.effective_reduce_transparency(),
+            reduce_motion: runtime.effective_reduce_motion(),
+        };
 
         let mut win32_actions: Vec<(HomeIndicatorSurfaceAction, Option<isize>)> =
             Vec::with_capacity(entries.len());
@@ -402,64 +643,17 @@ impl HomeIndicatorHost {
         for (hmon, inst_arc) in entries {
             let mut inst = inst_arc.lock().unwrap_or_else(|e| e.into_inner());
             let is_fs_here = fs_monitors.contains(&hmon);
-            let geom = inst.geometry;
 
-            // 1. Sync visual flags if any changed or on first presentation.
-            if !inst.has_presented_flags
-                || inst.last_light_bg != light_bg
-                || inst.last_fullscreen_mode != is_fs_here
-                || inst.last_reduce_transparency != reduce_tp
-                || inst.last_reduce_motion != reduce_motion
-            {
-                inst.has_presented_flags = true;
-                inst.last_light_bg = light_bg;
-                inst.last_fullscreen_mode = is_fs_here;
-                inst.last_reduce_transparency = reduce_tp;
-                inst.last_reduce_motion = reduce_motion;
-                ui_ops.push(PendingUiOp::SyncFlags {
-                    ui: inst.ui_handle.clone(),
-                    light_bg,
-                    fullscreen_mode: is_fs_here,
-                    reduce_transparency: reduce_tp,
-                    reduce_motion,
-                });
-            }
+            Self::sync_instance_visual_flags(&mut inst, &env, is_fs_here, &mut ui_ops);
 
-            // 2. Evaluate pending `28 ms` fast-fling seam recheck (Module 2).
-            if inst.pending_recheck_deadline_ms.is_some() {
-                let decision = inst.wake_machine.evaluate_recheck(
-                    mono_ms,
-                    cursor_opt,
-                    geom.monitor_rect_px.bottom,
-                    left_button_down,
-                    immersive_hidden,
-                );
-                match decision {
-                    HomeIndicatorWakeDecision::WakeNow => {
-                        inst.pending_recheck_deadline_ms = None;
-                        inst.want_visible = false;
-                        inst.hide_window_after_ms =
-                            Some(mono_ms.saturating_add(HOME_INDICATOR_WAKE_MORPH_HIDE_DELAY_MS));
-                        inst.waking_dock_until_ms =
-                            Some(mono_ms.saturating_add(HOME_INDICATOR_POST_WAKE_SUPPRESS_MS));
-                        if let Some(ref surface) = inst.surface {
-                            surface.prepare_release_hit_keep_visible();
-                        }
-                        ui_ops.push(PendingUiOp::BeginWakeMorph(inst.ui_handle.clone()));
-                        wake_requests.push(hmon);
-                        needs_fast_tick = true;
-                    }
-                    HomeIndicatorWakeDecision::PendingRecheck { deadline_ms } => {
-                        inst.pending_recheck_deadline_ms = Some(deadline_ms);
-                        needs_fast_tick = true;
-                    }
-                    HomeIndicatorWakeDecision::CancelledPassThrough
-                    | HomeIndicatorWakeDecision::SuppressedLeftDrag
-                    | HomeIndicatorWakeDecision::SuppressedImmersive
-                    | HomeIndicatorWakeDecision::Idle => {
-                        inst.pending_recheck_deadline_ms = None;
-                    }
-                }
+            if Self::evaluate_instance_recheck(
+                hmon,
+                &mut inst,
+                &env,
+                &mut ui_ops,
+                &mut wake_requests,
+            ) {
+                needs_fast_tick = true;
             }
 
             // Clear expired post-wake suppression once timeout elapses (or once Dock genuinely opened).
@@ -471,114 +665,25 @@ impl HomeIndicatorHost {
             }
             let waking_suppressed = inst.waking_dock_until_ms.is_some();
 
-            // 3. Determine target visibility on this display (Module 1, Module 3 & Module 4).
             let dock_expanded_here = (hmon == active_dock_hmon)
                 && !(dock_hidden
                     && (dock_hide_progress >= HOME_INDICATOR_DOCK_RETRACT_EMERGE_PROGRESS
                         || dock_fs_hidden));
-            let want_visible = !dock_expanded_here && !immersive_hidden && !waking_suppressed;
-
-            let prev_want_visible = inst.want_visible;
-            let prev_immersive = inst.immersive_hidden;
-            inst.want_visible = want_visible;
-            inst.immersive_hidden = immersive_hidden;
-
-            if want_visible {
-                inst.hide_window_after_ms = None;
-                let was_surface_visible = inst.surface.as_ref().is_some_and(|s| s.is_visible());
-                let hit_client = RectPx::new(
-                    geom.pill_hit_client_rect_px.0,
-                    geom.pill_hit_client_rect_px.1,
-                    geom.pill_hit_client_rect_px.2,
-                    geom.pill_hit_client_rect_px.3,
-                );
-                let win_rect = screen_rect_to_rect_px(geom.window_rect_px);
-                if let Some(ref mut surface) = inst.surface {
-                    let action =
-                        surface.prepare_show_action(win_rect, Some(hit_client), geom.dpi_scale);
-                    let raise_hwnd = if !was_surface_visible {
-                        Some(surface.hwnd())
-                    } else {
-                        None
-                    };
-                    if !matches!(action, HomeIndicatorSurfaceAction::None) || raise_hwnd.is_some() {
-                        win32_actions.push((action, raise_hwnd));
-                    }
-                }
-                let has_surface = inst.surface.is_some();
-                if has_surface && !was_surface_visible {
-                    ui_ops.push(PendingUiOp::Show {
-                        ui: inst.ui_handle.clone(),
-                        position: (win_rect.left, win_rect.top),
-                    });
-                }
-                if has_surface && (!was_surface_visible || (!prev_want_visible && prev_immersive)) {
-                    if prev_immersive && !immersive_hidden {
-                        ui_ops.push(PendingUiOp::SetImmersiveSuppressed(
-                            inst.ui_handle.clone(),
-                            false,
-                        ));
-                    } else {
-                        ui_ops.push(PendingUiOp::BeginEmerge(inst.ui_handle.clone()));
-                    }
-                }
-            } else {
-                inst.pending_recheck_deadline_ms = None;
-                if !prev_immersive && immersive_hidden && prev_want_visible {
-                    if let Some(ref surface) = inst.surface {
-                        surface.prepare_release_hit_keep_visible();
-                    }
-                    inst.hide_window_after_ms =
-                        Some(mono_ms.saturating_add(HOME_INDICATOR_IMMERSIVE_HIDE_DELAY_MS));
-                    ui_ops.push(PendingUiOp::SetImmersiveSuppressed(
-                        inst.ui_handle.clone(),
-                        true,
-                    ));
-                } else if !inst.was_dock_expanded_here && dock_expanded_here && prev_want_visible {
-                    if let Some(ref surface) = inst.surface {
-                        surface.prepare_release_hit_keep_visible();
-                    }
-                    inst.hide_window_after_ms =
-                        Some(mono_ms.saturating_add(HOME_INDICATOR_WAKE_MORPH_HIDE_DELAY_MS));
-                    ui_ops.push(PendingUiOp::BeginWakeMorph(inst.ui_handle.clone()));
-                }
-
-                let morph_elapsed = inst
-                    .hide_window_after_ms
-                    .is_none_or(|deadline| mono_ms >= deadline);
-                if morph_elapsed {
-                    inst.hide_window_after_ms = None;
-                    inst.wake_machine.reset();
-                    if let Some(ref mut surface) = inst.surface {
-                        let action = surface.prepare_hide_action();
-                        if !matches!(action, HomeIndicatorSurfaceAction::None) {
-                            win32_actions.push((action, None));
-                            ui_ops.push(PendingUiOp::SnapHidden(inst.ui_handle.clone()));
-                        }
-                    }
-                } else {
-                    needs_fast_tick = true;
-                }
+            if Self::update_instance_visibility(
+                &mut inst,
+                mono_ms,
+                dock_expanded_here,
+                immersive_hidden,
+                waking_suppressed,
+                &mut ui_ops,
+                &mut win32_actions,
+            ) {
+                needs_fast_tick = true;
             }
-
-            inst.was_dock_expanded_here = dock_expanded_here;
         }
 
         // Apply ALL Win32 actions, UI state updates, and wake dispatches strictly outside locks.
-        for hmon in wake_requests {
-            runtime.request_home_indicator_dock_wake(hmon, mono_ms);
-        }
-        for op in ui_ops {
-            op.apply();
-        }
-        for (action, raise_hwnd) in win32_actions {
-            let _ = action.apply_unlocked();
-            if let Some(hwnd) = raise_hwnd
-                && hwnd != 0
-            {
-                let _ = ensure_shell_overlay_topmost(hwnd);
-            }
-        }
+        Self::dispatch_pending_ops_unlocked(runtime, mono_ms, wake_requests, ui_ops, win32_actions);
 
         needs_fast_tick
     }

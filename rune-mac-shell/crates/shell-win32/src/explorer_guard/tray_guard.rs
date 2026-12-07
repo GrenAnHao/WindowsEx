@@ -590,6 +590,274 @@ pub(super) unsafe extern "system" fn tray_keep_hidden_win_event_proc(
     crate::tray::promote_active_tray_proxy_zorder();
 }
 
+struct AutohideSettleGuard(bool);
+
+impl AutohideSettleGuard {
+    fn finish(&mut self) {
+        if self.0 {
+            self.0 = false;
+            mark_autohide_settled(true);
+        }
+    }
+}
+
+impl Drop for AutohideSettleGuard {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+struct TrayGuardGlobalsCleanup {
+    tid: u32,
+}
+
+impl Drop for TrayGuardGlobalsCleanup {
+    fn drop(&mut self) {
+        FOLLOWUP_TIMER_PENDING.store(false, Ordering::Release);
+        TRAY_GUARD_LOCATION_PID.store(0, Ordering::Release);
+        TRAY_GUARD_SKIP_OWN_PROCESS.store(true, Ordering::Release);
+        let _ = TRAY_GUARD_THREAD_ID.compare_exchange(
+            self.tid,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+}
+
+struct TrayGuardRuntime {
+    flags: u32,
+    location_pid: u32,
+    hook_show: HWINEVENTHOOK,
+    hook_uncloaked: HWINEVENTHOOK,
+    hook_location: HWINEVENTHOOK,
+    hook_reorder: HWINEVENTHOOK,
+    settle_idx: usize,
+    active_timer_id: usize,
+    followup_timer_id: usize,
+}
+
+fn set_win_event_hook(event: u32, pid: u32, flags: u32) -> HWINEVENTHOOK {
+    unsafe {
+        SetWinEventHook(
+            event,
+            event,
+            None,
+            Some(tray_keep_hidden_win_event_proc),
+            pid,
+            0,
+            flags,
+        )
+    }
+}
+
+fn unhook_if_valid(hook: HWINEVENTHOOK) {
+    if !hook.is_invalid() {
+        unsafe {
+            let _ = UnhookWinEvent(hook);
+        }
+    }
+}
+
+fn kill_timer_if_set(timer_id: &mut usize) {
+    if *timer_id != 0 {
+        unsafe {
+            let _ = KillTimer(None, *timer_id);
+        }
+        *timer_id = 0;
+    }
+}
+
+impl TrayGuardRuntime {
+    fn install(skip_own_process: bool, run_startup_settle_timers: bool) -> Self {
+        let flags = if skip_own_process {
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+        } else {
+            WINEVENT_OUTOFCONTEXT
+        };
+
+        // Keep `EVENT_OBJECT_SHOW` / `EVENT_OBJECT_UNCLOAKED` global (low frequency, catches
+        // Explorer restarts creating fresh `Shell_TrayWnd` handles), but scope high-volume
+        // `EVENT_OBJECT_LOCATIONCHANGE` and `EVENT_OBJECT_REORDER` strictly to Explorer's
+        // PID in production so unrelated apps never wake `shell-win32-tray-guard`.
+        let hook_show = set_win_event_hook(EVENT_OBJECT_SHOW, 0, flags);
+        let hook_uncloaked = set_win_event_hook(EVENT_OBJECT_UNCLOAKED, 0, flags);
+        let location_pid = resolve_initial_location_pid(skip_own_process);
+        TRAY_GUARD_LOCATION_PID.store(location_pid, Ordering::Release);
+        let (hook_location, hook_reorder) = set_pid_scoped_hooks(location_pid, flags);
+
+        let mut settle_idx = 0usize;
+        let active_timer_id = if run_startup_settle_timers {
+            let delay = TRAY_SETTLE_DELAYS_MS[settle_idx];
+            settle_idx += 1;
+            unsafe { SetTimer(None, 0, delay, None) }
+        } else {
+            0
+        };
+
+        Self {
+            flags,
+            location_pid,
+            hook_show,
+            hook_uncloaked,
+            hook_location,
+            hook_reorder,
+            settle_idx,
+            active_timer_id,
+            followup_timer_id: 0,
+        }
+    }
+
+    fn rebind_explorer(&mut self, new_pid: u32) {
+        if new_pid == 0 || new_pid == self.location_pid {
+            return;
+        }
+        unhook_if_valid(self.hook_location);
+        unhook_if_valid(self.hook_reorder);
+        self.location_pid = new_pid;
+        TRAY_GUARD_LOCATION_PID.store(self.location_pid, Ordering::Release);
+        let (loc, reorder) = set_pid_scoped_hooks(self.location_pid, self.flags);
+        self.hook_location = loc;
+        self.hook_reorder = reorder;
+    }
+
+    fn schedule_followup(&mut self) {
+        FOLLOWUP_TIMER_PENDING.store(false, Ordering::Release);
+        kill_timer_if_set(&mut self.followup_timer_id);
+        self.followup_timer_id = unsafe { SetTimer(None, 0, TRAY_FOLLOWUP_DELAY_MS, None) };
+    }
+
+    fn handle_timer(&mut self, timer_id: usize, run_startup_settle_timers: bool) -> bool {
+        if self.followup_timer_id != 0 && timer_id == self.followup_timer_id {
+            kill_timer_if_set(&mut self.followup_timer_id);
+            verify_tracked_taskbars_hidden_fast(run_startup_settle_timers);
+            return true;
+        }
+        if self.active_timer_id != 0 && timer_id == self.active_timer_id {
+            kill_timer_if_set(&mut self.active_timer_id);
+            rehide_visible_taskbars();
+            if self.settle_idx < TRAY_SETTLE_DELAYS_MS.len() {
+                let delay = TRAY_SETTLE_DELAYS_MS[self.settle_idx];
+                self.settle_idx += 1;
+                self.active_timer_id = unsafe { SetTimer(None, 0, delay, None) };
+            }
+            return true;
+        }
+        false
+    }
+
+    fn cleanup(&mut self) {
+        kill_timer_if_set(&mut self.active_timer_id);
+        kill_timer_if_set(&mut self.followup_timer_id);
+        for hook in [
+            self.hook_show,
+            self.hook_uncloaked,
+            self.hook_location,
+            self.hook_reorder,
+        ] {
+            unhook_if_valid(hook);
+        }
+    }
+}
+
+fn resolve_initial_location_pid(skip_own_process: bool) -> u32 {
+    if !skip_own_process {
+        return unsafe { GetCurrentProcessId() };
+    }
+    shell_owner_pid()
+        .or_else(|| {
+            find_explorer_primary_tray_hwnd().and_then(|h| {
+                let mut pid = 0u32;
+                unsafe {
+                    let _ = GetWindowThreadProcessId(h, Some(&mut pid));
+                }
+                (pid != 0).then_some(pid)
+            })
+        })
+        .unwrap_or(0)
+}
+
+fn set_pid_scoped_hooks(location_pid: u32, flags: u32) -> (HWINEVENTHOOK, HWINEVENTHOOK) {
+    if location_pid == 0 {
+        return (HWINEVENTHOOK::default(), HWINEVENTHOOK::default());
+    }
+    (
+        set_win_event_hook(EVENT_OBJECT_LOCATIONCHANGE, location_pid, flags),
+        set_win_event_hook(EVENT_OBJECT_REORDER, location_pid, flags),
+    )
+}
+
+fn run_tray_guard_thread(
+    skip_own_process: bool,
+    run_startup_settle_timers: bool,
+    enable_autohide: bool,
+    tid_clone: Arc<AtomicU32>,
+    stop_clone: Arc<AtomicBool>,
+    tx: Option<mpsc::SyncSender<Result<u32>>>,
+) {
+    let mut autohide_guard = AutohideSettleGuard(enable_autohide);
+    let tid = unsafe { GetCurrentThreadId() };
+    let mut msg = MSG::default();
+    unsafe {
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+    }
+    TRAY_GUARD_SKIP_OWN_PROCESS.store(skip_own_process, Ordering::Release);
+    tid_clone.store(tid, Ordering::Release);
+    TRAY_GUARD_THREAD_ID.store(tid, Ordering::Release);
+    let _globals_cleanup = TrayGuardGlobalsCleanup { tid };
+
+    if stop_clone.load(Ordering::Acquire) || !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
+        if let Some(ref sender) = tx {
+            let _ = sender.send(Ok(tid));
+        }
+        return;
+    }
+
+    let mut runtime = TrayGuardRuntime::install(skip_own_process, run_startup_settle_timers);
+    if let Some(sender) = tx {
+        let _ = sender.send(Ok(tid));
+    }
+
+    // Perform blocking Explorer `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)` on this
+    // dedicated background guard thread so Dock Frame 0 / UI thread NEVER stalls.
+    if enable_autohide
+        && !stop_clone.load(Ordering::Acquire)
+        && HID_SHELL_WINDOWS.load(Ordering::Acquire)
+    {
+        backup_and_enable_native_taskbar_autohide();
+        if stop_clone.load(Ordering::Acquire) || !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
+            restore_original_tray_state();
+            runtime.cleanup();
+            return;
+        }
+        rehide_visible_taskbars();
+    }
+    autohide_guard.finish();
+
+    while !stop_clone.load(Ordering::Acquire)
+        && unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool()
+    {
+        if msg.message == WM_TRAY_GUARD_REBIND_EXPLORER && skip_own_process {
+            runtime.rebind_explorer(msg.wParam.0 as u32);
+            continue;
+        }
+        if msg.message == WM_TRAY_GUARD_SCHEDULE_FOLLOWUP {
+            runtime.schedule_followup();
+            continue;
+        }
+        if msg.message == WM_TIMER
+            && runtime.handle_timer(msg.wParam.0, run_startup_settle_timers)
+        {
+            continue;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    runtime.cleanup();
+}
+
 pub(super) struct TaskbarKeepHiddenGuard {
     thread_id: Arc<AtomicU32>,
     stop_flag: Arc<AtomicBool>,
@@ -631,257 +899,17 @@ impl TaskbarKeepHiddenGuard {
             mark_autohide_settled(false);
         }
 
-        struct AutohideSettleGuard(bool);
-        impl AutohideSettleGuard {
-            fn finish(&mut self) {
-                if self.0 {
-                    self.0 = false;
-                    mark_autohide_settled(true);
-                }
-            }
-        }
-        impl Drop for AutohideSettleGuard {
-            fn drop(&mut self) {
-                self.finish();
-            }
-        }
-
-        struct TrayGuardGlobalsCleanup {
-            tid: u32,
-        }
-        impl Drop for TrayGuardGlobalsCleanup {
-            fn drop(&mut self) {
-                FOLLOWUP_TIMER_PENDING.store(false, Ordering::Release);
-                TRAY_GUARD_LOCATION_PID.store(0, Ordering::Release);
-                TRAY_GUARD_SKIP_OWN_PROCESS.store(true, Ordering::Release);
-                let _ = TRAY_GUARD_THREAD_ID.compare_exchange(
-                    self.tid,
-                    0,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
-            }
-        }
-
         let join_handle = thread::Builder::new()
             .name("shell-win32-tray-guard".into())
             .spawn(move || {
-                let mut autohide_guard = AutohideSettleGuard(enable_autohide);
-                let tid = unsafe { GetCurrentThreadId() };
-                let mut msg = MSG::default();
-                unsafe {
-                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                }
-                TRAY_GUARD_SKIP_OWN_PROCESS.store(skip_own_process, Ordering::Release);
-                tid_clone.store(tid, Ordering::Release);
-                TRAY_GUARD_THREAD_ID.store(tid, Ordering::Release);
-                let _globals_cleanup = TrayGuardGlobalsCleanup { tid };
-
-                if stop_clone.load(Ordering::Acquire) || !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
-                    if let Some(ref sender) = tx {
-                        let _ = sender.send(Ok(tid));
-                    }
-                    return;
-                }
-
-                let flags = if skip_own_process {
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
-                } else {
-                    WINEVENT_OUTOFCONTEXT
-                };
-
-                // Keep `EVENT_OBJECT_SHOW` / `EVENT_OBJECT_UNCLOAKED` global (low frequency, catches
-                // Explorer restarts creating fresh `Shell_TrayWnd` handles), but scope high-volume
-                // `EVENT_OBJECT_LOCATIONCHANGE` and `EVENT_OBJECT_REORDER` strictly to Explorer's
-                // PID in production so unrelated apps never wake `shell-win32-tray-guard`.
-                let hook_show = unsafe {
-                    SetWinEventHook(
-                        EVENT_OBJECT_SHOW,
-                        EVENT_OBJECT_SHOW,
-                        None,
-                        Some(tray_keep_hidden_win_event_proc),
-                        0,
-                        0,
-                        flags,
-                    )
-                };
-                let hook_uncloaked = unsafe {
-                    SetWinEventHook(
-                        EVENT_OBJECT_UNCLOAKED,
-                        EVENT_OBJECT_UNCLOAKED,
-                        None,
-                        Some(tray_keep_hidden_win_event_proc),
-                        0,
-                        0,
-                        flags,
-                    )
-                };
-                let mut location_pid = if skip_own_process {
-                    shell_owner_pid()
-                        .or_else(|| {
-                            find_explorer_primary_tray_hwnd().and_then(|h| {
-                                let mut pid = 0u32;
-                                unsafe {
-                                    let _ = GetWindowThreadProcessId(h, Some(&mut pid));
-                                }
-                                (pid != 0).then_some(pid)
-                            })
-                        })
-                        .unwrap_or(0)
-                } else {
-                    unsafe { GetCurrentProcessId() }
-                };
-                TRAY_GUARD_LOCATION_PID.store(location_pid, Ordering::Release);
-                let mut hook_location = if location_pid != 0 {
-                    unsafe {
-                        SetWinEventHook(
-                            EVENT_OBJECT_LOCATIONCHANGE,
-                            EVENT_OBJECT_LOCATIONCHANGE,
-                            None,
-                            Some(tray_keep_hidden_win_event_proc),
-                            location_pid,
-                            0,
-                            flags,
-                        )
-                    }
-                } else {
-                    HWINEVENTHOOK::default()
-                };
-                let mut hook_reorder = if location_pid != 0 {
-                    unsafe {
-                        SetWinEventHook(
-                            EVENT_OBJECT_REORDER,
-                            EVENT_OBJECT_REORDER,
-                            None,
-                            Some(tray_keep_hidden_win_event_proc),
-                            location_pid,
-                            0,
-                            flags,
-                        )
-                    }
-                } else {
-                    HWINEVENTHOOK::default()
-                };
-
-                let mut settle_idx = 0usize;
-                let mut active_timer_id: usize = if run_startup_settle_timers {
-                    let delay = TRAY_SETTLE_DELAYS_MS[settle_idx];
-                    settle_idx += 1;
-                    unsafe { SetTimer(None, 0, delay, None) }
-                } else {
-                    0
-                };
-                let mut followup_timer_id: usize = 0;
-
-                if let Some(sender) = tx {
-                    let _ = sender.send(Ok(tid));
-                }
-
-                // Perform blocking Explorer `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)` on this
-                // dedicated background guard thread so Dock Frame 0 / UI thread NEVER stalls.
-                if enable_autohide
-                    && !stop_clone.load(Ordering::Acquire)
-                    && HID_SHELL_WINDOWS.load(Ordering::Acquire)
-                {
-                    backup_and_enable_native_taskbar_autohide();
-                    if stop_clone.load(Ordering::Acquire)
-                        || !HID_SHELL_WINDOWS.load(Ordering::Acquire)
-                    {
-                        restore_original_tray_state();
-                        unsafe {
-                            if active_timer_id != 0 {
-                                let _ = KillTimer(None, active_timer_id);
-                            }
-                            for hook in [hook_show, hook_uncloaked, hook_location, hook_reorder] {
-                                if !hook.is_invalid() {
-                                    let _ = UnhookWinEvent(hook);
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    rehide_visible_taskbars();
-                }
-                autohide_guard.finish();
-
-                unsafe {
-                    while !stop_clone.load(Ordering::Acquire)
-                        && GetMessageW(&mut msg, None, 0, 0).as_bool()
-                    {
-                        if msg.message == WM_TRAY_GUARD_REBIND_EXPLORER && skip_own_process {
-                            let new_pid = msg.wParam.0 as u32;
-                            if new_pid != 0 && new_pid != location_pid {
-                                if !hook_location.is_invalid() {
-                                    let _ = UnhookWinEvent(hook_location);
-                                }
-                                if !hook_reorder.is_invalid() {
-                                    let _ = UnhookWinEvent(hook_reorder);
-                                }
-                                location_pid = new_pid;
-                                TRAY_GUARD_LOCATION_PID.store(location_pid, Ordering::Release);
-                                hook_location = SetWinEventHook(
-                                    EVENT_OBJECT_LOCATIONCHANGE,
-                                    EVENT_OBJECT_LOCATIONCHANGE,
-                                    None,
-                                    Some(tray_keep_hidden_win_event_proc),
-                                    location_pid,
-                                    0,
-                                    flags,
-                                );
-                                hook_reorder = SetWinEventHook(
-                                    EVENT_OBJECT_REORDER,
-                                    EVENT_OBJECT_REORDER,
-                                    None,
-                                    Some(tray_keep_hidden_win_event_proc),
-                                    location_pid,
-                                    0,
-                                    flags,
-                                );
-                            }
-                            continue;
-                        }
-                        if msg.message == WM_TRAY_GUARD_SCHEDULE_FOLLOWUP {
-                            FOLLOWUP_TIMER_PENDING.store(false, Ordering::Release);
-                            if followup_timer_id != 0 {
-                                let _ = KillTimer(None, followup_timer_id);
-                            }
-                            followup_timer_id = SetTimer(None, 0, TRAY_FOLLOWUP_DELAY_MS, None);
-                            continue;
-                        }
-                        if msg.message == WM_TIMER {
-                            if followup_timer_id != 0 && msg.wParam.0 == followup_timer_id {
-                                let _ = KillTimer(None, followup_timer_id);
-                                followup_timer_id = 0;
-                                verify_tracked_taskbars_hidden_fast(run_startup_settle_timers);
-                                continue;
-                            }
-                            if active_timer_id != 0 && msg.wParam.0 == active_timer_id {
-                                let _ = KillTimer(None, active_timer_id);
-                                active_timer_id = 0;
-                                rehide_visible_taskbars();
-                                if settle_idx < TRAY_SETTLE_DELAYS_MS.len() {
-                                    let delay = TRAY_SETTLE_DELAYS_MS[settle_idx];
-                                    settle_idx += 1;
-                                    active_timer_id = SetTimer(None, 0, delay, None);
-                                }
-                                continue;
-                            }
-                        }
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                    if active_timer_id != 0 {
-                        let _ = KillTimer(None, active_timer_id);
-                    }
-                    if followup_timer_id != 0 {
-                        let _ = KillTimer(None, followup_timer_id);
-                    }
-                    for hook in [hook_show, hook_uncloaked, hook_location, hook_reorder] {
-                        if !hook.is_invalid() {
-                            let _ = UnhookWinEvent(hook);
-                        }
-                    }
-                }
+                run_tray_guard_thread(
+                    skip_own_process,
+                    run_startup_settle_timers,
+                    enable_autohide,
+                    tid_clone,
+                    stop_clone,
+                    tx,
+                );
             })
             .map_err(|e| {
                 if enable_autohide {

@@ -378,193 +378,224 @@ pub enum LabParamId {
     LiquidMergePx,
 }
 
+fn control_size_scale(control_size: ControlSize) -> f32 {
+    match control_size {
+        ControlSize::Mini => 0.78,
+        ControlSize::Small => 0.88,
+        ControlSize::Medium => 1.0,
+        ControlSize::Large => 1.12,
+        ControlSize::ExtraLarge => 1.25,
+    }
+}
+
+fn default_physics_tuning(kind: OpticalComponentKind) -> PhysicsTuning {
+    PhysicsTuning {
+        active_lock: None,
+        press_response_s: 0.15,
+        press_damping: 0.86,
+        settle_response_s: 0.28,
+        settle_damping: 0.84,
+        lens_expand_scale: 1.55,
+        velocity_stretch: 0.14,
+        rubber_limit: 0.09,
+        rubber_coeff: 0.25,
+        time_scale: 1.0,
+        jelly_damping: if kind == OpticalComponentKind::FreeLens {
+            0.36
+        } else {
+            0.46
+        },
+        liquid_merge_px: if kind == OpticalComponentKind::FreeLens {
+            26.0
+        } else {
+            0.0
+        },
+    }
+}
+
+fn interactive_control_optical_preset(kind: OpticalComponentKind, size_scale: f32) -> OpticalTuning {
+    match kind {
+        OpticalComponentKind::Switch => OpticalTuning {
+            profile: SurfaceProfile::Lip,
+            bezel_width_px: (12.0 * size_scale).clamp(6.0, 24.0),
+            glass_thickness_px: (16.0 * size_scale).clamp(8.0, 32.0),
+            ior: 1.50,
+            dispersion: 0.06,
+            lip_mix: 1.00,
+            frost_blur_dip: 0.0,
+            frost_mix: 0.0,
+            tint_alpha: 0.03,
+            squircle_n: 2.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.65,
+            specular_falloff: 5.0,
+            specular_saturation: 2.8,
+            opposite_rim_gain: 0.45,
+        },
+        OpticalComponentKind::Slider | OpticalComponentKind::CenterSlider => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: (10.5 * size_scale).clamp(6.0, 22.0),
+            glass_thickness_px: (16.0 * size_scale).clamp(8.0, 32.0),
+            ior: 1.52,
+            dispersion: 0.06,
+            lip_mix: 0.0,
+            frost_blur_dip: 0.0,
+            frost_mix: 0.0,
+            tint_alpha: 0.02,
+            squircle_n: 2.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.62,
+            specular_falloff: 5.0,
+            specular_saturation: 2.6,
+            opposite_rim_gain: 0.45,
+        },
+        OpticalComponentKind::Segmented => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: (11.0 * size_scale).clamp(6.0, 22.0),
+            glass_thickness_px: (14.0 * size_scale).clamp(8.0, 28.0),
+            ior: 1.48,
+            dispersion: 0.05,
+            lip_mix: 0.0,
+            frost_blur_dip: 1.5,
+            frost_mix: 0.12,
+            tint_alpha: 0.04,
+            squircle_n: 2.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.58,
+            specular_falloff: 4.8,
+            specular_saturation: 2.4,
+            opposite_rim_gain: 0.45,
+        },
+        OpticalComponentKind::GlassButton => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: (12.0 * size_scale).clamp(6.0, 24.0),
+            glass_thickness_px: (16.0 * size_scale).clamp(8.0, 32.0),
+            ior: 1.50,
+            dispersion: 0.06,
+            lip_mix: 0.0,
+            frost_blur_dip: 6.0,
+            frost_mix: 0.34,
+            tint_alpha: 0.06,
+            squircle_n: 4.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.68,
+            specular_falloff: 4.5,
+            specular_saturation: 3.0,
+            opposite_rim_gain: 0.48,
+        },
+        _ => unreachable!("handled by surface_optical_preset"),
+    }
+}
+
+fn surface_optical_preset(kind: OpticalComponentKind) -> OpticalTuning {
+    match kind {
+        OpticalComponentKind::SearchField => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: 3.0,
+            glass_thickness_px: 4.0,
+            ior: 1.35,
+            dispersion: 0.0,
+            lip_mix: 0.0,
+            frost_blur_dip: 12.0,
+            frost_mix: 1.0,
+            tint_alpha: 0.58,
+            squircle_n: 2.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.28,
+            specular_falloff: 4.6,
+            specular_saturation: 1.8,
+            opposite_rim_gain: 0.26,
+        },
+        OpticalComponentKind::TextField => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: 3.0,
+            glass_thickness_px: 4.0,
+            ior: 1.35,
+            dispersion: 0.0,
+            lip_mix: 0.0,
+            frost_blur_dip: 12.0,
+            frost_mix: 1.0,
+            tint_alpha: 0.58,
+            squircle_n: 4.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.26,
+            specular_falloff: 4.8,
+            specular_saturation: 1.6,
+            opposite_rim_gain: 0.24,
+        },
+        OpticalComponentKind::Popover12Way => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: 3.0,
+            glass_thickness_px: 4.0,
+            ior: 1.35,
+            dispersion: 0.01,
+            lip_mix: 0.0,
+            frost_blur_dip: 28.0,
+            frost_mix: 1.0,
+            tint_alpha: 0.78,
+            squircle_n: 4.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.34,
+            specular_falloff: 4.2,
+            specular_saturation: 1.5,
+            opposite_rim_gain: 0.24,
+        },
+        OpticalComponentKind::FloatingBar => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: 16.0,
+            glass_thickness_px: 20.0,
+            ior: 1.48,
+            dispersion: 0.06,
+            lip_mix: 0.0,
+            frost_blur_dip: 10.0,
+            frost_mix: 0.36,
+            tint_alpha: 0.08,
+            squircle_n: 4.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.60,
+            specular_falloff: 4.4,
+            specular_saturation: 2.8,
+            opposite_rim_gain: 0.46,
+        },
+        OpticalComponentKind::FreeLens => OpticalTuning {
+            profile: SurfaceProfile::ConvexSquircle,
+            bezel_width_px: 16.0,
+            glass_thickness_px: 24.0,
+            ior: 1.52,
+            dispersion: 0.08,
+            lip_mix: 0.0,
+            frost_blur_dip: 0.0,
+            frost_mix: 0.0,
+            tint_alpha: 0.03,
+            squircle_n: 2.0,
+            light_angle_deg: -45.0,
+            specular_opacity: 0.68,
+            specular_falloff: 5.0,
+            specular_saturation: 3.2,
+            opposite_rim_gain: 0.45,
+        },
+        _ => unreachable!("handled by interactive_control_optical_preset"),
+    }
+}
+
 impl ComponentTuningSpec {
     /// Returns the official Apple macOS 27 strongly typed preset for `(kind, control_size)`.
     pub fn official_preset(kind: OpticalComponentKind, control_size: ControlSize) -> Self {
-        let size_scale: f32 = match control_size {
-            ControlSize::Mini => 0.78,
-            ControlSize::Small => 0.88,
-            ControlSize::Medium => 1.0,
-            ControlSize::Large => 1.12,
-            ControlSize::ExtraLarge => 1.25,
-        };
-        let base_physics = PhysicsTuning {
-            active_lock: None,
-            press_response_s: 0.15,
-            press_damping: 0.86,
-            settle_response_s: 0.28,
-            settle_damping: 0.84,
-            lens_expand_scale: 1.55,
-            velocity_stretch: 0.14,
-            rubber_limit: 0.09,
-            rubber_coeff: 0.25,
-            time_scale: 1.0,
-            jelly_damping: if kind == OpticalComponentKind::FreeLens {
-                0.36
-            } else {
-                0.46
-            },
-            liquid_merge_px: if kind == OpticalComponentKind::FreeLens {
-                26.0
-            } else {
-                0.0
-            },
-        };
-
+        let size_scale = control_size_scale(control_size);
+        let base_physics = default_physics_tuning(kind);
         let optical = match kind {
-            OpticalComponentKind::Switch => OpticalTuning {
-                profile: SurfaceProfile::Lip,
-                bezel_width_px: (12.0 * size_scale).clamp(6.0, 24.0),
-                glass_thickness_px: (16.0 * size_scale).clamp(8.0, 32.0),
-                ior: 1.50,
-                dispersion: 0.06,
-                lip_mix: 1.00,
-                frost_blur_dip: 0.0,
-                frost_mix: 0.0,
-                tint_alpha: 0.03,
-                squircle_n: 2.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.65,
-                specular_falloff: 5.0,
-                specular_saturation: 2.8,
-                opposite_rim_gain: 0.45,
-            },
-            OpticalComponentKind::Slider | OpticalComponentKind::CenterSlider => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: (10.5 * size_scale).clamp(6.0, 22.0),
-                glass_thickness_px: (16.0 * size_scale).clamp(8.0, 32.0),
-                ior: 1.52,
-                dispersion: 0.06,
-                lip_mix: 0.0,
-                frost_blur_dip: 0.0,
-                frost_mix: 0.0,
-                tint_alpha: 0.02,
-                squircle_n: 2.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.62,
-                specular_falloff: 5.0,
-                specular_saturation: 2.6,
-                opposite_rim_gain: 0.45,
-            },
-            OpticalComponentKind::Segmented => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: (11.0 * size_scale).clamp(6.0, 22.0),
-                glass_thickness_px: (14.0 * size_scale).clamp(8.0, 28.0),
-                ior: 1.48,
-                dispersion: 0.05,
-                lip_mix: 0.0,
-                frost_blur_dip: 1.5,
-                frost_mix: 0.12,
-                tint_alpha: 0.04,
-                squircle_n: 2.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.58,
-                specular_falloff: 4.8,
-                specular_saturation: 2.4,
-                opposite_rim_gain: 0.45,
-            },
-            OpticalComponentKind::SearchField => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: 3.0,
-                glass_thickness_px: 4.0,
-                ior: 1.35,
-                dispersion: 0.0,
-                lip_mix: 0.0,
-                frost_blur_dip: 12.0,
-                frost_mix: 1.0,
-                tint_alpha: 0.58,
-                squircle_n: 2.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.28,
-                specular_falloff: 4.6,
-                specular_saturation: 1.8,
-                opposite_rim_gain: 0.26,
-            },
-            OpticalComponentKind::TextField => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: 3.0,
-                glass_thickness_px: 4.0,
-                ior: 1.35,
-                dispersion: 0.0,
-                lip_mix: 0.0,
-                frost_blur_dip: 12.0,
-                frost_mix: 1.0,
-                tint_alpha: 0.58,
-                squircle_n: 4.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.26,
-                specular_falloff: 4.8,
-                specular_saturation: 1.6,
-                opposite_rim_gain: 0.24,
-            },
-            OpticalComponentKind::GlassButton => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: (12.0 * size_scale).clamp(6.0, 24.0),
-                glass_thickness_px: (16.0 * size_scale).clamp(8.0, 32.0),
-                ior: 1.50,
-                dispersion: 0.06,
-                lip_mix: 0.0,
-                frost_blur_dip: 6.0,
-                frost_mix: 0.34,
-                tint_alpha: 0.06,
-                squircle_n: 4.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.68,
-                specular_falloff: 4.5,
-                specular_saturation: 3.0,
-                opposite_rim_gain: 0.48,
-            },
-            OpticalComponentKind::Popover12Way => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: 3.0,
-                glass_thickness_px: 4.0,
-                ior: 1.35,
-                dispersion: 0.01,
-                lip_mix: 0.0,
-                frost_blur_dip: 28.0,
-                frost_mix: 1.0,
-                tint_alpha: 0.78,
-                squircle_n: 4.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.34,
-                specular_falloff: 4.2,
-                specular_saturation: 1.5,
-                opposite_rim_gain: 0.24,
-            },
-            OpticalComponentKind::FloatingBar => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: 16.0,
-                glass_thickness_px: 20.0,
-                ior: 1.48,
-                dispersion: 0.06,
-                lip_mix: 0.0,
-                frost_blur_dip: 10.0,
-                frost_mix: 0.36,
-                tint_alpha: 0.08,
-                squircle_n: 4.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.60,
-                specular_falloff: 4.4,
-                specular_saturation: 2.8,
-                opposite_rim_gain: 0.46,
-            },
-            OpticalComponentKind::FreeLens => OpticalTuning {
-                profile: SurfaceProfile::ConvexSquircle,
-                bezel_width_px: 16.0,
-                glass_thickness_px: 24.0,
-                ior: 1.52,
-                dispersion: 0.08,
-                lip_mix: 0.0,
-                frost_blur_dip: 0.0,
-                frost_mix: 0.0,
-                tint_alpha: 0.03,
-                squircle_n: 2.0,
-                light_angle_deg: -45.0,
-                specular_opacity: 0.68,
-                specular_falloff: 5.0,
-                specular_saturation: 3.2,
-                opposite_rim_gain: 0.45,
-            },
+            OpticalComponentKind::Switch
+            | OpticalComponentKind::Slider
+            | OpticalComponentKind::CenterSlider
+            | OpticalComponentKind::Segmented
+            | OpticalComponentKind::GlassButton => {
+                interactive_control_optical_preset(kind, size_scale)
+            }
+            OpticalComponentKind::SearchField
+            | OpticalComponentKind::TextField
+            | OpticalComponentKind::Popover12Way
+            | OpticalComponentKind::FloatingBar
+            | OpticalComponentKind::FreeLens => surface_optical_preset(kind),
         };
 
         Self {

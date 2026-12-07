@@ -1,6 +1,7 @@
 //! Control Center, Network Menu, and About This PC state builders, locale propagation,
 //! volume slider drag finalization, and async OS probe kickoffs.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -12,6 +13,10 @@ use shell_ui::{
 };
 use shell_win32::{MenuSessionEvent, PopoverReleaseHit};
 
+use crate::os_services::{
+    BluetoothDeviceEntry, NetworkLinkState, WifiNetworkEntry, WifiSecurity,
+    format_link_speed_compact,
+};
 use crate::spotlight::SpotlightController;
 use crate::state::ShellRuntime;
 
@@ -74,23 +79,104 @@ pub(super) fn finish_volume_slider_drag(
 }
 
 
-/// Builds the live [`ControlCenterState`] from shared runtime snapshots.
-pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState {
-    let sys = runtime
-        .last_system_status
+struct EthernetControlSection {
+    adapters: Vec<EthernetAdapterViewItem>,
+    connected: bool,
+    admin_enabled: bool,
+    speed_label: Option<String>,
+    tun_proxy_active: bool,
+    tun_proxy_name: Option<String>,
+    wired_permission_hint: Option<String>,
+}
+
+fn build_ethernet_section(runtime: &ShellRuntime) -> EthernetControlSection {
+    let eth = runtime
+        .last_ethernet_status
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let media_legacy = runtime
-        .last_media_status
+    let adapters: Vec<EthernetAdapterViewItem> = eth
+        .adapters
+        .iter()
+        .map(|a| EthernetAdapterViewItem {
+            interface_index: a.interface_index,
+            name: a.display_name.clone(),
+            friendly_name: a.friendly_name.clone(),
+            connected: a.connected,
+            admin_enabled: a.admin_enabled,
+            link_speed_bps: a.link_speed_bps,
+            speed_compact: a.format_compact_speed().unwrap_or_default(),
+            speed_detail: a.format_detail_speed().unwrap_or_default(),
+            ipv4_address: a.ipv4_address.clone(),
+            gateway_ipv4: a.default_gateway.clone(),
+            dns_servers: a.dns_servers.clone(),
+            dhcp_enabled: a.dhcp_enabled,
+        })
+        .collect();
+    let admin_enabled = if eth.adapters.is_empty() {
+        true
+    } else {
+        eth.any_admin_enabled
+    };
+    let wired_permission_hint = runtime
+        .cc_wired_permission_hint
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let media_live = runtime
-        .last_media_playback
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    EthernetControlSection {
+        adapters,
+        connected: eth.any_connected,
+        admin_enabled,
+        speed_label: eth.primary_speed_bps.and_then(format_link_speed_compact),
+        tun_proxy_active: eth.tun_proxy_active,
+        tun_proxy_name: eth.tun_proxy_name,
+        wired_permission_hint,
+    }
+}
+
+struct WifiControlSection {
+    adapter_present: bool,
+    connected: bool,
+    radio_on: bool,
+    ssid: Option<String>,
+    signal_bars: Option<u8>,
+    networks: Vec<WifiNetworkViewItem>,
+    scanning: bool,
+    connecting_ssid: Option<String>,
+    status_error: Option<String>,
+    network_kind: ControlCenterNetworkKind,
+}
+
+fn map_wifi_network_item(n: WifiNetworkEntry) -> WifiNetworkViewItem {
+    let signal_bars = match n.signal_quality {
+        0..=35 => 1,
+        36..=70 => 2,
+        _ => 3,
+    };
+    let (security_tag, cipher_tag) = match n.security {
+        Some(WifiSecurity::Wpa3) => ("WPA3", "AES"),
+        Some(WifiSecurity::Wpa2 { tkip }) => ("WPA2", if tkip { "TKIP" } else { "AES" }),
+        Some(WifiSecurity::Wpa { tkip }) => ("WPA", if tkip { "TKIP" } else { "AES" }),
+        Some(WifiSecurity::Open) | Some(WifiSecurity::Owe) => ("Open", "None"),
+        Some(WifiSecurity::Wep { .. }) => ("WEP", "WEP"),
+        None if n.enterprise.is_some() => ("Enterprise", "AES"),
+        None => ("WPA2", "AES"),
+    };
+    WifiNetworkViewItem {
+        ssid: n.ssid,
+        signal_quality: n.signal_quality,
+        signal_bars,
+        secured: n.secured,
+        security_tag: security_tag.to_string(),
+        cipher_tag: cipher_tag.to_string(),
+        phy_generation: n.phy_generation,
+        connected: n.connected,
+        has_profile: n.profile_name.is_some(),
+        interface_guid_u128: n.adapter_guid_u128,
+    }
+}
+
+fn build_wifi_section(runtime: &ShellRuntime, ethernet_connected: bool) -> WifiControlSection {
     let wifi_legacy = runtime
         .last_wifi_status
         .read()
@@ -101,16 +187,109 @@ pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState 
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let eth = runtime
-        .last_ethernet_status
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
     let wifi_nets_raw = runtime
         .last_wifi_networks
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+
+    // Strictly decoupled Wireless (WLAN) state — NEVER polluted by Ethernet!
+    let adapter_present = net.has_wifi_adapter || !wifi_nets_raw.is_empty();
+    let connected = adapter_present && (net.wifi_connected || wifi_legacy.connected);
+    let radio_on = adapter_present
+        && (runtime.last_wifi_radio_on.load(Ordering::Acquire) || net.wifi_radio_on || connected);
+    let ssid = if connected {
+        net.ssid
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!wifi_legacy.ssid.is_empty()).then_some(wifi_legacy.ssid))
+    } else {
+        None
+    };
+    let networks = wifi_nets_raw.into_iter().map(map_wifi_network_item).collect();
+    let scanning = runtime.cc_wifi_scanning.load(Ordering::Acquire);
+    let connecting_ssid = runtime
+        .cc_wifi_connecting_ssid
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let status_error = runtime
+        .cc_wifi_status_error
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let network_kind = if connected {
+        match net.link_state {
+            NetworkLinkState::NoInternet(_) => ControlCenterNetworkKind::WifiNoInternet,
+            _ => ControlCenterNetworkKind::Wifi,
+        }
+    } else if ethernet_connected {
+        ControlCenterNetworkKind::Ethernet
+    } else {
+        ControlCenterNetworkKind::Offline
+    };
+    WifiControlSection {
+        adapter_present,
+        connected,
+        radio_on,
+        ssid,
+        signal_bars: if connected { net.signal_bars } else { None },
+        networks,
+        scanning,
+        connecting_ssid,
+        status_error,
+        network_kind,
+    }
+}
+
+fn is_likely_bt_audio(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("airpods")
+        || lower.contains("buds")
+        || lower.contains("headphone")
+        || lower.contains("headset")
+        || lower.contains("earbud")
+        || lower.contains("speaker")
+        || lower.contains("audio")
+        || lower.contains("wh-")
+        || lower.contains("wf-")
+        || lower.contains("bose")
+        || lower.contains("beats")
+        || lower.contains("jbl")
+        || lower.contains("marshall")
+        || name.contains("耳机")
+        || name.contains("音箱")
+}
+
+fn map_bt_device_item(
+    d: BluetoothDeviceEntry,
+    is_paired: bool,
+    is_connected: bool,
+    connecting_ids: &HashSet<String>,
+) -> BluetoothDeviceViewItem {
+    let is_connecting = connecting_ids.contains(&d.id);
+    let is_audio = is_likely_bt_audio(&d.name);
+    BluetoothDeviceViewItem {
+        id: d.id,
+        container_id: d.container_id,
+        name: d.name,
+        is_paired,
+        is_connected,
+        is_audio,
+        is_connecting,
+        battery_percent: None,
+    }
+}
+
+struct BluetoothControlSection {
+    available: bool,
+    enabled: bool,
+    paired_devices: Vec<BluetoothDeviceViewItem>,
+    nearby_devices: Vec<BluetoothDeviceViewItem>,
+    scanning_nearby: bool,
+    status_hint: Option<String>,
+}
+
+fn build_bluetooth_section(runtime: &ShellRuntime) -> BluetoothControlSection {
     let bt = runtime
         .last_bluetooth_status
         .read()
@@ -128,6 +307,88 @@ pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState 
         .clone();
     let bt_connecting_ids = runtime
         .cc_bt_connecting_ids
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let paired_devices = bt_devices_snap
+        .paired
+        .into_iter()
+        .map(|d| {
+            let connected = d.connected;
+            map_bt_device_item(d, true, connected, &bt_connecting_ids)
+        })
+        .collect();
+    let nearby_devices = bt_nearby_raw
+        .into_iter()
+        .map(|d| map_bt_device_item(d, false, false, &bt_connecting_ids))
+        .collect();
+    let scanning_nearby = runtime.cc_bt_scanning_nearby.load(Ordering::Acquire);
+    let status_hint = runtime
+        .cc_bt_status_hint
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    BluetoothControlSection {
+        available: bt.available,
+        enabled: bt.available && bt.enabled,
+        paired_devices,
+        nearby_devices,
+        scanning_nearby,
+        status_hint,
+    }
+}
+
+struct MediaPlaybackSection {
+    title: Option<String>,
+    artist: Option<String>,
+    is_playing: bool,
+    can_prev: bool,
+    can_next: bool,
+}
+
+fn build_media_playback_section(runtime: &ShellRuntime) -> MediaPlaybackSection {
+    let media_legacy = runtime
+        .last_media_status
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let media_live = runtime
+        .last_media_playback
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if media_live.active {
+        MediaPlaybackSection {
+            title: (!media_live.title.is_empty()).then_some(media_live.title),
+            artist: (!media_live.artist.is_empty()).then_some(media_live.artist),
+            is_playing: media_live.is_playing,
+            can_prev: media_live.can_prev,
+            can_next: media_live.can_next,
+        }
+    } else if media_legacy.has_session {
+        MediaPlaybackSection {
+            title: (!media_legacy.title.is_empty()).then_some(media_legacy.title),
+            artist: (!media_legacy.artist.is_empty()).then_some(media_legacy.artist),
+            is_playing: media_legacy.is_playing,
+            can_prev: media_legacy.can_prev,
+            can_next: media_legacy.can_next,
+        }
+    } else {
+        MediaPlaybackSection {
+            title: None,
+            artist: None,
+            is_playing: false,
+            can_prev: false,
+            can_next: false,
+        }
+    }
+}
+
+/// Builds the live [`ControlCenterState`] from shared runtime snapshots.
+pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState {
+    let sys = runtime
+        .last_system_status
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
@@ -153,237 +414,51 @@ pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState 
         .unwrap_or_else(|e| e.into_inner());
     let brightness_raw = runtime.last_brightness.load(Ordering::Acquire);
 
-    // Strictly decoupled Wired (Ethernet) view items.
-    let ethernet_adapters: Vec<EthernetAdapterViewItem> = eth
-        .adapters
-        .iter()
-        .map(|a| EthernetAdapterViewItem {
-            interface_index: a.interface_index,
-            name: a.display_name.clone(),
-            friendly_name: a.friendly_name.clone(),
-            connected: a.connected,
-            admin_enabled: a.admin_enabled,
-            link_speed_bps: a.link_speed_bps,
-            speed_compact: a.format_compact_speed().unwrap_or_default(),
-            speed_detail: a.format_detail_speed().unwrap_or_default(),
-            ipv4_address: a.ipv4_address.clone(),
-            gateway_ipv4: a.default_gateway.clone(),
-            dns_servers: a.dns_servers.clone(),
-            dhcp_enabled: a.dhcp_enabled,
-        })
-        .collect();
-    let ethernet_connected = eth.any_connected;
-    let ethernet_admin_enabled = if eth.adapters.is_empty() {
-        true
-    } else {
-        eth.any_admin_enabled
-    };
-    let ethernet_speed_label = eth
-        .primary_speed_bps
-        .and_then(crate::os_services::format_link_speed_compact);
-    let wired_permission_hint = runtime
-        .cc_wired_permission_hint
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-
-    // Strictly decoupled Wireless (WLAN) state — NEVER polluted by Ethernet!
-    let wifi_adapter_present = net.has_wifi_adapter || !wifi_nets_raw.is_empty();
-    let wifi_connected = wifi_adapter_present && (net.wifi_connected || wifi_legacy.connected);
-    let wifi_radio_on = wifi_adapter_present
-        && (runtime.last_wifi_radio_on.load(Ordering::Acquire)
-            || net.wifi_radio_on
-            || wifi_connected);
-    let wifi_ssid = if wifi_connected {
-        net.ssid
-            .filter(|s| !s.is_empty())
-            .or_else(|| (!wifi_legacy.ssid.is_empty()).then_some(wifi_legacy.ssid))
-    } else {
-        None
-    };
-    let wifi_networks: Vec<WifiNetworkViewItem> = wifi_nets_raw
-        .into_iter()
-        .map(|n| {
-            let signal_bars = match n.signal_quality {
-                0..=35 => 1,
-                36..=70 => 2,
-                _ => 3,
-            };
-            let (security_tag, cipher_tag) = match n.security {
-                Some(crate::os_services::WifiSecurity::Wpa3) => ("WPA3", "AES"),
-                Some(crate::os_services::WifiSecurity::Wpa2 { tkip }) => {
-                    ("WPA2", if tkip { "TKIP" } else { "AES" })
-                }
-                Some(crate::os_services::WifiSecurity::Wpa { tkip }) => {
-                    ("WPA", if tkip { "TKIP" } else { "AES" })
-                }
-                Some(crate::os_services::WifiSecurity::Open)
-                | Some(crate::os_services::WifiSecurity::Owe) => ("Open", "None"),
-                Some(crate::os_services::WifiSecurity::Wep { .. }) => ("WEP", "WEP"),
-                None if n.enterprise.is_some() => ("Enterprise", "AES"),
-                None => ("WPA2", "AES"),
-            };
-            WifiNetworkViewItem {
-                ssid: n.ssid,
-                signal_quality: n.signal_quality,
-                signal_bars,
-                secured: n.secured,
-                security_tag: security_tag.to_string(),
-                cipher_tag: cipher_tag.to_string(),
-                phy_generation: n.phy_generation,
-                connected: n.connected,
-                has_profile: n.profile_name.is_some(),
-                interface_guid_u128: n.adapter_guid_u128,
-            }
-        })
-        .collect();
-    let wifi_scanning = runtime.cc_wifi_scanning.load(Ordering::Acquire);
-    let wifi_connecting_ssid = runtime
-        .cc_wifi_connecting_ssid
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let wifi_status_error = runtime
-        .cc_wifi_status_error
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-
-    let is_likely_bt_audio = |name: &str| {
-        let lower = name.to_ascii_lowercase();
-        lower.contains("airpods")
-            || lower.contains("buds")
-            || lower.contains("headphone")
-            || lower.contains("headset")
-            || lower.contains("earbud")
-            || lower.contains("speaker")
-            || lower.contains("audio")
-            || lower.contains("wh-")
-            || lower.contains("wf-")
-            || lower.contains("bose")
-            || lower.contains("beats")
-            || lower.contains("jbl")
-            || lower.contains("marshall")
-            || name.contains("耳机")
-            || name.contains("音箱")
-    };
-
-    let bluetooth_paired_devices: Vec<BluetoothDeviceViewItem> = bt_devices_snap
-        .paired
-        .into_iter()
-        .map(|d| {
-            let is_connecting = bt_connecting_ids.contains(&d.id);
-            let is_audio = is_likely_bt_audio(&d.name);
-            BluetoothDeviceViewItem {
-                id: d.id,
-                container_id: d.container_id,
-                name: d.name,
-                is_paired: true,
-                is_connected: d.connected,
-                is_audio,
-                is_connecting,
-                battery_percent: None,
-            }
-        })
-        .collect();
-    let bluetooth_nearby_devices: Vec<BluetoothDeviceViewItem> = bt_nearby_raw
-        .into_iter()
-        .map(|d| {
-            let is_connecting = bt_connecting_ids.contains(&d.id);
-            let is_audio = is_likely_bt_audio(&d.name);
-            BluetoothDeviceViewItem {
-                id: d.id,
-                container_id: d.container_id,
-                name: d.name,
-                is_paired: false,
-                is_connected: false,
-                is_audio,
-                is_connecting,
-                battery_percent: None,
-            }
-        })
-        .collect();
-    let bluetooth_scanning_nearby = runtime.cc_bt_scanning_nearby.load(Ordering::Acquire);
-    let bluetooth_status_hint = runtime
-        .cc_bt_status_hint
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-
-    let network_kind = if wifi_connected {
-        match net.link_state {
-            crate::os_services::NetworkLinkState::NoInternet(_) => {
-                ControlCenterNetworkKind::WifiNoInternet
-            }
-            _ => ControlCenterNetworkKind::Wifi,
-        }
-    } else if ethernet_connected {
-        ControlCenterNetworkKind::Ethernet
-    } else {
-        ControlCenterNetworkKind::Offline
-    };
-
-    let (media_title, media_artist, media_is_playing, media_can_prev, media_can_next) =
-        if media_live.active {
-            (
-                (!media_live.title.is_empty()).then_some(media_live.title),
-                (!media_live.artist.is_empty()).then_some(media_live.artist),
-                media_live.is_playing,
-                media_live.can_prev,
-                media_live.can_next,
-            )
-        } else if media_legacy.has_session {
-            (
-                (!media_legacy.title.is_empty()).then_some(media_legacy.title),
-                (!media_legacy.artist.is_empty()).then_some(media_legacy.artist),
-                media_legacy.is_playing,
-                media_legacy.can_prev,
-                media_legacy.can_next,
-            )
-        } else {
-            (None, None, false, false, false)
-        };
+    let ethernet = build_ethernet_section(runtime);
+    let wifi = build_wifi_section(runtime, ethernet.connected);
+    let bt = build_bluetooth_section(runtime);
+    let media = build_media_playback_section(runtime);
 
     ControlCenterState {
         volume_percent: sys.volume_percent.unwrap_or(0),
         is_muted: sys.is_muted,
         audio_output_devices,
         sound_outputs_expanded,
-        ethernet_adapters,
-        ethernet_connected,
-        ethernet_admin_enabled,
-        ethernet_speed_label,
-        ethernet_tun_proxy_active: eth.tun_proxy_active,
-        ethernet_tun_proxy_name: eth.tun_proxy_name,
-        wired_permission_hint,
-        wifi_adapter_present,
-        wifi_connected,
-        wifi_ssid,
-        wifi_radio_on,
-        wifi_signal_bars: if wifi_connected { net.signal_bars } else { None },
-        wifi_networks,
-        wifi_scanning,
-        wifi_connecting_ssid,
-        wifi_status_error,
-        network_is_ethernet: ethernet_connected && !wifi_connected,
-        network_kind,
+        ethernet_adapters: ethernet.adapters,
+        ethernet_connected: ethernet.connected,
+        ethernet_admin_enabled: ethernet.admin_enabled,
+        ethernet_speed_label: ethernet.speed_label,
+        ethernet_tun_proxy_active: ethernet.tun_proxy_active,
+        ethernet_tun_proxy_name: ethernet.tun_proxy_name,
+        wired_permission_hint: ethernet.wired_permission_hint,
+        wifi_adapter_present: wifi.adapter_present,
+        wifi_connected: wifi.connected,
+        wifi_ssid: wifi.ssid,
+        wifi_radio_on: wifi.radio_on,
+        wifi_signal_bars: wifi.signal_bars,
+        wifi_networks: wifi.networks,
+        wifi_scanning: wifi.scanning,
+        wifi_connecting_ssid: wifi.connecting_ssid,
+        wifi_status_error: wifi.status_error,
+        network_is_ethernet: ethernet.connected && !wifi.connected,
+        network_kind: wifi.network_kind,
         bluetooth_available: bt.available,
-        bluetooth_enabled: bt.available && bt.enabled,
+        bluetooth_enabled: bt.enabled,
         // Never leak the local radio name ("蓝牙") into subtitle; real connected devices come from
         // `bluetooth_paired_devices`!
         bluetooth_name: None,
-        bluetooth_paired_devices,
-        bluetooth_nearby_devices,
-        bluetooth_scanning_nearby,
-        bluetooth_status_hint,
+        bluetooth_paired_devices: bt.paired_devices,
+        bluetooth_nearby_devices: bt.nearby_devices,
+        bluetooth_scanning_nearby: bt.scanning_nearby,
+        bluetooth_status_hint: bt.status_hint,
         brightness_percent: (brightness_raw <= 100).then_some(brightness_raw),
         night_light_enabled,
         energy_saver_enabled,
-        media_title,
-        media_artist,
-        media_is_playing,
-        media_can_prev,
-        media_can_next,
+        media_title: media.title,
+        media_artist: media.artist,
+        media_is_playing: media.is_playing,
+        media_can_prev: media.can_prev,
+        media_can_next: media.can_next,
         cpu_percent: sys
             .cpu_usage_percent
             .map(|c| c.clamp(0.0, 100.0).round() as u8)

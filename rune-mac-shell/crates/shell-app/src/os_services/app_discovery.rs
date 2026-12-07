@@ -566,45 +566,53 @@ fn args_conflict(a: Option<&str>, b: Option<&str>) -> bool {
     !ka.is_empty() && !kb.is_empty() && ka != kb
 }
 
-/// Pure 3-tier smart deduplicator merging Win32/Desktop/Start-Menu shortcuts with WinRT UWP/MSIX
-/// [`AppLaunchEntry`] items:
-///
-/// 1. **Tier 1 (Exact AUMID, case-insensitive):** Merges entries sharing the same AUMID (while
-///    keeping shortcuts with distinct non-empty launch arguments such as `--app-id=...` separate).
-/// 2. **Tier 2 (Normalized path / install directory + args):** Merges shortcuts sharing the same
-///    normalized executable path & arguments, and merges UWP packages whose `install_dir` contains
-///    an existing shortcut's target executable (never collapsing distinct `--app-id` PWAs).
-/// 3. **Tier 3 (Normalized display name fallback):** Merges entries sharing the same normalized
-///    title when neither carries conflicting distinct arguments or conflicting explicit AUMIDs.
-///
-/// **Precedence:** Desktop shortcuts (`is_desktop_source == true`) always preserve their custom
-/// title and custom `icon_path`, while still receiving the canonical `aumid`, `install_dir`, and
-/// high-resolution UWP `logo_rgba`.
-pub fn deduplicate_app_catalog(
-    shortcuts: Vec<CatalogCandidate>,
-    uwp_apps: Vec<AppLaunchEntry>,
-) -> Vec<MergedAppEntry> {
-    // Process Desktop shortcuts first so they establish title & custom-icon precedence while
-    // keeping stable ordering within Desktop and non-Desktop groups.
-    let mut ordered_shortcuts = shortcuts;
-    ordered_shortcuts.sort_by_key(|c| !c.is_desktop_source);
+struct ShortcutKeys {
+    aumid: Option<String>,
+    aumid_key: Option<String>,
+    path_key: Option<String>,
+    args_key: String,
+    name_key: String,
+}
 
-    let mut entries: Vec<MergedAppEntry> = Vec::with_capacity(ordered_shortcuts.len() + uwp_apps.len());
-    let mut aumid_index: HashMap<String, usize> = HashMap::new();
-    let mut path_args_index: HashMap<(String, String), usize> = HashMap::new();
-    let mut name_index: HashMap<String, usize> = HashMap::new();
+impl ShortcutKeys {
+    fn from_candidate(cand: &CatalogCandidate) -> Self {
+        let aumid = effective_shortcut_aumid(cand);
+        let aumid_key = aumid.as_deref().and_then(normalize_aumid_key);
+        let path_key = effective_shortcut_path_key(cand);
+        let args_key = normalize_args_key(cand.arguments.as_deref());
+        let name_key = normalize_display_name(&cand.title);
+        Self {
+            aumid,
+            aumid_key,
+            path_key,
+            args_key,
+            name_key,
+        }
+    }
+}
 
-    for cand in ordered_shortcuts {
-        let cand_aumid = effective_shortcut_aumid(&cand);
-        let cand_aumid_key = cand_aumid.as_deref().and_then(normalize_aumid_key);
-        let cand_path_key = effective_shortcut_path_key(&cand);
-        let cand_args_key = normalize_args_key(cand.arguments.as_deref());
-        let cand_name_key = normalize_display_name(&cand.title);
+struct CatalogDedupIndex {
+    entries: Vec<MergedAppEntry>,
+    aumid_index: HashMap<String, usize>,
+    path_args_index: HashMap<(String, String), usize>,
+    name_index: HashMap<String, usize>,
+}
 
+impl CatalogDedupIndex {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            aumid_index: HashMap::new(),
+            path_args_index: HashMap::new(),
+            name_index: HashMap::new(),
+        }
+    }
+
+    fn find_shortcut_match(&self, cand: &CatalogCandidate, keys: &ShortcutKeys) -> Option<usize> {
         // Tier 1: AUMID match (skip if conflicting distinct arguments like PWA `--app-id`).
-        let mut matched_idx = cand_aumid_key.as_ref().and_then(|k| {
-            let &idx = aumid_index.get(k)?;
-            if args_conflict(entries[idx].arguments.as_deref(), cand.arguments.as_deref()) {
+        let mut matched_idx = keys.aumid_key.as_ref().and_then(|k| {
+            let &idx = self.aumid_index.get(k)?;
+            if args_conflict(self.entries[idx].arguments.as_deref(), cand.arguments.as_deref()) {
                 None
             } else {
                 Some(idx)
@@ -613,25 +621,26 @@ pub fn deduplicate_app_catalog(
 
         // Tier 2: (normalized exe/launch path, normalized args) match.
         if matched_idx.is_none()
-            && let Some(ref pk) = cand_path_key
+            && let Some(ref pk) = keys.path_key
         {
-            matched_idx = path_args_index
-                .get(&(pk.clone(), cand_args_key.clone()))
+            matched_idx = self
+                .path_args_index
+                .get(&(pk.clone(), keys.args_key.clone()))
                 .copied();
         }
 
         // Tier 3: Normalized display name fallback (only when neither has distinct app args or
         // conflicting explicit AUMIDs).
         if matched_idx.is_none()
-            && cand_args_key.is_empty()
-            && !cand_name_key.is_empty()
-            && let Some(&idx) = name_index.get(&cand_name_key)
+            && keys.args_key.is_empty()
+            && !keys.name_key.is_empty()
+            && let Some(&idx) = self.name_index.get(&keys.name_key)
         {
-            let existing = &entries[idx];
+            let existing = &self.entries[idx];
             let existing_has_args = has_distinct_app_args(existing.arguments.as_deref());
             let conflicting_aumid = match (
                 existing.aumid.as_deref().and_then(normalize_aumid_key),
-                cand_aumid_key.as_ref(),
+                keys.aumid_key.as_ref(),
             ) {
                 (Some(a), Some(b)) => a != *b,
                 _ => false,
@@ -641,101 +650,121 @@ pub fn deduplicate_app_catalog(
             }
         }
 
-        if let Some(idx) = matched_idx {
-            let slot = &mut entries[idx];
-            if cand.is_desktop_source && !slot.is_desktop_source {
-                slot.is_desktop_source = true;
-                if !cand.title.trim().is_empty() {
-                    slot.title = cand.title;
-                }
-                if cand.icon_path.is_some() {
-                    slot.icon_path = cand.icon_path;
-                }
-            } else {
-                if slot.title.trim().is_empty() && !cand.title.trim().is_empty() {
-                    slot.title = cand.title;
-                }
-                if slot.icon_path.is_none() {
-                    slot.icon_path = cand.icon_path;
-                }
+        matched_idx
+    }
+
+    fn merge_shortcut_into_slot(
+        &mut self,
+        idx: usize,
+        cand: CatalogCandidate,
+        keys: ShortcutKeys,
+    ) {
+        let slot = &mut self.entries[idx];
+        if cand.is_desktop_source && !slot.is_desktop_source {
+            slot.is_desktop_source = true;
+            if !cand.title.trim().is_empty() {
+                slot.title = cand.title;
             }
-            if slot.subtitle.is_empty() && !cand.subtitle.is_empty() {
-                slot.subtitle = cand.subtitle;
-            }
-            if slot.launch_path.is_none() {
-                slot.launch_path = cand.launch_path;
-            }
-            if slot.target_exe.is_none() {
-                slot.target_exe = cand.target_exe;
-            }
-            if slot.arguments.is_none() && cand.arguments.is_some() {
-                slot.arguments = cand.arguments;
-            }
-            if slot.aumid.is_none() && cand_aumid.is_some() {
-                slot.aumid = cand_aumid;
-            }
-            if let Some(k) = cand_aumid_key
-                && cand_args_key.is_empty()
-            {
-                aumid_index.entry(k).or_insert(idx);
-            }
-            if let Some(pk) = cand_path_key {
-                path_args_index.entry((pk, cand_args_key)).or_insert(idx);
+            if cand.icon_path.is_some() {
+                slot.icon_path = cand.icon_path;
             }
         } else {
-            let idx = entries.len();
-            if let Some(k) = cand_aumid_key
-                && cand_args_key.is_empty()
-            {
-                aumid_index.entry(k).or_insert(idx);
+            if slot.title.trim().is_empty() && !cand.title.trim().is_empty() {
+                slot.title = cand.title;
             }
-            if let Some(pk) = cand_path_key {
-                path_args_index
-                    .entry((pk, cand_args_key.clone()))
-                    .or_insert(idx);
+            if slot.icon_path.is_none() {
+                slot.icon_path = cand.icon_path;
             }
-            if cand_args_key.is_empty() && !cand_name_key.is_empty() {
-                name_index.entry(cand_name_key).or_insert(idx);
-            }
-            entries.push(MergedAppEntry {
-                id: cand.id,
-                title: cand.title,
-                subtitle: cand.subtitle,
-                launch_path: cand.launch_path,
-                target_exe: cand.target_exe,
-                arguments: cand.arguments,
-                aumid: cand_aumid,
-                install_dir: None,
-                icon_path: cand.icon_path,
-                is_desktop_source: cand.is_desktop_source,
-                is_packaged_uwp: false,
-                logo_rgba: None,
-            });
+        }
+        if slot.subtitle.is_empty() && !cand.subtitle.is_empty() {
+            slot.subtitle = cand.subtitle;
+        }
+        if slot.launch_path.is_none() {
+            slot.launch_path = cand.launch_path;
+        }
+        if slot.target_exe.is_none() {
+            slot.target_exe = cand.target_exe;
+        }
+        if slot.arguments.is_none() && cand.arguments.is_some() {
+            slot.arguments = cand.arguments;
+        }
+        if slot.aumid.is_none() && keys.aumid.is_some() {
+            slot.aumid = keys.aumid;
+        }
+        if let Some(k) = keys.aumid_key
+            && keys.args_key.is_empty()
+        {
+            self.aumid_index.entry(k).or_insert(idx);
+        }
+        if let Some(pk) = keys.path_key {
+            self.path_args_index
+                .entry((pk, keys.args_key))
+                .or_insert(idx);
         }
     }
 
-    // Merge UWP/MSIX apps using the same 3-tier hierarchy.
-    for uwp in uwp_apps {
-        let uwp_aumid_key = normalize_aumid_key(&uwp.aumid);
-        let uwp_dir_key = uwp.install_dir.as_deref().and_then(normalize_path_key);
-        let uwp_name_key = normalize_display_name(&uwp.display_name);
+    fn insert_shortcut(&mut self, cand: CatalogCandidate, keys: ShortcutKeys) {
+        let idx = self.entries.len();
+        if let Some(k) = keys.aumid_key
+            && keys.args_key.is_empty()
+        {
+            self.aumid_index.entry(k).or_insert(idx);
+        }
+        if let Some(pk) = keys.path_key {
+            self.path_args_index
+                .entry((pk, keys.args_key.clone()))
+                .or_insert(idx);
+        }
+        if keys.args_key.is_empty() && !keys.name_key.is_empty() {
+            self.name_index.entry(keys.name_key).or_insert(idx);
+        }
+        self.entries.push(MergedAppEntry {
+            id: cand.id,
+            title: cand.title,
+            subtitle: cand.subtitle,
+            launch_path: cand.launch_path,
+            target_exe: cand.target_exe,
+            arguments: cand.arguments,
+            aumid: keys.aumid,
+            install_dir: None,
+            icon_path: cand.icon_path,
+            is_desktop_source: cand.is_desktop_source,
+            is_packaged_uwp: false,
+            logo_rgba: None,
+        });
+    }
 
+    fn merge_shortcut(&mut self, cand: CatalogCandidate) {
+        let keys = ShortcutKeys::from_candidate(&cand);
+        if let Some(idx) = self.find_shortcut_match(&cand, &keys) {
+            self.merge_shortcut_into_slot(idx, cand, keys);
+        } else {
+            self.insert_shortcut(cand, keys);
+        }
+    }
+
+    fn find_uwp_match(
+        &self,
+        uwp_aumid_key: Option<&String>,
+        uwp_dir_key: Option<&String>,
+        uwp_name_key: &str,
+    ) -> Option<usize> {
         // Tier 1: Exact case-insensitive AUMID match.
         let mut matched_idx = uwp_aumid_key
             .as_ref()
-            .and_then(|k| aumid_index.get(k).copied());
+            .and_then(|k| self.aumid_index.get(*k).copied());
 
         // Tier 2: Shortcut target_exe (or non-virtual launch_path) resides inside `uwp.install_dir`.
         if matched_idx.is_none()
-            && let Some(ref dir_key) = uwp_dir_key
+            && let Some(dir_key) = uwp_dir_key
         {
-            matched_idx = entries.iter().position(|existing| {
+            matched_idx = self.entries.iter().position(|existing| {
                 if has_distinct_app_args(existing.arguments.as_deref()) {
                     return false;
                 }
                 if let (Some(ea), Some(ua)) = (
                     existing.aumid.as_deref().and_then(normalize_aumid_key),
-                    uwp_aumid_key.as_ref(),
+                    uwp_aumid_key,
                 ) && ea != *ua
                 {
                     return false;
@@ -759,13 +788,13 @@ pub fn deduplicate_app_catalog(
         // entries with a different explicit AUMID).
         if matched_idx.is_none()
             && !uwp_name_key.is_empty()
-            && let Some(&idx) = name_index.get(&uwp_name_key)
+            && let Some(&idx) = self.name_index.get(uwp_name_key)
         {
-            let existing = &entries[idx];
+            let existing = &self.entries[idx];
             let existing_has_args = has_distinct_app_args(existing.arguments.as_deref());
             let conflicting_aumid = match (
                 existing.aumid.as_deref().and_then(normalize_aumid_key),
-                uwp_aumid_key.as_ref(),
+                uwp_aumid_key,
             ) {
                 (Some(ea), Some(ua)) => ea != *ua,
                 _ => false,
@@ -775,8 +804,20 @@ pub fn deduplicate_app_catalog(
             }
         }
 
-        if let Some(idx) = matched_idx {
-            let slot = &mut entries[idx];
+        matched_idx
+    }
+
+    fn merge_uwp_app(&mut self, uwp: AppLaunchEntry) {
+        let uwp_aumid_key = normalize_aumid_key(&uwp.aumid);
+        let uwp_dir_key = uwp.install_dir.as_deref().and_then(normalize_path_key);
+        let uwp_name_key = normalize_display_name(&uwp.display_name);
+
+        if let Some(idx) = self.find_uwp_match(
+            uwp_aumid_key.as_ref(),
+            uwp_dir_key.as_ref(),
+            &uwp_name_key,
+        ) {
+            let slot = &mut self.entries[idx];
             // Desktop title and custom icon_path take strict precedence; enrich AUMID + Logo.
             if !slot.is_desktop_source && slot.title.trim().is_empty() {
                 slot.title = uwp.display_name;
@@ -796,10 +837,10 @@ pub fn deduplicate_app_catalog(
             }
             slot.is_packaged_uwp = true;
             if let Some(k) = uwp_aumid_key {
-                aumid_index.entry(k).or_insert(idx);
+                self.aumid_index.entry(k).or_insert(idx);
             }
         } else {
-            let idx = entries.len();
+            let idx = self.entries.len();
             let id = format!(
                 "uwp:{}",
                 uwp_aumid_key
@@ -807,12 +848,12 @@ pub fn deduplicate_app_catalog(
                     .unwrap_or(uwp.aumid.as_str())
             );
             if let Some(k) = uwp_aumid_key {
-                aumid_index.entry(k).or_insert(idx);
+                self.aumid_index.entry(k).or_insert(idx);
             }
             if !uwp_name_key.is_empty() {
-                name_index.entry(uwp_name_key).or_insert(idx);
+                self.name_index.entry(uwp_name_key).or_insert(idx);
             }
-            entries.push(MergedAppEntry {
+            self.entries.push(MergedAppEntry {
                 id,
                 title: uwp.display_name,
                 subtitle: uwp.description,
@@ -828,222 +869,41 @@ pub fn deduplicate_app_catalog(
             });
         }
     }
+}
 
-    entries
+/// Pure 3-tier smart deduplicator merging Win32/Desktop/Start-Menu shortcuts with WinRT UWP/MSIX
+/// [`AppLaunchEntry`] items:
+///
+/// 1. **Tier 1 (Exact AUMID, case-insensitive):** Merges entries sharing the same AUMID (while
+///    keeping shortcuts with distinct non-empty launch arguments such as `--app-id=...` separate).
+/// 2. **Tier 2 (Normalized path / install directory + args):** Merges shortcuts sharing the same
+///    normalized executable path & arguments, and merges UWP packages whose `install_dir` contains
+///    an existing shortcut's target executable (never collapsing distinct `--app-id` PWAs).
+/// 3. **Tier 3 (Normalized display name fallback):** Merges entries sharing the same normalized
+///    title when neither carries conflicting distinct arguments or conflicting explicit AUMIDs.
+///
+/// **Precedence:** Desktop shortcuts (`is_desktop_source == true`) always preserve their custom
+/// title and custom `icon_path`, while still receiving the canonical `aumid`, `install_dir`, and
+/// high-resolution UWP `logo_rgba`.
+pub fn deduplicate_app_catalog(
+    shortcuts: Vec<CatalogCandidate>,
+    uwp_apps: Vec<AppLaunchEntry>,
+) -> Vec<MergedAppEntry> {
+    // Process Desktop shortcuts first so they establish title & custom-icon precedence while
+    // keeping stable ordering within Desktop and non-Desktop groups.
+    let mut ordered_shortcuts = shortcuts;
+    ordered_shortcuts.sort_by_key(|c| !c.is_desktop_source);
+
+    let mut index = CatalogDedupIndex::with_capacity(ordered_shortcuts.len() + uwp_apps.len());
+    for cand in ordered_shortcuts {
+        index.merge_shortcut(cand);
+    }
+    for uwp in uwp_apps {
+        index.merge_uwp_app(uwp);
+    }
+
+    index.entries
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_logo() -> (u32, u32, Vec<u8>) {
-        (2, 2, vec![255; 16])
-    }
-
-    #[test]
-    fn dedup_tier1_merges_by_aumid_case_insensitive_with_desktop_priority() {
-        let shortcuts = vec![
-            CatalogCandidate {
-                id: "start:terminal".into(),
-                title: "Windows Terminal".into(),
-                subtitle: "Start Menu".into(),
-                launch_path: Some(PathBuf::from(r"C:\StartMenu\Terminal.lnk")),
-                target_exe: Some(PathBuf::from(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wt.exe")),
-                arguments: None,
-                aumid: Some("microsoft.windowsterminal_8wekyb3d8bbwe!app".into()),
-                icon_path: Some(PathBuf::from(r"C:\StartMenu\default.ico")),
-                is_desktop_source: false,
-            },
-            CatalogCandidate {
-                id: "desktop:terminal".into(),
-                title: "My Custom Terminal".into(),
-                subtitle: "Desktop".into(),
-                launch_path: Some(PathBuf::from(r"C:\Users\me\Desktop\My Custom Terminal.lnk")),
-                target_exe: Some(PathBuf::from(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wt.exe")),
-                arguments: None,
-                aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into()),
-                icon_path: Some(PathBuf::from(r"C:\Icons\custom_term.ico")),
-                is_desktop_source: true,
-            },
-        ];
-        let uwp_apps = vec![AppLaunchEntry {
-            aumid: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into(),
-            display_name: "Terminal".into(),
-            description: "Modern Terminal".into(),
-            package_family_name: "Microsoft.WindowsTerminal_8wekyb3d8bbwe".into(),
-            install_dir: Some(PathBuf::from(
-                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.22",
-            )),
-            shell_launch_path: PathBuf::from(
-                r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
-            ),
-            logo_rgba: Some(sample_logo()),
-        }];
-
-        let merged = deduplicate_app_catalog(shortcuts, uwp_apps);
-        assert_eq!(merged.len(), 1, "all 3 terminal entries must collapse to 1");
-        let item = &merged[0];
-        assert!(item.is_desktop_source);
-        assert!(item.is_packaged_uwp);
-        assert_eq!(item.title, "My Custom Terminal", "Desktop title must win");
-        assert_eq!(
-            item.icon_path.as_deref(),
-            Some(Path::new(r"C:\Icons\custom_term.ico")),
-            "Desktop custom icon must be preserved"
-        );
-        assert_eq!(
-            item.aumid.as_deref(),
-            Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
-        );
-        assert_eq!(item.logo_rgba, Some(sample_logo()));
-    }
-
-    #[test]
-    fn dedup_tier2_merges_by_install_dir_and_preserves_distinct_app_id_args() {
-        let shortcuts = vec![
-            // Shortcut pointing straight into WindowsApps package install dir (without explicit AUMID).
-            CatalogCandidate {
-                id: "start:photos".into(),
-                title: "Photos".into(),
-                launch_path: Some(PathBuf::from(r"C:\StartMenu\Photos.lnk")),
-                target_exe: Some(PathBuf::from(
-                    r"C:\Program Files\WindowsApps\Microsoft.Windows.Photos_2025\Photos.exe",
-                )),
-                arguments: None,
-                aumid: None,
-                icon_path: None,
-                is_desktop_source: false,
-                subtitle: String::new(),
-            },
-            // Two Chromium/Edge PWAs sharing the exact same proxy exe with distinct `--app-id`.
-            CatalogCandidate {
-                id: "pwa:youtube".into(),
-                title: "YouTube".into(),
-                launch_path: Some(PathBuf::from(r"C:\StartMenu\YouTube.lnk")),
-                target_exe: Some(PathBuf::from(r"C:\Program Files\Chrome\chrome_proxy.exe")),
-                arguments: Some("--profile-directory=Default --app-id=agimnkijcaahngcdmfeangaknmldooml".into()),
-                aumid: Some("Chrome._crx_agimnkijcaahngcdmfeangaknmldooml".into()),
-                icon_path: None,
-                is_desktop_source: false,
-                subtitle: String::new(),
-            },
-            CatalogCandidate {
-                id: "pwa:gmail".into(),
-                title: "Gmail".into(),
-                launch_path: Some(PathBuf::from(r"C:\StartMenu\Gmail.lnk")),
-                target_exe: Some(PathBuf::from(r"C:\Program Files\Chrome\chrome_proxy.exe")),
-                arguments: Some("--profile-directory=Default --app-id=fmgjjmmmlfnkbppncabfkddbjimcfncm".into()),
-                aumid: Some("Chrome._crx_fmgjjmmmlfnkbppncabfkddbjimcfncm".into()),
-                icon_path: None,
-                is_desktop_source: false,
-                subtitle: String::new(),
-            },
-        ];
-
-        let uwp_apps = vec![AppLaunchEntry {
-            aumid: "Microsoft.Windows.Photos_8wekyb3d8bbwe!App".into(),
-            display_name: "Microsoft Photos".into(),
-            description: "Photo viewer".into(),
-            package_family_name: "Microsoft.Windows.Photos_8wekyb3d8bbwe".into(),
-            install_dir: Some(PathBuf::from(
-                r"C:\Program Files\WindowsApps\Microsoft.Windows.Photos_2025\",
-            )),
-            shell_launch_path: PathBuf::from(
-                r"shell:AppsFolder\Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
-            ),
-            logo_rgba: Some(sample_logo()),
-        }];
-
-        let merged = deduplicate_app_catalog(shortcuts, uwp_apps);
-        assert_eq!(merged.len(), 3, "Photos merges via install_dir; both PWAs stay distinct");
-
-        let photos = merged
-            .iter()
-            .find(|e| e.aumid.as_deref() == Some("Microsoft.Windows.Photos_8wekyb3d8bbwe!App"))
-            .expect("Photos entry merged");
-        assert!(photos.is_packaged_uwp);
-        assert_eq!(photos.logo_rgba, Some(sample_logo()));
-
-        assert!(merged.iter().any(|e| e.title == "YouTube"));
-        assert!(merged.iter().any(|e| e.title == "Gmail"));
-    }
-
-    #[test]
-    fn dedup_tier3_merges_by_normalized_display_name_and_appends_unique_uwp() {
-        let shortcuts = vec![CatalogCandidate {
-            id: "desktop:calc".into(),
-            title: "  Calculator  ".into(),
-            subtitle: "Desktop".into(),
-            launch_path: Some(PathBuf::from(r"C:\Users\me\Desktop\Calculator.lnk")),
-            target_exe: Some(PathBuf::from(r"C:\Windows\System32\calc.exe")),
-            arguments: None,
-            aumid: None,
-            icon_path: Some(PathBuf::from(r"C:\Icons\calc_custom.ico")),
-            is_desktop_source: true,
-        }];
-        let uwp_apps = vec![
-            AppLaunchEntry {
-                aumid: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
-                display_name: "Calculator".into(),
-                description: "Calculator app".into(),
-                package_family_name: "Microsoft.WindowsCalculator_8wekyb3d8bbwe".into(),
-                install_dir: Some(PathBuf::from(r"C:\Program Files\WindowsApps\Calc")),
-                shell_launch_path: PathBuf::from(
-                    r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
-                ),
-                logo_rgba: Some(sample_logo()),
-            },
-            AppLaunchEntry {
-                aumid: "Microsoft.WindowsStore_8wekyb3d8bbwe!App".into(),
-                display_name: "Microsoft Store".into(),
-                description: "App Store".into(),
-                package_family_name: "Microsoft.WindowsStore_8wekyb3d8bbwe".into(),
-                install_dir: Some(PathBuf::from(r"C:\Program Files\WindowsApps\Store")),
-                shell_launch_path: PathBuf::from(
-                    r"shell:AppsFolder\Microsoft.WindowsStore_8wekyb3d8bbwe!App",
-                ),
-                logo_rgba: None,
-            },
-        ];
-
-        let merged = deduplicate_app_catalog(shortcuts, uwp_apps);
-        assert_eq!(merged.len(), 2);
-
-        let calc = &merged[0];
-        assert!(calc.is_desktop_source);
-        assert!(calc.is_packaged_uwp);
-        assert_eq!(
-            calc.aumid.as_deref(),
-            Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
-        );
-        assert_eq!(
-            calc.icon_path.as_deref(),
-            Some(Path::new(r"C:\Icons\calc_custom.ico"))
-        );
-        assert_eq!(calc.logo_rgba, Some(sample_logo()));
-
-        let store = &merged[1];
-        assert!(!store.is_desktop_source);
-        assert!(store.is_packaged_uwp);
-        assert_eq!(store.title, "Microsoft Store");
-        assert_eq!(
-            store.launch_path.as_deref(),
-            Some(Path::new(
-                r"shell:AppsFolder\Microsoft.WindowsStore_8wekyb3d8bbwe!App"
-            ))
-        );
-    }
-
-    #[test]
-    fn activate_application_rejects_empty_aumid() {
-        assert!(activate_application("").is_err());
-        assert!(activate_application("   ").is_err());
-        assert!(activate_application("shell:AppsFolder\\").is_err());
-        // Multi-byte UTF-8 inputs must never panic during prefix stripping.
-        assert_eq!(strip_aumid_prefix("a微信应用!App"), Some("a微信应用!App"));
-        assert_eq!(
-            strip_aumid_prefix(r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
-            Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
-        );
-    }
-}
+mod tests;

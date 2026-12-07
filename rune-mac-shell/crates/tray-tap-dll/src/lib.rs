@@ -5,6 +5,7 @@
 //! it self-references the DLL via `GetModuleHandleExW(FROM_ADDRESS)`, attaches a read-only
 //! `comctl32::SetWindowSubclass` observer, and starts a Watchdog thread that guarantees
 //! deterministic zero-residue `FreeLibraryAndExitThread` teardown on host exit, crash, or kill.
+#![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 pub mod icon;
 pub mod protocol;

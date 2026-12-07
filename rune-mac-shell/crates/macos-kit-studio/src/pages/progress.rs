@@ -22,7 +22,6 @@ use crate::state::{StudioPageId, StudioState};
 /// Renders the Progress & Badges workbench page.
 pub fn build(state: &StudioState) -> El {
     let theme = &state.theme;
-    let palette = theme.palette();
 
     let readout = MacBadge::new(format!(
         "{:.0}% | {}: {}",
@@ -38,7 +37,18 @@ pub fn build(state: &StudioState) -> El {
     .build(&header_badge_theme(state.backdrop, theme));
     let header = page_header(StudioPageId::Progress, theme, state.backdrop, Some(readout));
 
-    // Band 1: Live Interactive Demo
+    col()
+        .key("page-progress-root")
+        .w_full()
+        .gap(16.0)
+        .child(header)
+        .child(build_band_live(state))
+        .child(build_size_strip(state))
+        .child(build_state_matrix(state))
+}
+
+fn build_live_controls_row(state: &StudioState) -> El {
+    let theme = &state.theme;
     let pct_slider = MacSlider::new("prog-live-slider", state.progress_value)
         .label(theme.tr("Progress Value", "进度数值"))
         .mode(SliderMode::Continuous)
@@ -72,6 +82,19 @@ pub fn build(state: &StudioState) -> El {
             s.set_widget_focus(None);
         })
         .build(theme);
+
+    row()
+        .gaps(14.0, 8.0)
+        .flex_wrap()
+        .items_center()
+        .child(pct_slider)
+        .child(auto_sweep)
+        .child(step_btn)
+}
+
+fn build_bars_and_rings_row(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let palette = theme.palette();
 
     let bars_col = col()
         .gap(10.0)
@@ -166,7 +189,24 @@ pub fn build(state: &StudioState) -> El {
                 ),
         );
 
-    let disclosure_panel = col()
+    row()
+        .w_full()
+        .gaps(16.0, 12.0)
+        .flex_wrap()
+        .items_start()
+        .child(inner_bento_panel("MacProgressBar", true, theme, bars_col))
+        .child(inner_bento_panel(
+            theme.tr("Rings & 8-Blade Spinner", "环形进度与 8 叶加载"),
+            true,
+            theme,
+            rings_row,
+        ))
+}
+
+fn build_disclosure_panel(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let palette = theme.palette();
+    col()
         .gap(10.0)
         .child(
             MacDisclosureButton::new(state.disclosure_open)
@@ -208,8 +248,11 @@ pub fn build(state: &StudioState) -> El {
                 .wrap(),
             )
             .build(theme),
-        );
+        )
+}
 
+fn build_badges_and_tags_panel(state: &StudioState) -> El {
+    let theme = &state.theme;
     let badges_row = row()
         .gaps(8.0, 8.0)
         .flex_wrap()
@@ -302,6 +345,16 @@ pub fn build(state: &StudioState) -> El {
         );
     }
 
+    inner_bento_panel(
+        "MacBadge (7 Styles) & MacTag (Removable)",
+        false,
+        theme,
+        col().gap(10.0).child(badges_row).child(tag_row),
+    )
+}
+
+fn build_keycaps_and_dividers_panel(state: &StudioState) -> El {
+    let theme = &state.theme;
     let keycaps_row = row()
         .gaps(10.0, 8.0)
         .flex_wrap()
@@ -354,8 +407,21 @@ pub fn build(state: &StudioState) -> El {
                 ),
         );
 
-    let band_live = stage_card(
-        theme.tr("Band 1 — Live Progress, Disclosure, Badges, Tags & Keycaps", "第一区 — 实时进度、展开、徽章、标签与键帽"),
+    inner_bento_panel(
+        "MacKeycap & MacDivider",
+        false,
+        theme,
+        col().gap(10.0).child(keycaps_row).child(dividers_block),
+    )
+}
+
+fn build_band_live(state: &StudioState) -> El {
+    let theme = &state.theme;
+    stage_card(
+        theme.tr(
+            "Band 1 — Live Progress, Disclosure, Badges, Tags & Keycaps",
+            "第一区 — 实时进度、展开、徽章、标签与键帽",
+        ),
         Some(theme.tr(
             "Adjust the progress scrubber or toggle Auto Sweep to inspect determinate tracks, 8-blade spinner rotation, and removable tags.",
             "拖动进度条或开启自动步进观察确定进度、8 叶加载旋转、圆角展开以及可移除标签。",
@@ -364,29 +430,21 @@ pub fn build(state: &StudioState) -> El {
         col()
             .w_full()
             .gap(14.0)
-            .child(row().gaps(14.0, 8.0).flex_wrap().items_center().child(pct_slider).child(auto_sweep).child(step_btn))
-            .child(
-                row()
-                    .w_full()
-                    .gaps(16.0, 12.0)
-                    .flex_wrap()
-                    .items_start()
-                    .child(inner_bento_panel("MacProgressBar", true, theme, bars_col))
-                    .child(inner_bento_panel(
-                        theme.tr("Rings & 8-Blade Spinner", "环形进度与 8 叶加载"),
-                        true,
-                        theme,
-                        rings_row,
-                    )),
-            )
-            .child(disclosure_panel)
-            .child(inner_bento_panel("MacBadge (7 Styles) & MacTag (Removable)", false, theme, col().gap(10.0).child(badges_row).child(tag_row)))
-            .child(inner_bento_panel("MacKeycap & MacDivider", false, theme, col().gap(10.0).child(keycaps_row).child(dividers_block))),
-    );
+            .child(build_live_controls_row(state))
+            .child(build_bars_and_rings_row(state))
+            .child(build_disclosure_panel(state))
+            .child(build_badges_and_tags_panel(state))
+            .child(build_keycaps_and_dividers_panel(state)),
+    )
+}
 
-    // Band 2: 5-Size Scale Strip
-    let size_strip = stage_card(
-        theme.tr("Band 2 — 5-Size ControlSize Scale Strip", "第二区 — 5 档尺寸阶梯 (Mini .. ExtraLarge)"),
+fn build_size_strip(state: &StudioState) -> El {
+    let theme = &state.theme;
+    stage_card(
+        theme.tr(
+            "Band 2 — 5-Size ControlSize Scale Strip",
+            "第二区 — 5 档尺寸阶梯 (Mini .. ExtraLarge)",
+        ),
         None,
         theme,
         col()
@@ -429,11 +487,16 @@ pub fn build(state: &StudioState) -> El {
                             .build(theme),
                     )
             })),
-    );
+    )
+}
 
-    // Band 3: Forced State Matrix
-    let state_matrix = stage_card(
-        theme.tr("Band 3 — Forced State Matrix (Rest / Hover / Pressed / Focus / Disabled)", "第三区 — 5 态强制矩阵"),
+fn build_state_matrix(state: &StudioState) -> El {
+    let theme = &state.theme;
+    stage_card(
+        theme.tr(
+            "Band 3 — Forced State Matrix (Rest / Hover / Pressed / Focus / Disabled)",
+            "第三区 — 5 态强制矩阵",
+        ),
         None,
         theme,
         col()
@@ -461,14 +524,5 @@ pub fn build(state: &StudioState) -> El {
                     .state(st)
                     .build(theme)
             })),
-    );
-
-    col()
-        .key("page-progress-root")
-        .w_full()
-        .gap(16.0)
-        .child(header)
-        .child(band_live)
-        .child(size_strip)
-        .child(state_matrix)
+    )
 }

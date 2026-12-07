@@ -13,6 +13,8 @@ mod dock_subclass;
 mod geometry;
 mod guards;
 mod menu_surface;
+mod menu_surface_handlers;
+mod setting_change;
 #[cfg(test)]
 mod tests;
 
@@ -34,8 +36,10 @@ pub use guards::{
 };
 pub(crate) use guards::DpiSyncGuard;
 pub use menu_surface::{
-    DisplayChangeHook, DisplayChangeKind, MenuSurfaceEvent, MenuSurfaceEventHook,
-    MenuSurfaceSubclass, SettingChangeEvent, SettingChangeKind, is_client_area_animation_enabled,
+    DisplayChangeHook, MenuSurfaceEvent, MenuSurfaceEventHook, MenuSurfaceSubclass,
+};
+pub use setting_change::{
+    DisplayChangeKind, SettingChangeEvent, SettingChangeKind, is_client_area_animation_enabled,
 };
 
 #[cfg(test)]

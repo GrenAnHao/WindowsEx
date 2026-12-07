@@ -370,7 +370,7 @@ impl HomeIndicatorState {
         } else {
             0.0
         };
-        let mut visual_changed = std::mem::take(&mut self.dirty_pending);
+        let visual_changed = std::mem::take(&mut self.dirty_pending);
 
         match self.phase {
             HomeIndicatorPhase::Hidden | HomeIndicatorPhase::IdleSettled => {
@@ -380,202 +380,222 @@ impl HomeIndicatorState {
                     next_wake: None,
                 }
             }
-            HomeIndicatorPhase::Emerging => {
-                if self.reduce_motion {
-                    let dur = REDUCE_MOTION_FADE_SECS.max(0.01);
-                    self.phase_elapsed_secs += dt;
-                    let u = (self.phase_elapsed_secs / dur).clamp(0.0, 1.0);
-                    let eased = smoothstep(u);
-                    let next_op = lerp_f32(
-                        self.phase_start_opacity,
-                        HOME_INDICATOR_ACTIVE_OPACITY,
-                        eased,
-                    );
-                    if (next_op - self.current_opacity).abs() > 1e-4 {
-                        self.current_opacity = next_op;
-                        visual_changed = true;
-                    }
-                    if u >= 1.0 {
-                        self.current_opacity = HOME_INDICATOR_ACTIVE_OPACITY;
-                        self.phase = HomeIndicatorPhase::ActiveHold;
-                        self.phase_elapsed_secs = 0.0;
-                        visual_changed = true;
-                        return HomeIndicatorTickResult {
-                            visual_changed,
-                            next_wake: Some(Duration::from_secs_f32(
-                                HOME_INDICATOR_IDLE_DELAY_SECS,
-                            )),
-                        };
-                    }
-                    return HomeIndicatorTickResult {
-                        visual_changed: visual_changed || dt == 0.0,
-                        next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
-                    };
-                }
+            HomeIndicatorPhase::Emerging => self.step_emerging(dt, visual_changed),
+            HomeIndicatorPhase::ActiveHold => self.step_active_hold(dt, visual_changed),
+            HomeIndicatorPhase::DimmingToIdle => self.step_dimming_to_idle(dt, visual_changed),
+            HomeIndicatorPhase::WakeMorphing => self.step_wake_morphing(dt, visual_changed),
+            HomeIndicatorPhase::ImmersiveHiding => self.step_immersive_hiding(dt, visual_changed),
+        }
+    }
 
-                // Sub-step analytic spring cleanly even if caller passes a coarse delta.
-                self.phase_elapsed_secs += dt;
-                let mut rem = dt.min(0.25);
-                let step_cap = 1.0 / 120.0;
-                while rem > 1e-6 {
-                    let sub = rem.min(step_cap);
-                    rem -= sub;
-                    if self.width_spring.step(SPRING_HOME_INDICATOR_EMERGE, sub) {
-                        visual_changed = true;
-                    }
-                    if self
-                        .translate_y_spring
-                        .step(SPRING_HOME_INDICATOR_EMERGE, sub)
-                    {
-                        visual_changed = true;
-                    }
-                }
-                let op_u = (self.phase_elapsed_secs / 0.12).clamp(0.0, 1.0);
-                let next_op = lerp_f32(
-                    self.phase_start_opacity,
-                    HOME_INDICATOR_ACTIVE_OPACITY,
-                    smoothstep(op_u),
-                );
-                if (next_op - self.current_opacity).abs() > 1e-4 {
-                    self.current_opacity = next_op;
-                    visual_changed = true;
-                }
-                self.current_width_dip = self.width_spring.pos;
-                self.current_translate_y_dip = self.translate_y_spring.pos;
-
-                if self.width_spring.settled && self.translate_y_spring.settled && op_u >= 1.0 {
-                    self.current_width_dip = HOME_INDICATOR_WIDTH_DIP;
-                    self.current_translate_y_dip = 0.0;
-                    self.current_opacity = HOME_INDICATOR_ACTIVE_OPACITY;
-                    self.phase = HomeIndicatorPhase::ActiveHold;
-                    self.phase_elapsed_secs = 0.0;
-                    visual_changed = true;
-                    return HomeIndicatorTickResult {
-                        visual_changed,
-                        next_wake: Some(Duration::from_secs_f32(HOME_INDICATOR_IDLE_DELAY_SECS)),
-                    };
-                }
-
-                HomeIndicatorTickResult {
-                    visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
-                }
+    fn step_emerging(&mut self, dt: f32, mut visual_changed: bool) -> HomeIndicatorTickResult {
+        if self.reduce_motion {
+            let dur = REDUCE_MOTION_FADE_SECS.max(0.01);
+            self.phase_elapsed_secs += dt;
+            let u = (self.phase_elapsed_secs / dur).clamp(0.0, 1.0);
+            let eased = smoothstep(u);
+            let next_op = lerp_f32(
+                self.phase_start_opacity,
+                HOME_INDICATOR_ACTIVE_OPACITY,
+                eased,
+            );
+            if (next_op - self.current_opacity).abs() > 1e-4 {
+                self.current_opacity = next_op;
+                visual_changed = true;
             }
-            HomeIndicatorPhase::ActiveHold => {
-                self.phase_elapsed_secs += dt;
-                if self.phase_elapsed_secs >= HOME_INDICATOR_IDLE_DELAY_SECS {
-                    let overflow = self.phase_elapsed_secs - HOME_INDICATOR_IDLE_DELAY_SECS;
-                    self.phase = HomeIndicatorPhase::DimmingToIdle;
-                    self.phase_elapsed_secs = 0.0;
-                    self.phase_start_opacity = self.current_opacity;
-                    // Immediately advance through overflow so long timer wakes stay exact.
-                    if overflow > 0.0 {
-                        let mut res = self.step_secs(overflow);
-                        res.visual_changed |= visual_changed;
-                        return res;
-                    }
-                    return HomeIndicatorTickResult {
-                        visual_changed: true,
-                        next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
-                    };
-                }
-                let rem = (HOME_INDICATOR_IDLE_DELAY_SECS - self.phase_elapsed_secs).max(0.01);
-                HomeIndicatorTickResult {
+            if u >= 1.0 {
+                self.current_opacity = HOME_INDICATOR_ACTIVE_OPACITY;
+                self.phase = HomeIndicatorPhase::ActiveHold;
+                self.phase_elapsed_secs = 0.0;
+                visual_changed = true;
+                return HomeIndicatorTickResult {
                     visual_changed,
-                    next_wake: Some(Duration::from_secs_f32(rem)),
-                }
-            }
-            HomeIndicatorPhase::DimmingToIdle => {
-                let dur = if self.reduce_motion {
-                    REDUCE_MOTION_FADE_SECS
-                } else {
-                    HOME_INDICATOR_IDLE_FADE_SECS
+                    next_wake: Some(Duration::from_secs_f32(HOME_INDICATOR_IDLE_DELAY_SECS)),
                 };
-                self.phase_elapsed_secs += dt;
-                let u = (self.phase_elapsed_secs / dur.max(0.01)).clamp(0.0, 1.0);
-                let target_op = self.resting_opacity();
-                let next_op = lerp_f32(self.phase_start_opacity, target_op, smoothstep(u));
-                if (next_op - self.current_opacity).abs() > 1e-4 {
-                    self.current_opacity = next_op;
-                    visual_changed = true;
-                }
-                if u >= 1.0 {
-                    self.current_opacity = target_op;
-                    self.phase = HomeIndicatorPhase::IdleSettled;
-                    self.phase_elapsed_secs = 0.0;
-                    self.last_poll_now = None;
-                    return HomeIndicatorTickResult {
-                        visual_changed: true,
-                        next_wake: None,
-                    };
-                }
-                HomeIndicatorTickResult {
-                    visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
-                }
             }
-            HomeIndicatorPhase::WakeMorphing => {
-                let dur = if self.reduce_motion {
-                    REDUCE_MOTION_FADE_SECS
-                } else {
-                    HOME_INDICATOR_WAKE_FADE_SECS
-                };
-                self.phase_elapsed_secs += dt;
-                let u = (self.phase_elapsed_secs / dur.max(0.01)).clamp(0.0, 1.0);
-                let ease_out = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u);
-                let target_w = if self.reduce_motion {
-                    HOME_INDICATOR_WIDTH_DIP
-                } else {
-                    HOME_INDICATOR_WAKE_EXPAND_WIDTH_DIP
-                };
-                let next_w = lerp_f32(self.phase_start_width_dip, target_w, ease_out);
-                let next_op = lerp_f32(self.phase_start_opacity, 0.0, smoothstep(u));
-                if (next_w - self.current_width_dip).abs() > 1e-3
-                    || (next_op - self.current_opacity).abs() > 1e-4
-                {
-                    self.current_width_dip = next_w;
-                    self.current_opacity = next_op;
-                    visual_changed = true;
-                }
-                if u >= 1.0 {
-                    self.snap_hidden();
-                    self.dirty_pending = false;
-                    return HomeIndicatorTickResult {
-                        visual_changed: true,
-                        next_wake: None,
-                    };
-                }
-                HomeIndicatorTickResult {
-                    visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
-                }
+            return HomeIndicatorTickResult {
+                visual_changed: visual_changed || dt == 0.0,
+                next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+            };
+        }
+
+        // Sub-step analytic spring cleanly even if caller passes a coarse delta.
+        self.phase_elapsed_secs += dt;
+        let mut rem = dt.min(0.25);
+        let step_cap = 1.0 / 120.0;
+        while rem > 1e-6 {
+            let sub = rem.min(step_cap);
+            rem -= sub;
+            if self.width_spring.step(SPRING_HOME_INDICATOR_EMERGE, sub) {
+                visual_changed = true;
             }
-            HomeIndicatorPhase::ImmersiveHiding => {
-                let dur = if self.reduce_motion {
-                    REDUCE_MOTION_FADE_SECS
-                } else {
-                    HOME_INDICATOR_IMMERSIVE_FADE_SECS
-                };
-                self.phase_elapsed_secs += dt;
-                let u = (self.phase_elapsed_secs / dur.max(0.01)).clamp(0.0, 1.0);
-                let next_op = lerp_f32(self.phase_start_opacity, 0.0, smoothstep(u));
-                if (next_op - self.current_opacity).abs() > 1e-4 {
-                    self.current_opacity = next_op;
-                    visual_changed = true;
-                }
-                if u >= 1.0 {
-                    self.snap_hidden();
-                    self.dirty_pending = false;
-                    return HomeIndicatorTickResult {
-                        visual_changed: true,
-                        next_wake: None,
-                    };
-                }
-                HomeIndicatorTickResult {
-                    visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
-                }
+            if self
+                .translate_y_spring
+                .step(SPRING_HOME_INDICATOR_EMERGE, sub)
+            {
+                visual_changed = true;
             }
+        }
+        let op_u = (self.phase_elapsed_secs / 0.12).clamp(0.0, 1.0);
+        let next_op = lerp_f32(
+            self.phase_start_opacity,
+            HOME_INDICATOR_ACTIVE_OPACITY,
+            smoothstep(op_u),
+        );
+        if (next_op - self.current_opacity).abs() > 1e-4 {
+            self.current_opacity = next_op;
+            visual_changed = true;
+        }
+        self.current_width_dip = self.width_spring.pos;
+        self.current_translate_y_dip = self.translate_y_spring.pos;
+
+        if self.width_spring.settled && self.translate_y_spring.settled && op_u >= 1.0 {
+            self.current_width_dip = HOME_INDICATOR_WIDTH_DIP;
+            self.current_translate_y_dip = 0.0;
+            self.current_opacity = HOME_INDICATOR_ACTIVE_OPACITY;
+            self.phase = HomeIndicatorPhase::ActiveHold;
+            self.phase_elapsed_secs = 0.0;
+            visual_changed = true;
+            return HomeIndicatorTickResult {
+                visual_changed,
+                next_wake: Some(Duration::from_secs_f32(HOME_INDICATOR_IDLE_DELAY_SECS)),
+            };
+        }
+
+        HomeIndicatorTickResult {
+            visual_changed: visual_changed || dt == 0.0,
+            next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+        }
+    }
+
+    fn step_active_hold(&mut self, dt: f32, visual_changed: bool) -> HomeIndicatorTickResult {
+        self.phase_elapsed_secs += dt;
+        if self.phase_elapsed_secs >= HOME_INDICATOR_IDLE_DELAY_SECS {
+            let overflow = self.phase_elapsed_secs - HOME_INDICATOR_IDLE_DELAY_SECS;
+            self.phase = HomeIndicatorPhase::DimmingToIdle;
+            self.phase_elapsed_secs = 0.0;
+            self.phase_start_opacity = self.current_opacity;
+            // Immediately advance through overflow so long timer wakes stay exact.
+            if overflow > 0.0 {
+                let mut res = self.step_secs(overflow);
+                res.visual_changed |= visual_changed;
+                return res;
+            }
+            return HomeIndicatorTickResult {
+                visual_changed: true,
+                next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+            };
+        }
+        let rem = (HOME_INDICATOR_IDLE_DELAY_SECS - self.phase_elapsed_secs).max(0.01);
+        HomeIndicatorTickResult {
+            visual_changed,
+            next_wake: Some(Duration::from_secs_f32(rem)),
+        }
+    }
+
+    fn step_dimming_to_idle(
+        &mut self,
+        dt: f32,
+        mut visual_changed: bool,
+    ) -> HomeIndicatorTickResult {
+        let dur = if self.reduce_motion {
+            REDUCE_MOTION_FADE_SECS
+        } else {
+            HOME_INDICATOR_IDLE_FADE_SECS
+        };
+        self.phase_elapsed_secs += dt;
+        let u = (self.phase_elapsed_secs / dur.max(0.01)).clamp(0.0, 1.0);
+        let target_op = self.resting_opacity();
+        let next_op = lerp_f32(self.phase_start_opacity, target_op, smoothstep(u));
+        if (next_op - self.current_opacity).abs() > 1e-4 {
+            self.current_opacity = next_op;
+            visual_changed = true;
+        }
+        if u >= 1.0 {
+            self.current_opacity = target_op;
+            self.phase = HomeIndicatorPhase::IdleSettled;
+            self.phase_elapsed_secs = 0.0;
+            self.last_poll_now = None;
+            return HomeIndicatorTickResult {
+                visual_changed: true,
+                next_wake: None,
+            };
+        }
+        HomeIndicatorTickResult {
+            visual_changed: visual_changed || dt == 0.0,
+            next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+        }
+    }
+
+    fn step_wake_morphing(
+        &mut self,
+        dt: f32,
+        mut visual_changed: bool,
+    ) -> HomeIndicatorTickResult {
+        let dur = if self.reduce_motion {
+            REDUCE_MOTION_FADE_SECS
+        } else {
+            HOME_INDICATOR_WAKE_FADE_SECS
+        };
+        self.phase_elapsed_secs += dt;
+        let u = (self.phase_elapsed_secs / dur.max(0.01)).clamp(0.0, 1.0);
+        let ease_out = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u);
+        let target_w = if self.reduce_motion {
+            HOME_INDICATOR_WIDTH_DIP
+        } else {
+            HOME_INDICATOR_WAKE_EXPAND_WIDTH_DIP
+        };
+        let next_w = lerp_f32(self.phase_start_width_dip, target_w, ease_out);
+        let next_op = lerp_f32(self.phase_start_opacity, 0.0, smoothstep(u));
+        if (next_w - self.current_width_dip).abs() > 1e-3
+            || (next_op - self.current_opacity).abs() > 1e-4
+        {
+            self.current_width_dip = next_w;
+            self.current_opacity = next_op;
+            visual_changed = true;
+        }
+        if u >= 1.0 {
+            self.snap_hidden();
+            self.dirty_pending = false;
+            return HomeIndicatorTickResult {
+                visual_changed: true,
+                next_wake: None,
+            };
+        }
+        HomeIndicatorTickResult {
+            visual_changed: visual_changed || dt == 0.0,
+            next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+        }
+    }
+
+    fn step_immersive_hiding(
+        &mut self,
+        dt: f32,
+        mut visual_changed: bool,
+    ) -> HomeIndicatorTickResult {
+        let dur = if self.reduce_motion {
+            REDUCE_MOTION_FADE_SECS
+        } else {
+            HOME_INDICATOR_IMMERSIVE_FADE_SECS
+        };
+        self.phase_elapsed_secs += dt;
+        let u = (self.phase_elapsed_secs / dur.max(0.01)).clamp(0.0, 1.0);
+        let next_op = lerp_f32(self.phase_start_opacity, 0.0, smoothstep(u));
+        if (next_op - self.current_opacity).abs() > 1e-4 {
+            self.current_opacity = next_op;
+            visual_changed = true;
+        }
+        if u >= 1.0 {
+            self.snap_hidden();
+            self.dirty_pending = false;
+            return HomeIndicatorTickResult {
+                visual_changed: true,
+                next_wake: None,
+            };
+        }
+        HomeIndicatorTickResult {
+            visual_changed: visual_changed || dt == 0.0,
+            next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
         }
     }
 }

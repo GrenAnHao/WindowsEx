@@ -1,5 +1,8 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use macos_kit::containers::scroll::SCROLLBAR_THUMB_EXPANDED_WIDTH_DIP;
+use macos_kit::tokens::sizes::{SCROLLBAR_INSET_DIP, SCROLLBAR_THUMB_REST_WIDTH_DIP};
 
 use super::*;
 

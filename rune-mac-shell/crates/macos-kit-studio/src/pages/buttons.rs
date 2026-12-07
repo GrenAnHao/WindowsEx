@@ -18,7 +18,6 @@ use crate::state::{StudioPageId, StudioState};
 /// Renders the Buttons page.
 pub fn build(state: &StudioState) -> El {
     let theme = &state.theme;
-    let palette = theme.palette();
 
     let readout = MacBadge::new(format!(
         "{}: {} ({})",
@@ -31,34 +30,19 @@ pub fn build(state: &StudioState) -> El {
 
     let header = page_header(StudioPageId::Buttons, theme, state.backdrop, Some(readout));
 
-    // Band 1: Live Interactive Demo
-    let roles = [
-        ("Default", ButtonRole::Default),
-        ("Prominent", ButtonRole::Prominent),
-        ("Tinted", ButtonRole::Tinted),
-        ("Destructive", ButtonRole::Destructive),
-        ("Prom. Dest.", ButtonRole::ProminentDestructive),
-        ("Borderless", ButtonRole::Borderless),
-        ("Glass", ButtonRole::Glass),
-    ];
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(header)
+        .child(build_live_band(state))
+        .child(build_scale_band(state))
+        .child(build_matrix_band(state))
+}
 
-    let mut role_row = row().w_full().gaps(10.0, 8.0).flex_wrap().center_y();
-    for (label, role) in roles {
-        role_row = role_row.child(
-            MacButton::new(label)
-                .key(format!("live-btn-{label}"))
-                .role(role)
-                .window_active(state.window_active)
-                .on_press(move |s: &mut StudioState| {
-                    s.button_clicks += 1;
-                    s.last_button_role = label.to_owned();
-                    s.set_widget_focus(None);
-                })
-                .build(theme),
-        );
-    }
-
-    let secondary_row = row()
+fn build_secondary_buttons_row(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let palette = theme.palette();
+    row()
         .w_full()
         .gaps(12.0, 8.0)
         .flex_wrap()
@@ -170,20 +154,55 @@ pub fn build(state: &StudioState) -> El {
                         .font(MacTypography::style(MacTextRole::Callout, true).tabular_nums())
                         .color(palette.label_secondary),
                 ),
-        );
+        )
+}
 
-    let live_band = stage_card(
+fn build_live_band(state: &StudioState) -> El {
+    let theme = &state.theme;
+    let roles = [
+        ("Default", ButtonRole::Default),
+        ("Prominent", ButtonRole::Prominent),
+        ("Tinted", ButtonRole::Tinted),
+        ("Destructive", ButtonRole::Destructive),
+        ("Prom. Dest.", ButtonRole::ProminentDestructive),
+        ("Borderless", ButtonRole::Borderless),
+        ("Glass", ButtonRole::Glass),
+    ];
+
+    let mut role_row = row().w_full().gaps(10.0, 8.0).flex_wrap().center_y();
+    for (label, role) in roles {
+        role_row = role_row.child(
+            MacButton::new(label)
+                .key(format!("live-btn-{label}"))
+                .role(role)
+                .window_active(state.window_active)
+                .on_press(move |s: &mut StudioState| {
+                    s.button_clicks += 1;
+                    s.last_button_role = label.to_owned();
+                    s.set_widget_focus(None);
+                })
+                .build(theme),
+        );
+    }
+
+    stage_card(
         theme.tr("Live Interactive Demo", "实时交互演示"),
         Some(theme.tr(
             "Aligned with SwiftUI / macOS 27.0.2 ButtonRole (deprecated Bordered Colored & Secondary removed).",
             "对齐 SwiftUI / macOS 27.0.2 按钮角色（移除已废弃旧版变体），支持 PressEnergize 按压充能。",
         )),
         theme,
-        col().w_full().gap(12.0).child(role_row).child(secondary_row),
-    );
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(role_row)
+            .child(build_secondary_buttons_row(state)),
+    )
+}
 
-    // Band 2: 5-Size Scale Strip
-    let scale_band = stage_card(
+fn build_scale_band(state: &StudioState) -> El {
+    let theme = &state.theme;
+    stage_card(
         theme.tr("5-Size Scale Strip (Mini .. ExtraLarge)", "五档 ControlSize 尺寸梯度"),
         Some(theme.tr(
             "Mini/Small/Medium use 4/5/6pt rounded corners; Large/ExtraLarge automatically become full capsules (r=1000).",
@@ -221,10 +240,12 @@ pub fn build(state: &StudioState) -> El {
                         ),
                 )
         }),
-    );
+    )
+}
 
-    // Band 3: Forced State Matrix
-    let matrix_band = stage_card(
+fn build_matrix_band(state: &StudioState) -> El {
+    let theme = &state.theme;
+    stage_card(
         theme.tr("Forced State Matrix", "强制状态矩阵（静息 / 悬停 / 按下 / 聚焦 / 禁用）"),
         None,
         theme,
@@ -269,13 +290,5 @@ pub fn build(state: &StudioState) -> El {
                             .build(theme),
                     )
             })),
-    );
-
-    col()
-        .w_full()
-        .gap(16.0)
-        .child(header)
-        .child(live_band)
-        .child(scale_band)
-        .child(matrix_band)
+    )
 }

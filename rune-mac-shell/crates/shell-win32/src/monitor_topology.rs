@@ -507,57 +507,8 @@ impl DockMigrationController {
     ) -> Vec<DockMigrationAction> {
         let mut actions = self.on_topology_changed(topology, cfg);
 
-        match self.phase {
-            DockMigrationPhase::RetractOld {
-                from_hmonitor: _,
-                to_hmonitor,
-                started_ms,
-                duration_ms,
-            } => {
-                if let Some((cx, cy)) = input.cursor_px {
-                    self.last_cursor = Some((cx, cy, input.now_ms));
-                }
-                if input.now_ms.saturating_sub(started_ms) >= duration_ms {
-                    if let Some(&target) = topology.find_by_hmonitor(to_hmonitor) {
-                        let present_ms = if cfg.reduce_motion {
-                            cfg.reduce_motion_fade_ms.min(80)
-                        } else {
-                            cfg.present_ms
-                        };
-                        self.active_dock_monitor = target.hmonitor;
-                        self.phase = DockMigrationPhase::PresentNew {
-                            hmonitor: target.hmonitor,
-                            started_ms: input.now_ms,
-                            duration_ms: present_ms,
-                        };
-                        actions.push(DockMigrationAction::RepositionToMonitor {
-                            target,
-                            animate_present: true,
-                            present_duration_ms: present_ms,
-                            reduce_motion: cfg.reduce_motion,
-                        });
-                    } else {
-                        self.phase = DockMigrationPhase::Idle;
-                    }
-                }
-                return actions;
-            }
-            DockMigrationPhase::PresentNew {
-                hmonitor,
-                started_ms,
-                duration_ms,
-            } => {
-                if input.now_ms.saturating_sub(started_ms) >= duration_ms {
-                    self.phase = DockMigrationPhase::Idle;
-                    actions.push(DockMigrationAction::FinishPresent { hmonitor });
-                } else {
-                    if let Some((cx, cy)) = input.cursor_px {
-                        self.last_cursor = Some((cx, cy, input.now_ms));
-                    }
-                    return actions;
-                }
-            }
-            DockMigrationPhase::Idle => {}
+        if self.advance_in_flight_phase(topology, cfg, &input, &mut actions) {
+            return actions;
         }
 
         // Cross-monitor bottom summon is only active for `Bottom` edge + `separate_spaces == true`.
@@ -609,120 +560,230 @@ impl DockMigrationController {
             return actions;
         }
 
-        let (target_left, _, target_right, target_bottom) = target.metrics.monitor_rect_px();
-        let target_is_fullscreen = input.fullscreen_monitors.contains(&target.hmonitor);
         let triggered = match topology.classify_bottom_edge(target.hmonitor, cx) {
             BottomEdgeKind::OutsideMonitor => {
                 self.dwell = None;
                 return actions;
             }
-            BottomEdgeKind::ExposedHardEdge => {
-                // Exposed outer bottom edge: require 2px hard edge strip & horizontal sweep guard.
-                let in_bottom_2px = cy >= target_bottom.saturating_sub(2) && cy < target_bottom;
-                if !in_bottom_2px || horizontal_speed_dip_per_sec >= cfg.max_horizontal_sweep_dip_per_sec {
-                    self.dwell = None;
-                    return actions;
-                }
-
-                let push_dip = if !input.raw_mouse_is_absolute && input.raw_mouse_dy_px > 0 {
-                    (input.raw_mouse_dy_px as f32) / scale
-                } else {
-                    0.0
-                };
-
-                let cand = match self.dwell {
-                    Some(mut prev) if prev.hmonitor == target.hmonitor && !prev.covered_seam_mode => {
-                        if push_dip > 0.0 {
-                            if let Some(s) = prev.overpush_started_ms
-                                && !target_is_fullscreen
-                                && input.now_ms.saturating_sub(s) >= cfg.overpush_window_ms
-                            {
-                                prev.overpush_started_ms = Some(input.now_ms);
-                                prev.accumulated_overpush_dip = 0.0;
-                            }
-                            if prev.overpush_started_ms.is_none() {
-                                prev.overpush_started_ms = Some(input.now_ms);
-                            }
-                            prev.accumulated_overpush_dip += push_dip;
-                        }
-                        prev
-                    }
-                    _ => DwellCandidate {
-                        hmonitor: target.hmonitor,
-                        started_ms: input.now_ms,
-                        overpush_started_ms: (push_dip > 0.0).then_some(input.now_ms),
-                        accumulated_overpush_dip: push_dip,
-                        covered_seam_mode: false,
-                    },
-                };
-                self.dwell = Some(cand);
-
-                let dwell_ms = input.now_ms.saturating_sub(cand.started_ms);
-                if target_is_fullscreen {
-                    let rel_ok = !input.raw_mouse_is_absolute
-                        && cand.accumulated_overpush_dip >= cfg.fullscreen_overpush_threshold_dip;
-                    rel_ok || dwell_ms >= cfg.fullscreen_summon_dwell_ms
-                } else {
-                    let burst_ms = cand
-                        .overpush_started_ms
-                        .map_or(u64::MAX, |s| input.now_ms.saturating_sub(s));
-                    let rel_ok = !input.raw_mouse_is_absolute
-                        && cand.accumulated_overpush_dip >= cfg.overpush_threshold_dip
-                        && burst_ms < cfg.overpush_window_ms;
-                    rel_ok || dwell_ms >= cfg.summon_dwell_ms
-                }
-            }
-            BottomEdgeKind::CoveredVerticalSeam { .. } => {
-                // Covered vertical seam above a lower stacked monitor:
-                // 1. Must lie strictly within `[mon.bottom - 5 DIP, mon.bottom)`.
-                // 2. Fast downward pass-through (`vy > 100 DIP/s`) and speeds outside
-                //    `(|vy| <= 75 DIP/s && |vx| <= 320 DIP/s)` stay 100% silent & reset dwell.
-                // 3. Relative downward overpush is disabled on covered seams; only deliberate slow
-                //    continuous hover dwell (`>= 220 ms`, or fullscreen dwell if fullscreen) recalls.
-                let in_covered_seam = is_cursor_in_covered_seam_band_with_dip(
-                    (cx, cy),
-                    target_left,
-                    target_right,
-                    target_bottom,
-                    scale,
-                    seam_cfg.seam_strip_dip,
-                );
-                if !in_covered_seam
-                    || classify_covered_seam_motion_with_config(
-                        vx_dip_per_sec,
-                        vy_dip_per_sec,
-                        seam_cfg,
-                    ) != CoveredSeamMotion::DeliberateSlowHover
-                {
-                    self.dwell = None;
-                    return actions;
-                }
-
-                let cand = match self.dwell {
-                    Some(prev) if prev.hmonitor == target.hmonitor && prev.covered_seam_mode => prev,
-                    _ => DwellCandidate {
-                        hmonitor: target.hmonitor,
-                        started_ms: input.now_ms,
-                        overpush_started_ms: None,
-                        accumulated_overpush_dip: 0.0,
-                        covered_seam_mode: true,
-                    },
-                };
-                self.dwell = Some(cand);
-
-                let required_dwell_ms = if target_is_fullscreen {
-                    cfg.fullscreen_summon_dwell_ms.max(seam_cfg.dwell_ms)
-                } else {
-                    seam_cfg.dwell_ms
-                };
-                input.now_ms.saturating_sub(cand.started_ms) >= required_dwell_ms
-            }
+            BottomEdgeKind::ExposedHardEdge => self.evaluate_exposed_hard_edge_trigger(
+                &target,
+                (cx, cy),
+                horizontal_speed_dip_per_sec,
+                cfg,
+                &input,
+            ),
+            BottomEdgeKind::CoveredVerticalSeam { .. } => self.evaluate_covered_seam_trigger(
+                &target,
+                (cx, cy),
+                (vx_dip_per_sec, vy_dip_per_sec),
+                cfg,
+                seam_cfg,
+                &input,
+            ),
         };
 
         if !triggered {
             return actions;
         }
 
+        self.begin_migration_sequence(target, cfg, &input, &mut actions);
+        actions
+    }
+
+    fn advance_in_flight_phase(
+        &mut self,
+        topology: &MonitorTopology,
+        cfg: &DockMigrationConfig,
+        input: &DockMigrationInput<'_>,
+        actions: &mut Vec<DockMigrationAction>,
+    ) -> bool {
+        match self.phase {
+            DockMigrationPhase::RetractOld {
+                from_hmonitor: _,
+                to_hmonitor,
+                started_ms,
+                duration_ms,
+            } => {
+                if let Some((cx, cy)) = input.cursor_px {
+                    self.last_cursor = Some((cx, cy, input.now_ms));
+                }
+                if input.now_ms.saturating_sub(started_ms) >= duration_ms {
+                    if let Some(&target) = topology.find_by_hmonitor(to_hmonitor) {
+                        let present_ms = if cfg.reduce_motion {
+                            cfg.reduce_motion_fade_ms.min(80)
+                        } else {
+                            cfg.present_ms
+                        };
+                        self.active_dock_monitor = target.hmonitor;
+                        self.phase = DockMigrationPhase::PresentNew {
+                            hmonitor: target.hmonitor,
+                            started_ms: input.now_ms,
+                            duration_ms: present_ms,
+                        };
+                        actions.push(DockMigrationAction::RepositionToMonitor {
+                            target,
+                            animate_present: true,
+                            present_duration_ms: present_ms,
+                            reduce_motion: cfg.reduce_motion,
+                        });
+                    } else {
+                        self.phase = DockMigrationPhase::Idle;
+                    }
+                }
+                true
+            }
+            DockMigrationPhase::PresentNew {
+                hmonitor,
+                started_ms,
+                duration_ms,
+            } => {
+                if input.now_ms.saturating_sub(started_ms) >= duration_ms {
+                    self.phase = DockMigrationPhase::Idle;
+                    actions.push(DockMigrationAction::FinishPresent { hmonitor });
+                    false
+                } else {
+                    if let Some((cx, cy)) = input.cursor_px {
+                        self.last_cursor = Some((cx, cy, input.now_ms));
+                    }
+                    true
+                }
+            }
+            DockMigrationPhase::Idle => false,
+        }
+    }
+
+    fn evaluate_exposed_hard_edge_trigger(
+        &mut self,
+        target: &DisplayDescriptor,
+        cursor_px: (i32, i32),
+        horizontal_speed_dip_per_sec: f32,
+        cfg: &DockMigrationConfig,
+        input: &DockMigrationInput<'_>,
+    ) -> bool {
+        let (_, _, _, target_bottom) = target.metrics.monitor_rect_px();
+        let scale = target.metrics.scale.max(0.5);
+        let target_is_fullscreen = input.fullscreen_monitors.contains(&target.hmonitor);
+        let cy = cursor_px.1;
+
+        // Exposed outer bottom edge: require 2px hard edge strip & horizontal sweep guard.
+        let in_bottom_2px = cy >= target_bottom.saturating_sub(2) && cy < target_bottom;
+        if !in_bottom_2px || horizontal_speed_dip_per_sec >= cfg.max_horizontal_sweep_dip_per_sec {
+            self.dwell = None;
+            return false;
+        }
+
+        let push_dip = if !input.raw_mouse_is_absolute && input.raw_mouse_dy_px > 0 {
+            (input.raw_mouse_dy_px as f32) / scale
+        } else {
+            0.0
+        };
+
+        let cand = match self.dwell {
+            Some(mut prev) if prev.hmonitor == target.hmonitor && !prev.covered_seam_mode => {
+                if push_dip > 0.0 {
+                    if let Some(s) = prev.overpush_started_ms
+                        && !target_is_fullscreen
+                        && input.now_ms.saturating_sub(s) >= cfg.overpush_window_ms
+                    {
+                        prev.overpush_started_ms = Some(input.now_ms);
+                        prev.accumulated_overpush_dip = 0.0;
+                    }
+                    if prev.overpush_started_ms.is_none() {
+                        prev.overpush_started_ms = Some(input.now_ms);
+                    }
+                    prev.accumulated_overpush_dip += push_dip;
+                }
+                prev
+            }
+            _ => DwellCandidate {
+                hmonitor: target.hmonitor,
+                started_ms: input.now_ms,
+                overpush_started_ms: (push_dip > 0.0).then_some(input.now_ms),
+                accumulated_overpush_dip: push_dip,
+                covered_seam_mode: false,
+            },
+        };
+        self.dwell = Some(cand);
+
+        let dwell_ms = input.now_ms.saturating_sub(cand.started_ms);
+        if target_is_fullscreen {
+            let rel_ok = !input.raw_mouse_is_absolute
+                && cand.accumulated_overpush_dip >= cfg.fullscreen_overpush_threshold_dip;
+            rel_ok || dwell_ms >= cfg.fullscreen_summon_dwell_ms
+        } else {
+            let burst_ms = cand
+                .overpush_started_ms
+                .map_or(u64::MAX, |s| input.now_ms.saturating_sub(s));
+            let rel_ok = !input.raw_mouse_is_absolute
+                && cand.accumulated_overpush_dip >= cfg.overpush_threshold_dip
+                && burst_ms < cfg.overpush_window_ms;
+            rel_ok || dwell_ms >= cfg.summon_dwell_ms
+        }
+    }
+
+    fn evaluate_covered_seam_trigger(
+        &mut self,
+        target: &DisplayDescriptor,
+        cursor_px: (i32, i32),
+        velocity_dip_per_sec: (f32, f32),
+        cfg: &DockMigrationConfig,
+        seam_cfg: &CoveredSeamRecallConfig,
+        input: &DockMigrationInput<'_>,
+    ) -> bool {
+        let (target_left, _, target_right, target_bottom) = target.metrics.monitor_rect_px();
+        let scale = target.metrics.scale.max(0.5);
+        let target_is_fullscreen = input.fullscreen_monitors.contains(&target.hmonitor);
+        let (vx_dip_per_sec, vy_dip_per_sec) = velocity_dip_per_sec;
+
+        // Covered vertical seam above a lower stacked monitor:
+        // 1. Must lie strictly within `[mon.bottom - 5 DIP, mon.bottom)`.
+        // 2. Fast downward pass-through (`vy > 100 DIP/s`) and speeds outside
+        //    `(|vy| <= 75 DIP/s && |vx| <= 320 DIP/s)` stay 100% silent & reset dwell.
+        // 3. Relative downward overpush is disabled on covered seams; only deliberate slow
+        //    continuous hover dwell (`>= 220 ms`, or fullscreen dwell if fullscreen) recalls.
+        let in_covered_seam = is_cursor_in_covered_seam_band_with_dip(
+            cursor_px,
+            target_left,
+            target_right,
+            target_bottom,
+            scale,
+            seam_cfg.seam_strip_dip,
+        );
+        if !in_covered_seam
+            || classify_covered_seam_motion_with_config(vx_dip_per_sec, vy_dip_per_sec, seam_cfg)
+                != CoveredSeamMotion::DeliberateSlowHover
+        {
+            self.dwell = None;
+            return false;
+        }
+
+        let cand = match self.dwell {
+            Some(prev) if prev.hmonitor == target.hmonitor && prev.covered_seam_mode => prev,
+            _ => DwellCandidate {
+                hmonitor: target.hmonitor,
+                started_ms: input.now_ms,
+                overpush_started_ms: None,
+                accumulated_overpush_dip: 0.0,
+                covered_seam_mode: true,
+            },
+        };
+        self.dwell = Some(cand);
+
+        let required_dwell_ms = if target_is_fullscreen {
+            cfg.fullscreen_summon_dwell_ms.max(seam_cfg.dwell_ms)
+        } else {
+            seam_cfg.dwell_ms
+        };
+        input.now_ms.saturating_sub(cand.started_ms) >= required_dwell_ms
+    }
+
+    fn begin_migration_sequence(
+        &mut self,
+        target: DisplayDescriptor,
+        cfg: &DockMigrationConfig,
+        input: &DockMigrationInput<'_>,
+        actions: &mut Vec<DockMigrationAction>,
+    ) {
         // Trigger single-HWND migration sequence: CloseTransientOverlays -> RetractOld -> Reposition -> PresentNew.
         self.dwell = None;
         actions.push(DockMigrationAction::CloseTransientOverlays);
@@ -763,8 +824,6 @@ impl DockMigrationController {
                 duration_ms: retract_ms,
             });
         }
-
-        actions
     }
 }
 
