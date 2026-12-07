@@ -502,3 +502,70 @@ fn redline_winrt_async_join_confined_to_os_services_mta() {
     );
 }
 
+fn find_fixed_byte_prefix_slice_ascii_ci(cleaned: &str) -> Vec<(usize, String)> {
+    let mut hits = Vec::new();
+    for (eq_pos, _) in cleaned.match_indices("eq_ignore_ascii_case(") {
+        let before_eq = cleaned[..eq_pos].trim_end();
+        let Some(before_dot) = before_eq.strip_suffix('.') else {
+            continue;
+        };
+        let before_bracket = before_dot.trim_end();
+        let Some(inside_end) = before_bracket.strip_suffix(']') else {
+            continue;
+        };
+        let Some(lbracket) = inside_end.rfind('[') else {
+            continue;
+        };
+        let compact: String = inside_end[lbracket + 1..]
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        let is_fixed_prefix = compact
+            .strip_prefix("0..")
+            .or_else(|| compact.strip_prefix(".."))
+            .is_some_and(|end| !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()));
+        if is_fixed_prefix {
+            let line = cleaned[..eq_pos].bytes().filter(|&b| b == b'\n').count() + 1;
+            hits.push((line, format!("[{compact}].eq_ignore_ascii_case(")));
+        }
+    }
+    hits
+}
+
+/// Gate 29 (Post-Ablation / T1 Regression): forbid fixed-byte prefix indexing immediately
+/// followed by `.eq_ignore_ascii_case(` in production Rust code, because slicing arbitrary UTF-8
+/// at a fixed byte offset panics on non-ASCII char boundaries (use `.get(..N)` or
+/// `starts_with_ignore_ascii_case` helpers instead).
+#[test]
+fn redline_no_fixed_byte_prefix_slice_ascii_ci() {
+    let safe_sample =
+        "fn safe(s: &str) -> bool { s.get(..17).is_some_and(|p| p.eq_ignore_ascii_case(\"x\")) }";
+    assert!(find_fixed_byte_prefix_slice_ascii_ci(safe_sample).is_empty());
+
+    let unsafe_short = "fn bad1(s: &str) -> bool { s[..17].eq_ignore_ascii_case(\"x\") }";
+    assert_eq!(find_fixed_byte_prefix_slice_ascii_ci(unsafe_short).len(), 1);
+
+    let unsafe_multiline =
+        "fn bad2(s: &str) -> bool {\n    s[0..6]\n        .eq_ignore_ascii_case(\"prefix\")\n}";
+    assert_eq!(
+        find_fixed_byte_prefix_slice_ascii_ci(unsafe_multiline),
+        vec![(3, "[0..6].eq_ignore_ascii_case(".to_string())]
+    );
+
+    let mut violations = Vec::new();
+    for file in collect_all_crate_src_files() {
+        let src = fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
+        let cleaned = strip_comments_and_inline_tests(&src);
+        let rel = crates_rel(&file);
+        for (line, pattern) in find_fixed_byte_prefix_slice_ascii_ci(&cleaned) {
+            violations.push(format!("{rel}:{line}: {pattern}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "fixed-byte prefix slices before `.eq_ignore_ascii_case(` panic on non-ASCII paths; use `.get(..N)` instead:\n{}",
+        violations.join("\n")
+    );
+}
+

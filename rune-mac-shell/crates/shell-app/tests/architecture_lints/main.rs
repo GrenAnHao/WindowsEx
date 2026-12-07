@@ -70,6 +70,24 @@ pub(crate) fn collect_prod_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Collects production `.rs` files under every `crates/<crate>/src/` directory.
+pub(crate) fn collect_all_crate_src_files() -> Vec<PathBuf> {
+    let crates_dir = workspace_crates_dir();
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&crates_dir).expect("read crates dir").flatten() {
+        collect_prod_rs_files(&entry.path().join("src"), &mut files);
+    }
+    files.sort();
+    files
+}
+
+pub(crate) fn crates_rel(path: &Path) -> String {
+    path.strip_prefix(workspace_crates_dir())
+        .expect("under crates/")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Collects all production `.rs` source files for `crates/<crate_name>/src/<module_name>`,
 /// matching both single-file (`<module_name>.rs`) and directory (`<module_name>/**/*.rs`) modules.
 pub(crate) fn module_sources(crate_name: &str, module_name: &str) -> Vec<PathBuf> {

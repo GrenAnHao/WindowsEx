@@ -233,7 +233,7 @@ fn redline_shell_ui_views_ratchet_inline_srgb_rgba_and_spring_literals() {
     let spring_caps: &[(&str, usize)] = &[
         ("apps_launcher.rs", 2),
         ("dock.rs", 1),
-        ("popover/control_center.rs", 2),
+        ("popover/control_center.rs", 1),
         ("state/dock.rs", 2),
         ("state/dock_motion.rs", 1),
         ("toast_banner.rs", 1),
@@ -347,5 +347,167 @@ fn redline_popover_hover_elements_must_be_interactive() {
     assert!(
         violations.is_empty(),
         "popover non-interactive .hover(...) redline violated: {violations:?}"
+    );
+}
+
+/// Gate 24: runtime UI crates never compile raster textures (`.png`, `.jpg`, `.bmp`, `.gif`) into
+/// the UI; glass, shadows and glyphs are drawn by shaders, SDF icons and vector paths.
+#[test]
+fn redline_runtime_ui_never_embeds_raster_images() {
+    let crates_dir = workspace_crates_dir();
+    let mut files = Vec::new();
+    for krate in ["shell-ui", "macos-kit", "macos-optical", "shell-compositor", "shell-app"] {
+        collect_prod_rs_files(&crates_dir.join(krate).join("src"), &mut files);
+    }
+    assert!(!files.is_empty());
+
+    let embeds_raster = |prod: &str| -> bool {
+        prod.match_indices("include_bytes!(").any(|(idx, _)| {
+            let arg: String = prod[idx..].chars().take_while(|c| *c != ')').collect();
+            let arg = arg.to_ascii_lowercase();
+            [".png", ".jpg", ".jpeg", ".bmp", ".gif"]
+                .iter()
+                .any(|ext| arg.contains(ext))
+        })
+    };
+    assert!(embeds_raster(r#"static WALL: &[u8] = include_bytes!("../assets/wall.PNG");"#));
+    assert!(!embeds_raster(r#"static FS: &[u8] = include_bytes!("../shaders/dxbc/glass.fs.dxbc");"#));
+
+    let violations: Vec<String> = files
+        .iter()
+        .filter(|path| {
+            embeds_raster(&strip_comments_and_inline_tests(
+                &fs::read_to_string(path).expect("read production .rs"),
+            ))
+        })
+        .map(|path| format!("crates/{}: embeds a raster image", crates_rel(path)))
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "runtime UI raster texture redline violated: {violations:?}"
+    );
+}
+
+fn count_unlabeled_interactive_popover_statements(prod: &str) -> usize {
+    prod.split(';')
+        .filter(|stmt| stmt.contains(".on_press(") || stmt.contains(".on_click("))
+        .filter(|stmt| !(stmt.contains(".role(") && stmt.contains(".label(")))
+        .count()
+}
+
+/// Gate 25: interactive popover elements (`.on_press(` / `.on_click(`) declare an accessibility
+/// `.role(...)` and `.label(...)` in the same builder statement. Existing gaps are ratcheted.
+#[test]
+fn redline_interactive_popover_elements_expose_role_and_label() {
+    assert_eq!(
+        count_unlabeled_interactive_popover_statements(
+            r#"let row = row().key("x").hover(bg).hit().on_press(|_| {});"#
+        ),
+        1
+    );
+    assert_eq!(
+        count_unlabeled_interactive_popover_statements(
+            r#"let row = row().role("menuitem").label(name).hit().on_press(|_| {});"#
+        ),
+        0
+    );
+
+    const RATCHETED: &[(&str, usize)] = &[
+        ("popover/cc_sections/connectivity_and_toggles.rs", 6),
+        ("popover/cc_sections/media_and_footer.rs", 2),
+        ("popover/cc_sheets/wifi.rs", 1),
+    ];
+    let ui_src = workspace_crates_dir().join("shell-ui").join("src");
+    let mut files = Vec::new();
+    collect_prod_rs_files(&ui_src.join("popover"), &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for path in &files {
+        let rel = collect_shell_ui_rel(path, &ui_src);
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(path).expect("read popover production .rs"),
+        );
+        let count = count_unlabeled_interactive_popover_statements(&prod);
+        let cap = RATCHETED
+            .iter()
+            .find(|(k, _)| *k == rel)
+            .map_or(0, |(_, v)| *v);
+        if count > cap {
+            violations.push(format!(
+                "shell-ui/src/{rel}: {count} interactive statements without .role()+.label() (ceiling {cap})"
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "popover accessibility redline violated: {violations:?}"
+    );
+}
+
+/// Returns the bodies of plain `"..."` string literals (escapes skipped; no raw strings).
+fn plain_string_literals(src: &str) -> Vec<&str> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let start = i + 1;
+                let mut j = start;
+                while j < bytes.len() && bytes[j] != b'"' {
+                    j += if bytes[j] == b'\\' { 2 } else { 1 };
+                }
+                if j >= bytes.len() {
+                    break;
+                }
+                out.push(&src[start..j]);
+                i = j + 1;
+            }
+            b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 3,
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+fn count_copy_literals_with_layout_units(src: &str) -> usize {
+    plain_string_literals(src)
+        .into_iter()
+        .filter(|literal| {
+            let has_px = literal
+                .match_indices("px")
+                .any(|(i, _)| literal[..i].trim_end().ends_with(|c: char| c.is_ascii_digit()));
+            literal.contains("DIP") || literal.contains("::") || has_px
+        })
+        .count()
+}
+
+/// Gate 26: user-facing copy in `shell-ui/src/i18n/` never shows layout units (`DIP`, `12px`) or
+/// Rust paths (`Foo::Bar`). The 8 Dock-size labels that still show `DIP` are ratcheted.
+#[test]
+fn redline_user_facing_copy_has_no_layout_units_or_code_paths() {
+    assert_eq!(count_copy_literals_with_layout_units(r#"a: "Small (36 DIP)", b: "12 px", c: "Dock::Left""#), 3);
+    assert_eq!(count_copy_literals_with_layout_units(r#"a: "Small", b: "8 apps""#), 0);
+
+    const RATCHET_CEILING: usize = 8;
+    let i18n_files = module_sources("shell-ui", "i18n");
+    assert!(
+        !i18n_files.is_empty(),
+        "expected crates/shell-ui/src/i18n module files to exist"
+    );
+    let count: usize = i18n_files
+        .iter()
+        .map(|path| {
+            let prod = strip_comments_and_inline_tests(
+                &fs::read_to_string(path).expect("read i18n production .rs"),
+            );
+            count_copy_literals_with_layout_units(&prod)
+        })
+        .sum();
+    assert!(
+        count <= RATCHET_CEILING,
+        "shell-ui/src/i18n/: {count} user-facing strings show layout units or Rust paths (ceiling {RATCHET_CEILING}); use plain words"
     );
 }

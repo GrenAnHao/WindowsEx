@@ -112,13 +112,53 @@ fn downloads_stack_popover_caps_15_items_handles_empty_and_dispatches_clicks() {
         error_or_empty_hint: Some("Folder is unavailable".to_string()),
         is_zh: false,
     };
-    let mut empty_st = PopoverState::new(empty_content, PopoverCallbacks::default());
+    let empty_actions = Arc::new(Mutex::new(Vec::<String>::new()));
+    let empty_actions_cb = Arc::clone(&empty_actions);
+    let empty_dismisses = Arc::new(AtomicUsize::new(0));
+    let empty_dismisses_cb = Arc::clone(&empty_dismisses);
+    let mut empty_st = PopoverState::new(
+        empty_content,
+        PopoverCallbacks {
+            on_menu_action: Some(Arc::new(move |id| {
+                empty_actions_cb.lock().unwrap().push(id.to_string());
+            })),
+            on_dismiss: Some(Arc::new(move || {
+                empty_dismisses_cb.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..PopoverCallbacks::default()
+        },
+    );
     empty_st.snap_open_settled();
     let esz = empty_st.window_size_dip();
     let mut ert = rune::Runtime::new(empty_st, popover_view, esz, rune::Env::new(true, 1.0));
     ert.frame(0.0);
-    assert!(ert.presented("downloads-stack-empty").is_some());
+    let (empty_rect, _) = ert
+        .presented("downloads-stack-empty")
+        .expect("downloads-stack-empty must be presented");
     assert!(ert.presented("downloads-stack-open-explorer").is_some());
+    assert!(
+        ert.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("downloads-stack-empty") && el.inert),
+        "downloads-stack-empty row must be marked inert"
+    );
+    let (ex, ey) = (
+        empty_rect[0] + empty_rect[2] * 0.5,
+        empty_rect[1] + empty_rect[3] * 0.5,
+    );
+    ert.pointer_move(ex, ey);
+    ert.pointer_down(ex, ey);
+    ert.pointer_up(ex, ey);
+    ert.frame(0.0);
+    assert!(
+        empty_actions.lock().unwrap().is_empty(),
+        "clicking inert empty row must not trigger actions"
+    );
+    assert_eq!(
+        empty_dismisses.load(Ordering::SeqCst),
+        0,
+        "clicking inert empty row must not dismiss popover"
+    );
 }
 
 #[test]

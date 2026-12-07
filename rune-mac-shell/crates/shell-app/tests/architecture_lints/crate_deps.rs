@@ -222,3 +222,54 @@ fn redline_workspace_windows_version_alignment_and_manifest_hygiene() {
     );
 }
 
+/// Gate 23 (spec `workspace-structure`): CoreAudio volume and brightness actors live only in
+/// `crates/shell-app/src/os_services/`, and `shell-win32` never re-enables the WinRT features
+/// those services need.
+#[test]
+fn redline_peripheral_os_services_owned_by_shell_app() {
+    let crates_dir = workspace_crates_dir();
+    let mut files = Vec::new();
+    collect_prod_rs_files(&crates_dir.join("shell-win32").join("src"), &mut files);
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for path in &files {
+        let prod = strip_comments_and_inline_tests(
+            &fs::read_to_string(path).expect("read shell-win32 production .rs"),
+        );
+        for symbol in [
+            "IAudioEndpointVolume",
+            "audio_actor_thread_loop",
+            "ensure_brightness_actor_wake",
+        ] {
+            if prod.contains(symbol) {
+                violations.push(format!(
+                    "crates/{}: `{symbol}` belongs in shell-app/src/os_services/",
+                    crates_rel(path)
+                ));
+            }
+        }
+    }
+
+    let win32_toml = strip_toml_comments(
+        &fs::read_to_string(crates_dir.join("shell-win32").join("Cargo.toml"))
+            .expect("shell-win32 Cargo.toml"),
+    );
+    for winrt_feature in [
+        "\"Networking_Connectivity\"",
+        "\"System_Power\"",
+        "\"Management_Deployment\"",
+    ] {
+        if win32_toml.contains(winrt_feature) {
+            violations.push(format!(
+                "crates/shell-win32/Cargo.toml must not enable WinRT feature {winrt_feature}"
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "peripheral OS service ownership redline violated: {violations:?}"
+    );
+}
+
