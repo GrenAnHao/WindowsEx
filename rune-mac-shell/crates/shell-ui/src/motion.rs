@@ -92,6 +92,12 @@ pub const CC_CIRCLE_PRESS_SCALE: f32 = 0.92;
 /// Fast dropdown / context menu open transition (`T = 0.08s`, `zeta = 1.00`).
 pub const TRANSITION_MENU_OPEN: Spring = Spring::new(0.08, 0.0);
 
+/// Multi-window dock fan arc open spread spring (`T = 0.26s`, `zeta = 0.94`).
+pub const SPRING_WINDOW_FAN_OPEN: Spring = Spring::new(0.26, 0.06);
+
+/// Multi-window dock fan single-card hover lift spring (`T = 0.16s`, `zeta = 1.00`, critically damped).
+pub const SPRING_WINDOW_FAN_LIFT: Spring = Spring::new(0.16, 0.0);
+
 /// Instant horizontal MenuBar hover-to-switch transition (`0.00s`).
 pub const TRANSITION_MENU_HOVER_SWITCH: Spring = Spring::NONE;
 
@@ -489,6 +495,10 @@ mod tests {
         assert!((SPRING_HOME_INDICATOR_EMERGE.zeta() - 1.00).abs() < 1e-5);
         assert!((SPRING_DOCK_WAKE_FROM_INDICATOR.duration - 0.22).abs() < 1e-6);
         assert!((SPRING_DOCK_WAKE_FROM_INDICATOR.zeta() - 0.94).abs() < 1e-5);
+        assert!((SPRING_WINDOW_FAN_OPEN.duration - 0.26).abs() < 1e-6);
+        assert!((SPRING_WINDOW_FAN_OPEN.zeta() - 0.94).abs() < 1e-5);
+        assert!((SPRING_WINDOW_FAN_LIFT.duration - 0.16).abs() < 1e-6);
+        assert!((SPRING_WINDOW_FAN_LIFT.zeta() - 1.00).abs() < 1e-5);
     }
 
     #[test]

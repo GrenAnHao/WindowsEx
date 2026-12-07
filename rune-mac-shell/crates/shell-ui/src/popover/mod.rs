@@ -4,6 +4,7 @@
 
 mod control_center;
 mod control_center_sheets;
+mod battery;
 mod hit_test;
 mod icons;
 mod layout;
@@ -12,9 +13,17 @@ mod model;
 mod notification;
 mod render;
 mod window_fan;
+mod window_fan_layout;
 
+pub use battery::{
+    BatteryPopoverState, battery_wear_percent, compute_battery_popover_height_dip,
+    format_duration_localized, format_watts_mw,
+};
 pub use crate::tokens::{
-    ABOUT_PC_HEIGHT_DIP, ABOUT_PC_WIDTH_DIP, CC_BENTO_COL_W_DIP, CC_BENTO_ROW1_HEIGHT_DIP,
+    ABOUT_PC_HEIGHT_DIP, ABOUT_PC_WIDTH_DIP, BATTERY_POPOVER_BAR_HEIGHT_DIP,
+    BATTERY_POPOVER_HEIGHT_DIP, BATTERY_POPOVER_PAD_DIP, BATTERY_POPOVER_TILE_GAP_DIP,
+    BATTERY_POPOVER_TILE_HEIGHT_DIP, BATTERY_POPOVER_TILE_RADIUS_DIP, BATTERY_POPOVER_WIDTH_DIP,
+    CC_BENTO_COL_W_DIP, CC_BENTO_ROW1_HEIGHT_DIP,
     CC_BENTO_ROW2_HEIGHT_DIP, CC_CONNECTIVITY_CIRCLE_SIZE_DIP, CC_CONNECTIVITY_PAD_DIP,
     CC_CONNECTIVITY_ROW_GAP_DIP, CC_CONNECTIVITY_ROW_HEIGHT_DIP, CC_CONNECTIVITY_ROW_RADIUS_DIP,
     CC_FLOATING_SHEET_BACKDROP_SCALE, CC_FLOATING_SHEET_GRABBER_H_DIP,
@@ -86,6 +95,10 @@ pub use render::{build_volume_hud_tree, popover_poll, popover_view};
 pub use window_fan::{
     WINDOW_FAN_SELECT_PREFIX, WindowFanCard, WindowFanCardHit, WindowFanSelectAction,
     WindowFanSelectCallback, compute_window_fan_card_width_dip, parse_window_fan_action,
+};
+pub use window_fan_layout::{
+    FanCardPose, WindowFanArcLayout, compute_window_fan_arc_layout, fan_card_angle_deg,
+    hit_test_arc_card, hover_card_at, point_in_pose, pose_on_arc,
 };
 
 #[cfg(test)]

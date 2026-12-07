@@ -9,6 +9,7 @@ use shell_ui::{
 
 use crate::state::ShellRuntime;
 
+use super::super::battery::build_battery_popover_state;
 use super::super::control_center::{
     build_about_pc_state, build_control_center_state, build_network_menu_state,
 };
@@ -62,6 +63,9 @@ impl PopoverController {
             }
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::Clock) => {
                 PopoverContent::NotificationCenter(build_notification_center_state(runtime))
+            }
+            ActivePopoverSource::MenuBar(MenuBarTriggerKind::Battery) => {
+                PopoverContent::Battery(build_battery_popover_state(runtime))
             }
             ActivePopoverSource::AboutPc => {
                 PopoverContent::AboutPc(build_about_pc_state(locale, runtime))
@@ -290,6 +294,49 @@ impl PopoverController {
         self.show_content_with_state(
             state,
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::Clock),
+            anchor,
+            saved_monitor_ctx,
+            next_content,
+            false,
+            true,
+            runtime,
+            self_arc,
+        );
+    }
+
+    /// Updates an already-open MenuBar Battery popover in-place (resizing smoothly without entrance
+    /// replay if the card transitions between loading/no-battery/health states).
+    pub fn refresh_open_battery_in_place_with_state(
+        &mut self,
+        state: Option<&mut shell_ui::PopoverState>,
+        runtime: &Arc<ShellRuntime>,
+        self_arc: &Arc<Mutex<Self>>,
+    ) {
+        if self.active_source != Some(ActivePopoverSource::MenuBar(MenuBarTriggerKind::Battery)) {
+            return;
+        }
+        let Some(anchor) = self.last_anchor else {
+            return;
+        };
+        let saved_monitor_ctx = self.last_monitor_ctx;
+        let next_bat = build_battery_popover_state(runtime);
+        let next_content = PopoverContent::Battery(next_bat.clone());
+        let next_size = compute_popover_size_dip(&next_content);
+        let prev_size = self.active_content.as_ref().map(compute_popover_size_dip);
+        if prev_size == Some(next_size) {
+            if let Some(st) = state {
+                st.update_battery_popover(next_bat);
+            } else {
+                runtime.popover_handle.update(move |st, _| {
+                    st.update_battery_popover(next_bat);
+                });
+            }
+            self.active_content = Some(next_content);
+            return;
+        }
+        self.show_content_with_state(
+            state,
+            ActivePopoverSource::MenuBar(MenuBarTriggerKind::Battery),
             anchor,
             saved_monitor_ctx,
             next_content,

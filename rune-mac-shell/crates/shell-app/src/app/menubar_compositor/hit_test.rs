@@ -16,6 +16,7 @@ pub(super) fn menubar_trigger_to_session(
         MenuBarTriggerKind::WindowMenu => MenuSessionTrigger::Window,
         MenuBarTriggerKind::WorkspaceMenu => MenuSessionTrigger::Workspace,
         MenuBarTriggerKind::Network => MenuSessionTrigger::Network,
+        MenuBarTriggerKind::Battery => MenuSessionTrigger::Battery,
         MenuBarTriggerKind::ControlCenter => MenuSessionTrigger::ControlCenter,
         MenuBarTriggerKind::Clock => MenuSessionTrigger::NotificationCenter,
     };
@@ -56,12 +57,13 @@ pub(super) fn sync_menubar_title_capture_regions_for_monitor(
     is_primary: bool,
     scale: f32,
 ) {
-    let mut rects = Vec::with_capacity(7);
+    let mut rects = Vec::with_capacity(8);
     for kind in [
         MenuBarTriggerKind::AppleMenu,
         MenuBarTriggerKind::WindowMenu,
         MenuBarTriggerKind::WorkspaceMenu,
         MenuBarTriggerKind::Network,
+        MenuBarTriggerKind::Battery,
         MenuBarTriggerKind::ControlCenter,
     ] {
         for r in trigger_rects_for_monitor(monitor_id, is_primary, kind) {

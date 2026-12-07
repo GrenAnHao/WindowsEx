@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use rune::raw_window_handle::RawWindowHandle;
 use rune::{Display, WindowHandle, WindowOptions, WindowsWindowOptions};
 use shell_ui::{
-    AudioOutputDeviceItem, BluetoothDeviceViewItem, ControlCenterSheetKind, ControlCenterState,
-    DockItemState, DockState, EthernetAdapterViewItem, MenuBarCallbacks, MenuBarState,
-    NetworkMenuState, NetworkMenuTab, PopoverContent, PopoverMenuItem, PopoverState, UiLocale,
-    WifiNetworkViewItem, build_apple_menu_items_with_search_hotkey,
+    AudioOutputDeviceItem, BatteryPopoverState, BluetoothDeviceViewItem, ControlCenterSheetKind,
+    ControlCenterState, DockItemState, DockState, EthernetAdapterViewItem, MenuBarCallbacks,
+    MenuBarState, NetworkMenuState, NetworkMenuTab, PopoverContent, PopoverMenuItem, PopoverState,
+    RgbaImage, UiLocale, WifiNetworkViewItem, WindowFanCard,
+    build_apple_menu_items_with_search_hotkey,
 };
 use shell_win32::{
     DockAppEntry, DockOrderTracker, PinStore, RecentAppStore, SystemStatus, TrayIconEntry,
@@ -525,6 +526,160 @@ pub(crate) fn popover_scene_apple_menu_rt(state: &mut PopoverState) {
     let sub_idx = find_apple_submenu_index(&items, "apple:sub:power");
     state.open(PopoverContent::Menu { title: None, items });
     state.snap_submenu_open(sub_idx);
+}
+
+fn synthetic_fan_thumbnail(w: u32, h: u32, top: [u8; 3], bot: [u8; 3], header_tint: [u8; 3]) -> RgbaImage {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let header = y < 18;
+        let t = y as f32 / (h.max(2) - 1) as f32;
+        for x in 0..w {
+            let stripe = (x / 24 + y / 24) % 2 == 0;
+            let [r, g, b] = if header {
+                header_tint
+            } else {
+                let d = if stripe { 6 } else { 0 };
+                [
+                    ((f32::from(top[0]) * (1.0 - t) + f32::from(bot[0]) * t) as u8).saturating_add(d),
+                    ((f32::from(top[1]) * (1.0 - t) + f32::from(bot[1]) * t) as u8).saturating_add(d),
+                    ((f32::from(top[2]) * (1.0 - t) + f32::from(bot[2]) * t) as u8).saturating_add(d),
+                ]
+            };
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    RgbaImage::new(w, h, rgba).expect("synthetic thumbnail")
+}
+
+fn apply_window_fan_scene(state: &mut PopoverState, dark: bool, reduce_transparency: bool, locale: UiLocale) {
+    state.dark = dark;
+    state.set_reduce_transparency(reduce_transparency);
+    state.set_locale(locale);
+    state.set_shadow_margin_dip(0.0);
+    let is_zh = locale == UiLocale::ZhCn;
+    let content = PopoverContent::WindowFan {
+        app_id: "app.code".to_string(),
+        app_name: "Visual Studio Code".to_string(),
+        windows: vec![
+            WindowFanCard::new(101, "Terminal — cargo gc test", false, false)
+                .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [28, 34, 46], [16, 20, 28], [44, 52, 68]))),
+            WindowFanCard::new(102, if is_zh { "README.md (已最小化)" } else { "README.md (Minimized)" }, false, true)
+                .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [36, 86, 94], [20, 44, 52], [48, 98, 108]))),
+            WindowFanCard::new(103, "power_meter.rs — Visual Studio Code", false, false)
+                .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [38, 72, 134], [20, 32, 64], [52, 92, 162]))),
+            WindowFanCard::new(104, if is_zh { "受保护窗口" } else { "Protected Window" }, false, false),
+            WindowFanCard::new(105, "MacDock — GitHub", true, false)
+                .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [238, 242, 248], [212, 220, 232], [250, 251, 254]))),
+        ],
+        is_zh,
+    };
+    state.open(content);
+    state.snap_window_fan_hovered_for_scene(Some(2));
+}
+
+pub(crate) fn popover_scene_window_fan_dark(state: &mut PopoverState) {
+    apply_window_fan_scene(state, true, false, UiLocale::ZhCn);
+}
+
+pub(crate) fn popover_scene_window_fan_light(state: &mut PopoverState) {
+    apply_window_fan_scene(state, false, false, UiLocale::EnUs);
+}
+
+pub(crate) fn popover_scene_window_fan_rt(state: &mut PopoverState) {
+    apply_window_fan_scene(state, true, true, UiLocale::ZhCn);
+}
+
+pub(crate) fn popover_scene_battery_dark(state: &mut PopoverState) {
+    state.dark = true;
+    state.set_reduce_transparency(false);
+    state.set_locale(UiLocale::ZhCn);
+    state.set_shadow_margin_dip(0.0);
+    state.open(PopoverContent::Battery(BatteryPopoverState {
+        locale: UiLocale::ZhCn,
+        sample_ready: true,
+        present: true,
+        on_ac: false,
+        charging: false,
+        discharging: true,
+        percent: Some(74),
+        seconds_left: Some(9_480),
+        capacity_mwh: Some(56_400),
+        full_mwh: Some(70_100),
+        design_mwh: Some(76_200),
+        cycles: Some(142),
+        cpu_mw: Some(8_400),
+        gpu_mw: Some(3_200),
+        gpu_asleep: false,
+        rest_mw: 5_100,
+        rest_learned: true,
+        total_mw: Some(16_700),
+        total_measured: true,
+        dc_in_mw: None,
+        flow_mw: -16_700,
+    }));
+    state.snap_open_settled();
+}
+
+pub(crate) fn popover_scene_battery_light(state: &mut PopoverState) {
+    state.dark = false;
+    state.set_reduce_transparency(false);
+    state.set_locale(UiLocale::EnUs);
+    state.set_shadow_margin_dip(0.0);
+    state.open(PopoverContent::Battery(BatteryPopoverState {
+        locale: UiLocale::EnUs,
+        sample_ready: true,
+        present: true,
+        on_ac: true,
+        charging: true,
+        discharging: false,
+        percent: Some(82),
+        seconds_left: Some(2_040),
+        capacity_mwh: Some(57_500),
+        full_mwh: Some(70_100),
+        design_mwh: Some(76_200),
+        cycles: Some(142),
+        cpu_mw: Some(9_200),
+        gpu_mw: Some(0),
+        gpu_asleep: true,
+        rest_mw: 12_800,
+        rest_learned: false,
+        total_mw: Some(22_000),
+        total_measured: false,
+        dc_in_mw: Some(65_000),
+        flow_mw: 43_000,
+    }));
+    state.snap_open_settled();
+}
+
+pub(crate) fn popover_scene_battery_rt(state: &mut PopoverState) {
+    state.dark = true;
+    state.set_reduce_transparency(true);
+    state.set_locale(UiLocale::ZhCn);
+    state.set_shadow_margin_dip(0.0);
+    state.open(PopoverContent::Battery(BatteryPopoverState {
+        locale: UiLocale::ZhCn,
+        sample_ready: true,
+        present: true,
+        on_ac: false,
+        charging: false,
+        discharging: true,
+        percent: Some(18),
+        seconds_left: Some(2_520),
+        capacity_mwh: Some(12_600),
+        full_mwh: Some(70_100),
+        design_mwh: Some(76_200),
+        cycles: Some(142),
+        cpu_mw: Some(6_100),
+        gpu_mw: Some(2_400),
+        gpu_asleep: false,
+        rest_mw: 4_800,
+        rest_learned: true,
+        total_mw: Some(13_300),
+        total_measured: true,
+        dc_in_mw: None,
+        flow_mw: -13_300,
+    }));
+    state.snap_open_settled();
 }
 
 pub(crate) fn shell_overlay_window_options(

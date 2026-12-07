@@ -31,6 +31,7 @@ pub struct MenuBarTriggerLayoutRects {
     pub window: [f32; 4],
     pub workspace: [f32; 4],
     pub network: [f32; 4],
+    pub battery: [f32; 4],
     pub control_center: [f32; 4],
     pub clock: [f32; 4],
 }
@@ -62,6 +63,13 @@ pub(super) fn record_trigger_rect_for(
             .unwrap_or_else(|e| e.into_inner());
         let entry = map.entry(monitor_id).or_default();
         update(entry);
+    }
+}
+
+pub(super) fn clear_battery_trigger_rect_for(monitor_id: isize) {
+    let cur = read_trigger_rects_snapshot(monitor_id);
+    if is_valid_rect(cur.battery) {
+        record_trigger_rect_for(monitor_id, |r| r.battery = [0.0; 4]);
     }
 }
 
@@ -126,6 +134,11 @@ pub fn menubar_trigger_rects_dip_for_monitor(
                 out.push(snap.network);
             }
         }
+        MenuBarTriggerKind::Battery => {
+            if is_valid_rect(snap.battery) {
+                out.push(snap.battery);
+            }
+        }
         MenuBarTriggerKind::ControlCenter => {
             if is_valid_rect(snap.control_center) {
                 out.push(snap.control_center);
@@ -142,6 +155,7 @@ pub fn menubar_trigger_rects_dip_for_monitor(
             MenuBarTriggerKind::AppleMenu => 28.0,
             MenuBarTriggerKind::WindowMenu | MenuBarTriggerKind::WorkspaceMenu => 56.0,
             MenuBarTriggerKind::Network => 26.0,
+            MenuBarTriggerKind::Battery => 64.0,
             MenuBarTriggerKind::ControlCenter => 36.0,
             MenuBarTriggerKind::Clock => 112.0,
         };
@@ -210,6 +224,10 @@ pub fn hit_test_menubar_trigger_dip_for_monitor(
     } else if rect_contains(snap.network) {
         Some(MenuBarPopoverTrigger::Network {
             anchor_x_dip: anchor(snap.network),
+        })
+    } else if rect_contains(snap.battery) {
+        Some(MenuBarPopoverTrigger::Battery {
+            anchor_x_dip: anchor(snap.battery),
         })
     } else if rect_contains(snap.control_center) {
         Some(MenuBarPopoverTrigger::ControlCenter {

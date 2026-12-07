@@ -251,3 +251,18 @@ pub(super) static STACK_EXPLORER_ICON: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M6.2 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><path d="M8.8 2.5h4.7v4.7M13.3 2.7L7.4 8.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+/// Crisp `24×24` lightning bolt emblem centered inside the Battery popover hero glyph.
+pub(super) static BATTERY_HERO_BOLT_ICON: Icon = Icon {
+    name: "battery-hero-bolt",
+    view: 24.0,
+    body: r#"<path d="M13.4 2.5L6.2 13h5.2l-1.3 8.5L17.8 11h-5.2l.8-8.5z" fill="currentColor"/>"#,
+};
+
+/// Dark knockout halo rendered beneath [`BATTERY_HERO_BOLT_ICON`] so the white bolt stays sharp
+/// over green/amber/light battery fills.
+pub(super) static BATTERY_HERO_BOLT_KNOCKOUT_ICON: Icon = Icon {
+    name: "battery-hero-bolt-knockout",
+    view: 24.0,
+    body: r#"<path d="M13.4 2.5L6.2 13h5.2l-1.3 8.5L17.8 11h-5.2l.8-8.5z" fill="currentColor" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>"#,
+};

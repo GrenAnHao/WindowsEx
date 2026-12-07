@@ -521,7 +521,12 @@ impl PopoverController {
             source,
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::Clock)
         );
-        if is_cc || is_nc || is_net_menu {
+        let is_battery = matches!(
+            source,
+            ActivePopoverSource::MenuBar(MenuBarTriggerKind::Battery)
+        );
+        let is_window_fan = source.is_window_fan();
+        if is_cc || is_nc || is_net_menu || is_battery {
             self.hide_volume_hud_now();
         }
         self.active_source = Some(source);
@@ -537,6 +542,8 @@ impl PopoverController {
         runtime.set_control_center_open(is_cc);
         runtime.set_network_menu_open(is_net_menu);
         runtime.set_notification_center_open(is_nc);
+        runtime.set_battery_popover_open(is_battery);
+        runtime.set_window_fan_open(is_window_fan);
 
         if self.hwnd == 0 {
             if !self.release_on_close {
@@ -643,7 +650,9 @@ impl PopoverController {
             self.dpi_scale
         ));
         let mut hidden_backdrop = None;
-        let active_backdrop = if runtime.effective_reduce_transparency() {
+        let hide_dcomp_backdrop =
+            runtime.effective_reduce_transparency() || pending.source.is_window_fan();
+        let active_backdrop = if hide_dcomp_backdrop {
             if let Some(bd) = self.backdrop.as_mut() {
                 let _ = bd.hide();
             }
@@ -671,6 +680,8 @@ impl PopoverController {
             runtime.set_control_center_open(false);
             runtime.set_network_menu_open(false);
             runtime.set_notification_center_open(false);
+            runtime.set_battery_popover_open(false);
+            runtime.set_window_fan_open(false);
             return;
         }
 

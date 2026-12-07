@@ -23,6 +23,7 @@ use crate::tokens::{
     VOLUME_HUD_TRACK_HEIGHT_DIP, VOLUME_HUD_TRACK_RADIUS_DIP, VOLUME_HUD_WIDTH_DIP,
 };
 
+use super::battery::battery_popover_body;
 use super::control_center::control_center_body;
 use super::control_center_sheets::network_menu_body;
 use super::icons::{
@@ -95,7 +96,10 @@ pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
         }
     }
 
-    if flash_active || sheet_active {
+    let (fan_rebuilt, fan_active) = s.step_window_fan_springs(now, dt);
+    needs_rebuild |= fan_rebuilt;
+
+    if flash_active || sheet_active || fan_active {
         tx.wake_after(std::time::Duration::ZERO);
         if !needs_rebuild {
             tx.live_only();
@@ -332,6 +336,7 @@ fn build_popover_body(
             s.reduce_transparency,
             motion_profile,
         ),
+        PopoverContent::Battery(bat) => battery_popover_body(bat, dark, s.reduce_transparency),
         PopoverContent::AboutPc(about) => about_pc_body(about, dark),
         PopoverContent::Tooltip(label) => tooltip_body(label, dark),
         PopoverContent::VolumeHud {
@@ -358,15 +363,7 @@ fn build_popover_body(
             app_name,
             windows,
             is_zh,
-        } => window_fan_body(
-            app_id,
-            app_name,
-            windows,
-            &s.window_fan_thumbs,
-            &s.window_fan_icons,
-            *is_zh,
-            dark,
-        ),
+        } => window_fan_body(s, app_id, app_name, windows, *is_zh, dark),
     }
 }
 
@@ -386,6 +383,7 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
         PopoverContent::ControlCenter(_)
             | PopoverContent::NetworkMenu(_)
             | PopoverContent::NotificationCenter(_)
+            | PopoverContent::Battery(_)
             | PopoverContent::AboutPc(_)
     );
     let enter_spring = if s.hover_switch_instant {
@@ -463,6 +461,19 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
             &cfg,
         );
         return wrap_popover_root_with_shadow_margin(root, group, margin);
+    }
+
+    if let PopoverContent::WindowFan {
+        app_id,
+        app_name,
+        windows,
+        is_zh,
+    } = &s.content
+    {
+        // Arc-fanned floating cards render directly on a frameless transparent stage without any
+        // outer rectangular glass box or card chrome.
+        let stage = window_fan_body(s, app_id, app_name, windows, *is_zh, dark);
+        return wrap_popover_root_with_shadow_margin(root, stage, margin);
     }
 
     let body = build_popover_body(s, dark, scale, motion_profile, flash);

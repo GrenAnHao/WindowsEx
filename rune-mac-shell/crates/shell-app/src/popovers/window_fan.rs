@@ -13,8 +13,8 @@ use shell_win32::{
     MinAnimateSuppressor, capture_window_rgba_thumbnail, downscale_bgra_to_rgba_thumbnail,
     focus_specific_hwnd, restore_or_reopen_hwnd,
 };
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
 
 use crate::state::ShellRuntime;
 
@@ -39,16 +39,30 @@ pub fn build_window_fan_content(
     let fallback_icon: Option<RgbaImage> = runtime.icon_store.dock_fallback_rgba(&entry.app_id);
     let mut cards = Vec::with_capacity(entry.windows.len().min(WINDOW_FAN_MAX_CARDS));
     let mut targets = Vec::with_capacity(entry.windows.len().min(WINDOW_FAN_MAX_CARDS));
-    for w in entry.windows.iter().take(WINDOW_FAN_MAX_CARDS) {
+    // Display background/older windows on the left and the active/frontmost window on the right
+    // (top of the fanned hand), matching MacDock's arc ordering.
+    let mut ordered: Vec<_> = entry.windows.iter().take(WINDOW_FAN_MAX_CARDS).collect();
+    ordered.reverse();
+    ordered.sort_by_key(|w| w.is_active);
+    for w in ordered {
         let title = if w.title.trim().is_empty() {
             entry.title.clone()
         } else {
             w.title.clone()
         };
-        cards.push(
-            WindowFanCard::new(w.hwnd, title, w.is_active, w.is_minimized)
-                .with_app_icon(fallback_icon.clone()),
-        );
+        let mut card = WindowFanCard::new(w.hwnd, title, w.is_active, w.is_minimized)
+            .with_app_icon(fallback_icon.clone());
+        if !w.is_minimized && w.hwnd != 0 {
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(HWND(w.hwnd as *mut _), &mut rc) }.is_ok() {
+                let rw = rc.right - rc.left;
+                let rh = rc.bottom - rc.top;
+                if rw > 80 && rh > 80 {
+                    card = card.with_aspect_ratio(rh as f32 / rw as f32);
+                }
+            }
+        }
+        cards.push(card);
         targets.push((w.hwnd, w.is_minimized));
     }
     Some((
@@ -62,7 +76,7 @@ pub fn build_window_fan_content(
     ))
 }
 
-/// Spawns a single bounded background worker that captures downscaled (`<= 220x140 px`) thumbnails
+/// Spawns a single bounded background worker that captures downscaled (`<= 384x260 px`) thumbnails
 /// for up to [`WINDOW_FAN_MAX_CARDS`] windows (preferring the cached Genie preview snapshot for
 /// minimized windows) and hydrates `PopoverState` in place only while `req_id` remains current.
 pub fn spawn_window_fan_thumbnail_worker(
@@ -83,9 +97,9 @@ pub fn spawn_window_fan_thumbnail_worker(
                 genie_client
                     .as_ref()
                     .and_then(|client| client.load_preview_snapshot(hwnd))
-                    .and_then(|snap| downscale_bgra_to_rgba_thumbnail(&snap, 220, 140))
+                    .and_then(|snap| downscale_bgra_to_rgba_thumbnail(&snap, 384, 260))
             } else {
-                capture_window_rgba_thumbnail(hwnd, 220, 140)
+                capture_window_rgba_thumbnail(hwnd, 384, 260)
             };
             if runtime.current_fan_request_id() != req_id {
                 return;

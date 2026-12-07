@@ -13,7 +13,9 @@ use crate::tokens::{
 use crate::tray_strip::{TrayDragPreviewLayout, TrayDragSession, TrayStripGeometry};
 
 use super::tray::system_tray_strip;
-use super::trigger_rects::{bind_menubar_popover_trigger, record_trigger_rect_for};
+use super::trigger_rects::{
+    bind_menubar_popover_trigger, clear_battery_trigger_rect_for, record_trigger_rect_for,
+};
 use super::{palette, scale_color_alpha, split_clock_date_time};
 use super::MENUBAR_CLOCK_DATE_TIME_GAP_DIP;
 
@@ -470,7 +472,12 @@ fn build_control_center_button(s: &MenuBarState, theme: &MenuBarClusterTheme) ->
     )
 }
 
-fn battery_indicator(percent: u8, charging: bool, theme: &MenuBarClusterTheme) -> El {
+fn battery_indicator(
+    percent: u8,
+    charging: bool,
+    battery_active: bool,
+    theme: &MenuBarClusterTheme,
+) -> El {
     let fill_color = if charging {
         palette::battery_charging_fill(theme.fg_alpha)
     } else if percent <= 20 {
@@ -522,24 +529,60 @@ fn battery_indicator(percent: u8, charging: bool, theme: &MenuBarClusterTheme) -
         .transition(Transition::none())
         .fill(outline_color);
 
-    row()
-        .key("menubar-battery")
-        .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-        .px(6.0)
-        .gap(4.0)
-        .center_y()
-        .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-        .continuous_corners()
-        .fill(Color::TRANSPARENT)
-        .hover(theme.hover_bg)
-        .child(menubar_label(
-            &format!("{percent}%"),
-            TextStyle::new(11.5, 520.0).features("'tnum' 1"),
-            theme.secondary,
-            theme.transparent_mode,
-            theme.label_shadow_color,
-        ))
-        .child(row().gap(1.5).center_y().child(body).child(cap))
+    apply_menubar_active_capsule_blur(
+        bind_menubar_popover_trigger(
+            row()
+                .key("menubar-battery")
+                .role("button")
+                .label(theme.strings.menubar_battery)
+                .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                .px(6.0)
+                .gap(4.0)
+                .center_y()
+                .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+                .continuous_corners()
+                .fill(if battery_active {
+                    theme.active_bg
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if battery_active {
+                        theme.active_border
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(if battery_active {
+                    Color::TRANSPARENT
+                } else {
+                    theme.hover_bg
+                })
+                .press(if battery_active {
+                    Color::TRANSPARENT
+                } else {
+                    theme.press_bg
+                })
+                .motion(Spring::NONE)
+                .press_motion(theme.press_motion.0, theme.press_motion.1)
+                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
+                    state.anchors.battery_x = rect[0] + rect[2] * 0.5;
+                    record_trigger_rect_for(state.monitor_id, |r| r.battery = rect);
+                    tx.live_only();
+                }),
+        ),
+        battery_active,
+        theme.reduce_transparency,
+    )
+    .child(menubar_label(
+        &format!("{percent}%"),
+        TextStyle::new(11.5, 520.0).features("'tnum' 1"),
+        theme.secondary,
+        theme.transparent_mode,
+        theme.label_shadow_color,
+    ))
+    .child(row().gap(1.5).center_y().child(body).child(cap))
 }
 
 fn build_clock_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
@@ -698,7 +741,10 @@ pub(super) fn build_right_cluster(
 
     if let Some(pct) = s.battery_percent {
         let clamped = pct.min(100);
-        right = right.child(battery_indicator(clamped, s.is_charging, theme));
+        let battery_active = s.active_trigger == Some(MenuBarTriggerKind::Battery);
+        right = right.child(battery_indicator(clamped, s.is_charging, battery_active, theme));
+    } else {
+        clear_battery_trigger_rect_for(s.monitor_id);
     }
 
     right = right.child(build_control_center_button(s, theme));

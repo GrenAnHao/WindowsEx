@@ -51,6 +51,9 @@ pub(crate) fn spawn_status_and_media_poller(
                 if cc_open {
                     poll_control_center_telemetry(&runtime, &popovers, locale);
                 }
+                if runtime.is_battery_popover_open() {
+                    crate::popovers::kickoff_battery_popover_refresh(&runtime, &popovers);
+                }
 
                 // Action Center toasts & Dock unread badges are event-driven via `WpnEvent`
                 // (0 Hz idle polling; no periodic `wpndatabase.db` polling loop).

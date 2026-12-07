@@ -1,18 +1,22 @@
 use crate::tokens::{
     POPOVER_MENU_HEADER_HEIGHT_DIP, POPOVER_MENU_ITEM_GAP_DIP, POPOVER_MENU_PADDING_DIP,
     POPOVER_MENU_ROW_HEIGHT_DIP, POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
-    POPOVER_MENU_TITLE_HEIGHT_DIP, WINDOW_FAN_CARD_GAP_DIP, WINDOW_FAN_CARD_HEIGHT_DIP,
-    WINDOW_FAN_HEADER_GAP_DIP, WINDOW_FAN_HEADER_HEIGHT_DIP, WINDOW_FAN_MAX_CARDS,
-    WINDOW_FAN_PADDING_DIP,
+    POPOVER_MENU_TITLE_HEIGHT_DIP, WINDOW_FAN_MAX_CARDS,
 };
 
 use super::layout::compute_menu_submenu_layout_dip;
 use super::model::{MenuItemHit, MenuSubmenuSide, PopoverContent, PopoverMenuItem};
-use super::window_fan::{WindowFanCardHit, compute_window_fan_card_width_dip};
+use super::window_fan::WindowFanCardHit;
+use super::window_fan_layout::{
+    compute_window_fan_arc_layout, hit_test_arc_card, pose_bounding_rect,
+};
 
-/// Pure hit-testing helper for [`PopoverContent::WindowFan`] card geometry (in inner card-local DIPs).
-pub fn hit_test_window_fan_card_at(
+/// Pure hit-testing helper for [`PopoverContent::WindowFan`] arc-fanned card geometry
+/// (in stage-local DIPs) accounting for active hover lifts and top z-order card.
+pub(crate) fn hit_test_window_fan_card_with_motion(
     content: &PopoverContent,
+    lifts: &[f32],
+    top_idx: Option<usize>,
     x_dip: f32,
     y_dip: f32,
 ) -> Option<WindowFanCardHit> {
@@ -23,27 +27,25 @@ pub fn hit_test_window_fan_card_at(
     if visible.is_empty() {
         return None;
     }
-    let card_w = compute_window_fan_card_width_dip(visible.len());
-    let card_y0 = WINDOW_FAN_PADDING_DIP + WINDOW_FAN_HEADER_HEIGHT_DIP + WINDOW_FAN_HEADER_GAP_DIP;
-    let card_y1 = card_y0 + WINDOW_FAN_CARD_HEIGHT_DIP;
-    if y_dip < card_y0 || y_dip > card_y1 {
-        return None;
-    }
-    for (idx, card) in visible.iter().enumerate() {
-        let card_x0 =
-            WINDOW_FAN_PADDING_DIP + (idx as f32) * (card_w + WINDOW_FAN_CARD_GAP_DIP);
-        let card_x1 = card_x0 + card_w;
-        if x_dip >= card_x0 && x_dip <= card_x1 {
-            return Some(WindowFanCardHit {
-                index: idx,
-                hwnd: card.hwnd,
-                is_active: card.is_active,
-                is_minimized: card.is_minimized,
-                rect_dip: [card_x0, card_y0, card_w, WINDOW_FAN_CARD_HEIGHT_DIP],
-            });
-        }
-    }
-    None
+    let layout = compute_window_fan_arc_layout(visible);
+    let (idx, pose) = hit_test_arc_card(&layout, lifts, top_idx, x_dip, y_dip)?;
+    let card = &visible[idx];
+    Some(WindowFanCardHit {
+        index: idx,
+        hwnd: card.hwnd,
+        is_active: card.is_active,
+        is_minimized: card.is_minimized,
+        rect_dip: pose_bounding_rect(&pose),
+    })
+}
+
+/// Pure hit-testing helper for resting [`PopoverContent::WindowFan`] card geometry (in stage-local DIPs).
+pub fn hit_test_window_fan_card_at(
+    content: &PopoverContent,
+    x_dip: f32,
+    y_dip: f32,
+) -> Option<WindowFanCardHit> {
+    hit_test_window_fan_card_with_motion(content, &[], None, x_dip, y_dip)
 }
 
 fn hit_test_menu_slice(

@@ -402,6 +402,51 @@ pub const WINDOW_FAN_THUMB_RADIUS_DIP: f32 = 5.0;
 pub const WINDOW_FAN_TITLE_HEIGHT_DIP: f32 = 22.0;
 /// Maximum horizontal card-strip flyout width in DIPs before individual card widths compress.
 pub const WINDOW_FAN_MAX_WIDTH_DIP: f32 = 1060.0;
+/// Preferred resting width of each arc-fanned floating preview card in DIPs.
+pub const WINDOW_FAN_ARC_CARD_WIDTH_DIP: f32 = 216.0;
+/// Default height/width aspect ratio for arc-fanned window cards when live aspect is unavailable.
+pub const WINDOW_FAN_ARC_DEFAULT_ASPECT: f32 = 0.62;
+/// Minimum clamped height/width aspect ratio for arc-fanned window cards.
+pub const WINDOW_FAN_ARC_MIN_ASPECT: f32 = 0.50;
+/// Maximum clamped height/width aspect ratio for arc-fanned window cards.
+pub const WINDOW_FAN_ARC_MAX_ASPECT: f32 = 0.78;
+/// Radius (DIPs) of the imaginary circle on which the fanned cards sit.
+pub const WINDOW_FAN_ARC_RADIUS_DIP: f32 = 640.0;
+/// Maximum angular step (degrees) between adjacent arc-fanned cards.
+pub const WINDOW_FAN_ARC_MAX_STEP_DEG: f32 = 12.0;
+/// Maximum total angular spread (degrees) across the arc-fanned hand of cards.
+pub const WINDOW_FAN_ARC_MAX_SPREAD_DEG: f32 = 64.0;
+/// Radial outward hover lift distance (DIPs) when a fanned card is hovered.
+pub const WINDOW_FAN_ARC_LIFT_DIP: f32 = 30.0;
+/// Continuous squircle corner radius (DIPs) for arc-fanned floating preview cards.
+pub const WINDOW_FAN_ARC_CORNER_RADIUS_DIP: f32 = 12.0;
+/// Scale multiplier applied to the hovered card at full lift.
+pub const WINDOW_FAN_ARC_HOVER_SCALE: f32 = 1.07;
+/// Fraction of card tilt straightened when lifted on hover.
+pub const WINDOW_FAN_ARC_HOVER_STRAIGHTEN: f32 = 0.30;
+/// Height (DIPs) of the dark bottom title gradient scrim inside each fanned card.
+pub const WINDOW_FAN_ARC_TITLE_FADE_DIP: f32 = 44.0;
+/// Internal margin (DIPs) inside the transparent arc stage ensuring lifted corners never clip.
+pub const WINDOW_FAN_ARC_STAGE_PAD_DIP: f32 = 12.0;
+
+// ---------------------------------------------------------------------------
+// Battery Popover Card Tokens (Concentric 20 = 8 + 12)
+// ---------------------------------------------------------------------------
+
+/// Fixed logical width (DIPs) of the MenuBar Battery popover card (`330.0 DIP`).
+pub const BATTERY_POPOVER_WIDTH_DIP: f32 = 330.0;
+/// Baseline logical height (DIPs) of the Battery popover card when health metrics are visible.
+pub const BATTERY_POPOVER_HEIGHT_DIP: f32 = 278.0;
+/// Outer inner padding inside the Battery popover card (`12.0 DIP`).
+pub const BATTERY_POPOVER_PAD_DIP: f32 = 12.0;
+/// Horizontal gap between the 3 power-flow tiles (`6.0 DIP`).
+pub const BATTERY_POPOVER_TILE_GAP_DIP: f32 = 6.0;
+/// Fixed height of each power-flow tile in DIPs.
+pub const BATTERY_POPOVER_TILE_HEIGHT_DIP: f32 = 64.0;
+/// Concentric corner radius of inner power-flow tiles (`8.0 DIP`, `8 + 12 = 20`).
+pub const BATTERY_POPOVER_TILE_RADIUS_DIP: f32 = 8.0;
+/// Segmented power breakdown bar height (`6.0 DIP`).
+pub const BATTERY_POPOVER_BAR_HEIGHT_DIP: f32 = 6.0;
 
 // ---------------------------------------------------------------------------
 // Apps Launcher Floating Window Tokens
@@ -837,6 +882,12 @@ pub const CONCENTRIC_CORNER_SPECS: &[ConcentricCornerSpec] = &[
         r_outer: TOAST_BANNER_CORNER_RADIUS_DIP,
         r_inner: TOAST_BANNER_ICON_RADIUS_DIP,
         padding: TOAST_BANNER_PAD_TOP_DIP,
+    },
+    ConcentricCornerSpec {
+        name: "battery_popover_tile",
+        r_outer: POPOVER_CORNER_RADIUS_DIP,
+        r_inner: BATTERY_POPOVER_TILE_RADIUS_DIP,
+        padding: BATTERY_POPOVER_PAD_DIP,
     },
 ];
 

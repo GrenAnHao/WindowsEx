@@ -27,9 +27,11 @@ use crate::app::bootstrap::{
     build_initial_menubar_state, dock_scene_hover, menubar_scene_battery_80_on_battery,
     menubar_scene_battery_full_charging, popover_scene_apple_menu,
     popover_scene_apple_menu_light, popover_scene_apple_menu_power, popover_scene_apple_menu_rt,
-    popover_scene_apple_menu_tools, popover_scene_cc_bluetooth, popover_scene_cc_main,
+    popover_scene_apple_menu_tools, popover_scene_battery_dark, popover_scene_battery_light,
+    popover_scene_battery_rt, popover_scene_cc_bluetooth, popover_scene_cc_main,
     popover_scene_cc_wifi, popover_scene_cc_wired, popover_scene_menubar_network_wifi,
-    popover_scene_menubar_network_wired, select_primary_display,
+    popover_scene_menubar_network_wired, popover_scene_window_fan_dark,
+    popover_scene_window_fan_light, popover_scene_window_fan_rt, select_primary_display,
 };
 use crate::app::dock_compositor::{
     DOCK_COMPOSITOR_SLOT, DOCK_LIVE_MONITOR_WIDTH_DIP_BITS, PendingDockReposition,
@@ -576,6 +578,12 @@ fn build_secondary_overlay_apps(
             ("apple-menu-power", popover_scene_apple_menu_power),
             ("apple-menu-light", popover_scene_apple_menu_light),
             ("apple-menu-rt", popover_scene_apple_menu_rt),
+            ("window-fan-dark", popover_scene_window_fan_dark),
+            ("window-fan-light", popover_scene_window_fan_light),
+            ("window-fan-rt", popover_scene_window_fan_rt),
+            ("battery-dark", popover_scene_battery_dark),
+            ("battery-light", popover_scene_battery_light),
+            ("battery-rt", popover_scene_battery_rt),
         ],
         poll: Some(popover_poll),
         ..AppSpec::new(

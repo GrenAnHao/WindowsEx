@@ -166,7 +166,7 @@ fn window_fan_popover_caps_8_cards_hit_tests_hydrates_thumbnails_and_dispatches_
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // 1. Cap at 8 cards even if 11 windows are provided, keeping width <= WINDOW_FAN_MAX_WIDTH_DIP.
+    // 1. Cap at 8 cards even if 11 windows are provided, keeping arc stage width <= WINDOW_FAN_MAX_WIDTH_DIP.
     let cards_11: Vec<WindowFanCard> = (0..11)
         .map(|i| WindowFanCard::new(1000 + i as isize, format!("Document {i}"), i == 0, i == 2))
         .collect();
@@ -178,27 +178,29 @@ fn window_fan_popover_caps_8_cards_hit_tests_hydrates_thumbnails_and_dispatches_
     };
     let (w11, h11) = compute_popover_size_dip(&fan_11);
     assert!(w11 <= WINDOW_FAN_MAX_WIDTH_DIP + 1e-3);
-    let expected_h = WINDOW_FAN_PADDING_DIP * 2.0
-        + WINDOW_FAN_HEADER_HEIGHT_DIP
-        + WINDOW_FAN_HEADER_GAP_DIP
-        + WINDOW_FAN_CARD_HEIGHT_DIP;
-    assert!((h11 - expected_h).abs() < 1e-4);
+    assert!(h11 >= 150.0);
     assert_eq!(popover_corner_radius_dip(&fan_11), WINDOW_FAN_CORNER_RADIUS_DIP);
 
-    // 2. Render 3-card fan (active, minimized, fallback), hydrate thumbnail in place,
-    //    hit-test cards with shadow margin, and click both dedicated callback & fallback action.
+    // 2. Render 3-card arc fan (active, minimized, fallback), hydrate thumbnail in place,
+    //    test anti-oscillation hover lift & rotated hit-testing with shadow margin, and click cards.
     let sample_thumb = RgbaImage::new(160, 100, vec![90u8; 160 * 100 * 4]).unwrap();
     let sample_icon = RgbaImage::new(64, 64, vec![200u8; 64 * 64 * 4]).unwrap();
+    let cards_3 = vec![
+        WindowFanCard::new(101, "Main Workspace", true, false),
+        WindowFanCard::new(102, "Minimized Notes", false, true)
+            .with_thumbnail(Some(sample_thumb.clone())),
+        WindowFanCard::new(103, "DRM Protected Video", false, false)
+            .with_app_icon(Some(sample_icon)),
+    ];
+    let arc_layout = compute_window_fan_arc_layout(&cards_3);
+    assert_eq!(arc_layout.rest_poses.len(), 3);
+    assert!(arc_layout.rest_poses[0].angle_deg < 0.0);
+    assert!(arc_layout.rest_poses[2].angle_deg > 0.0);
+
     let fan_3 = PopoverContent::WindowFan {
         app_id: "edge".to_string(),
         app_name: "Microsoft Edge".to_string(),
-        windows: vec![
-            WindowFanCard::new(101, "Main Workspace", true, false),
-            WindowFanCard::new(102, "Minimized Notes", false, true)
-                .with_thumbnail(Some(sample_thumb.clone())),
-            WindowFanCard::new(103, "DRM Protected Video", false, false)
-                .with_app_icon(Some(sample_icon)),
-        ],
+        windows: cards_3,
         is_zh: true,
     };
 
@@ -227,23 +229,25 @@ fn window_fan_popover_caps_8_cards_hit_tests_hydrates_thumbnails_and_dispatches_
     assert!(st.update_window_fan_thumbnail(101, sample_thumb));
     assert_eq!(st.open_generation, gen_before);
 
-    // Pure hit-testing accounts for shadow_margin_dip.
-    let card1_x = POPOVER_SHADOW_MARGIN_DIP
-        + WINDOW_FAN_PADDING_DIP
-        + WINDOW_FAN_CARD_WIDTH_DIP
-        + WINDOW_FAN_CARD_GAP_DIP
-        + 20.0;
-    let card_y = POPOVER_SHADOW_MARGIN_DIP
-        + WINDOW_FAN_PADDING_DIP
-        + WINDOW_FAN_HEADER_HEIGHT_DIP
-        + WINDOW_FAN_HEADER_GAP_DIP
-        + 40.0;
+    // Pure rotated hit-testing accounts for shadow_margin_dip.
+    let p1 = arc_layout.rest_poses[1];
+    let card1_x = POPOVER_SHADOW_MARGIN_DIP + p1.center_x;
+    let card1_y = POPOVER_SHADOW_MARGIN_DIP + p1.center_y - p1.height * 0.5;
     let hit = st
-        .hit_test_window_fan_card_at(card1_x, card_y)
-        .expect("hit card 1");
+        .hit_test_window_fan_card_at(card1_x, card1_y)
+        .expect("hit center arc card 1");
     assert_eq!(hit.index, 1);
     assert_eq!(hit.hwnd, 102);
     assert!(hit.is_minimized);
+
+    // Anti-oscillation hover: hovering card 1 lifts it, and pointer inside lifted bottom stays sticky.
+    st.update_window_fan_pointer(p1.center_x, p1.center_y - 10.0, None);
+    let lifted = pose_on_arc(arc_layout.pivot_x, arc_layout.pivot_y, p1.angle_deg, p1.width, p1.height, 1.0);
+    assert_eq!(
+        hover_card_at(&arc_layout, &[0.0, 1.0, 0.0], Some(1), lifted.center_x, lifted.center_y - lifted.height * 0.9),
+        Some(1)
+    );
+    st.snap_window_fan_hovered_for_scene(None);
 
     let win_sz = st.window_size_dip();
     let mut rt = rune::Runtime::new(st, popover_view, win_sz, rune::Env::new(true, 1.0));
@@ -282,5 +286,69 @@ fn window_fan_popover_caps_8_cards_hit_tests_hydrates_thumbnails_and_dispatches_
             is_minimized: false,
         })
     );
+}
+
+#[test]
+fn battery_popover_formats_power_flow_renders_all_modes_and_updates_in_place() {
+    assert_eq!(format_watts_mw(0), "0 W");
+    assert_eq!(format_watts_mw(4_620), "4.6 W");
+    assert_eq!(format_watts_mw(16_700), "17 W");
+    assert_eq!(format_duration_localized(5_400, false), "1h 30m");
+    assert_eq!(format_duration_localized(5_400, true), "1 小时 30 分钟");
+    assert_eq!(battery_wear_percent(68_000, 80_000), Some(15));
+    assert_eq!(battery_wear_percent(80_000, 80_000), None);
+
+    let discharging = BatteryPopoverState {
+        locale: UiLocale::ZhCn,
+        sample_ready: true,
+        present: true,
+        on_ac: false,
+        charging: false,
+        discharging: true,
+        percent: Some(74),
+        seconds_left: Some(9_480),
+        capacity_mwh: Some(56_400),
+        full_mwh: Some(70_100),
+        design_mwh: Some(76_200),
+        cycles: Some(142),
+        cpu_mw: Some(8_400),
+        gpu_mw: Some(3_200),
+        gpu_asleep: false,
+        rest_mw: 5_100,
+        rest_learned: true,
+        total_mw: Some(16_700),
+        total_measured: true,
+        dc_in_mw: None,
+        flow_mw: -16_700,
+    };
+    let content = PopoverContent::Battery(discharging.clone());
+    assert_eq!(popover_corner_radius_dip(&content), POPOVER_CORNER_RADIUS_DIP);
+    assert_eq!(
+        compute_popover_size_dip(&content),
+        (BATTERY_POPOVER_WIDTH_DIP, BATTERY_POPOVER_HEIGHT_DIP)
+    );
+
+    for (dark, rt_flag) in [(true, false), (false, false), (true, true)] {
+        let mut st = PopoverState::new(content.clone(), PopoverCallbacks::default());
+        st.dark = dark;
+        st.set_reduce_transparency(rt_flag);
+        st.snap_open_settled();
+        let gen_before = st.open_generation;
+        st.update_battery_popover(BatteryPopoverState {
+            percent: Some(73),
+            ..discharging.clone()
+        });
+        assert_eq!(st.open_generation, gen_before);
+        let sz = st.window_size_dip();
+        let mut rt = rune::Runtime::new(st, popover_view, sz, rune::Env::new(dark, 1.5));
+        rt.frame(0.0);
+        assert!(rt.presented("popover-battery").is_some());
+        assert!(rt.presented("battery-hero-percent").is_some());
+        assert!(rt.presented("battery-tile-dc-in").is_some());
+        assert!(rt.presented("battery-tile-total").is_some());
+        assert!(rt.presented("battery-tile-flow").is_some());
+        assert!(rt.presented("battery-breakdown-bar").is_some());
+        assert!(rt.presented("battery-health-line").is_some());
+    }
 }
 

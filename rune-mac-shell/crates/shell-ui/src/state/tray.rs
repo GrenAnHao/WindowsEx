@@ -11,6 +11,7 @@ pub enum MenuBarTriggerKind {
     WindowMenu,
     WorkspaceMenu,
     Network,
+    Battery,
     ControlCenter,
     Clock,
 }
@@ -23,6 +24,7 @@ pub enum MenuBarPopoverTrigger {
     WindowMenu { anchor_x_dip: f32 },
     WorkspaceMenu { anchor_x_dip: f32 },
     Network { anchor_x_dip: f32 },
+    Battery { anchor_x_dip: f32 },
     ControlCenter { anchor_x_dip: f32 },
     Clock { anchor_x_dip: f32 },
 }
@@ -35,6 +37,7 @@ impl MenuBarPopoverTrigger {
             Self::WindowMenu { .. } => MenuBarTriggerKind::WindowMenu,
             Self::WorkspaceMenu { .. } => MenuBarTriggerKind::WorkspaceMenu,
             Self::Network { .. } => MenuBarTriggerKind::Network,
+            Self::Battery { .. } => MenuBarTriggerKind::Battery,
             Self::ControlCenter { .. } => MenuBarTriggerKind::ControlCenter,
             Self::Clock { .. } => MenuBarTriggerKind::Clock,
         }
@@ -47,6 +50,7 @@ impl MenuBarPopoverTrigger {
             | Self::WindowMenu { anchor_x_dip }
             | Self::WorkspaceMenu { anchor_x_dip }
             | Self::Network { anchor_x_dip }
+            | Self::Battery { anchor_x_dip }
             | Self::ControlCenter { anchor_x_dip }
             | Self::Clock { anchor_x_dip } => anchor_x_dip,
         }

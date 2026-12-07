@@ -1,5 +1,6 @@
 use crate::tokens::{
-    ABOUT_PC_HEIGHT_DIP, ABOUT_PC_WIDTH_DIP, CC_CONNECTIVITY_ROW_HEIGHT_DIP, CC_FULL_CARD_HEIGHT_DIP,
+    ABOUT_PC_HEIGHT_DIP, ABOUT_PC_WIDTH_DIP, BATTERY_POPOVER_WIDTH_DIP,
+    CC_CONNECTIVITY_ROW_HEIGHT_DIP, CC_FULL_CARD_HEIGHT_DIP,
     CC_GAP_DIP, CC_PAD_DIP, CC_TOGGLE_CARD_HEIGHT_DIP, CONTROL_CENTER_TOTAL_HEIGHT_DIP,
     CONTROL_CENTER_WIDTH_DIP, DOWNLOADS_STACK_FOOTER_HEIGHT_DIP, DOWNLOADS_STACK_HEADER_HEIGHT_DIP,
     DOWNLOADS_STACK_MAX_ITEMS, DOWNLOADS_STACK_POPOVER_WIDTH_DIP, DOWNLOADS_STACK_ROW_HEIGHT_DIP,
@@ -8,11 +9,10 @@ use crate::tokens::{
     POPOVER_MENU_MAX_WIDTH_DIP, POPOVER_MENU_MIN_WIDTH_DIP, POPOVER_MENU_PADDING_DIP,
     POPOVER_MENU_ROW_HEIGHT_DIP, POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
     POPOVER_MENU_SHORTCUT_FONT_SIZE_DIP, POPOVER_MENU_TITLE_HEIGHT_DIP, VOLUME_HUD_HEIGHT_DIP,
-    VOLUME_HUD_WIDTH_DIP, WINDOW_FAN_CARD_GAP_DIP, WINDOW_FAN_CARD_HEIGHT_DIP,
-    WINDOW_FAN_HEADER_GAP_DIP, WINDOW_FAN_HEADER_HEIGHT_DIP, WINDOW_FAN_MAX_CARDS,
-    WINDOW_FAN_PADDING_DIP,
+    VOLUME_HUD_WIDTH_DIP,
 };
 
+use super::battery::compute_battery_popover_height_dip;
 use super::menu::MENU_SHORTCUT_KEYCAP_W_DIP;
 use super::model::{
     ControlCenterSheetKind, MenuSubmenuLayoutDip, MenuSubmenuSide, PopoverContent, PopoverMenuItem,
@@ -22,7 +22,7 @@ use super::notification::{
     NC_FOOTER_HEIGHT_DIP, NC_HEADER_HEIGHT_DIP, NOTIFICATION_CENTER_WIDTH_DIP,
     compute_notification_center_list_height_dip,
 };
-use super::window_fan::compute_window_fan_card_width_dip;
+use super::window_fan_layout::compute_window_fan_arc_layout;
 
 #[inline]
 pub(super) fn default_cc_sheet_origin_rect(kind: ControlCenterSheetKind) -> [f32; 4] {
@@ -257,6 +257,10 @@ pub fn compute_popover_size_dip(content: &PopoverContent) -> (f32, f32) {
                 + NC_FOOTER_HEIGHT_DIP;
             (NOTIFICATION_CENTER_WIDTH_DIP, height)
         }
+        PopoverContent::Battery(b) => (
+            BATTERY_POPOVER_WIDTH_DIP,
+            compute_battery_popover_height_dip(b),
+        ),
         PopoverContent::AboutPc(_) => (ABOUT_PC_WIDTH_DIP, ABOUT_PC_HEIGHT_DIP),
         PopoverContent::Tooltip(label) => {
             let width = (estimate_text_width_dip(label, 12.0) + 22.0)
@@ -275,16 +279,8 @@ pub fn compute_popover_size_dip(content: &PopoverContent) -> (f32, f32) {
             (DOWNLOADS_STACK_POPOVER_WIDTH_DIP, height)
         }
         PopoverContent::WindowFan { windows, .. } => {
-            let count = windows.len().clamp(1, WINDOW_FAN_MAX_CARDS);
-            let card_w = compute_window_fan_card_width_dip(count);
-            let width = WINDOW_FAN_PADDING_DIP * 2.0
-                + (count as f32) * card_w
-                + (count.saturating_sub(1) as f32) * WINDOW_FAN_CARD_GAP_DIP;
-            let height = WINDOW_FAN_PADDING_DIP * 2.0
-                + WINDOW_FAN_HEADER_HEIGHT_DIP
-                + WINDOW_FAN_HEADER_GAP_DIP
-                + WINDOW_FAN_CARD_HEIGHT_DIP;
-            (width, height)
+            let layout = compute_window_fan_arc_layout(windows);
+            (layout.stage_w, layout.stage_h)
         }
     }
 }

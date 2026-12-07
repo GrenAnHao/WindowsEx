@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use shell_compositor::{PopoverAnchor, is_alt_key_down};
 use shell_ui::{
-    MENUBAR_HEIGHT_DIP, MenuBarPopoverTrigger, MenuBarTriggerKind, NETWORK_POPOVER_WIDTH_DIP,
-    PopoverContent,
+    BATTERY_POPOVER_WIDTH_DIP, MENUBAR_HEIGHT_DIP, MenuBarPopoverTrigger, MenuBarTriggerKind,
+    NETWORK_POPOVER_WIDTH_DIP, PopoverContent,
     menubar::{menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor},
 };
 use shell_win32::{
@@ -18,6 +18,7 @@ use crate::spotlight::SpotlightController;
 use crate::state::ShellRuntime;
 use crate::watchdog::{UiStage, enter_ui_stage};
 
+use super::super::battery::{build_battery_popover_state, kickoff_battery_popover_refresh};
 use super::super::control_center::{
     build_control_center_state, build_network_menu_state, kickoff_control_center_async_probes,
     kickoff_network_menu_async_refresh,
@@ -79,6 +80,16 @@ fn build_menubar_trigger_payload(
                     menubar_height_dip: MENUBAR_HEIGHT_DIP,
                 },
                 PopoverContent::NetworkMenu(net_menu),
+            )
+        }
+        MenuBarPopoverTrigger::Battery { anchor_x_dip } => {
+            let bat = build_battery_popover_state(runtime);
+            (
+                PopoverAnchor::BelowMenuBar {
+                    anchor_x_dip: (anchor_x_dip - BATTERY_POPOVER_WIDTH_DIP * 0.5).max(8.0),
+                    menubar_height_dip: MENUBAR_HEIGHT_DIP,
+                },
+                PopoverContent::Battery(bat),
             )
         }
         MenuBarPopoverTrigger::Clock { .. } => {
@@ -245,6 +256,8 @@ pub fn handle_menubar_trigger_on_monitor(
         kickoff_control_center_async_probes(hmon, runtime, popovers);
     } else if active_after == Some(MenuBarTriggerKind::Network) {
         kickoff_network_menu_async_refresh(runtime);
+    } else if active_after == Some(MenuBarTriggerKind::Battery) {
+        kickoff_battery_popover_refresh(runtime, popovers);
     } else if active_after == Some(MenuBarTriggerKind::Clock) {
         kickoff_notification_center_async_refresh(runtime, popovers);
     }
@@ -343,6 +356,8 @@ pub fn handle_menubar_hover_switch_on_monitor(
         kickoff_control_center_async_probes(hmon, runtime, popovers);
     } else if switched_kind == Some(MenuBarTriggerKind::Network) {
         kickoff_network_menu_async_refresh(runtime);
+    } else if switched_kind == Some(MenuBarTriggerKind::Battery) {
+        kickoff_battery_popover_refresh(runtime, popovers);
     } else if switched_kind == Some(MenuBarTriggerKind::Clock) {
         runtime.clear_notification_expanded_groups();
         kickoff_notification_center_async_refresh(runtime, popovers);

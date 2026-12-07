@@ -274,6 +274,7 @@ pub struct ShellRuntime {
     pub(in crate::state) prev_unpinned_running: Mutex<HashMap<String, DockAppEntry>>,
 
     pub last_system_status: RwLock<SystemStatus>,
+    pub last_battery_sample: RwLock<Option<crate::os_services::PowerMeterSample>>,
     pub last_media_status: RwLock<MediaStatus>,
     pub last_recycle_status: RwLock<RecycleBinStatus>,
     pub last_wifi_status: RwLock<WifiStatus>,
@@ -330,6 +331,8 @@ pub struct ShellRuntime {
     pub is_control_center_open: Arc<AtomicBool>,
     pub is_network_menu_open: AtomicBool,
     pub is_notification_center_open: AtomicBool,
+    pub is_battery_popover_open: AtomicBool,
+    pub is_window_fan_open: AtomicBool,
     /// Monotonic deadline (ms) for debounced tray-tooltip GPU release (`0` = none scheduled).
     pub tooltip_release_deadline_ms: AtomicU64,
     /// Shared lock-free Dock hit regions read directly by `WM_NCHITTEST` and the autohide poller.

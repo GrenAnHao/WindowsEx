@@ -188,34 +188,46 @@ fn handle_popover_surface_event(
         }
         MenuSurfaceEvent::MouseMove {
             client_x,
+            client_y,
             left_button_down,
             ..
         } => {
-            handle_slider_mouse_move(
-                hwnd,
-                client_x,
-                left_button_down,
-                rt_ev,
-                pop_weak,
-                sub_for_hook,
-                slider_cache,
-            );
+            if rt_ev.is_window_fan_open() {
+                let eff_scale = get_hwnd_dpi_scale(hwnd).max(0.5);
+                let win_x_dip = client_x as f32 / eff_scale;
+                let win_y_dip = client_y as f32 / eff_scale;
+                rt_ev.popover_handle.update_if(move |st, tx| {
+                    let m = st.shadow_margin_dip.max(0.0);
+                    st.update_window_fan_pointer(win_x_dip - m, win_y_dip - m, Some(tx))
+                });
+            } else {
+                handle_slider_mouse_move(
+                    hwnd,
+                    client_x,
+                    left_button_down,
+                    rt_ev,
+                    pop_weak,
+                    sub_for_hook,
+                    slider_cache,
+                );
+            }
         }
         MenuSurfaceEvent::MouseUp { msg: 0x0202, .. } | MenuSurfaceEvent::CaptureChanged => {
             handle_slider_mouse_up_or_capture_changed(rt_ev, pop_weak, sub_for_hook);
         }
         MenuSurfaceEvent::MouseLeave => {
             rt_ev.popover_handle.update_if(|st, tx| {
+                let mut changed = false;
                 if (st.hovered_menu_index.is_some() || st.hovered_submenu_item_index.is_some())
                     && !st.active_slider_drag
                 {
                     st.hovered_menu_index = None;
                     st.hovered_submenu_item_index = None;
                     tx.instant();
-                    true
-                } else {
-                    false
+                    changed = true;
                 }
+                changed |= st.clear_window_fan_hover(Some(tx));
+                changed
             });
         }
         MenuSurfaceEvent::StateUpdated => {
@@ -404,6 +416,8 @@ impl PopoverController {
         let was_open = self.active_source.is_some()
             || self.pending_show.is_some()
             || (self.hwnd != 0 && (!defer_gpu_release || self.deferred_release_at.is_none()));
+        let was_battery = self.active_source
+            == Some(ActivePopoverSource::MenuBar(shell_ui::MenuBarTriggerKind::Battery));
         let was_window_fan = self
             .active_source
             .as_ref()
@@ -432,9 +446,14 @@ impl PopoverController {
         runtime.set_control_center_open(false);
         runtime.set_network_menu_open(false);
         runtime.set_notification_center_open(false);
+        runtime.set_battery_popover_open(false);
+        runtime.set_window_fan_open(false);
         runtime.clear_cc_transient_sheet_state();
         if let Some(hub) = runtime.os_services_hub() {
             hub.stop_bluetooth_nearby_scan();
+        }
+        if was_battery {
+            crate::os_services::flush_power_meter_async();
         }
         self.set_keyboard_focusable(false);
         if was_window_fan {
@@ -561,6 +580,8 @@ impl PopoverController {
     /// borrowed inside `popover_handle.update(...)`.
     pub fn close_with_state(&mut self, state: &mut shell_ui::PopoverState, runtime: &ShellRuntime) {
         let _stage = enter_ui_stage(UiStage::PopoverClose);
+        let was_battery = self.active_source
+            == Some(ActivePopoverSource::MenuBar(shell_ui::MenuBarTriggerKind::Battery));
         let was_window_fan = self
             .active_source
             .as_ref()
@@ -586,9 +607,14 @@ impl PopoverController {
         runtime.set_control_center_open(false);
         runtime.set_network_menu_open(false);
         runtime.set_notification_center_open(false);
+        runtime.set_battery_popover_open(false);
+        runtime.set_window_fan_open(false);
         runtime.clear_cc_transient_sheet_state();
         if let Some(hub) = runtime.os_services_hub() {
             hub.stop_bluetooth_nearby_scan();
+        }
+        if was_battery {
+            crate::os_services::flush_power_meter_async();
         }
         self.set_keyboard_focusable(false);
         if was_window_fan {

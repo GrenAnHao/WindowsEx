@@ -272,6 +272,7 @@ impl ShellRuntime {
             raw_tracker_apps: RwLock::new(boot.initial_raw_apps),
             prev_unpinned_running: Mutex::new(boot.initial_unpinned_running),
             last_system_status: RwLock::new(boot.initial_status),
+            last_battery_sample: RwLock::new(None),
             last_media_status: RwLock::new(MediaStatus::default()),
             last_recycle_status: RwLock::new(initial_recycle_bin_status()),
             // Populated asynchronously after Dock Frame 0 (`WlanOpenHandle` & `\\.\LCD`).
@@ -317,6 +318,8 @@ impl ShellRuntime {
             is_control_center_open: Arc::new(AtomicBool::new(false)),
             is_network_menu_open: AtomicBool::new(false),
             is_notification_center_open: AtomicBool::new(false),
+            is_battery_popover_open: AtomicBool::new(false),
+            is_window_fan_open: AtomicBool::new(false),
             tooltip_release_deadline_ms: AtomicU64::new(0),
             dock_hit_regions: InteractiveHitRegions::new(),
             dock_surface: DockSurfaceMetricsState::new(dock_pos_px),

@@ -1,6 +1,7 @@
 //! Shared `PopoverWindow` lifecycle, localized macOS menu/Control Center/About PC builders,
 //! `OutsideClickDismissGuard` management, live `UiLocale` switching, and Win32 action dispatch.
 
+mod battery;
 mod callbacks;
 mod control_center;
 mod controller;
@@ -10,6 +11,8 @@ mod toast_banner;
 mod volume_hud;
 mod window_fan;
 
+#[allow(unused_imports)]
+pub use battery::kickoff_battery_popover_refresh;
 #[allow(unused_imports)]
 pub use callbacks::{animate_window_placement, build_popover_callbacks};
 #[allow(unused_imports)]

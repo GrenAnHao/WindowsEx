@@ -7,6 +7,7 @@ use crate::tokens::{
     VOLUME_HUD_CORNER_RADIUS_DIP, WINDOW_FAN_CORNER_RADIUS_DIP,
 };
 
+use super::super::battery::BatteryPopoverState;
 use super::super::notification::NotificationCenterState;
 use super::super::window_fan::WindowFanCard;
 use super::control_center::{ControlCenterSheetKind, ControlCenterState, NetworkMenuState};
@@ -145,6 +146,8 @@ pub enum PopoverContent {
     NetworkMenu(NetworkMenuState),
     /// MenuBar Clock Notification Center panel (toast list, DND toggle, single/all dismiss).
     NotificationCenter(NotificationCenterState),
+    /// MenuBar Battery power flow & hardware telemetry popover card.
+    Battery(BatteryPopoverState),
     AboutPc(AboutPcState),
     /// Lightweight macOS-style floating tooltip bubble (e.g. MenuBar system tray hover tooltip).
     Tooltip(String),
@@ -196,6 +199,7 @@ pub fn popover_corner_radius_dip(content: &PopoverContent) -> f32 {
         PopoverContent::ControlCenter(_)
         | PopoverContent::NetworkMenu(_)
         | PopoverContent::NotificationCenter(_)
+        | PopoverContent::Battery(_)
         | PopoverContent::AboutPc(_) => POPOVER_CORNER_RADIUS_DIP,
     }
 }

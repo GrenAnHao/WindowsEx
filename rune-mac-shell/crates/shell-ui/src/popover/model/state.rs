@@ -3,17 +3,22 @@ use std::collections::HashMap;
 use rune::{Live, Pixels, TextEdit, Tx};
 
 use crate::i18n::UiLocale;
-use crate::motion::{AnalyticSpring1D, PANEL_POP_INITIAL_SCALE, set_live_with_motion};
+use crate::motion::{
+    AnalyticSpring1D, PANEL_POP_INITIAL_SCALE, SPRING_WINDOW_FAN_LIFT, SPRING_WINDOW_FAN_OPEN,
+    set_live_with_motion,
+};
 use crate::motion_config::MotionConfig;
 use crate::state::load_straight_rgba;
-use crate::tokens::WINDOW_FAN_MAX_CARDS;
+use crate::tokens::{WINDOW_FAN_ARC_DEFAULT_ASPECT, WINDOW_FAN_MAX_CARDS};
 
-use super::super::hit_test::hit_test_window_fan_card_at;
+use super::super::battery::BatteryPopoverState;
+use super::super::hit_test::hit_test_window_fan_card_with_motion;
 use super::super::layout::compute_popover_size_dip;
 use super::super::notification::{NotificationCenterState, group_notification_items};
 use super::super::window_fan::{
     WINDOW_FAN_SELECT_PREFIX, WindowFanCard, WindowFanCardHit, WindowFanSelectCallback,
 };
+use super::super::window_fan_layout::{compute_window_fan_arc_layout, hover_card_at};
 use super::content::{
     PopoverCallbacks, PopoverContent, PopoverMenuActionCallback, RgbaImage,
     popover_corner_radius_dip,
@@ -75,6 +80,11 @@ pub struct PopoverState {
     pub(crate) on_submenu_changed: Option<PopoverSubmenuChangedCallback>,
     pub(crate) window_fan_thumbs: HashMap<isize, Pixels>,
     pub(crate) window_fan_icons: HashMap<isize, Pixels>,
+    pub(crate) window_fan_open: AnalyticSpring1D,
+    pub(crate) window_fan_lifts: Vec<AnalyticSpring1D>,
+    pub(crate) window_fan_hovered: Option<usize>,
+    pub(crate) window_fan_top: Option<usize>,
+    pub(crate) window_fan_last_step_now: f64,
     pub(crate) notification_icons: HashMap<String, Pixels>,
 }
 
@@ -91,6 +101,7 @@ impl PopoverState {
             PopoverContent::ControlCenter(cc) => cc.locale,
             PopoverContent::NetworkMenu(net) => net.cc.locale,
             PopoverContent::NotificationCenter(nc) => nc.locale,
+            PopoverContent::Battery(bat) => bat.locale,
             PopoverContent::AboutPc(about) => about.locale,
             PopoverContent::VolumeHud { locale, .. } => *locale,
             PopoverContent::DownloadsStack { is_zh, .. }
@@ -156,9 +167,15 @@ impl PopoverState {
             on_submenu_changed: None,
             window_fan_thumbs: HashMap::new(),
             window_fan_icons: HashMap::new(),
+            window_fan_open: AnalyticSpring1D::normalized(1.0),
+            window_fan_lifts: Vec::new(),
+            window_fan_hovered: None,
+            window_fan_top: None,
+            window_fan_last_step_now: 0.0,
             notification_icons: HashMap::new(),
         };
         st.sync_window_fan_textures();
+        st.sync_window_fan_motion_slots(false);
         st.sync_notification_icons();
         st
     }
@@ -227,6 +244,9 @@ impl PopoverState {
         };
         let px = self.window_fan_thumbs.entry(hwnd).or_default();
         px.set(thumbnail.width, thumbnail.height, thumbnail.rgba.clone());
+        if card.aspect_ratio_milli.is_none() && card.thumbnail.is_none() {
+            card.aspect_ratio_milli = Some((WINDOW_FAN_ARC_DEFAULT_ASPECT * 1000.0).round() as u16);
+        }
         card.thumbnail = Some(thumbnail);
         true
     }
@@ -242,6 +262,7 @@ impl PopoverState {
         };
         *windows = next_windows;
         self.sync_window_fan_textures();
+        self.sync_window_fan_motion_slots(false);
         true
     }
 
@@ -253,7 +274,170 @@ impl PopoverState {
         local_y_dip: f32,
     ) -> Option<WindowFanCardHit> {
         let m = self.shadow_margin_dip.max(0.0);
-        hit_test_window_fan_card_at(&self.content, local_x_dip - m, local_y_dip - m)
+        let lifts = self.window_fan_lifts_pos();
+        hit_test_window_fan_card_with_motion(
+            &self.content,
+            &lifts,
+            self.window_fan_top,
+            local_x_dip - m,
+            local_y_dip - m,
+        )
+    }
+
+    pub(crate) fn window_fan_lifts_pos(&self) -> Vec<f32> {
+        self.window_fan_lifts.iter().map(|s| s.pos).collect()
+    }
+
+    fn sync_window_fan_motion_slots(&mut self, reset_open: bool) {
+        let count = match &self.content {
+            PopoverContent::WindowFan { windows, .. } => windows.len().min(WINDOW_FAN_MAX_CARDS),
+            _ => 0,
+        };
+        if count == 0 {
+            self.window_fan_lifts.clear();
+            self.window_fan_hovered = None;
+            self.window_fan_top = None;
+            self.window_fan_last_step_now = 0.0;
+            self.window_fan_open.snap_to(1.0);
+            return;
+        }
+        if reset_open {
+            self.window_fan_hovered = None;
+            self.window_fan_top = None;
+            self.window_fan_last_step_now = 0.0;
+            self.window_fan_lifts = vec![AnalyticSpring1D::normalized(0.0); count];
+            if self.reduce_motion {
+                self.window_fan_open.snap_to(1.0);
+            } else {
+                self.window_fan_open.snap_to(0.0);
+                self.window_fan_open.retarget(1.0);
+            }
+        } else {
+            self.window_fan_lifts
+                .resize(count, AnalyticSpring1D::normalized(0.0));
+            if self.window_fan_hovered.is_some_and(|i| i >= count) {
+                self.window_fan_hovered = None;
+            }
+            if self.window_fan_top.is_some_and(|i| i >= count) {
+                self.window_fan_top = None;
+            }
+        }
+    }
+
+    /// Updates anti-oscillation hover focus inside an open [`PopoverContent::WindowFan`].
+    pub fn update_window_fan_pointer(
+        &mut self,
+        stage_x_dip: f32,
+        stage_y_dip: f32,
+        tx: Option<&mut Tx>,
+    ) -> bool {
+        let PopoverContent::WindowFan { ref windows, .. } = self.content else {
+            return false;
+        };
+        let visible = &windows[..windows.len().min(WINDOW_FAN_MAX_CARDS)];
+        if visible.is_empty() {
+            return false;
+        }
+        let layout = compute_window_fan_arc_layout(visible);
+        let lifts = self.window_fan_lifts_pos();
+        let next = hover_card_at(&layout, &lifts, self.window_fan_hovered, stage_x_dip, stage_y_dip);
+        if next == self.window_fan_hovered {
+            return false;
+        }
+        self.window_fan_hovered = next;
+        if let Some(i) = next {
+            self.window_fan_top = Some(i);
+        }
+        for (i, spring) in self.window_fan_lifts.iter_mut().enumerate() {
+            let target = if next == Some(i) { 1.0 } else { 0.0 };
+            spring.set_target_with_motion(target, self.reduce_motion);
+        }
+        self.window_fan_last_step_now = 0.0;
+        if let Some(t) = tx {
+            t.wake_after(std::time::Duration::ZERO);
+        }
+        true
+    }
+
+    /// Clears hover focus inside [`PopoverContent::WindowFan`] while letting elevated `top` settle.
+    pub fn clear_window_fan_hover(&mut self, tx: Option<&mut Tx>) -> bool {
+        if self.window_fan_hovered.is_none() {
+            return false;
+        }
+        self.window_fan_hovered = None;
+        for spring in &mut self.window_fan_lifts {
+            spring.set_target_with_motion(0.0, self.reduce_motion);
+        }
+        if self.reduce_motion {
+            self.window_fan_top = None;
+        }
+        if let Some(t) = tx {
+            t.wake_after(std::time::Duration::ZERO);
+        }
+        true
+    }
+
+    /// Snaps a specific fan card to its lifted & top-ordered hover state (for snapshot scenes).
+    pub fn snap_window_fan_hovered_for_scene(&mut self, idx: Option<usize>) {
+        self.snap_open_settled();
+        let count = self.window_fan_lifts.len();
+        let valid = idx.filter(|&i| i < count);
+        self.window_fan_hovered = valid;
+        self.window_fan_top = valid;
+        for (i, spring) in self.window_fan_lifts.iter_mut().enumerate() {
+            spring.snap_to(if valid == Some(i) { 1.0 } else { 0.0 });
+        }
+    }
+
+    pub(crate) fn step_window_fan_springs(&mut self, now: f64, fallback_dt: f32) -> (bool, bool) {
+        if !matches!(self.content, PopoverContent::WindowFan { .. }) {
+            return (false, false);
+        }
+        let open_moving = !self.window_fan_open.settled;
+        let lift_moving = self.window_fan_lifts.iter().any(|s| !s.settled);
+        if !open_moving && !lift_moving {
+            if self.window_fan_hovered.is_none()
+                && self
+                    .window_fan_top
+                    .is_some_and(|i| self.window_fan_lifts.get(i).is_none_or(|s| s.pos <= 0.005))
+            {
+                self.window_fan_top = None;
+                return (true, false);
+            }
+            return (false, false);
+        }
+        let step_dt = if self.window_fan_last_step_now > 0.0 && now > self.window_fan_last_step_now
+        {
+            (now - self.window_fan_last_step_now).clamp(1.0 / 360.0, 0.05) as f32
+        } else {
+            fallback_dt
+        };
+        let mut changed = false;
+        if open_moving {
+            changed |=
+                self.window_fan_open
+                    .step_with_motion(SPRING_WINDOW_FAN_OPEN, step_dt, self.reduce_motion);
+        }
+        for spring in &mut self.window_fan_lifts {
+            if !spring.settled {
+                changed |= spring.step_with_motion(SPRING_WINDOW_FAN_LIFT, step_dt, self.reduce_motion);
+            }
+        }
+        self.window_fan_last_step_now = now;
+        if self.window_fan_hovered.is_none()
+            && self
+                .window_fan_top
+                .is_some_and(|i| self.window_fan_lifts.get(i).is_none_or(|s| s.pos <= 0.005))
+        {
+            self.window_fan_top = None;
+            changed = true;
+        }
+        let still_active =
+            !self.window_fan_open.settled || self.window_fan_lifts.iter().any(|s| !s.settled);
+        if !still_active {
+            self.window_fan_last_step_now = 0.0;
+        }
+        (changed, still_active)
     }
 
     fn sync_window_fan_textures(&mut self) {
@@ -331,6 +515,10 @@ impl PopoverState {
         if reduce_motion {
             self.enter_scale.snap(1.0);
             self.content_opacity.snap(1.0);
+            self.window_fan_open.snap_to(1.0);
+            for (i, spring) in self.window_fan_lifts.iter_mut().enumerate() {
+                spring.snap_to(if self.window_fan_hovered == Some(i) { 1.0 } else { 0.0 });
+            }
         }
     }
 
@@ -357,6 +545,7 @@ impl PopoverState {
             PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
             PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
             PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
+            PopoverContent::Battery(bat) => self.locale = bat.locale,
             PopoverContent::AboutPc(about) => self.locale = about.locale,
             PopoverContent::VolumeHud { locale, .. } => self.locale = *locale,
             PopoverContent::DownloadsStack { is_zh, .. }
@@ -380,6 +569,7 @@ impl PopoverState {
         self.reset_cc_sheet_state(false);
         self.content = content;
         self.sync_window_fan_textures();
+        self.sync_window_fan_motion_slots(true);
         self.sync_notification_icons();
         self.is_open = true;
         self.open_generation = self.open_generation.wrapping_add(1);
@@ -390,6 +580,7 @@ impl PopoverState {
                 PopoverContent::ControlCenter(_)
                 | PopoverContent::NetworkMenu(_)
                 | PopoverContent::NotificationCenter(_)
+                | PopoverContent::Battery(_)
                 | PopoverContent::AboutPc(_) => PANEL_POP_INITIAL_SCALE,
                 PopoverContent::Menu { .. }
                 | PopoverContent::Tooltip(_)
@@ -411,6 +602,7 @@ impl PopoverState {
             PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
             PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
             PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
+            PopoverContent::Battery(bat) => self.locale = bat.locale,
             PopoverContent::AboutPc(about) => self.locale = about.locale,
             PopoverContent::VolumeHud { locale, .. } => self.locale = *locale,
             PopoverContent::DownloadsStack { is_zh, .. }
@@ -436,11 +628,14 @@ impl PopoverState {
         }
         self.content = content;
         self.sync_window_fan_textures();
+        self.sync_window_fan_motion_slots(true);
         self.sync_notification_icons();
         self.is_open = true;
         self.enter_scale.snap(1.0);
         self.enter_opacity.snap(1.0);
         self.content_opacity.snap(1.0);
+        self.window_fan_open.snap_to(1.0);
+        self.window_fan_last_step_now = 0.0;
     }
 
     /// Closes the popover and resets entrance/flash state.
@@ -512,6 +707,8 @@ impl PopoverState {
         self.enter_scale.snap(1.0);
         self.enter_opacity.snap(1.0);
         self.content_opacity.snap(1.0);
+        self.window_fan_open.snap_to(1.0);
+        self.window_fan_last_step_now = 0.0;
     }
 
     /// Updates Control Center metrics/media in-place when Control Center is already open without
@@ -556,6 +753,15 @@ impl PopoverState {
         }
     }
 
+    /// Updates the open [`PopoverContent::Battery`] payload in-place without re-triggering
+    /// the entrance animation.
+    pub fn update_battery_popover(&mut self, next: BatteryPopoverState) {
+        if matches!(self.content, PopoverContent::Battery(_)) {
+            self.locale = next.locale;
+            self.content = PopoverContent::Battery(next);
+        }
+    }
+
     /// Updates `self.locale` and synchronizes any open Control Center, Network Menu,
     /// Notification Center, About PC, or Volume HUD payload in-place.
     pub fn set_locale(&mut self, locale: UiLocale) {
@@ -564,6 +770,7 @@ impl PopoverState {
             PopoverContent::ControlCenter(cc) => cc.locale = locale,
             PopoverContent::NetworkMenu(net) => net.cc.locale = locale,
             PopoverContent::NotificationCenter(nc) => nc.locale = locale,
+            PopoverContent::Battery(bat) => bat.locale = locale,
             PopoverContent::AboutPc(about) => about.locale = locale,
             PopoverContent::VolumeHud { locale: loc, .. } => *loc = locale,
             PopoverContent::DownloadsStack { is_zh, .. }

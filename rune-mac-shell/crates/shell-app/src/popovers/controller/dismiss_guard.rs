@@ -39,7 +39,8 @@ fn build_menubar_dismiss_target(
             match kind {
                 MenuBarTriggerKind::Clock => (bar_w - 64.0).max(0.0),
                 MenuBarTriggerKind::ControlCenter => (bar_w - 150.0).max(0.0),
-                MenuBarTriggerKind::Network => (bar_w - 180.0).max(0.0),
+                MenuBarTriggerKind::Battery => (bar_w - 205.0).max(0.0),
+                MenuBarTriggerKind::Network => (bar_w - 245.0).max(0.0),
                 _ => 20.0,
             }
         }

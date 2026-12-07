@@ -26,6 +26,7 @@ pub mod launch_tx;
 pub mod live_window_capture;
 pub mod night_light;
 pub mod notifications;
+pub mod power_meter;
 pub mod power_mode;
 pub mod raii_handles;
 pub mod registry;
@@ -124,6 +125,10 @@ pub use notifications::{
     read_system_notifications_snapshot_on_mta, record_wpn_event_in_history,
     refresh_system_notifications_async, wpn_notification_to_system_item,
     wpn_notification_to_system_item_on_mta,
+};
+#[allow(unused_imports)]
+pub use power_meter::{
+    PowerMeterSample, flush_power_meter_async, read_power_meter_async, recent_power_meter_sample,
 };
 #[allow(unused_imports)]
 pub use power_mode::{

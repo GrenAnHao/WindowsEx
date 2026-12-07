@@ -954,6 +954,11 @@ pub fn accent_blue() -> Color {
     accent_blue_for(true)
 }
 
+/// Official macOS system amber (`#FF9F0A` Dark / `#E08600` Light) for low-battery & warning states.
+pub fn warning_amber_for(dark: bool) -> Color {
+    if dark { srgb_rgba(0xFF, 0x9F, 0x0A, 1.0) } else { srgb_rgba(0xE0, 0x86, 0x00, 1.0) }
+}
+
 /// Deterministic macOS-style gradient pair `(top, bottom)` for stylized fallback app icon tiles.
 pub fn fallback_tile_gradient(app_id: &str) -> (Color, Color) {
     type Rgb = (u8, u8, u8);

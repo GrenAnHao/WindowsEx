@@ -608,6 +608,7 @@ fn menubar_click_open_shadow_overlap_release_fast_dblclk_close_and_reopen() {
             MenuBarTriggerKind::WindowMenu => MenuSessionTrigger::Window,
             MenuBarTriggerKind::WorkspaceMenu => MenuSessionTrigger::Workspace,
             MenuBarTriggerKind::Network => MenuSessionTrigger::Network,
+            MenuBarTriggerKind::Battery => MenuSessionTrigger::Battery,
             MenuBarTriggerKind::ControlCenter => MenuSessionTrigger::ControlCenter,
             MenuBarTriggerKind::Clock => MenuSessionTrigger::NotificationCenter,
         };
@@ -642,6 +643,7 @@ fn menubar_click_open_shadow_overlap_release_fast_dblclk_close_and_reopen() {
                         MenuBarTriggerKind::WindowMenu => MenuSessionTrigger::Window,
                         MenuBarTriggerKind::WorkspaceMenu => MenuSessionTrigger::Workspace,
                         MenuBarTriggerKind::Network => MenuSessionTrigger::Network,
+                        MenuBarTriggerKind::Battery => MenuSessionTrigger::Battery,
                         MenuBarTriggerKind::ControlCenter => MenuSessionTrigger::ControlCenter,
                         MenuBarTriggerKind::Clock => MenuSessionTrigger::NotificationCenter,
                     }
@@ -993,4 +995,71 @@ fn notification_center_grouping_icons_expand_group_dismiss_and_clear_all_end_to_
     let after_clear = build_notification_center_state(rt);
     assert!(after_clear.items.is_empty());
     assert!(after_clear.expanded_groups.is_empty());
+}
+
+#[test]
+fn menubar_battery_popover_opens_switches_and_closes_cleanly() {
+    let h = build_test_harness("battery_popover");
+    let rt = &h.runtime;
+
+    let open_action = rt.handle_menu_session(MenuSessionEvent::PressMenuBarTrigger {
+        trigger: MenuSessionTrigger::Battery,
+    });
+    assert_eq!(
+        open_action,
+        MenuSessionAction::OpenPopover {
+            trigger: MenuSessionTrigger::Battery
+        }
+    );
+
+    handle_menubar_trigger(
+        MenuBarPopoverTrigger::Battery {
+            anchor_x_dip: 1720.0,
+        },
+        rt,
+        &h.popovers,
+        &h.spotlight,
+    );
+    assert!(rt.is_battery_popover_open());
+    assert!(!rt.is_control_center_open());
+    assert!(matches!(
+        h.popovers.lock().unwrap().active_content(),
+        Some(PopoverContent::Battery(_))
+    ));
+
+    let settle_action = rt.handle_menu_session(MenuSessionEvent::ReleasePointer {
+        on_menubar_trigger: Some(MenuSessionTrigger::Battery),
+        in_menubar: true,
+        popover_hit: None,
+    });
+    assert_eq!(
+        settle_action,
+        MenuSessionAction::SettleSticky {
+            trigger: MenuSessionTrigger::Battery
+        }
+    );
+
+    switch_menubar_menu_in_place(
+        MenuBarPopoverTrigger::ControlCenter {
+            anchor_x_dip: 1760.0,
+        },
+        rt,
+        &h.popovers,
+    );
+    assert!(rt.is_control_center_open());
+    assert!(!rt.is_battery_popover_open());
+
+    switch_menubar_menu_in_place(
+        MenuBarPopoverTrigger::Battery {
+            anchor_x_dip: 1720.0,
+        },
+        rt,
+        &h.popovers,
+    );
+    assert!(rt.is_battery_popover_open());
+    assert!(!rt.is_control_center_open());
+
+    h.popovers.lock().unwrap().close(rt);
+    assert!(!rt.is_battery_popover_open());
+    assert!(!h.popovers.lock().unwrap().is_open());
 }

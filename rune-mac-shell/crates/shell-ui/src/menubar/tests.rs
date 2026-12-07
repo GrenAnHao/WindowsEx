@@ -21,6 +21,8 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
         active_app_name: "Cursor".to_string(),
         clock_text: "11月26日 周四 10:31".to_string(),
         volume_percent: 65,
+        battery_percent: Some(84),
+        is_charging: false,
         memory_percent: 42,
         callbacks: MenuBarCallbacks {
             on_popover_trigger: Some(Arc::new(move |trig| {
@@ -51,6 +53,7 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
         ("menubar-shell-btn", MenuBarTriggerKind::AppleMenu),
         ("menubar-item-Window", MenuBarTriggerKind::WindowMenu),
         ("menubar-item-Workspace", MenuBarTriggerKind::WorkspaceMenu),
+        ("menubar-battery", MenuBarTriggerKind::Battery),
         ("menubar-control-center", MenuBarTriggerKind::ControlCenter),
         ("menubar-clock", MenuBarTriggerKind::Clock),
     ] {
@@ -87,6 +90,10 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
         1
     );
     assert_eq!(
+        menubar_trigger_rects_dip(MenuBarTriggerKind::Battery, 1210.0).len(),
+        1
+    );
+    assert_eq!(
         menubar_trigger_rects_dip(MenuBarTriggerKind::ControlCenter, 1250.0).len(),
         1
     );
@@ -94,6 +101,13 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
         menubar_trigger_rects_dip(MenuBarTriggerKind::Clock, 1380.0).len(),
         1
     );
+
+    // Clearing battery on desktops removes stale battery trigger hit rects.
+    rt.update(|st, _| {
+        st.battery_percent = None;
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(menubar_trigger_rects_dip(MenuBarTriggerKind::Battery, f32::NAN).is_empty());
 }
 
 #[test]
@@ -717,6 +731,9 @@ fn menubar_tray_tooltip_cross_icon_hard_hide_known_flyout_and_click_lock() {
 #[test]
 fn menubar_dual_stack_network_icon_respects_wifi_ethernet_offline_priority() {
     use crate::state::resolve_menubar_network_icon;
+    let _guard = MENUBAR_RECTS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     // Priority 1: Wi-Fi connected beats Ethernet -> Wi-Fi signal bars icon.
     assert_eq!(

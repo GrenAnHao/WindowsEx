@@ -55,6 +55,46 @@ impl ShellRuntime {
         self.is_notification_center_open.load(Ordering::Acquire)
     }
 
+    /// Publishes whether the MenuBar Battery popover is currently open.
+    #[inline]
+    pub fn set_battery_popover_open(&self, open: bool) {
+        self.is_battery_popover_open.store(open, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_battery_popover_open(&self) -> bool {
+        self.is_battery_popover_open.load(Ordering::Acquire)
+    }
+
+    /// Publishes whether a multi-window Dock fan overlay is currently open.
+    #[inline]
+    pub fn set_window_fan_open(&self, open: bool) {
+        self.is_window_fan_open.store(open, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_window_fan_open(&self) -> bool {
+        self.is_window_fan_open.load(Ordering::Acquire)
+    }
+
+    /// Stores the most recent hardware [`crate::os_services::PowerMeterSample`].
+    #[inline]
+    pub fn set_last_battery_sample(&self, sample: crate::os_services::PowerMeterSample) {
+        *self
+            .last_battery_sample
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(sample);
+    }
+
+    /// Reads the cached hardware [`crate::os_services::PowerMeterSample`], if available.
+    #[inline]
+    pub fn last_battery_sample(&self) -> Option<crate::os_services::PowerMeterSample> {
+        *self
+            .last_battery_sample
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Requests the background MTA status worker to refresh WinRT GSMTC media state immediately
     /// without ever blocking the STA UI thread.
     pub fn request_media_refresh(&self) {

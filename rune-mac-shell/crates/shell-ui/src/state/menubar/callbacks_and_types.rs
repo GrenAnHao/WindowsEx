@@ -93,6 +93,7 @@ pub struct MenuBarTriggerAnchors {
     pub volume_x: f32,
     pub mem_x: f32,
     pub network_x: f32,
+    pub battery_x: f32,
     pub control_center_x: f32,
     pub clock_x: f32,
 }
@@ -106,6 +107,7 @@ impl Default for MenuBarTriggerAnchors {
             volume_x: 1120.0,
             mem_x: 1190.0,
             network_x: 1218.0,
+            battery_x: 1282.0,
             control_center_x: 1248.0,
             clock_x: 1360.0,
         }

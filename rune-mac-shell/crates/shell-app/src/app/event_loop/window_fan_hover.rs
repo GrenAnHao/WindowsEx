@@ -37,8 +37,21 @@ pub(super) fn tick_window_fan_hover(ctx: &WindowFanTickCtx<'_>) -> bool {
             )
         })
         .unwrap_or((false, None));
-    let cursor_in_fan_card =
-        fan_card_rect.is_some_and(|r| ctx.cursor_opt.is_some_and(|(cx, cy)| r.contains(cx, cy)));
+    let cursor_in_fan_card = fan_card_rect.is_some_and(|r| {
+        ctx.cursor_opt.is_some_and(|(cx, cy)| {
+            if r.contains(cx, cy) {
+                return true;
+            }
+            // Keep open across the MacDock-style outer margin (`18 DIP`) and travel corridor
+            // between the hovered Dock icon and the bottom of the fanned card arc.
+            let slack = (18.0 * ctx.dock_scale).round() as i32;
+            let corridor_bottom = r.bottom + (40.0 * ctx.dock_scale).round() as i32;
+            cx >= r.left - slack
+                && cx <= r.right + slack
+                && cy >= r.top - slack
+                && cy <= corridor_bottom
+        })
+    });
     let fan_dwell_ms = u64::from(ctx.motion_cfg.tunables.dock_window_fan_dwell_ms);
     let fan_mon_ctx = hovered_fan_target.as_ref().map(|(_, mon_ctx)| *mon_ctx);
     let fan_slot = hovered_fan_target.map(|(slot, _)| slot);

@@ -1,23 +1,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Align, Anim, Color, El, Pixels, SurfaceFit, TextStyle, col, el, row, text};
+use rune::{Align, Color, El, Pixels, Shadow, SurfaceFit, TextStyle, col, el, row, text};
 
 use crate::colors::{
-    accent_blue, fallback_monogram, fallback_tile_gradient, fg_muted, fg_primary,
-    popover_card_active_fill, popover_card_border, popover_card_fill, popover_hover_fill,
-    srgb_rgba,
+    GlassMaterialVariant, accent_blue_for, fallback_monogram, fallback_tile_gradient,
+    glass_surface_gradient, warning_amber_for,
 };
-use crate::i18n::{I18nStrings, UiLocale};
+use crate::i18n::UiLocale;
 use crate::tokens::{
-    WINDOW_FAN_CARD_GAP_DIP, WINDOW_FAN_CARD_HEIGHT_DIP, WINDOW_FAN_CARD_MIN_WIDTH_DIP,
-    WINDOW_FAN_CARD_PAD_DIP, WINDOW_FAN_CARD_RADIUS_DIP, WINDOW_FAN_CARD_WIDTH_DIP,
-    WINDOW_FAN_HEADER_GAP_DIP, WINDOW_FAN_HEADER_HEIGHT_DIP, WINDOW_FAN_MAX_CARDS,
-    WINDOW_FAN_MAX_WIDTH_DIP, WINDOW_FAN_PADDING_DIP, WINDOW_FAN_THUMB_HEIGHT_DIP,
-    WINDOW_FAN_THUMB_RADIUS_DIP, WINDOW_FAN_TITLE_HEIGHT_DIP,
+    WINDOW_FAN_ARC_CORNER_RADIUS_DIP, WINDOW_FAN_ARC_TITLE_FADE_DIP, WINDOW_FAN_CARD_GAP_DIP,
+    WINDOW_FAN_CARD_MIN_WIDTH_DIP, WINDOW_FAN_CARD_WIDTH_DIP, WINDOW_FAN_MAX_CARDS,
+    WINDOW_FAN_MAX_WIDTH_DIP, WINDOW_FAN_PADDING_DIP,
 };
 
 use super::model::{PopoverState, RgbaImage};
+use super::window_fan_layout::{
+    FanCardPose, WindowFanArcLayout, animated_card_pose, compute_window_fan_arc_layout,
+};
 
 /// Canonical action ID prefix emitted when a card inside [`PopoverContent::WindowFan`] is clicked
 /// and no dedicated `on_window_fan_select` callback is installed (`"window_fan:select:<hwnd>:<0|1>"`).
@@ -51,16 +51,18 @@ pub fn parse_window_fan_action(action_id: &str) -> Option<WindowFanSelectAction>
 /// is clicked so `shell-app` activates visible windows or Genie-restores minimized windows.
 pub type WindowFanSelectCallback = Arc<dyn Fn(isize, bool) + Send + Sync>;
 
-/// One preview card rendered inside a [`PopoverContent::WindowFan`] flyout.
+/// One preview card rendered inside a [`PopoverContent::WindowFan`] arc flyout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowFanCard {
     pub hwnd: isize,
     pub title: String,
     pub is_active: bool,
     pub is_minimized: bool,
-    /// Optional downscaled window preview thumbnail (`<= 220x140 px`, straight-alpha RGBA8).
+    /// Optional clamped `height / width * 1000` aspect ratio measured from live window bounds.
+    pub aspect_ratio_milli: Option<u16>,
+    /// Optional downscaled window preview thumbnail (straight-alpha RGBA8).
     pub thumbnail: Option<RgbaImage>,
-    /// Optional application icon bitmap shown as a clean centered fallback when `thumbnail` is `None`.
+    /// Optional application icon bitmap shown centered when `thumbnail` is `None`.
     pub app_icon: Option<RgbaImage>,
 }
 
@@ -72,9 +74,19 @@ impl WindowFanCard {
             title: title.into(),
             is_active,
             is_minimized,
+            aspect_ratio_milli: None,
             thumbnail: None,
             app_icon: None,
         }
+    }
+
+    /// Sets the locked card aspect ratio (`height / width`) so async thumbnails never jump layout.
+    pub fn with_aspect_ratio(mut self, aspect_h_over_w: f32) -> Self {
+        if aspect_h_over_w.is_finite() && aspect_h_over_w > 0.1 {
+            let clamped = aspect_h_over_w.clamp(0.50, 0.78);
+            self.aspect_ratio_milli = Some((clamped * 1000.0).round() as u16);
+        }
+        self
     }
 
     /// Attaches a downscaled straight-alpha RGBA8 window preview thumbnail.
@@ -100,312 +112,295 @@ pub struct WindowFanCardHit {
     pub rect_dip: [f32; 4],
 }
 
-/// Computes the horizontal width (DIPs) of each card in a Window Fan flyout hosting `card_count`
-/// visible cards (`1..=WINDOW_FAN_MAX_CARDS`), compressing gracefully above 5 cards so 8 cards fit
-/// cleanly within `WINDOW_FAN_MAX_WIDTH_DIP`.
+/// Legacy width helper retained for callers/tests querying compact strip width bounds.
 #[inline]
 pub fn compute_window_fan_card_width_dip(card_count: usize) -> f32 {
     let n = card_count.clamp(1, WINDOW_FAN_MAX_CARDS);
-    let max_inner_w =
-        WINDOW_FAN_MAX_WIDTH_DIP - WINDOW_FAN_PADDING_DIP * 2.0 - (n.saturating_sub(1) as f32) * WINDOW_FAN_CARD_GAP_DIP;
-    let fitted = (max_inner_w / n as f32).floor();
-    fitted.clamp(WINDOW_FAN_CARD_MIN_WIDTH_DIP, WINDOW_FAN_CARD_WIDTH_DIP)
+    let max_inner_w = WINDOW_FAN_MAX_WIDTH_DIP
+        - WINDOW_FAN_PADDING_DIP * 2.0
+        - (n.saturating_sub(1) as f32) * WINDOW_FAN_CARD_GAP_DIP;
+    (max_inner_w / n as f32)
+        .floor()
+        .clamp(WINDOW_FAN_CARD_MIN_WIDTH_DIP, WINDOW_FAN_CARD_WIDTH_DIP)
 }
 
-struct WindowFanPalette {
-    primary: Color,
-    muted: Color,
-    hover_bg: Color,
-    card_bg: Color,
-    card_border: Color,
+pub(super) struct WindowFanRenderCtx<'a> {
+    pub app_id: &'a str,
+    pub app_name: &'a str,
+    pub thumbs: &'a HashMap<isize, Pixels>,
+    pub icons: &'a HashMap<isize, Pixels>,
+    pub is_zh: bool,
+    pub dark: bool,
+    pub reduce_transparency: bool,
+    pub open_t: f32,
+    pub hovered_idx: Option<usize>,
+    pub top_idx: Option<usize>,
+    pub lifts: &'a [f32],
 }
 
-struct WindowFanCardInputs<'a> {
-    app_id: &'a str,
-    app_name: &'a str,
-    card_w: f32,
-    thumb_w: f32,
-    thumbs: &'a HashMap<isize, Pixels>,
-    icons: &'a HashMap<isize, Pixels>,
-    is_zh: bool,
-    dark: bool,
-}
-
-fn render_window_fan_header(
-    app_name: &str,
-    total_windows: usize,
-    locale: UiLocale,
-    primary: Color,
-    muted: Color,
-) -> El {
-    row()
-        .key("window-fan-header")
-        .w_full()
-        .h(WINDOW_FAN_HEADER_HEIGHT_DIP)
-        .px(4.0)
-        .center_y()
-        .child(
-            text(app_name)
-                .key("window-fan-app-name")
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0)
-                .font(TextStyle::new(12.5, 650.0))
-                .color(primary),
-        )
-        .child(
-            text(locale.format_window_count(total_windows))
-                .key("window-fan-count")
-                .font(TextStyle::new(11.0, 560.0).features("'tnum' 1"))
-                .color(muted),
-        )
-}
-
-fn render_window_fan_preview_well(
+fn card_inner_surface(
     idx: usize,
     card: &WindowFanCard,
-    inputs: &WindowFanCardInputs<'_>,
-    strings: &I18nStrings,
+    pose: &FanCardPose,
+    ctx: &WindowFanRenderCtx<'_>,
 ) -> El {
-    let hwnd = card.hwnd;
-    let is_minimized = card.is_minimized;
-    let is_active = card.is_active;
-    let dark = inputs.dark;
-
-    // Preview surface: downscaled thumbnail if available, else clean macOS window chrome + app icon fallback.
-    let mut preview_well = el()
+    let (bg_top, bg_bot) = glass_surface_gradient(GlassMaterialVariant::Regular, ctx.dark, true);
+    let mut inner = el()
         .key(format!("window-fan-thumb-{idx}"))
-        .size(inputs.thumb_w, WINDOW_FAN_THUMB_HEIGHT_DIP)
-        .radius(WINDOW_FAN_THUMB_RADIUS_DIP)
-        .clip_rounded(WINDOW_FAN_THUMB_RADIUS_DIP)
-        .fill(if dark {
-            srgb_rgba(14, 16, 22, 0.72)
-        } else {
-            srgb_rgba(235, 238, 244, 0.85)
-        })
-        .border(1.0, Color::WHITE.alpha(if dark { 0.08 } else { 0.35 }));
+        .w_full()
+        .h_full()
+        .radius(WINDOW_FAN_ARC_CORNER_RADIUS_DIP)
+        .clip_rounded(WINDOW_FAN_ARC_CORNER_RADIUS_DIP)
+        .gradient(bg_top, bg_bot);
 
-    if let Some(thumb_px) = inputs.thumbs.get(&hwnd) {
+    if let Some(thumb_px) = ctx.thumbs.get(&card.hwnd) {
         let img = el()
             .key(format!("window-fan-thumb-img-{idx}"))
             .w_full()
             .h_full()
-            .pixels_fit(thumb_px, SurfaceFit::Fit)
-            .surface_anchor(Align::Center, Align::Center)
-            .opacity(if is_minimized { 0.72 } else { 1.0 });
-        preview_well = preview_well.child(img);
+            .pixels_fit(thumb_px, SurfaceFit::Fill)
+            .surface_anchor(Align::Center, Align::Start)
+            .opacity(if card.is_minimized { 0.80 } else { 1.0 });
+        inner = inner.child(img);
     } else {
-        let fallback_icon = if let Some(icon_px) = inputs.icons.get(&hwnd) {
+        let fallback_icon = if let Some(icon_px) = ctx.icons.get(&card.hwnd) {
             el().key(format!("window-fan-fallback-icon-{idx}"))
-                .size(40.0, 40.0)
+                .size(44.0, 44.0)
                 .pixels_fit(icon_px, SurfaceFit::Fit)
                 .surface_anchor(Align::Center, Align::Center)
         } else {
-            let (top, bottom) = fallback_tile_gradient(inputs.app_id);
-            let letter = fallback_monogram(inputs.app_name, inputs.app_id);
+            let (top, bottom) = fallback_tile_gradient(ctx.app_id);
+            let letter = fallback_monogram(ctx.app_name, ctx.app_id);
             el().key(format!("window-fan-fallback-monogram-{idx}"))
-                .size(40.0, 40.0)
+                .size(44.0, 44.0)
                 .center()
-                .radius(9.0)
+                .radius(10.0)
                 .continuous_corners()
                 .gradient(top, bottom)
                 .border_gradient(1.0, Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.06))
                 .child(
                     text(letter)
-                        .font(TextStyle::new(18.0, 680.0))
+                        .font(TextStyle::new(20.0, 680.0))
                         .color(Color::WHITE.alpha(0.95)),
                 )
         };
-        let traffic_dots = row()
-            .absolute(6.0, 6.0)
-            .gap(4.0)
-            .child(el().size(4.5, 4.5).radius(2.25).fill(srgb_rgba(255, 95, 86, 0.78)))
-            .child(el().size(4.5, 4.5).radius(2.25).fill(srgb_rgba(255, 189, 46, 0.78)))
-            .child(el().size(4.5, 4.5).radius(2.25).fill(srgb_rgba(40, 205, 65, 0.78)));
-        preview_well = preview_well
-            .child(traffic_dots)
-            .child(
-                el().w_full()
-                    .h_full()
-                    .center()
-                    .opacity(if is_minimized { 0.74 } else { 0.96 })
-                    .child(fallback_icon),
-            );
-    }
-
-    // Active / Minimized visual distinction pill anchored in top-right of preview well.
-    if is_active {
-        preview_well = preview_well.child(
-            row()
-                .key(format!("window-fan-badge-active-{idx}"))
-                .absolute(inputs.thumb_w - 42.0, 5.0)
-                .w(37.0)
-                .h(16.0)
+        inner = inner.child(
+            el().w_full()
+                .h_full()
+                .pb(18.0)
                 .center()
-                .radius(8.0)
-                .fill(accent_blue().alpha(0.92))
-                .child(
-                    text(strings.window_fan_active)
-                        .font(TextStyle::new(9.5, 660.0))
-                        .color(Color::WHITE),
-                ),
-        );
-    } else if is_minimized {
-        let badge_w = if inputs.is_zh { 48.0 } else { 56.0 };
-        preview_well = preview_well.child(
-            row()
-                .key(format!("window-fan-badge-min-{idx}"))
-                .absolute((inputs.thumb_w - badge_w - 5.0).max(4.0), 5.0)
-                .w(badge_w)
-                .h(16.0)
-                .center()
-                .radius(8.0)
-                .fill(srgb_rgba(32, 34, 42, 0.86))
-                .border(1.0, Color::WHITE.alpha(0.18))
-                .child(
-                    text(strings.window_fan_minimized)
-                        .font(TextStyle::new(9.5, 600.0))
-                        .color(srgb_rgba(255, 204, 88, 0.96)),
-                ),
+                .opacity(if card.is_minimized { 0.72 } else { 0.96 })
+                .child(fallback_icon),
         );
     }
 
-    preview_well
-}
-
-fn render_window_fan_card(
-    idx: usize,
-    card: &WindowFanCard,
-    inputs: &WindowFanCardInputs<'_>,
-    palette: &WindowFanPalette,
-    strings: &I18nStrings,
-) -> El {
-    let hwnd = card.hwnd;
-    let is_minimized = card.is_minimized;
-    let is_active = card.is_active;
+    let locale = if ctx.is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
+    let strings = locale.strings();
     let title_label = if card.title.trim().is_empty() {
         strings.window_fan_untitled
     } else {
         card.title.as_str()
     };
 
-    let preview_well = render_window_fan_preview_well(idx, card, inputs, strings);
-
-    let title_row = row()
-        .w_full()
-        .h(WINDOW_FAN_TITLE_HEIGHT_DIP)
-        .px(2.0)
-        .gap(5.0)
-        .center_y()
-        .children(is_active.then(|| {
-            el().size(5.0, 5.0)
-                .radius(2.5)
-                .fill(accent_blue())
-        }))
+    // Bottom dark gradient scrim + centered window title (MacDock fan style).
+    let title_scrim = el()
+        .key(format!("window-fan-scrim-{idx}"))
+        .absolute(0.0, (pose.height - WINDOW_FAN_ARC_TITLE_FADE_DIP).max(0.0))
+        .size(pose.width, WINDOW_FAN_ARC_TITLE_FADE_DIP)
+        .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.78))
         .child(
-            text(title_label)
-                .key(format!("window-fan-title-{idx}"))
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0)
-                .font(TextStyle::new(11.5, if is_active { 620.0 } else { 520.0 }))
-                .color(if is_minimized { palette.muted } else { palette.primary }),
+            row()
+                .w_full()
+                .h_full()
+                .px(10.0)
+                .pt(14.0)
+                .center()
+                .child(
+                    text(title_label)
+                        .key(format!("window-fan-title-{idx}"))
+                        .truncate()
+                        .font(TextStyle::new(12.0, if card.is_active { 660.0 } else { 580.0 }))
+                        .color(Color::WHITE.alpha(if card.is_minimized { 0.84 } else { 0.98 })),
+                ),
         );
+    inner = inner.child(title_scrim);
 
-    let border_color = if is_active {
-        accent_blue().alpha(0.88)
+    // Subtle status pill in top-right (preserves active/minimized visual distinction & test keys).
+    if card.is_active {
+        inner = inner.child(
+            row()
+                .key(format!("window-fan-badge-active-{idx}"))
+                .absolute((pose.width - 43.0).max(6.0), 6.0)
+                .w(37.0)
+                .h(16.0)
+                .center()
+                .radius(8.0)
+                .fill(accent_blue_for(ctx.dark).alpha(0.92))
+                .child(
+                    text(strings.window_fan_active)
+                        .font(TextStyle::new(9.5, 660.0))
+                        .color(Color::WHITE),
+                ),
+        );
+    } else if card.is_minimized {
+        let badge_w = if ctx.is_zh { 48.0 } else { 56.0 };
+        inner = inner.child(
+            row()
+                .key(format!("window-fan-badge-min-{idx}"))
+                .absolute((pose.width - badge_w - 6.0).max(6.0), 6.0)
+                .w(badge_w)
+                .h(16.0)
+                .center()
+                .radius(8.0)
+                .fill(Color::BLACK.alpha(0.76))
+                .border(1.0, Color::WHITE.alpha(0.22))
+                .child(
+                    text(strings.window_fan_minimized)
+                        .font(TextStyle::new(9.5, 620.0))
+                        .color(warning_amber_for(true)),
+                ),
+        );
+    }
+
+    inner
+}
+
+fn render_arc_fan_card(
+    idx: usize,
+    total_cards: usize,
+    card: &WindowFanCard,
+    layout: &WindowFanArcLayout,
+    ctx: &WindowFanRenderCtx<'_>,
+) -> El {
+    let lift = ctx.lifts.get(idx).copied().unwrap_or(0.0);
+    let (pose, alpha) = animated_card_pose(layout, idx, ctx.open_t, lift);
+    let left = pose.center_x - pose.width * 0.5;
+    let top = pose.center_y - pose.height;
+    let is_hovered = ctx.hovered_idx == Some(idx);
+    let is_top = ctx.top_idx == Some(idx);
+
+    let locale = if ctx.is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
+    let strings = locale.strings();
+    let title_label = if card.title.trim().is_empty() {
+        strings.window_fan_untitled
     } else {
-        palette.card_border
+        card.title.as_str()
     };
-    let border_w = if is_active { 1.5 } else { 1.0 };
+
+    let (border_w, border_color) = if is_hovered {
+        (1.5, accent_blue_for(ctx.dark).alpha(0.96))
+    } else if card.is_active {
+        (1.25, accent_blue_for(ctx.dark).alpha(0.76))
+    } else if ctx.reduce_transparency {
+        (
+            1.25,
+            if ctx.dark {
+                Color::WHITE.alpha(0.32)
+            } else {
+                Color::BLACK.alpha(0.28)
+            },
+        )
+    } else if ctx.dark {
+        (1.0, Color::WHITE.alpha(0.20))
+    } else {
+        (1.0, Color::BLACK.alpha(0.14))
+    };
+
+    let theme_shadow = if ctx.dark { 1.0 } else { 0.72 };
+    let amb_y = 5.0 + 4.0 * lift;
+    let amb_blur = 8.0 + 4.0 * lift;
+    let amb_alpha = (0.28 + 0.14 * lift) * theme_shadow;
+    let con_alpha = (0.14 + 0.06 * lift) * theme_shadow;
+
+    let hwnd = card.hwnd;
+    let is_minimized = card.is_minimized;
+    let z_order = if is_top {
+        (total_cards + 10) as i16
+    } else {
+        idx as i16
+    };
 
     col()
         .key(format!("window-fan-card-{idx}"))
         .role("button")
         .label(title_label.to_string())
-        .size(inputs.card_w, WINDOW_FAN_CARD_HEIGHT_DIP)
-        .padding(WINDOW_FAN_CARD_PAD_DIP)
-        .gap(6.0)
-        .radius(WINDOW_FAN_CARD_RADIUS_DIP)
+        .absolute(left, top)
+        .size(pose.width, pose.height)
+        .origin(0.5, 1.0)
+        .rotate(pose.angle_deg.to_radians())
+        .scale(pose.scale)
+        .opacity(alpha)
+        .paint_order(z_order)
+        .radius(WINDOW_FAN_ARC_CORNER_RADIUS_DIP)
         .continuous_corners()
-        .fill(if is_active {
-            popover_card_active_fill(inputs.dark)
-        } else {
-            palette.card_bg
-        })
         .border(border_w, border_color)
-        .hover(palette.hover_bg)
+        .box_shadow(Shadow::core_animation(
+            0.0,
+            amb_y,
+            amb_blur,
+            Color::BLACK.alpha(amb_alpha),
+        ))
+        .box_shadow(Shadow::core_animation(
+            0.0,
+            1.5,
+            2.5,
+            Color::BLACK.alpha(con_alpha),
+        ))
         .hit()
         .on_press(move |state: &mut PopoverState| {
             state.emit_window_fan_select(hwnd, is_minimized);
         })
-        .child(preview_well)
-        .child(title_row)
+        .child(card_inner_surface(idx, card, &pose, ctx))
 }
 
 pub(super) fn window_fan_body(
+    s: &PopoverState,
     app_id: &str,
     app_name: &str,
     windows: &[WindowFanCard],
-    thumbs: &HashMap<isize, Pixels>,
-    icons: &HashMap<isize, Pixels>,
     is_zh: bool,
     dark: bool,
 ) -> El {
-    let locale = if is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
-    let strings = locale.strings();
-    let palette = WindowFanPalette {
-        primary: fg_primary(dark),
-        muted: fg_muted(dark),
-        hover_bg: popover_hover_fill(dark),
-        card_bg: popover_card_fill(dark),
-        card_border: popover_card_border(dark),
-    };
     let visible = &windows[..windows.len().min(WINDOW_FAN_MAX_CARDS)];
-    let card_w = compute_window_fan_card_width_dip(visible.len());
-    let thumb_w = (card_w - WINDOW_FAN_CARD_PAD_DIP * 2.0).max(40.0);
-    let inputs = WindowFanCardInputs {
+    let layout = compute_window_fan_arc_layout(visible);
+    let ctx = WindowFanRenderCtx {
         app_id,
         app_name,
-        card_w,
-        thumb_w,
-        thumbs,
-        icons,
+        thumbs: &s.window_fan_thumbs,
+        icons: &s.window_fan_icons,
         is_zh,
         dark,
+        reduce_transparency: s.reduce_transparency,
+        open_t: if matches!(s.content, super::model::PopoverContent::WindowFan { .. }) {
+            s.window_fan_open.pos
+        } else {
+            1.0
+        },
+        hovered_idx: s.window_fan_hovered,
+        top_idx: s.window_fan_top,
+        lifts: &s.window_fan_lifts_pos(),
     };
 
-    let header = render_window_fan_header(
-        app_name,
-        windows.len(),
-        locale,
-        palette.primary,
-        palette.muted,
-    );
-
-    let mut cards_row = row()
-        .key("window-fan-cards")
-        .w_full()
-        .h(WINDOW_FAN_CARD_HEIGHT_DIP)
-        .gap(WINDOW_FAN_CARD_GAP_DIP)
-        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
+    let mut stage = el()
+        .key("popover-window-fan")
+        .size(layout.stage_w, layout.stage_h)
+        .on_pointer_move_local(|state: &mut PopoverState, ev, tx| {
+            state.update_window_fan_pointer(ev.x, ev.y, Some(tx));
+        })
+        .on_hover_change(|state: &mut PopoverState, inside, tx| {
+            if !inside {
+                state.clear_window_fan_hover(Some(tx));
+            }
+        });
 
     for (idx, card) in visible.iter().enumerate() {
-        cards_row = cards_row.child(render_window_fan_card(
+        stage = stage.child(render_arc_fan_card(
             idx,
+            visible.len(),
             card,
-            &inputs,
-            &palette,
-            strings,
+            &layout,
+            &ctx,
         ));
     }
-
-    col()
-        .key("popover-window-fan")
-        .w_full()
-        .h_full()
-        .padding(WINDOW_FAN_PADDING_DIP)
-        .gap(WINDOW_FAN_HEADER_GAP_DIP)
-        .child(header)
-        .child(cards_row)
+    stage
 }

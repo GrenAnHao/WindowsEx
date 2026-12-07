@@ -78,7 +78,7 @@ fn dispatch_os_service_event(
                 .unwrap_or_else(|e| e.into_inner()) = devices;
             push_control_center_update_if_open(rt, pop);
         }
-        OsServiceEvent::PowerChanged(pwr) => handle_power_changed(pwr, rt),
+        OsServiceEvent::PowerChanged(pwr) => handle_power_changed(pwr, rt, pop),
         OsServiceEvent::NetworkChanged(net) => handle_network_changed(net, rt, pop),
         OsServiceEvent::EthernetChanged(eth) => {
             *rt.last_ethernet_status
@@ -181,7 +181,11 @@ fn handle_audio_changed(
     }
 }
 
-fn handle_power_changed(pwr: PowerStatusSnapshot, rt: &Arc<ShellRuntime>) {
+fn handle_power_changed(
+    pwr: PowerStatusSnapshot,
+    rt: &Arc<ShellRuntime>,
+    pop: &Arc<Mutex<PopoverController>>,
+) {
     let battery_pct = if pwr.has_battery {
         pwr.battery_percent
     } else {
@@ -210,6 +214,9 @@ fn handle_power_changed(pwr: PowerStatusSnapshot, rt: &Arc<ShellRuntime>) {
         }
     });
     rt.wake_all_menubar_surfaces();
+    if rt.is_battery_popover_open() {
+        crate::popovers::kickoff_battery_popover_refresh(rt, pop);
+    }
 }
 
 fn handle_network_changed(
