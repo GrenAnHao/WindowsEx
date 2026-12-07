@@ -27,7 +27,8 @@ use crate::tokens::{
 };
 
 const REDUCE_MOTION_FADE_SECS: f32 = (REDUCE_MOTION_MAX_FADE_MS as f32) / 1000.0;
-const FRAME_INTERVAL_SECS: f64 = 1.0 / 120.0;
+/// Analytic spring integration sub-step ceiling (`1/240 s`).
+const SPRING_SUBSTEP_CAP_SECS: f32 = 1.0 / 240.0;
 
 /// Lifecycle phase of the bottom Home Indicator capsule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -409,14 +410,14 @@ impl HomeIndicatorState {
                     }
                     return HomeIndicatorTickResult {
                         visual_changed: visual_changed || dt == 0.0,
-                        next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+                        next_wake: Some(Duration::ZERO),
                     };
                 }
 
                 // Sub-step analytic spring cleanly even if caller passes a coarse delta.
                 self.phase_elapsed_secs += dt;
                 let mut rem = dt.min(0.25);
-                let step_cap = 1.0 / 120.0;
+                let step_cap = SPRING_SUBSTEP_CAP_SECS;
                 while rem > 1e-6 {
                     let sub = rem.min(step_cap);
                     rem -= sub;
@@ -458,7 +459,7 @@ impl HomeIndicatorState {
 
                 HomeIndicatorTickResult {
                     visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+                    next_wake: Some(Duration::ZERO),
                 }
             }
             HomeIndicatorPhase::ActiveHold => {
@@ -476,7 +477,7 @@ impl HomeIndicatorState {
                     }
                     return HomeIndicatorTickResult {
                         visual_changed: true,
-                        next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+                        next_wake: Some(Duration::ZERO),
                     };
                 }
                 let rem = (HOME_INDICATOR_IDLE_DELAY_SECS - self.phase_elapsed_secs).max(0.01);
@@ -511,7 +512,7 @@ impl HomeIndicatorState {
                 }
                 HomeIndicatorTickResult {
                     visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+                    next_wake: Some(Duration::ZERO),
                 }
             }
             HomeIndicatorPhase::WakeMorphing => {
@@ -547,7 +548,7 @@ impl HomeIndicatorState {
                 }
                 HomeIndicatorTickResult {
                     visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+                    next_wake: Some(Duration::ZERO),
                 }
             }
             HomeIndicatorPhase::ImmersiveHiding => {
@@ -573,7 +574,7 @@ impl HomeIndicatorState {
                 }
                 HomeIndicatorTickResult {
                     visual_changed: visual_changed || dt == 0.0,
-                    next_wake: Some(Duration::from_secs_f64(FRAME_INTERVAL_SECS)),
+                    next_wake: Some(Duration::ZERO),
                 }
             }
         }
@@ -591,16 +592,20 @@ fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t.clamp(0.0, 1.0)
 }
 
-/// Frame poll hook for [`HomeIndicatorState`]: drives 120 Hz spring/morph frames while in
-/// motion, sleeps at **0 fps** during the `2.5 s` active hold until dim time, and stops all
-/// wakeups once settled or hidden.
+/// Frame poll hook for [`HomeIndicatorState`]: drives native display-refresh frames while in
+/// motion (`tx.wake_after(Duration::ZERO)`), sleeps at **0 fps** during the `2.5 s` active hold
+/// until dim time, and stops all wakeups once settled or hidden.
 pub fn home_indicator_poll(s: &mut HomeIndicatorState, now: f64, tx: &mut Tx) -> bool {
     let res = s.tick_at(now);
     if res.visual_changed {
         tx.instant();
     }
     if let Some(wake_after) = res.next_wake {
-        tx.wake_at(now + wake_after.as_secs_f64().max(FRAME_INTERVAL_SECS));
+        if wake_after.is_zero() {
+            tx.wake_after(Duration::ZERO);
+        } else {
+            tx.wake_at(now + wake_after.as_secs_f64());
+        }
     }
     res.visual_changed
 }

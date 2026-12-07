@@ -25,6 +25,7 @@ pub mod hit_test;
 pub mod home_indicator;
 pub mod hotkey;
 pub mod popover;
+pub mod timer;
 pub mod toast_banner;
 pub mod window_style;
 
@@ -76,6 +77,10 @@ pub use popover::{
     should_dismiss_outside_click_rects, show_popover_window, show_popover_window_with_margin,
     show_popover_window_with_regions, show_spotlight_window, show_spotlight_window_with_margin,
     show_volume_hud_window, show_volume_hud_window_with_margin,
+};
+pub use timer::{
+    HighResTimerPeriodGuard, HighResWaitTimer, MAX_REFRESH_PERIOD_S, MIN_REFRESH_PERIOD_S,
+    active_timer_period_ref_count, query_monitor_refresh_period_s,
 };
 pub use toast_banner::{
     CursorMonitorInfo, TOAST_BANNER_DEFAULT_CORNER_RADIUS_DIP,

@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_WINDOWPOSCHANGED,
 };
 
+use crate::timer::HighResTimerPeriodGuard;
 use crate::window_style::{get_hwnd_dpi_scale, validate_hwnd};
 use crate::{CompositorError, Result};
 
@@ -157,6 +158,7 @@ pub(super) struct SubclassState {
     cached_dpi_scale_bits: AtomicU32,
     tracking_mouse_leave: AtomicBool,
     anim_timer_active: AtomicBool,
+    anim_timer_period: Mutex<Option<HighResTimerPeriodGuard>>,
     state_update_pending: AtomicBool,
     pointer_drag_capturing: AtomicBool,
     is_repositioning_hwnd: Arc<AtomicBool>,
@@ -523,6 +525,7 @@ impl ClickThroughSubclass {
             cached_dpi_scale_bits: AtomicU32::new(initial_scale.to_bits()),
             tracking_mouse_leave: AtomicBool::new(false),
             anim_timer_active: AtomicBool::new(false),
+            anim_timer_period: Mutex::new(None),
             state_update_pending: AtomicBool::new(false),
             pointer_drag_capturing: AtomicBool::new(false),
             is_repositioning_hwnd: Arc::new(AtomicBool::new(false)),
@@ -685,16 +688,26 @@ impl ClickThroughSubclass {
         }
     }
 
-    /// Starts or stops the repeating `8ms` Dock animation frame timer (`DOCK_ANIM_TIMER_ID`).
+    /// Starts or stops the repeating `8ms` Dock animation frame timer (`DOCK_ANIM_TIMER_ID`),
+    /// holding an on-demand `1 ms` [`HighResTimerPeriodGuard`] strictly while active so Win32
+    /// `SetTimer` is never quantized down to the default `15.625 ms` (64 Hz) clock tick.
     pub fn set_anim_timer_active(&self, active: bool) {
         if active {
             if self.state.detached.load(Ordering::Acquire)
                 || unsafe { !IsWindow(Some(self.hwnd)).as_bool() }
             {
                 self.state.anim_timer_active.store(false, Ordering::Release);
+                if let Ok(mut guard) = self.state.anim_timer_period.lock() {
+                    *guard = None;
+                }
                 return;
             }
             if !self.state.anim_timer_active.swap(true, Ordering::AcqRel) {
+                if let Ok(mut guard) = self.state.anim_timer_period.lock()
+                    && guard.is_none()
+                {
+                    *guard = Some(HighResTimerPeriodGuard::acquire());
+                }
                 let timer = unsafe {
                     SetTimer(
                         Some(self.hwnd),
@@ -705,13 +718,19 @@ impl ClickThroughSubclass {
                 };
                 if timer == 0 {
                     self.state.anim_timer_active.store(false, Ordering::Release);
+                    if let Ok(mut guard) = self.state.anim_timer_period.lock() {
+                        *guard = None;
+                    }
                 }
             }
-        } else if self.state.anim_timer_active.swap(false, Ordering::AcqRel)
-            && unsafe { IsWindow(Some(self.hwnd)).as_bool() }
-        {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), DOCK_ANIM_TIMER_ID);
+        } else if self.state.anim_timer_active.swap(false, Ordering::AcqRel) {
+            if let Ok(mut guard) = self.state.anim_timer_period.lock() {
+                *guard = None;
+            }
+            if unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), DOCK_ANIM_TIMER_ID);
+                }
             }
         }
     }
@@ -911,6 +930,9 @@ impl Drop for ClickThroughSubclass {
             return;
         }
         self.state.anim_timer_active.store(false, Ordering::Release);
+        if let Ok(mut guard) = self.state.anim_timer_period.lock() {
+            *guard = None;
+        }
         // SAFETY: `RemoveWindowSubclass` is safe on a live HWND; checking `IsWindow` first avoids
         // calling into comctl32 for an already-destroyed HWND.
         let removed = unsafe {
@@ -1609,6 +1631,9 @@ unsafe extern "system" fn subclass_proc(
                     let cb = (*state_ptr).take_drag_cancel_hook();
                     (*state_ptr).clear_hooks();
                     (*state_ptr).anim_timer_active.store(false, Ordering::Release);
+                    if let Ok(mut guard) = (*state_ptr).anim_timer_period.lock() {
+                        *guard = None;
+                    }
                     if (*state_ptr).file_drop_enabled.load(Ordering::Acquire) {
                         DragAcceptFiles(hwnd, false);
                     }

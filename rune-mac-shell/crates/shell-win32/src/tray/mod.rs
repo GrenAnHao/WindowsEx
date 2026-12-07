@@ -351,5 +351,15 @@ pub(crate) use types::decode_image_bytes_wic;
 #[allow(unused_imports)]
 pub(crate) use uia::tray_uia_label_matches;
 
+/// Returns `true` when `file_name_lower` belongs to the WindowsEx shell executable itself,
+/// covering both source/dev builds (`shell-app.exe`) and branded release executables
+/// (`WindowsEx.exe` / `WindowsEx-*.exe`).
+#[inline]
+pub(super) fn is_self_shell_exe(file_name_lower: &str) -> bool {
+    file_name_lower == "shell-app.exe"
+        || file_name_lower == "windowsex.exe"
+        || (file_name_lower.starts_with("windowsex-") && file_name_lower.ends_with(".exe"))
+}
+
 #[cfg(test)]
 mod tests;

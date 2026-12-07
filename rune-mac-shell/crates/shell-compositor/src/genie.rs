@@ -49,19 +49,24 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
-    GetWindowLongPtrW, HMENU, HTTRANSPARENT, HWND_TOPMOST, IsWindow, LWA_ALPHA, MA_NOACTIVATE, MSG,
-    PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_DPICHANGED,
-    WM_MOUSEACTIVATE, WM_MOVE,
-    WINDOW_EX_STYLE, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_WINDOWPOSCHANGED, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
+    GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, HMENU, HTTRANSPARENT, HWND_TOPMOST,
+    IsWindow, IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
+    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_DPICHANGED,
+    WM_MOUSEACTIVATE, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_WINDOWPOSCHANGED, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_core::{Interface, PCSTR, s, w};
 
+use crate::timer::{
+    HighResTimerPeriodGuard, HighResWaitTimer, MAX_REFRESH_PERIOD_S, MIN_REFRESH_PERIOD_S,
+    query_monitor_refresh_period_s,
+};
 use crate::{CompositorError, Result};
 
 /// Strip row subdivision count (`128` rows keep diagonal shear & curved funnels sub-pixel smooth).
@@ -255,15 +260,75 @@ fn smoothstep(x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Computes `GENIE_MESH_ROWS + 1` horizontal strip edges `(left_px, right_px, y_px)` sliding
-/// `win` between two stationary cosine S-curve rails into the Dock `icon` throat (`0.0` = open
-/// window, `1.0` = absorbed strictly inside `icon`, never collapsing early into a thin vertical
-/// stick and never protruding below `icon.bottom()`).
-pub fn compute_genie_mesh_rows(
+/// C1-smooth launch curve (`f(0)=0, f'(0)=0, f(1)=1, f'(1)=1`) used for the sliding window top
+/// edge so it clears the initial rail formation smoothly yet enters/exits the Dock throat without
+/// pinching to zero speed at `p = 1.0`.
+#[inline]
+fn ease_in_launch(x: f64) -> f64 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (2.0 - t)
+}
+
+/// Evaluates the Apple-native asymmetric Genie cubic-Bezier progress curve at normalized wall time
+/// `t in [0.0, 1.0]`:
+/// - `reverse == false` (minimize): `(0.42, 0.0, 0.84, 0.76)` — gentle funnel start, snaps
+///   briskly into the Dock slot.
+/// - `reverse == true` (restore): `(0.22, 0.42, 0.30, 1.0)` — immediate pop out of the Dock,
+///   silky zero-velocity landing at the desktop rect.
+pub fn eval_genie_asymmetric_bezier(t: f64, reverse: bool) -> f64 {
+    if !t.is_finite() || t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let (x1, y1, x2, y2) = if reverse {
+        (0.22_f64, 0.42_f64, 0.30_f64, 1.0_f64)
+    } else {
+        (0.42_f64, 0.0_f64, 0.84_f64, 0.76_f64)
+    };
+    let ax = 3.0 * x1 - 3.0 * x2 + 1.0;
+    let bx = 3.0 * x2 - 6.0 * x1;
+    let cx = 3.0 * x1;
+    let ay = 3.0 * y1 - 3.0 * y2 + 1.0;
+    let by = 3.0 * y2 - 6.0 * y1;
+    let cy = 3.0 * y1;
+
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    let mut s = t;
+    for _ in 0..8 {
+        let err = ((ax * s + bx) * s + cx) * s - t;
+        if err.abs() < 1e-7 {
+            break;
+        }
+        if err < 0.0 {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        let dx = (3.0 * ax * s + 2.0 * bx) * s + cx;
+        let next = if dx > 1e-6 {
+            s - err / dx
+        } else {
+            0.5 * (lo + hi)
+        };
+        s = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    (((ay * s + by) * s + cy) * s).clamp(0.0, 1.0)
+}
+
+/// Zero-allocation version of [`compute_genie_mesh_rows`] writing into `out`.
+pub fn compute_genie_mesh_rows_into(
     win: GenieRect,
     icon: GenieRect,
     progress: f64,
-) -> Vec<(f64, f64, f64)> {
+    out: &mut Vec<(f64, f64, f64)>,
+) {
     let p = progress.clamp(0.0, 1.0);
     let tail_taper = smoothstep((p - 0.60) / 0.40);
     let inset_frac = 0.16 + 0.20 * tail_taper;
@@ -274,29 +339,43 @@ pub fn compute_genie_mesh_rows(
 
     let rail_form = smoothstep(p / 0.34);
     let slide_bot = smoothstep(p / 0.38);
-    let slide_top = smoothstep((p - 0.18) / 0.82);
+    let slide_top = ease_in_launch((p - 0.18) / 0.82);
     let cur_top = win.y + (throat_top_y - win.y) * slide_top;
     let cur_bot = (win.bottom() + (throat_bot_y - win.bottom()) * slide_bot).max(cur_top + 1.0);
 
     let span_y = throat_top_y - win.y;
 
-    (0..=GENIE_MESH_ROWS)
-        .map(|i| {
-            let v = i as f64 / GENIE_MESH_ROWS as f64;
-            let y = cur_top + (cur_bot - cur_top) * v;
-            let u_y = if span_y > 1.0 {
-                ((y - win.y) / span_y).clamp(0.0, 1.0)
-            } else {
-                (v * (1.0 - p) + p).clamp(0.0, 1.0)
-            };
-            let u_warped = u_y.powf(1.35);
-            let s_curve = 0.5 - 0.5 * (std::f64::consts::PI * u_warped).cos();
-            let blend = (rail_form * s_curve).clamp(0.0, 1.0);
-            let left = win.x + (throat_left - win.x) * blend;
-            let right = win.right() + (throat_right - win.right()) * blend;
-            (left, right, y)
-        })
-        .collect()
+    out.clear();
+    out.reserve((GENIE_MESH_ROWS + 1).saturating_sub(out.capacity()));
+    for i in 0..=GENIE_MESH_ROWS {
+        let v = i as f64 / GENIE_MESH_ROWS as f64;
+        let y = cur_top + (cur_bot - cur_top) * v;
+        let u_y = if span_y > 1.0 {
+            ((y - win.y) / span_y).clamp(0.0, 1.0)
+        } else {
+            (v * (1.0 - p) + p).clamp(0.0, 1.0)
+        };
+        let u_warped = u_y.powf(1.35);
+        let s_curve = 0.5 - 0.5 * (std::f64::consts::PI * u_warped).cos();
+        let blend = (rail_form * s_curve).clamp(0.0, 1.0);
+        let left = win.x + (throat_left - win.x) * blend;
+        let right = win.right() + (throat_right - win.right()) * blend;
+        out.push((left, right, y));
+    }
+}
+
+/// Computes `GENIE_MESH_ROWS + 1` horizontal strip edges `(left_px, right_px, y_px)` sliding
+/// `win` between two stationary cosine S-curve rails into the Dock `icon` throat (`0.0` = open
+/// window, `1.0` = absorbed strictly inside `icon`, never collapsing early into a thin vertical
+/// stick and never protruding below `icon.bottom()`).
+pub fn compute_genie_mesh_rows(
+    win: GenieRect,
+    icon: GenieRect,
+    progress: f64,
+) -> Vec<(f64, f64, f64)> {
+    let mut rows = Vec::with_capacity(GENIE_MESH_ROWS + 1);
+    compute_genie_mesh_rows_into(win, icon, progress, &mut rows);
+    rows
 }
 
 /// Synthesizes an opaque dark-translucent placeholder BGRA card texture centered with an
@@ -420,46 +499,61 @@ pub fn compute_genie_wall_progress(elapsed_s: f64, total_s: f64) -> f64 {
     (elapsed_s / total_s).clamp(0.0, 1.0)
 }
 
-fn pace_genie_frame(last_present: &mut std::time::Instant) {
-    let min_step_s = if let Some((vb, per)) = query_next_vblank_s() {
-        wait_next_vblank(vb, per);
-        per.clamp(1.0 / 240.0, 1.0 / 30.0)
-    } else {
-        std::thread::sleep(Duration::from_millis(8));
-        1.0 / 120.0
-    };
-    let elapsed = last_present.elapsed().as_secs_f64();
-    if elapsed < min_step_s {
-        std::thread::sleep(Duration::from_secs_f64(min_step_s - elapsed));
+#[inline]
+fn periods_close(a: f64, b: f64) -> bool {
+    let max = a.max(b);
+    max > 0.0 && (a - b).abs() <= max * 0.08
+}
+
+fn pace_genie_frame(
+    timer: &HighResWaitTimer,
+    monitor_period_s: Option<f64>,
+    last_present: &mut std::time::Instant,
+) {
+    let mon_per = monitor_period_s
+        .map(|p| p.clamp(MIN_REFRESH_PERIOD_S, MAX_REFRESH_PERIOD_S));
+    let elapsed_s = last_present.elapsed().as_secs_f64();
+
+    if let Some((vb, dwm_per)) = query_next_vblank_s() {
+        let dwm_per = dwm_per.clamp(MIN_REFRESH_PERIOD_S, MAX_REFRESH_PERIOD_S);
+        let use_dwm_grid = mon_per.is_none_or(|m| periods_close(m, dwm_per));
+        if use_dwm_grid {
+            let mut target_vb = vb;
+            if let Ok(freq) = {
+                let mut f = 0i64;
+                unsafe { QueryPerformanceFrequency(&mut f) }.map(|_| f)
+            } && freq > 0
+            {
+                let mut now = 0i64;
+                if unsafe { QueryPerformanceCounter(&mut now) }.is_ok() {
+                    let now_s = now as f64 / freq as f64;
+                    if target_vb - now_s < 0.000_5 && elapsed_s < dwm_per * 0.5 {
+                        target_vb += dwm_per;
+                    }
+                }
+            }
+            timer.wait_until_qpc(target_vb, dwm_per * 2.0);
+            *last_present = std::time::Instant::now();
+            return;
+        }
+    }
+
+    let step_s = mon_per.unwrap_or(1.0 / 120.0);
+    let rem_s = step_s - elapsed_s;
+    if rem_s > 0.000_3 {
+        timer.wait_for(Duration::from_secs_f64(rem_s));
     }
     *last_present = std::time::Instant::now();
 }
 
-/// Sleeps coarsely and briefly yields up to `target_s` on the QPC clock (capped to 2x refresh period).
+/// Sleeps with sub-millisecond precision up to `target_s` on the QPC clock (capped to 2x refresh
+/// period) using `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`.
 pub fn wait_next_vblank(target_s: f64, period_s: f64) {
-    let mut freq = 0i64;
-    if unsafe { QueryPerformanceFrequency(&mut freq) }.is_err() || freq <= 0 {
-        std::thread::sleep(Duration::from_millis(8));
-        return;
+    thread_local! {
+        static GENIE_VBLANK_TIMER: HighResWaitTimer = HighResWaitTimer::new();
     }
-    let f = freq as f64;
     let max_wait = period_s.clamp(0.002, 0.034) * 2.0;
-    loop {
-        let mut now = 0i64;
-        if unsafe { QueryPerformanceCounter(&mut now) }.is_err() {
-            break;
-        }
-        let now_s = now as f64 / f;
-        let rem = target_s - now_s;
-        if rem <= 0.0004 || rem > max_wait {
-            break;
-        }
-        if rem > 0.0025 {
-            std::thread::sleep(Duration::from_secs_f64((rem - 0.0015).max(0.001)));
-        } else {
-            std::thread::yield_now();
-        }
-    }
+    GENIE_VBLANK_TIMER.with(|timer| timer.wait_until_qpc(target_s, max_wait));
 }
 
 unsafe extern "system" fn genie_overlay_wnd_proc(
@@ -989,14 +1083,44 @@ fn resolve_overlay_z_after(insert_after_hwnd: isize) -> HWND {
     }
 }
 
-fn wait_dwm_flush_or_vblank(last_present: &mut std::time::Instant) -> bool {
+fn wait_dwm_flush_or_vblank(
+    timer: &HighResWaitTimer,
+    monitor_period_s: Option<f64>,
+    last_present: &mut std::time::Instant,
+) -> bool {
     if unsafe { DwmFlush() }.is_ok() {
         *last_present = std::time::Instant::now();
         true
     } else {
-        pace_genie_frame(last_present);
+        pace_genie_frame(timer, monitor_period_s, last_present);
         false
     }
+}
+
+fn is_overlay_above_external_windows(hwnd: HWND) -> bool {
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let mut cur = hwnd;
+    for _ in 0..8 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            break;
+        };
+        if prev.0.is_null() || prev == cur || prev == hwnd {
+            break;
+        }
+        cur = prev;
+        if unsafe { !IsWindowVisible(prev).as_bool() } {
+            continue;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(prev, Some(&mut pid));
+        }
+        if pid != 0 && pid == self_pid {
+            continue;
+        }
+        return false;
+    }
+    true
 }
 
 struct GenieTexture {
@@ -1149,7 +1273,7 @@ impl GpuGenieOverlay {
                 Quality: 0,
             },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
+            BufferCount: 3,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
@@ -1324,6 +1448,9 @@ impl GpuGenieOverlay {
     }
 
     fn ensure_overlay_z_order(&self, insert_after_hwnd: isize) {
+        if insert_after_hwnd == 0 && is_overlay_above_external_windows(self.hwnd) {
+            return;
+        }
         let z_after = resolve_overlay_z_after(insert_after_hwnd);
         unsafe {
             let _ = SetWindowPos(
@@ -1958,9 +2085,19 @@ impl GpuGenieOverlay {
             ));
         }
 
+        let _timer_period = HighResTimerPeriodGuard::acquire();
+        let wait_timer = HighResWaitTimer::new();
+        let monitor_period_s = query_monitor_refresh_period_s(Some((
+            win.x.round() as i32,
+            win.y.round() as i32,
+            win.right().round() as i32,
+            win.bottom().round() as i32,
+        )));
+
         let origin = (f64::from(ox), f64::from(oy));
         let static_rows = reduce_motion.then(|| compute_genie_mesh_rows(win, icon, 0.0));
         let hold_rows = compute_genie_mesh_rows(win, icon, 0.0);
+        let mut rows_scratch = Vec::with_capacity(GENIE_MESH_ROWS + 1);
 
         // Pre-present Frame 0 BEFORE showing the overlay HWND so DWM never flashes an empty surface.
         let u0 = if controller.initial_u().is_finite() {
@@ -1973,8 +2110,12 @@ impl GpuGenieOverlay {
         } else {
             smoothstep((1.0 - f64::from(u0)) / 0.22) as f32
         };
-        let rows0 = static_rows.clone().unwrap_or_else(|| compute_genie_mesh_rows(win, icon, f64::from(u0)));
-        self.draw_active_frame(&rows0, look, origin, alpha0)?;
+        if let Some(rows) = static_rows.as_ref() {
+            self.draw_active_frame(rows, look, origin, alpha0)?;
+        } else {
+            compute_genie_mesh_rows_into(win, icon, f64::from(u0), &mut rows_scratch);
+            self.draw_active_frame(&rows_scratch, look, origin, alpha0)?;
+        }
         unsafe {
             let _ = self._dcomp.Commit();
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -1985,7 +2126,7 @@ impl GpuGenieOverlay {
         // Path B minimize: keep the pixel-exact Frame 0 on screen one DWM cycle before the real
         // window vanishes underneath it (zero empty-wallpaper flash).
         if controller.waits_vblank_after_frame0() {
-            let _ = wait_dwm_flush_or_vblank(&mut last_present);
+            let _ = wait_dwm_flush_or_vblank(&wait_timer, monitor_period_s, &mut last_present);
         }
         controller.on_after_frame0(&self.dev);
 
@@ -2018,15 +2159,15 @@ impl GpuGenieOverlay {
                         self.draw_active_frame(rows, look, origin, (1.0 - u) * opacity)?;
                     } else {
                         let slot = controller.dock_slot().unwrap_or(icon);
-                        let rows = compute_genie_mesh_rows(win, slot, f64::from(u));
+                        compute_genie_mesh_rows_into(win, slot, f64::from(u), &mut rows_scratch);
                         let tail_alpha = smoothstep((1.0 - f64::from(u)) / 0.22) as f32 * opacity;
                         let mut frame_look = look;
                         frame_look.radius =
                             look.radius + (look.radius.max(12.0) - look.radius) * u;
-                        self.draw_active_frame(&rows, frame_look, origin, tail_alpha)?;
+                        self.draw_active_frame(&rows_scratch, frame_look, origin, tail_alpha)?;
                     }
                     let _ = unsafe { self._dcomp.Commit() };
-                    pace_genie_frame(&mut last_present);
+                    pace_genie_frame(&wait_timer, monitor_period_s, &mut last_present);
                     dwm_flushed = false;
                 }
                 GenieSessionStep::Hold { opacity } => {
@@ -2045,7 +2186,8 @@ impl GpuGenieOverlay {
                     }
                     let _ = unsafe { self._dcomp.Commit() };
                     // Flush AFTER the frame is committed so the next tick sees it composed.
-                    dwm_flushed = wait_dwm_flush_or_vblank(&mut last_present);
+                    dwm_flushed =
+                        wait_dwm_flush_or_vblank(&wait_timer, monitor_period_s, &mut last_present);
                 }
                 GenieSessionStep::Finish => {
                     if holding {
@@ -2071,6 +2213,7 @@ impl GpuGenieOverlay {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_end_handoff(
         &mut self,
         strategy: GenieHandoffStrategy,
@@ -2078,6 +2221,8 @@ impl GpuGenieOverlay {
         look: GenieLook,
         origin: (f64, f64),
         callbacks: &mut GenieAnimationCallbacks<'_>,
+        wait_timer: &HighResWaitTimer,
+        monitor_period_s: Option<f64>,
         last_present: &mut std::time::Instant,
     ) -> Result<()> {
         let _ = unsafe { self._dcomp.Commit() };
@@ -2121,6 +2266,8 @@ impl GpuGenieOverlay {
                     look,
                     origin,
                     callbacks,
+                    wait_timer,
+                    monitor_period_s,
                     last_present,
                 );
                 self.end_live_underlay();
@@ -2129,6 +2276,7 @@ impl GpuGenieOverlay {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_overlap_hold_and_dissolve(
         &mut self,
         fsm: &mut HandoffHoldFsm,
@@ -2136,6 +2284,8 @@ impl GpuGenieOverlay {
         look: GenieLook,
         origin: (f64, f64),
         callbacks: &mut GenieAnimationCallbacks<'_>,
+        wait_timer: &HighResWaitTimer,
+        monitor_period_s: Option<f64>,
         last_present: &mut std::time::Instant,
     ) -> Result<()> {
         let hold_started = std::time::Instant::now();
@@ -2155,7 +2305,7 @@ impl GpuGenieOverlay {
                 .poll_handoff_ready
                 .as_deref_mut()
                 .is_some_and(|poll| poll(&self.dev, &self.ctx));
-            let dwm_flushed = wait_dwm_flush_or_vblank(last_present);
+            let dwm_flushed = wait_dwm_flush_or_vblank(wait_timer, monitor_period_s, last_present);
             let elapsed_ms = hold_started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
             fsm.on_hold_tick(wgc_new_frame, dwm_flushed, elapsed_ms);
         }
@@ -2167,7 +2317,7 @@ impl GpuGenieOverlay {
             let (alpha, next_phase) = fsm.advance_dissolve_frame();
             self.draw_hold_frame(final_rows, look, origin, alpha)?;
             let _ = unsafe { self._dcomp.Commit() };
-            let _ = wait_dwm_flush_or_vblank(last_present);
+            let _ = wait_dwm_flush_or_vblank(wait_timer, monitor_period_s, last_present);
             if next_phase == HandoffPhase::Complete {
                 break;
             }
@@ -2209,6 +2359,15 @@ impl GpuGenieOverlay {
             ));
         }
 
+        let _timer_period = HighResTimerPeriodGuard::acquire();
+        let wait_timer = HighResWaitTimer::new();
+        let monitor_period_s = query_monitor_refresh_period_s(Some((
+            win.x.round() as i32,
+            win.y.round() as i32,
+            win.right().round() as i32,
+            win.bottom().round() as i32,
+        )));
+
         let origin = (f64::from(ox), f64::from(oy));
         let reverse = strategy.is_reverse();
 
@@ -2225,7 +2384,7 @@ impl GpuGenieOverlay {
             let mut last_present = std::time::Instant::now();
 
             if matches!(strategy, GenieHandoffStrategy::PathBMinimizeImmediate) {
-                let _ = wait_dwm_flush_or_vblank(&mut last_present);
+                let _ = wait_dwm_flush_or_vblank(&wait_timer, monitor_period_s, &mut last_present);
             }
             if let Some(cb) = callbacks.on_after_frame0.take() {
                 cb(&self.dev);
@@ -2245,20 +2404,23 @@ impl GpuGenieOverlay {
                         look,
                         origin,
                         &mut callbacks,
+                        &wait_timer,
+                        monitor_period_s,
                         &mut last_present,
                     )?;
                     break;
                 }
-                pace_genie_frame(&mut last_present);
+                pace_genie_frame(&wait_timer, monitor_period_s, &mut last_present);
             }
             return Ok(());
         }
 
         // Pre-present Frame 0 BEFORE showing the overlay HWND so DWM never flashes an empty surface.
         let p0 = if reverse { 1.0 } else { 0.0 };
-        let rows0 = compute_genie_mesh_rows(win, icon, p0);
+        let mut rows_scratch = Vec::with_capacity(GENIE_MESH_ROWS + 1);
+        compute_genie_mesh_rows_into(win, icon, p0, &mut rows_scratch);
         let alpha0 = smoothstep((1.0 - p0) / 0.22) as f32;
-        self.draw_active_frame(&rows0, look, origin, alpha0)?;
+        self.draw_active_frame(&rows_scratch, look, origin, alpha0)?;
         unsafe {
             let _ = self._dcomp.Commit();
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -2269,7 +2431,7 @@ impl GpuGenieOverlay {
         // In Path B Minimize, wait 1 DWM composition cycle so the pixel-exact Genie Frame 0 is
         // visible on screen BEFORE minimizing the underlying OS window (zero empty-wallpaper flash).
         if matches!(strategy, GenieHandoffStrategy::PathBMinimizeImmediate) {
-            let _ = wait_dwm_flush_or_vblank(&mut last_present);
+            let _ = wait_dwm_flush_or_vblank(&wait_timer, monitor_period_s, &mut last_present);
         }
         if let Some(cb) = callbacks.on_after_frame0.take() {
             cb(&self.dev);
@@ -2289,27 +2451,30 @@ impl GpuGenieOverlay {
                 compute_genie_wall_progress(started_wall.elapsed().as_secs_f64(), total_secs)
             };
 
-            let progress = if reverse { 1.0 - u } else { u };
-            let rows = compute_genie_mesh_rows(win, icon, progress);
+            let eased = eval_genie_asymmetric_bezier(u, reverse);
+            let progress = if reverse { 1.0 - eased } else { eased };
+            compute_genie_mesh_rows_into(win, icon, progress, &mut rows_scratch);
             let tail_alpha = smoothstep((1.0 - progress) / 0.22) as f32;
             let mut frame_look = look;
             frame_look.radius =
                 look.radius + (look.radius.max(12.0) - look.radius) * (progress as f32);
-            self.draw_active_frame(&rows, frame_look, origin, tail_alpha)?;
+            self.draw_active_frame(&rows_scratch, frame_look, origin, tail_alpha)?;
 
             if u >= 1.0 {
                 self.finish_end_handoff(
                     strategy,
-                    &rows,
+                    &rows_scratch,
                     look,
                     origin,
                     &mut callbacks,
+                    &wait_timer,
+                    monitor_period_s,
                     &mut last_present,
                 )?;
                 break;
             }
 
-            pace_genie_frame(&mut last_present);
+            pace_genie_frame(&wait_timer, monitor_period_s, &mut last_present);
         }
         Ok(())
     }

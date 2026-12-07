@@ -13,13 +13,16 @@
 //!
 //! # Normalized progress
 //! * u = 0.0 is the 100 % intact desktop window and u = 1.0 is 100 % inside the Dock slot; both
-//!   directions evaluate the SAME mesh function eval_genie_mesh(win, slot, u).
-//! * The first leg integrates linearly over the configured duration (identical to the legacy
-//!   wall-clock Genie). An in-flight reversal preserves u exactly and the current speed
-//!   |velocity|, re-aiming it at the new target so the very next frame moves the right way
-//!   (zero snap, zero wrong-way excursion), then settles through an exact critically damped
-//!   spring (zeta = 1, closed-form step) whose 99 % settle time scales with the remaining
-//!   distance (u = 0.88 -> 1.0 lands in < 80 ms).
+//!   directions evaluate the SAME single-valued mesh manifold `compute_genie_mesh_rows(win, slot, u)`
+//!   so an in-flight reversal at any `u` is mathematically guaranteed to have zero positional snap.
+//! * The first leg uses Apple-native asymmetric cubic-Bezier velocity profiles over the configured
+//!   duration: minimize eases smoothly into the funnel and accelerates cleanly into the Dock slot
+//!   (`GENIE_MINIMIZE_BEZIER`), while restore launches briskly out of the Dock and settles softly
+//!   at the window rect (`GENIE_RESTORE_BEZIER`). An in-flight reversal preserves `u` exactly and
+//!   the true instantaneous analytic speed `|velocity|`, re-aiming it at the new target so the very
+//!   next frame moves the right way (zero snap, zero wrong-way excursion), then settles through an
+//!   exact critically damped spring (`zeta = 1`, closed-form step) whose 99 % settle time scales
+//!   with the remaining distance (`u = 0.88 -> 1.0` lands in `< 80 ms`).
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -41,6 +44,14 @@ use crate::genie_hook::{WindowBgraSnapshot, is_live_window};
 pub const GENIE_U_RESTORED: f32 = 0.0;
 /// u = 1.0: the sheet is 100 % absorbed inside the Dock icon slot.
 pub const GENIE_U_MINIMIZED: f32 = 1.0;
+/// Apple-native Genie minimize timing curve `(x1, y1, x2, y2)`: gentle start while the funnel
+/// rails form (`slope(0) = 0`), accelerating smoothly into the Dock throat (`slope(1) = 1.50`)
+/// so the tail snaps cleanly into the slot without sticky end-deceleration.
+pub const GENIE_MINIMIZE_BEZIER: (f32, f32, f32, f32) = (0.42, 0.0, 0.84, 0.76);
+/// Apple-native Genie unminimize/restore timing curve `(x1, y1, x2, y2)`: brisk ease-out launch
+/// out of the Dock slot (`slope(0) ≈ 1.91`, crossing `u = 0.35` in ~160 ms so Path A live WGC
+/// wakes early) followed by a silky zero-velocity landing at the desktop rect (`slope(1) = 0`).
+pub const GENIE_RESTORE_BEZIER: (f32, f32, f32, f32) = (0.22, 0.42, 0.30, 1.0);
 /// Path A (LWA_ALPHA = 1 cloaked) commits its single SC_RESTORE only once the sheet has expanded
 /// past this threshold, so an early reversal never wakes the target process at all.
 pub const GENIE_RESTORE_COMMIT_U: f32 = 0.35;
@@ -190,10 +201,83 @@ impl GenieTick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GenieMotion {
-    /// Legacy-compatible linear leg over forward_duration.
+    /// Apple-native asymmetric cubic-Bezier forward leg over `forward_duration`.
     Forward,
-    /// Exact critically damped spring (zeta = 1) after an in-flight reversal.
+    /// Exact critically damped spring (`zeta = 1`) after an in-flight reversal.
     Reversal,
+}
+
+/// Evaluates a unit cubic Bezier timing curve `P0=(0,0), P1=(x1,y1), P2=(x2,y2), P3=(1,1)` at
+/// normalized wall time `t in [0.0, 1.0]`, returning `(y(t), dy/dt)`.
+///
+/// Uses damped Newton-Raphson refinement with a guaranteed monotonic bisection bracket so
+/// `x(s) = t` converges to `< 1e-6` for any valid `x1, x2 in [0, 1]`.
+pub fn genie_cubic_bezier_eval(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> (f32, f32) {
+    if !t.is_finite() || t <= 0.0 {
+        let slope0 = if x1 > 1e-4 { (y1 / x1).clamp(0.0, 8.0) } else { 0.0 };
+        return (0.0, slope0);
+    }
+    if t >= 1.0 {
+        let dx1 = 1.0 - x2;
+        let slope1 = if dx1 > 1e-4 {
+            ((1.0 - y2) / dx1).clamp(0.0, 8.0)
+        } else {
+            0.0
+        };
+        return (1.0, slope1);
+    }
+    let ax = 3.0 * x1 - 3.0 * x2 + 1.0;
+    let bx = 3.0 * x2 - 6.0 * x1;
+    let cx = 3.0 * x1;
+    let ay = 3.0 * y1 - 3.0 * y2 + 1.0;
+    let by = 3.0 * y2 - 6.0 * y1;
+    let cy = 3.0 * y1;
+
+    let sample_x = |s: f32| ((ax * s + bx) * s + cx) * s;
+    let sample_dx = |s: f32| (3.0 * ax * s + 2.0 * bx) * s + cx;
+    let sample_y = |s: f32| ((ay * s + by) * s + cy) * s;
+    let sample_dy = |s: f32| (3.0 * ay * s + 2.0 * by) * s + cy;
+
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut s = t;
+    for _ in 0..8 {
+        let err = sample_x(s) - t;
+        if err.abs() < 1e-6 {
+            break;
+        }
+        if err < 0.0 {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        let dx = sample_dx(s);
+        let next = if dx > 1e-5 {
+            s - err / dx
+        } else {
+            0.5 * (lo + hi)
+        };
+        s = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    let y = sample_y(s).clamp(0.0, 1.0);
+    let dx = sample_dx(s).max(1e-4);
+    let dy = sample_dy(s).max(0.0);
+    (y, (dy / dx).clamp(0.0, 8.0))
+}
+
+/// Evaluates the Apple-native asymmetric Genie forward timing curve for `target` at normalized
+/// elapsed wall time `t in [0.0, 1.0]`, returning `(progress_frac, d_progress_dt)`.
+#[inline]
+pub fn genie_forward_curve(target: GenieTarget, t: f32) -> (f32, f32) {
+    let (x1, y1, x2, y2) = match target {
+        GenieTarget::Minimized => GENIE_MINIMIZE_BEZIER,
+        GenieTarget::Restored => GENIE_RESTORE_BEZIER,
+    };
+    genie_cubic_bezier_eval(t, x1, y1, x2, y2)
 }
 
 /// Exact closed-form step of a critically damped spring (zeta = 1) toward 0:
@@ -240,6 +324,8 @@ pub struct GenieWindowFsm {
     last_generation: u64,
     motion: GenieMotion,
     forward_duration: Duration,
+    forward_origin_u: f32,
+    forward_elapsed: f32,
     omega: f32,
     flips: u32,
     dock_slot_override: Option<(f64, f64, f64, f64)>,
@@ -261,6 +347,8 @@ impl GenieWindowFsm {
             last_generation: 0,
             motion: GenieMotion::Forward,
             forward_duration: Duration::from_millis(500),
+            forward_origin_u: GENIE_U_RESTORED,
+            forward_elapsed: 0.0,
             omega: 0.0,
             flips: 0,
             dock_slot_override: None,
@@ -272,16 +360,19 @@ impl GenieWindowFsm {
     /// Constructs an in-flight Animating state directly (tests / driver attach reconciliation).
     pub fn animating(target: GenieTarget, u: f32, velocity: f32, duration: Duration) -> Self {
         let mut fsm = Self::idle();
-        let _ = fsm.begin(target, u, duration);
+        let clamped_u = u.clamp(GENIE_U_RESTORED, GENIE_U_MINIMIZED);
+        let _ = fsm.begin(target, clamped_u, duration);
         if let GeniePhase::Animating {
             u: slot,
             velocity: v,
             ..
         } = &mut fsm.phase
         {
-            *slot = u.clamp(GENIE_U_RESTORED, GENIE_U_MINIMIZED);
+            *slot = clamped_u;
             *v = velocity;
         }
+        fsm.forward_origin_u = clamped_u;
+        fsm.forward_elapsed = 0.0;
         fsm
     }
 
@@ -365,15 +456,18 @@ impl GenieWindowFsm {
         if self.phase.is_active() {
             return false;
         }
+        let clamped_u = u.clamp(GENIE_U_RESTORED, GENIE_U_MINIMIZED);
         self.last_generation = self.last_generation.saturating_add(1);
         self.phase = GeniePhase::Animating {
             target,
-            u: u.clamp(GENIE_U_RESTORED, GENIE_U_MINIMIZED),
+            u: clamped_u,
             velocity: 0.0,
             generation: self.last_generation,
         };
         self.motion = GenieMotion::Forward;
         self.forward_duration = Duration::from_millis(u64::from(duration_ms_clamped(duration)));
+        self.forward_origin_u = clamped_u;
+        self.forward_elapsed = 0.0;
         self.omega = 0.0;
         self.dock_slot_override = None;
         self.sc_restore_at = None;
@@ -476,6 +570,8 @@ impl GenieWindowFsm {
     pub fn settle(&mut self, now: Instant) {
         self.phase = GeniePhase::Idle;
         self.motion = GenieMotion::Forward;
+        self.forward_origin_u = GENIE_U_RESTORED;
+        self.forward_elapsed = 0.0;
         self.omega = 0.0;
         self.dock_slot_override = None;
         self.sc_restore_at = None;
@@ -527,16 +623,18 @@ impl GenieWindowFsm {
                 match self.motion {
                     GenieMotion::Forward => {
                         let total = self.forward_duration.as_secs_f32().max(1.0e-3);
-                        let speed = 1.0 / total;
-                        let distance = goal - u;
-                        let step = speed * dt;
-                        if distance.abs() <= step || distance.abs() <= f32::EPSILON {
+                        let span = goal - self.forward_origin_u;
+                        self.forward_elapsed = (self.forward_elapsed + dt).min(total);
+                        let frac = (self.forward_elapsed / total).clamp(0.0, 1.0);
+                        if frac >= 1.0 - 1.0e-6 || span.abs() <= f32::EPSILON {
                             u = goal;
                             velocity = 0.0;
                             converged = true;
                         } else {
-                            u += distance.signum() * step;
-                            velocity = distance.signum() * speed;
+                            let (eased, slope) = genie_forward_curve(target, frac);
+                            u = (self.forward_origin_u + span * eased)
+                                .clamp(GENIE_U_RESTORED, GENIE_U_MINIMIZED);
+                            velocity = (span * slope) / total;
                         }
                     }
                     GenieMotion::Reversal => {

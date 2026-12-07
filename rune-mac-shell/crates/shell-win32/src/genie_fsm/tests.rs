@@ -24,21 +24,77 @@ fn flip_preserves_u_and_speed_bumps_generation_and_aims_at_new_target() {
 }
 
 #[test]
-fn forward_leg_is_linear_over_configured_duration_and_matches_legacy_wall_clock() {
-    let mut fsm = GenieWindowFsm::animating(GenieTarget::Minimized, 0.0, 0.0, MIN_MS);
+fn forward_leg_matches_configured_duration_and_apple_asymmetric_velocity_profile() {
+    // Minimize: gentle funnel-forming start, accelerating cleanly into the Dock slot.
+    let mut min_fsm = GenieWindowFsm::animating(GenieTarget::Minimized, 0.0, 0.0, MIN_MS);
     let mut t = 0.0f32;
     let mut guard = 0;
-    while !fsm.tick(FRAME).converged {
+    let mut min_u_quarter = 0.0f32;
+    let mut min_v_early = 0.0f32;
+    let mut min_v_late = 0.0f32;
+    loop {
+        let tick = min_fsm.tick(FRAME);
         t += FRAME;
         guard += 1;
         assert!(guard < 120);
+        if (t - 0.125).abs() < FRAME * 0.6 {
+            min_u_quarter = tick.u;
+            min_v_early = tick.velocity;
+        }
+        if (t - 0.43).abs() < FRAME * 0.6 {
+            min_v_late = tick.velocity;
+        }
+        if tick.converged {
+            break;
+        }
     }
-    assert!((t - 0.495).abs() < FRAME + 1e-3, "converged at {t}");
-    let GeniePhase::Animating { u, velocity, .. } = fsm.phase() else {
+    assert!((t - 0.495).abs() < FRAME + 1e-3, "minimize converged at {t}");
+    assert!(
+        min_v_late > min_v_early * 1.4,
+        "minimize must accelerate into the Dock slot (early={min_v_early:.3}, late={min_v_late:.3})"
+    );
+    assert!(
+        min_u_quarter < 0.20,
+        "minimize eases smoothly while funnel rails form (u@25%={min_u_quarter:.3})"
+    );
+    let GeniePhase::Animating { u, velocity, .. } = min_fsm.phase() else {
         panic!("animating")
     };
     assert_eq!(u, 1.0);
     assert_eq!(velocity, 0.0);
+
+    // Restore: brisk ease-out launch out of the Dock slot, silky settle at desktop rect.
+    let mut res_fsm = GenieWindowFsm::animating(GenieTarget::Restored, 1.0, 0.0, UNMIN_MS);
+    let mut rt = 0.0f32;
+    let mut res_u_third = 1.0f32;
+    let mut res_v_early = 0.0f32;
+    let mut res_v_late = 0.0f32;
+    loop {
+        let tick = res_fsm.tick(FRAME);
+        rt += FRAME;
+        if (rt - 0.05).abs() < FRAME * 0.6 {
+            res_v_early = tick.velocity.abs();
+        }
+        if (rt - 0.165).abs() < FRAME * 0.6 {
+            res_u_third = tick.u;
+        }
+        if (rt - 0.43).abs() < FRAME * 0.6 {
+            res_v_late = tick.velocity.abs();
+        }
+        if tick.converged {
+            break;
+        }
+    }
+    assert!((rt - 0.497).abs() < FRAME + 1e-3, "restore converged at {rt}");
+    assert!(
+        res_v_early > res_v_late * 2.5,
+        "restore must launch briskly and settle softly (early={res_v_early:.3}, late={res_v_late:.3})"
+    );
+    assert!(
+        res_u_third < 0.40,
+        "restore must clear the Dock throat quickly (u@33%={res_u_third:.3})"
+    );
+    assert_eq!(res_fsm.u(), Some(0.0));
 }
 
 #[test]

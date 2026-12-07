@@ -1641,7 +1641,7 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
         .on_pointer_move_local(|state: &mut DockState, ev: PointerEvent, tx: &mut Tx| {
             if state.is_drag_pending_or_active() && state.on_pointer_move_drag(ev.window_x, ev.window_y) {
                 if state.is_animating() {
-                    tx.wake_at(state.clock_now + 1.0 / 120.0);
+                    tx.wake_after(std::time::Duration::ZERO);
                 }
                 return;
             }
@@ -1654,7 +1654,7 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
             state.update_hover_pointer_dip(Some((ev.window_x, ev.window_y)));
             tx.live_only();
             if state.is_animating() {
-                tx.wake_at(state.clock_now + 1.0 / 120.0);
+                tx.wake_after(std::time::Duration::ZERO);
             }
         })
         .on_hover_change(|state: &mut DockState, inside: bool, tx: &mut Tx| {
@@ -1662,7 +1662,7 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
                 state.on_pointer_leave();
                 tx.live_only();
                 if state.is_animating() {
-                    tx.wake_at(state.clock_now + 1.0 / 120.0);
+                    tx.wake_after(std::time::Duration::ZERO);
                 }
             }
         })

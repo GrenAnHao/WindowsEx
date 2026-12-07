@@ -287,8 +287,10 @@ pub(super) fn is_excluded_proxy_exe(exe_path: &str, guid_opt: Option<&str>) -> b
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if super::is_self_shell_exe(&fname) {
+        return true;
+    }
     match fname.as_str() {
-        "shell-app.exe" => true,
         "explorer.exe" => classify_explorer_allowlisted_guid(guid_opt).is_none(),
         _ => false,
     }
@@ -1138,7 +1140,7 @@ pub(super) fn should_skip_taskbar_created_target(
         return true;
     }
     exe_file_name_lower == "explorer.exe"
-        || exe_file_name_lower == "shell-app.exe"
+        || super::is_self_shell_exe(exe_file_name_lower)
         || exe_file_name_lower.starts_with("lively")
 }
 
