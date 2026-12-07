@@ -76,6 +76,8 @@ jobs:
           $distRoot = Join-Path $PWD "dist"
           $stageDir = Join-Path $distRoot $pkgName
           $zipPath = Join-Path $distRoot "$pkgName.zip"
+          $latestZipPath = Join-Path $distRoot "WindowsEx-win64.zip"
+          $standaloneExePath = Join-Path $distRoot "shell-app.exe"
           $sumsPath = Join-Path $distRoot "SHA256SUMS.txt"
 
           if (Test-Path $distRoot) {
@@ -98,16 +100,27 @@ jobs:
           }
 
           Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
-          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $zipName = [System.IO.Path]::GetFileName($zipPath)
-          Set-Content -Path $sumsPath -Value "$hash  $zipName" -Encoding ascii
-          Write-Output "Packaged $zipName (SHA256: $hash)"
+          Copy-Item -Path $zipPath -Destination $latestZipPath
+          Copy-Item -Path "rune-mac-shell/target/release/shell-app.exe" -Destination $standaloneExePath
+
+          $sumLines = @(
+            $zipPath,
+            $latestZipPath,
+            $standaloneExePath
+          ) | ForEach-Object {
+            $hash = (Get-FileHash -Path $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = [System.IO.Path]::GetFileName($_)
+            "$hash  $name"
+          }
+          Set-Content -Path $sumsPath -Value $sumLines -Encoding ascii
+          Write-Output "Packaged $pkgName.zip, WindowsEx-win64.zip, and standalone shell-app.exe"
 
       - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: WindowsEx-release-package
           path: |
+            dist/shell-app.exe
             dist/WindowsEx-*.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
@@ -118,5 +131,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            dist/shell-app.exe
             dist/WindowsEx-*.zip
             dist/SHA256SUMS.txt

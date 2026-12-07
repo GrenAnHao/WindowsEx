@@ -7,6 +7,21 @@ A macOS 27 Liquid Glass desktop shell overlay for Windows 11 (22H2–25H2), buil
 ![WindowsEx Desktop Overview](docs/assets/shell-desktop-overview.png)
 *Headless `shell-app` desktop showcase: top MenuBar with live tray integration, floating Liquid Glass Dock with Gaussian hover magnification, and Sequoia Bento Control Center.*
 
+## Quick Download & Install (No Compilation Required)
+
+Runs directly on **Windows 11 x64 (22H2–25H2)** with a DirectX 12 GPU — no Rust toolchain or installer needed:
+
+| Download Option | Direct One-Click Download | How to Run |
+|---|---|---|
+| **Full Portable Bundle (Recommended)** | [Download `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | Extract anywhere and double-click **`shell-app.exe`** (includes `tray_tap.dll` for real-time system tray updates) |
+| **Standalone Executable** | [Download `shell-app.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/shell-app.exe) | Download and double-click directly (uses built-in injection-free tray fallback when `tray_tap.dll` is absent) |
+| **All Versions & SHA-256** | [Browse GitHub Releases](https://github.com/GrenAnHao/WindowsEx/releases) | Pick a specific release tag or verify `SHA256SUMS.txt` |
+
+**Quick Start Tips:**
+- **Want to test safely side-by-side first?** Open PowerShell in the folder and run `.\shell-app.exe --keep-taskbar` so your native Windows taskbar remains visible.
+- **Instant Exit / Restore:** Press **`Ctrl + Alt + Shift + Q`** at any time to immediately restore your stock Windows taskbar, desktop icons, and notifications (`explorer.exe` is never killed or modified).
+- **Windows SmartScreen notice?** If Windows shows *"Windows protected your PC"* on an unsigned open-source binary, click **More info** -> **Run anyway**.
+
 ## Features
 
 - **100% Apple Design Spec Fidelity**: Built strictly to [APPLE_LIQUID_GLASS_SPEC.md](docs/APPLE_LIQUID_GLASS_SPEC.md) and [MACOS_DESIGN_BASELINE.md](docs/MACOS_DESIGN_BASELINE.md) — `Clear` / `Regular` / `Spotlight` material tiers, `-135°` top specular rims, concentric squircles, Frame-0 pre-compositing, and single-pass blur (zero glass-on-glass muddiness).
