@@ -72,10 +72,13 @@ jobs:
             $safeVersion = "dev-snapshot"
           }
 
-          $pkgName = "WindowsEx-$safeVersion-x86_64-pc-windows-msvc"
+          $pkgName = "WindowsEx-$safeVersion-win64"
           $distRoot = Join-Path $PWD "dist"
           $stageDir = Join-Path $distRoot $pkgName
           $zipPath = Join-Path $distRoot "$pkgName.zip"
+          $latestZipPath = Join-Path $distRoot "WindowsEx-win64.zip"
+          $versionedExePath = Join-Path $distRoot "$pkgName.exe"
+          $latestExePath = Join-Path $distRoot "WindowsEx-win64.exe"
           $sumsPath = Join-Path $distRoot "SHA256SUMS.txt"
 
           if (Test-Path $distRoot) {
@@ -84,12 +87,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
           $requiredFiles = @(
-            "rune-mac-shell/target/release/shell-app.exe",
             "rune-mac-shell/target/release/tray_tap.dll",
             "README.md",
             "README.zh-CN.md",
+            "CHANGELOG.md",
             "LICENSE"
           )
+          $exeSrc = "rune-mac-shell/target/release/shell-app.exe"
+          if (-not (Test-Path $exeSrc)) {
+            throw "Missing release payload file: $exeSrc"
+          }
+          Copy-Item -Path $exeSrc -Destination (Join-Path $stageDir "WindowsEx.exe")
           foreach ($src in $requiredFiles) {
             if (-not (Test-Path $src)) {
               throw "Missing release payload file: $src"
@@ -98,16 +106,29 @@ jobs:
           }
 
           Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
-          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $zipName = [System.IO.Path]::GetFileName($zipPath)
-          Set-Content -Path $sumsPath -Value "$hash  $zipName" -Encoding ascii
-          Write-Output "Packaged $zipName (SHA256: $hash)"
+          Copy-Item -Path $zipPath -Destination $latestZipPath
+          Copy-Item -Path $exeSrc -Destination $versionedExePath
+          Copy-Item -Path $exeSrc -Destination $latestExePath
+
+          $sumLines = @(
+            $zipPath,
+            $latestZipPath,
+            $versionedExePath,
+            $latestExePath
+          ) | ForEach-Object {
+            $hash = (Get-FileHash -Path $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = [System.IO.Path]::GetFileName($_)
+            "$hash  $name"
+          }
+          Set-Content -Path $sumsPath -Value $sumLines -Encoding ascii
+          Write-Output "Packaged $pkgName.zip, WindowsEx-win64.zip, $pkgName.exe, and WindowsEx-win64.exe"
 
       - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: WindowsEx-release-package
           path: |
+            dist/WindowsEx-*.exe
             dist/WindowsEx-*.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
@@ -118,5 +139,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            dist/WindowsEx-*.exe
             dist/WindowsEx-*.zip
             dist/SHA256SUMS.txt

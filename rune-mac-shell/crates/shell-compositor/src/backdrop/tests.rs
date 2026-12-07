@@ -586,3 +586,73 @@ fn figma_squircle_contour_tracks_liquid_glass_wgsl_across_smoothing_0_06_10() {
         assert!((-1e-4..=40.0 + 1e-4).contains(&y));
     }
 }
+
+#[test]
+fn pure_translation_skips_squircle_path_geometry_rebuild() {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    let hwnd = unsafe {
+        let hinstance = GetModuleHandleW(None).expect("GetModuleHandleW");
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-compositor-test-translation"),
+            WS_POPUP,
+            0,
+            0,
+            600,
+            400,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("CreateWindowExW")
+    };
+
+    let Ok(mut controller) = HostBackdropController::attach(hwnd.0 as isize) else {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    };
+    controller
+        .update_region(BackdropRegion::new(100.0, 200.0, 344.0, 92.0, 20.0), 1.5)
+        .expect("initial squircle region");
+    let initial_clip_ptr = match &controller.clip {
+        ActiveClip::Squircle(clip, _) => clip.as_raw(),
+        _ => {
+            drop(controller);
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
+    };
+    let initial_geo_ptr = match &controller.clip {
+        ActiveClip::Squircle(_, geo) => geo.as_raw(),
+        _ => unreachable!(),
+    };
+
+    // Translate X/Y with identical width, height, and corner radius: must keep the exact same
+    // clip and CompositionPathGeometry without calling SetPath / recreating COM objects.
+    controller
+        .update_region(BackdropRegion::new(118.0, 224.0, 344.0, 92.0, 20.0), 1.5)
+        .expect("pure translation update");
+    match &controller.clip {
+        ActiveClip::Squircle(clip, geo) => {
+            assert_eq!(clip.as_raw(), initial_clip_ptr);
+            assert_eq!(geo.as_raw(), initial_geo_ptr);
+        }
+        _ => panic!("expected squircle clip to be preserved on pure translation"),
+    }
+
+    drop(controller);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}

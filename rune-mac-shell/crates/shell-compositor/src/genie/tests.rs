@@ -459,6 +459,31 @@ fn genie_wall_clock_progress_is_monotonic_and_clamped_against_vrr_jitter() {
     assert_eq!(compute_genie_wall_progress(-0.05, 0.495), 0.0);
     assert_eq!(compute_genie_wall_progress(0.1, 0.0), 1.0);
     assert_eq!(compute_genie_wall_progress(f64::NAN, 0.495), 1.0);
+
+    // Zero-allocation compute_genie_mesh_rows_into matches compute_genie_mesh_rows bit-for-bit.
+    let win = GenieRect { x: 100.0, y: 60.0, w: 900.0, h: 640.0 };
+    let icon = GenieRect { x: 800.0, y: 1200.0, w: 48.0, h: 48.0 };
+    let mut scratch = Vec::new();
+    for p in [0.0, 0.25, 0.5, 0.85, 1.0] {
+        compute_genie_mesh_rows_into(win, icon, p, &mut scratch);
+        assert_eq!(scratch, compute_genie_mesh_rows(win, icon, p));
+    }
+
+    // Apple asymmetric Bezier curve: minimize accelerates toward 1.0; restore launches briskly.
+    assert_eq!(eval_genie_asymmetric_bezier(0.0, false), 0.0);
+    assert_eq!(eval_genie_asymmetric_bezier(1.0, false), 1.0);
+    assert_eq!(eval_genie_asymmetric_bezier(0.0, true), 0.0);
+    assert_eq!(eval_genie_asymmetric_bezier(1.0, true), 1.0);
+    assert!(
+        eval_genie_asymmetric_bezier(0.25, true) > 0.50,
+        "restore must launch briskly out of Dock (y@0.25={})",
+        eval_genie_asymmetric_bezier(0.25, true)
+    );
+    assert!(
+        eval_genie_asymmetric_bezier(0.25, false) < 0.20,
+        "minimize must ease gently while funnel rails form (y@0.25={})",
+        eval_genie_asymmetric_bezier(0.25, false)
+    );
 }
 
 #[test]

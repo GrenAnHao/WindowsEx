@@ -62,6 +62,7 @@ pub(in crate::tray) use merge::{
 };
 
 pub use path_resolve::{parse_guid_str, resolve_notify_icon_exe_path};
+pub(in crate::tray) use path_resolve::is_self_shell_exe;
 
 pub(in crate::tray) use explorer_allowlist::{
     ExplorerAllowlistedTrayGuid, classify_explorer_allowlisted_guid,

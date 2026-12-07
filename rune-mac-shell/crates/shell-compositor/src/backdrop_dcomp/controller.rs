@@ -189,11 +189,15 @@ fn update_sprite_visual_region(
     eff_sm: f32,
 ) -> Result<bool> {
     let want_squircle = eff_sm > 0.001 && phys.corner_radius > 0.0;
-    if *last_region == Some(phys)
-        && clip.is_squircle() == want_squircle
+    let geometry_unchanged = last_region.is_some_and(|prev| {
+        (prev.width - phys.width).abs() < 1e-3
+            && (prev.height - phys.height).abs() < 1e-3
+            && (prev.corner_radius - phys.corner_radius).abs() < 1e-3
+    }) && clip.is_squircle() == want_squircle
         && (!want_squircle || (*last_corner_smoothing - eff_sm).abs() < 1e-4)
-        && !matches!(clip, ActiveClip::None)
-    {
+        && !matches!(clip, ActiveClip::None);
+
+    if geometry_unchanged && *last_region == Some(phys) {
         if !*is_visible {
             visual.SetIsVisible(true).map_err(|e| {
                 CompositorError::win32("SpriteVisual::SetIsVisible(true)", e.to_string())
@@ -212,6 +216,20 @@ fn update_sprite_visual_region(
     visual
         .SetOffset(offset)
         .map_err(|e| CompositorError::win32("SpriteVisual::SetOffset", e.to_string()))?;
+
+    // Pure translation (e.g. sliding Toast Banner or auto-hiding Dock): the clip lives in visual-
+    // local coordinates, so skip SetSize and D2D PathGeometry / SetPath rebuilding completely.
+    if geometry_unchanged {
+        if !*is_visible {
+            visual.SetIsVisible(true).map_err(|e| {
+                CompositorError::win32("SpriteVisual::SetIsVisible(true)", e.to_string())
+            })?;
+            *is_visible = true;
+        }
+        *last_region = Some(phys);
+        *cleared_hidden = false;
+        return Ok(true);
+    }
 
     let mut size = vec2_zero(SpriteVisual::Size);
     size.X = phys.width;

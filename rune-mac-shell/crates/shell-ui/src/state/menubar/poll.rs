@@ -42,7 +42,7 @@ pub fn menubar_poll(s: &mut MenuBarState, now: f64, tx: &mut rune::Tx) -> bool {
         || s.polarity_animating()
         || s.focus_alpha_animating()
     {
-        tx.wake_at(now + 1.0 / 120.0);
+        tx.wake_after(std::time::Duration::ZERO);
     } else {
         s.last_tray_poll_now = None;
         if let Some(deadline) = s.tray_tooltip.next_deadline() {

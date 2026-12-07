@@ -285,7 +285,7 @@ impl CaretBlinkState {
             let rem_s = (CARET_TYPING_SOLID_SECS - elapsed_s).max(0.001);
             Some(Duration::from_secs_f32(rem_s))
         } else {
-            Some(Duration::from_millis(16))
+            Some(Duration::ZERO)
         }
     }
 

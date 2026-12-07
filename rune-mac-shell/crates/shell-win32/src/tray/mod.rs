@@ -149,6 +149,7 @@ pub(crate) use proxy::{
 };
 #[allow(unused_imports)]
 pub(crate) use state::{NisDeleteEvictionInput, nis_delete_evicts_row};
+pub(in crate::tray) use types::is_self_shell_exe;
 pub(crate) use types::decode_image_bytes_wic;
 #[allow(unused_imports)]
 pub(crate) use uia::tray_uia_label_matches;

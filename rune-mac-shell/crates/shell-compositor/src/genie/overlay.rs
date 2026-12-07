@@ -20,9 +20,11 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG, IDXGISwapChain1,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HMENU, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, WS_POPUP, DispatchMessageW,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GetWindow,
+    GetWindowThreadProcessId, HMENU, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, WS_POPUP,
 };
 use windows_core::w;
 
@@ -34,6 +36,32 @@ use super::d3d11_pipeline::{
 };
 use super::geometry::GenieLook;
 use super::window::{ensure_genie_window_class, genie_overlay_ex_style, resolve_overlay_z_after};
+
+fn is_overlay_above_external_windows(hwnd: HWND) -> bool {
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let mut cur = hwnd;
+    for _ in 0..8 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            break;
+        };
+        if prev.0.is_null() || prev == cur || prev == hwnd {
+            break;
+        }
+        cur = prev;
+        if unsafe { !IsWindowVisible(prev).as_bool() } {
+            continue;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(prev, Some(&mut pid));
+        }
+        if pid != 0 && pid == self_pid {
+            continue;
+        }
+        return false;
+    }
+    true
+}
 
 /// Hardware-accelerated D3D11 + DirectComposition GPU overlay rendering Genie window minimization
 /// and restoration, with 4x MSAA, Win11 rounded-corner SDF shadow, and explicit VRAM release.
@@ -156,6 +184,9 @@ impl GpuGenieOverlay {
     }
 
     pub(super) fn ensure_overlay_z_order(&self, insert_after_hwnd: isize) {
+        if insert_after_hwnd == 0 && is_overlay_above_external_windows(self.hwnd) {
+            return;
+        }
         let z_after = resolve_overlay_z_after(insert_after_hwnd);
         unsafe {
             let _ = SetWindowPos(

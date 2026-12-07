@@ -109,7 +109,7 @@ pub fn toast_banner_poll(s: &mut ToastBannerState, now: f64, tx: &mut Tx) -> boo
     }
 
     let dt = if prev_now > 0.0 && now > prev_now {
-        (now - prev_now).clamp(1.0 / 240.0, 0.25) as f32
+        (now - prev_now).clamp(1.0 / 360.0, 0.25) as f32
     } else {
         // First tick after idle sleep: wake slightly later without skipping countdown.
         1.0 / 120.0
@@ -118,10 +118,10 @@ pub fn toast_banner_poll(s: &mut ToastBannerState, now: f64, tx: &mut Tx) -> boo
     let tick = s.step(dt);
 
     if tick.needs_animation_frame {
-        tx.wake_at(now + 1.0 / 120.0);
+        tx.wake_after(std::time::Duration::ZERO);
     } else if let Some(rem_secs) = tick.next_expiry_secs {
         // Sleep at 0 fps until the exact moment the next unpaused banner expires.
-        tx.wake_at(now + f64::from(rem_secs).max(1.0 / 60.0));
+        tx.wake_at(now + f64::from(rem_secs).max(1.0 / 360.0));
     }
 
     tick.visual_changed

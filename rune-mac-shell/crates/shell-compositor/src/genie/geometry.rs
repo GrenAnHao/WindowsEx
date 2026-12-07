@@ -143,15 +143,75 @@ pub(super) fn smoothstep(x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Computes `GENIE_MESH_ROWS + 1` horizontal strip edges `(left_px, right_px, y_px)` sliding
-/// `win` between two stationary cosine S-curve rails into the Dock `icon` throat (`0.0` = open
-/// window, `1.0` = absorbed strictly inside `icon`, never collapsing early into a thin vertical
-/// stick and never protruding below `icon.bottom()`).
-pub fn compute_genie_mesh_rows(
+/// C1-smooth launch curve (`f(0)=0, f'(0)=0, f(1)=1, f'(1)=1`) used for the sliding window top
+/// edge so it clears the initial rail formation smoothly yet enters/exits the Dock throat without
+/// pinching to zero speed at `p = 1.0`.
+#[inline]
+fn ease_in_launch(x: f64) -> f64 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (2.0 - t)
+}
+
+/// Evaluates the Apple-native asymmetric Genie cubic-Bezier progress curve at normalized wall time
+/// `t in [0.0, 1.0]`:
+/// - `reverse == false` (minimize): `(0.42, 0.0, 0.84, 0.76)` — gentle funnel start, snaps
+///   briskly into the Dock slot.
+/// - `reverse == true` (restore): `(0.22, 0.42, 0.30, 1.0)` — immediate pop out of the Dock,
+///   silky zero-velocity landing at the desktop rect.
+pub fn eval_genie_asymmetric_bezier(t: f64, reverse: bool) -> f64 {
+    if !t.is_finite() || t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let (x1, y1, x2, y2) = if reverse {
+        (0.22_f64, 0.42_f64, 0.30_f64, 1.0_f64)
+    } else {
+        (0.42_f64, 0.0_f64, 0.84_f64, 0.76_f64)
+    };
+    let ax = 3.0 * x1 - 3.0 * x2 + 1.0;
+    let bx = 3.0 * x2 - 6.0 * x1;
+    let cx = 3.0 * x1;
+    let ay = 3.0 * y1 - 3.0 * y2 + 1.0;
+    let by = 3.0 * y2 - 6.0 * y1;
+    let cy = 3.0 * y1;
+
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    let mut s = t;
+    for _ in 0..8 {
+        let err = ((ax * s + bx) * s + cx) * s - t;
+        if err.abs() < 1e-7 {
+            break;
+        }
+        if err < 0.0 {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        let dx = (3.0 * ax * s + 2.0 * bx) * s + cx;
+        let next = if dx > 1e-6 {
+            s - err / dx
+        } else {
+            0.5 * (lo + hi)
+        };
+        s = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    (((ay * s + by) * s + cy) * s).clamp(0.0, 1.0)
+}
+
+/// Zero-allocation version of [`compute_genie_mesh_rows`] writing into `out`.
+pub fn compute_genie_mesh_rows_into(
     win: GenieRect,
     icon: GenieRect,
     progress: f64,
-) -> Vec<(f64, f64, f64)> {
+    out: &mut Vec<(f64, f64, f64)>,
+) {
     let p = progress.clamp(0.0, 1.0);
     let tail_taper = smoothstep((p - 0.60) / 0.40);
     let inset_frac = 0.16 + 0.20 * tail_taper;
@@ -162,27 +222,41 @@ pub fn compute_genie_mesh_rows(
 
     let rail_form = smoothstep(p / 0.34);
     let slide_bot = smoothstep(p / 0.38);
-    let slide_top = smoothstep((p - 0.18) / 0.82);
+    let slide_top = ease_in_launch((p - 0.18) / 0.82);
     let cur_top = win.y + (throat_top_y - win.y) * slide_top;
     let cur_bot = (win.bottom() + (throat_bot_y - win.bottom()) * slide_bot).max(cur_top + 1.0);
 
     let span_y = throat_top_y - win.y;
 
-    (0..=GENIE_MESH_ROWS)
-        .map(|i| {
-            let v = i as f64 / GENIE_MESH_ROWS as f64;
-            let y = cur_top + (cur_bot - cur_top) * v;
-            let u_y = if span_y > 1.0 {
-                ((y - win.y) / span_y).clamp(0.0, 1.0)
-            } else {
-                (v * (1.0 - p) + p).clamp(0.0, 1.0)
-            };
-            let u_warped = u_y.powf(1.35);
-            let s_curve = 0.5 - 0.5 * (std::f64::consts::PI * u_warped).cos();
-            let blend = (rail_form * s_curve).clamp(0.0, 1.0);
-            let left = win.x + (throat_left - win.x) * blend;
-            let right = win.right() + (throat_right - win.right()) * blend;
-            (left, right, y)
-        })
-        .collect()
+    out.clear();
+    out.reserve((GENIE_MESH_ROWS + 1).saturating_sub(out.capacity()));
+    for i in 0..=GENIE_MESH_ROWS {
+        let v = i as f64 / GENIE_MESH_ROWS as f64;
+        let y = cur_top + (cur_bot - cur_top) * v;
+        let u_y = if span_y > 1.0 {
+            ((y - win.y) / span_y).clamp(0.0, 1.0)
+        } else {
+            (v * (1.0 - p) + p).clamp(0.0, 1.0)
+        };
+        let u_warped = u_y.powf(1.35);
+        let s_curve = 0.5 - 0.5 * (std::f64::consts::PI * u_warped).cos();
+        let blend = (rail_form * s_curve).clamp(0.0, 1.0);
+        let left = win.x + (throat_left - win.x) * blend;
+        let right = win.right() + (throat_right - win.right()) * blend;
+        out.push((left, right, y));
+    }
+}
+
+/// Computes `GENIE_MESH_ROWS + 1` horizontal strip edges `(left_px, right_px, y_px)` sliding
+/// `win` between two stationary cosine S-curve rails into the Dock `icon` throat (`0.0` = open
+/// window, `1.0` = absorbed strictly inside `icon`, never collapsing early into a thin vertical
+/// stick and never protruding below `icon.bottom()`).
+pub fn compute_genie_mesh_rows(
+    win: GenieRect,
+    icon: GenieRect,
+    progress: f64,
+) -> Vec<(f64, f64, f64)> {
+    let mut rows = Vec::with_capacity(GENIE_MESH_ROWS + 1);
+    compute_genie_mesh_rows_into(win, icon, progress, &mut rows);
+    rows
 }

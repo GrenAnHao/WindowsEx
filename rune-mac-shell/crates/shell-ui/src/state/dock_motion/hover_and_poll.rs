@@ -217,7 +217,7 @@ pub fn dock_poll(s: &mut DockState, now: f64, tx: &mut rune::Tx) -> bool {
         if !needs_rebuild {
             tx.live_only();
         }
-        tx.wake_at(now + 1.0 / 120.0);
+        tx.wake_after(std::time::Duration::ZERO);
     } else {
         s.last_poll_now = None;
     }
@@ -251,7 +251,7 @@ pub fn dock_poll_with_cursor(
         if !res.needs_rebuild {
             tx.live_only();
         }
-        tx.wake_at(now + 1.0 / 120.0);
+        tx.wake_after(std::time::Duration::ZERO);
     } else {
         s.last_poll_now = None;
     }

@@ -428,7 +428,7 @@ fn handle_menubar_mouse_up(ctx: &MenuBarEventCtx<'_>, screen_x: i32, screen_y: i
             {
                 ctx.rt.popover_handle.update(move |st, tx| {
                     if st.execute_menu_hit_with_flash(&hit) {
-                        tx.wake_after(Duration::from_millis(8));
+                        tx.wake_after(Duration::ZERO);
                     }
                 });
             }

@@ -247,7 +247,7 @@ fn attach_menu_action_handlers(
         })
         .on_press_tx(move |state: &mut PopoverState, tx: &mut Tx| {
             state.begin_menu_confirm_flash(action_id.clone());
-            tx.wake_after(Duration::from_millis(8));
+            tx.wake_after(Duration::ZERO);
         })
 }
 

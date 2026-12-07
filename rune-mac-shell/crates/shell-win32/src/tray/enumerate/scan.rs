@@ -139,7 +139,7 @@ fn collect_live_nis_candidates(
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if matches!(file_name_lower.as_str(), "" | "shell-app.exe") {
+        if file_name_lower.is_empty() || crate::tray::is_self_shell_exe(&file_name_lower) {
             continue;
         }
         let explorer_allowlisted = if file_name_lower == "explorer.exe" {

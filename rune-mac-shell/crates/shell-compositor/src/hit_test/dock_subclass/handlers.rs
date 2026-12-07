@@ -667,6 +667,9 @@ pub(super) fn handle_ncdestroy(
             let cb = (*state_ptr).take_drag_cancel_hook();
             (*state_ptr).clear_hooks();
             (*state_ptr).anim_timer_active.store(false, Ordering::Release);
+            if let Ok(mut guard) = (*state_ptr).anim_timer_period.lock() {
+                *guard = None;
+            }
             if (*state_ptr).file_drop_enabled.load(Ordering::Acquire) {
                 DragAcceptFiles(hwnd, false);
             }

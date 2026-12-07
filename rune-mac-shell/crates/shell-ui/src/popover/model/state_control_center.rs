@@ -158,7 +158,7 @@ impl PopoverState {
         self.sheet_last_step_now = 0.0;
         if let Some(t) = tx {
             t.instant();
-            t.wake_after(Duration::from_millis(16));
+            t.wake_after(Duration::ZERO);
         }
         if prev != Some(kind)
             && let Some(cb) = &self.callbacks.on_cc_sheet_changed
@@ -220,7 +220,7 @@ impl PopoverState {
         self.sheet_last_step_now = 0.0;
         if let Some(t) = tx {
             t.instant();
-            t.wake_after(Duration::from_millis(16));
+            t.wake_after(Duration::ZERO);
         }
         if prev.is_some()
             && let Some(cb) = &self.callbacks.on_cc_sheet_changed

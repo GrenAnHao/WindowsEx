@@ -197,8 +197,10 @@ pub(in crate::tray) fn is_excluded_proxy_exe(exe_path: &str, guid_opt: Option<&s
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if crate::tray::is_self_shell_exe(&fname) {
+        return true;
+    }
     match fname.as_str() {
-        "shell-app.exe" => true,
         "explorer.exe" => classify_explorer_allowlisted_guid(guid_opt).is_none(),
         _ => false,
     }

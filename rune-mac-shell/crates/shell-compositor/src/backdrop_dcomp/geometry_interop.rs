@@ -64,15 +64,14 @@ pub(super) fn build_squircle_composition_path(
         return Err(E_INVALIDARG.into());
     }
 
-    let d2d_points: Vec<_> = points
-        .iter()
-        .map(|&[x, y]| {
-            let mut v = vec2_zero(SpriteVisual::Size);
-            v.X = x;
-            v.Y = y;
-            v
-        })
-        .collect();
+    let mut d2d_points = Vec::with_capacity(points.len());
+    let zero_v2 = vec2_zero(SpriteVisual::Size);
+    for &[x, y] in &points {
+        let mut v = zero_v2;
+        v.X = x;
+        v.Y = y;
+        d2d_points.push(v);
+    }
 
     // SAFETY: `factory` is a live `ID2D1Factory`, and `sink` is properly closed before returning.
     let path_geometry = unsafe {

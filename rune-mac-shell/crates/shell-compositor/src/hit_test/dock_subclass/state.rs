@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
 
+use crate::timer::HighResTimerPeriodGuard;
 use crate::window_style::get_hwnd_dpi_scale;
 
 use super::super::geometry::{InteractiveHitRegions, PointerModifiers};
@@ -40,6 +41,7 @@ pub(super) struct SubclassState {
     pub(super) cached_dpi_scale_bits: AtomicU32,
     pub(super) tracking_mouse_leave: AtomicBool,
     pub(super) anim_timer_active: AtomicBool,
+    pub(super) anim_timer_period: Mutex<Option<HighResTimerPeriodGuard>>,
     pub(super) state_update_pending: AtomicBool,
     pub(super) pointer_drag_capturing: AtomicBool,
     pub(super) is_repositioning_hwnd: Arc<AtomicBool>,

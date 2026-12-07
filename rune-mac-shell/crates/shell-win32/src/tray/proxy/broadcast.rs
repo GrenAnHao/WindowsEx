@@ -52,7 +52,7 @@ pub(in crate::tray) fn should_skip_taskbar_created_target(
         return true;
     }
     exe_file_name_lower == "explorer.exe"
-        || exe_file_name_lower == "shell-app.exe"
+        || crate::tray::is_self_shell_exe(exe_file_name_lower)
         || exe_file_name_lower.starts_with("lively")
 }
 

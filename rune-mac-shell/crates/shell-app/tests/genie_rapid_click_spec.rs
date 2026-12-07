@@ -447,7 +447,10 @@ fn stale_generation_finalize_from_first_minimize_is_ignored_after_second_click()
         assert!(!t.converged);
     }
     let u_at_click = s.u();
-    assert!(u_at_click > 0.25 && u_at_click < 0.40, "linear leg at 150 ms: {u_at_click}");
+    assert!(
+        u_at_click > 0.05 && u_at_click < 0.25,
+        "Apple ease-in minimize leg at 150 ms: {u_at_click}"
+    );
     assert!(s.log.iter().all(|c| !c.may_minimize()), "nothing fires mid-flight");
 
     // Second click at t = 150 ms reverses the session -> gen = 2.
@@ -539,7 +542,31 @@ fn path_a_restore_commit_threshold_defers_sc_restore_until_u_035() {
         assert!(guard < 2_000);
     }
     let (frame, u) = commit_frame.expect("CommitRestore fires once");
-    assert!(frame > 10, "early reversals (before ~{} ms) never wake the window", frame * 16);
+    assert!(
+        frame >= 8,
+        "early reversals (before ~{} ms) never wake the window",
+        frame * 16
+    );
     assert_eq!(s.log, vec![GenieWin32Command::CloakWindow, GenieWin32Command::CommitRestore, GenieWin32Command::PathASettleRestored]);
     assert!(u > 0.15, "commit happens near the threshold: {u}");
+}
+
+#[test]
+fn genie_fsm_and_compositor_asymmetric_curves_stay_identical() {
+    for step in 0..=40 {
+        let t = step as f64 / 40.0;
+        let (fsm_min, _) = shell_win32::genie_forward_curve(GenieTarget::Minimized, t as f32);
+        let comp_min = shell_compositor::genie::eval_genie_asymmetric_bezier(t, false);
+        assert!(
+            (f64::from(fsm_min) - comp_min).abs() < 1e-4,
+            "minimize Bezier mismatch at t={t}: fsm={fsm_min} vs compositor={comp_min}"
+        );
+
+        let (fsm_res, _) = shell_win32::genie_forward_curve(GenieTarget::Restored, t as f32);
+        let comp_res = shell_compositor::genie::eval_genie_asymmetric_bezier(t, true);
+        assert!(
+            (f64::from(fsm_res) - comp_res).abs() < 1e-4,
+            "restore Bezier mismatch at t={t}: fsm={fsm_res} vs compositor={comp_res}"
+        );
+    }
 }

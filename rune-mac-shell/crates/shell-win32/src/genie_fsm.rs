@@ -13,13 +13,16 @@
 //!
 //! # Normalized progress
 //! * u = 0.0 is the 100 % intact desktop window and u = 1.0 is 100 % inside the Dock slot; both
-//!   directions evaluate the SAME mesh function eval_genie_mesh(win, slot, u).
-//! * The first leg integrates linearly over the configured duration (identical to the legacy
-//!   wall-clock Genie). An in-flight reversal preserves u exactly and the current speed
-//!   |velocity|, re-aiming it at the new target so the very next frame moves the right way
-//!   (zero snap, zero wrong-way excursion), then settles through an exact critically damped
-//!   spring (zeta = 1, closed-form step) whose 99 % settle time scales with the remaining
-//!   distance (u = 0.88 -> 1.0 lands in < 80 ms).
+//!   directions evaluate the SAME single-valued mesh manifold `compute_genie_mesh_rows(win, slot, u)`
+//!   so an in-flight reversal at any `u` is mathematically guaranteed to have zero positional snap.
+//! * The first leg uses Apple-native asymmetric cubic-Bezier velocity profiles over the configured
+//!   duration: minimize eases smoothly into the funnel and accelerates cleanly into the Dock slot
+//!   (`GENIE_MINIMIZE_BEZIER`), while restore launches briskly out of the Dock and settles softly
+//!   at the window rect (`GENIE_RESTORE_BEZIER`). An in-flight reversal preserves `u` exactly and
+//!   the true instantaneous analytic speed `|velocity|`, re-aiming it at the new target so the very
+//!   next frame moves the right way (zero snap, zero wrong-way excursion), then settles through an
+//!   exact critically damped spring (`zeta = 1`, closed-form step) whose 99 % settle time scales
+//!   with the remaining distance (`u = 0.88 -> 1.0` lands in `< 80 ms`).
 
 mod handoff_planner;
 mod registry;
@@ -43,12 +46,13 @@ pub use snapshot_gate::{
     window_snapshot_dead_sample_counts,
 };
 pub use state_machine::{
-    DOCK_CLICK_BOUNCE_FILTER_MS, GENIE_MAX_FRAME_DT_S, GENIE_RESTORE_COMMIT_U,
-    GENIE_REVERSAL_MIN_SETTLE_MS, GENIE_SETTLE_EPS_U, GENIE_SETTLE_EPS_V, GENIE_SETTLE_TAU_99,
-    GENIE_U_MINIMIZED, GENIE_U_RESTORED, GenieFlip, GeniePhase, GenieTarget, GenieTick,
-    GenieWindowFsm, SC_RESTORE_PRINTWINDOW_LOCKOUT_MS, SNAPSHOT_DEAD_RATIO_PCT,
-    SNAPSHOT_MIN_FRAME_PX, SNAPSHOT_PROBE_GRID, SNAPSHOT_STUB_EXCLUDE_H_PX,
-    SNAPSHOT_STUB_EXCLUDE_W_PX, critically_damped_step, genie_reversal_omega,
+    DOCK_CLICK_BOUNCE_FILTER_MS, GENIE_MAX_FRAME_DT_S, GENIE_MINIMIZE_BEZIER,
+    GENIE_RESTORE_BEZIER, GENIE_RESTORE_COMMIT_U, GENIE_REVERSAL_MIN_SETTLE_MS, GENIE_SETTLE_EPS_U,
+    GENIE_SETTLE_EPS_V, GENIE_SETTLE_TAU_99, GENIE_U_MINIMIZED, GENIE_U_RESTORED, GenieFlip,
+    GeniePhase, GenieTarget, GenieTick, GenieWindowFsm, SC_RESTORE_PRINTWINDOW_LOCKOUT_MS,
+    SNAPSHOT_DEAD_RATIO_PCT, SNAPSHOT_MIN_FRAME_PX, SNAPSHOT_PROBE_GRID,
+    SNAPSHOT_STUB_EXCLUDE_H_PX, SNAPSHOT_STUB_EXCLUDE_W_PX, critically_damped_step,
+    genie_cubic_bezier_eval, genie_forward_curve, genie_reversal_omega,
     genie_reversal_settle_duration,
 };
 

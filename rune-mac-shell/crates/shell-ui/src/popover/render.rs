@@ -43,9 +43,9 @@ use super::window_fan::window_fan_body;
 pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
     let prev_now = s.clock_now;
     let dt = if prev_now > 0.0 && now > prev_now {
-        (now - prev_now).clamp(1.0 / 240.0, 0.05) as f32
+        (now - prev_now).clamp(1.0 / 360.0, 0.05) as f32
     } else {
-        1.0 / 60.0
+        1.0 / 120.0
     };
 
     let prev_phase = s.confirm_flash.as_ref().map(|f| f.phase);
@@ -54,43 +54,34 @@ pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
     let mut needs_rebuild = prev_phase != next_phase;
 
     // Advance Control Center iOS floating sheet morph spring (`0.22s, zeta = 0.94`, or
-    // `<= 80ms` critically damped opacity fade under Reduce Motion) capped to 60 Hz.
-    const SHEET_STEP_MIN_DT: f64 = 0.014;
+    // `<= 80ms` critically damped opacity fade under Reduce Motion) at native display VSync.
     let mut sheet_active = false;
-    let mut sheet_next_wake: Option<f64> = None;
     if !s.sheet_anim.settled {
         let elapsed = if s.sheet_last_step_now > 0.0 && now > s.sheet_last_step_now {
             now - s.sheet_last_step_now
         } else {
-            dt as f64
+            f64::from(dt)
         };
-        if s.sheet_last_step_now > 0.0 && now > s.sheet_last_step_now && elapsed < SHEET_STEP_MIN_DT
-        {
-            sheet_active = true;
-            sheet_next_wake = Some(s.sheet_last_step_now + 1.0 / 60.0);
+        let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+        let sheet_spring = if motion_profile.reduce_motion {
+            motion_profile.opacity_spring(SPRING_CC_FLOATING_SHEET)
         } else {
-            let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
-            let sheet_spring = if motion_profile.reduce_motion {
-                motion_profile.opacity_spring(SPRING_CC_FLOATING_SHEET)
-            } else {
-                SPRING_CC_FLOATING_SHEET
-            };
-            if sheet_spring == Spring::NONE {
-                s.sheet_anim.snap_to(s.sheet_anim.target);
-            } else {
-                s.sheet_anim
-                    .step(sheet_spring, elapsed.clamp(1.0 / 120.0, 0.05) as f32);
-            }
-            s.sheet_last_step_now = now;
-            tx.instant();
-            needs_rebuild = true;
-            if s.sheet_anim.settled && s.sheet_anim.target <= 0.0 {
-                s.sheet_render_kind = None;
-                s.sheet_last_step_now = 0.0;
-            } else if !s.sheet_anim.settled {
-                sheet_active = true;
-                sheet_next_wake = Some(now + 1.0 / 60.0);
-            }
+            SPRING_CC_FLOATING_SHEET
+        };
+        if sheet_spring == Spring::NONE {
+            s.sheet_anim.snap_to(s.sheet_anim.target);
+        } else {
+            s.sheet_anim
+                .step(sheet_spring, elapsed.clamp(1.0 / 360.0, 0.05) as f32);
+        }
+        s.sheet_last_step_now = now;
+        tx.instant();
+        needs_rebuild = true;
+        if s.sheet_anim.settled && s.sheet_anim.target <= 0.0 {
+            s.sheet_render_kind = None;
+            s.sheet_last_step_now = 0.0;
+        } else if !s.sheet_anim.settled {
+            sheet_active = true;
         }
     }
 
@@ -105,12 +96,7 @@ pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
     }
 
     if flash_active || sheet_active {
-        let wake_target = if flash_active {
-            now + 1.0 / 120.0
-        } else {
-            sheet_next_wake.unwrap_or(now + 1.0 / 60.0)
-        };
-        tx.wake_at(wake_target);
+        tx.wake_after(std::time::Duration::ZERO);
         if !needs_rebuild {
             tx.live_only();
         }

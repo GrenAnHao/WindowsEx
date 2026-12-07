@@ -14,7 +14,10 @@ mod placeholder;
 mod playback;
 mod window;
 
-pub use geometry::{GENIE_MESH_ROWS, GenieLook, GenieRect, compute_genie_mesh_rows};
+pub use geometry::{
+    GENIE_MESH_ROWS, GenieLook, GenieRect, compute_genie_mesh_rows, compute_genie_mesh_rows_into,
+    eval_genie_asymmetric_bezier,
+};
 pub use handoff::{
     GenieAnimationCallbacks, GenieHandoffCallback, GenieHandoffReadyPoll, GenieHandoffStrategy,
     GenieLiveFramePoll, GenieSessionController, GenieSessionFrame, GenieSessionStep,

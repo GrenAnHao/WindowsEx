@@ -230,8 +230,10 @@ pub(in crate::tray) fn is_excluded_tray_exe(
     is_promoted: bool,
     rect_verified: bool,
 ) -> bool {
+    if file_name_lower.is_empty() || crate::tray::is_self_shell_exe(file_name_lower) {
+        return true;
+    }
     match file_name_lower {
-        "" | "shell-app.exe" => true,
         "explorer.exe" => classify_explorer_allowlisted_guid(icon_guid).is_none(),
         "taskmgr.exe" => !is_promoted && !rect_verified,
         "svchost.exe" | "rundll32.exe" | "dllhost.exe" | "conhost.exe" | "regsvr32.exe"
