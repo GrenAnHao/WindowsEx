@@ -9,8 +9,8 @@ use shell_compositor::register_tracked_dock_hwnd;
 use shell_ui::UiLocale;
 use shell_win32::{
     HotkeySpec, ShellSettingsStore, capture_original_workarea_once, detect_system_locale_is_zh,
-    emergency_restore_all, init_shell_logger_with_level, log_info, log_warn,
-    signal_previous_shell_instance,
+    emergency_restore_all, init_shell_logger_with_level, is_previous_shell_instance_active,
+    log_info, log_warn, restore_desktop_environment_now, signal_previous_shell_instance,
 };
 
 use crate::app::dock_compositor::{DOCK_VSYNC_ENTER_HINT, DOCK_VSYNC_HANDLES, DOCK_VSYNC_HWND};
@@ -54,6 +54,14 @@ pub(super) fn parse_cli_or_exit(raw_args: Vec<String>) -> Option<ShellCliArgs> {
     // COM / GPU / ExplorerGuard / AppBar initialization so the taskbar and work area stay untouched.
     if cli.list_tray {
         std::process::exit(tray_diag::run_list_tray_diagnostic());
+    }
+    if cli.restore_desktop {
+        let report = restore_desktop_environment_now();
+        println!(
+            "Restored desktop: shown_taskbars={}, restored_monitors={}, refreshed_maximized_windows={}",
+            report.shown_tray_hwnds, report.restored_monitors, report.refreshed_windows
+        );
+        return None;
     }
 
     let env_startup_metrics = std::env::var("RUNE_SHELL_STARTUP_METRICS")
@@ -127,7 +135,11 @@ pub(super) fn init_live_gpu_logger_and_handoff(
     );
     if benchmark_startup_ms.is_none() && signal_previous_shell_instance() {
         log_info("signaled previous shell-app instance to exit cleanly");
-        thread::sleep(Duration::from_millis(450));
+        let deadline = std::time::Instant::now() + Duration::from_millis(1_500);
+        while is_previous_shell_instance_active() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        thread::sleep(Duration::from_millis(120));
     }
     log_info(format!(
         "shell-app starting dpi_v2_ok={dpi_v2_ok} pid={}",

@@ -17,8 +17,9 @@ pub use guard::{
 };
 pub use hotkeys::{
     ESCAPE_HOTKEY_ID, ESCAPE_HOTKEY_VK, EscapeHotkeyListener, GlobalHotkeyListener, HotkeySpec,
-    InstanceReplaceListener, SPOTLIGHT_DEFAULT_VK, SPOTLIGHT_HOTKEY_ID, parse_hotkey_spec,
-    register_escape_hotkey, signal_previous_shell_instance, unregister_escape_hotkey,
+    InstanceReplaceListener, SPOTLIGHT_DEFAULT_VK, SPOTLIGHT_HOTKEY_ID,
+    is_previous_shell_instance_active, parse_hotkey_spec, register_escape_hotkey,
+    signal_previous_shell_instance, unregister_escape_hotkey,
 };
 pub use tray_guard::{find_explorer_primary_tray_hwnd, shell_owner_pid, workarea_epoch};
 pub(crate) use tray_guard::{
@@ -26,18 +27,19 @@ pub(crate) use tray_guard::{
     rehide_visible_taskbars, wait_for_native_taskbar_autohide_settled, with_native_tray_borrow,
 };
 pub use workarea::{
-    MonitorWorkAreaApplyReport, MonitorWorkAreaTarget, WorkAreaDriftReason, apply_monitor_workareas,
-    broadcast_setting_change_async, capture_original_workarea_once, compute_menubar_height_px,
-    compute_menubar_height_px_for_scale, compute_monitor_menubar_work_rect,
-    compute_topology_menubar_work_rects, compute_zoomed_window_pos_rect, emergency_restore_all,
-    enforce_all_monitors_menubar_workarea, enforce_all_monitors_menubar_workarea_verified,
-    enforce_monitor_workarea, enforce_primary_workarea, evaluate_monitor_workarea_drift,
-    find_drifted_monitors, guard_workarea_against_reset, is_spi_action_allowed_for_hwnd_broadcast,
+    DesktopRestoreReport, MonitorWorkAreaApplyReport, MonitorWorkAreaTarget, WorkAreaDriftReason,
+    apply_monitor_workareas, broadcast_setting_change_async, capture_original_workarea_once,
+    compute_menubar_height_px, compute_menubar_height_px_for_scale,
+    compute_monitor_menubar_work_rect, compute_topology_menubar_work_rects,
+    compute_zoomed_window_pos_rect, emergency_restore_all, enforce_all_monitors_menubar_workarea,
+    enforce_all_monitors_menubar_workarea_verified, enforce_monitor_workarea,
+    enforce_primary_workarea, evaluate_monitor_workarea_drift, find_drifted_monitors,
+    guard_workarea_against_reset, is_spi_action_allowed_for_hwnd_broadcast,
     is_workarea_update_in_progress, query_all_monitor_workareas, query_monitor_workarea,
     query_primary_workarea, refresh_maximized_windows, refresh_maximized_windows_on_monitor,
     register_appbar_hwnd, register_extra_emergency_restore_hook, restore_all_original_workareas,
-    restore_original_tray_state, restore_original_workarea, trim_process_working_set,
-    unregister_appbar_hwnd,
+    restore_desktop_environment_now, restore_original_tray_state, restore_original_workarea,
+    sanitize_captured_monitor_workarea, trim_process_working_set, unregister_appbar_hwnd,
 };
 pub(crate) use workarea::{
     are_shell_taskbars_hidden, mark_workarea_modified,
@@ -58,4 +60,5 @@ use tray_guard::{
 use workarea::{
     EXTRA_EMERGENCY_RESTORE_HOOKS, HID_SHELL_WINDOWS, SETTING_CHANGE_BROADCAST_TIMEOUT_MS,
     WorkAreaReentrancyGuard, registry, run_extra_emergency_restore_hooks,
+    wait_for_tray_guard_exit,
 };

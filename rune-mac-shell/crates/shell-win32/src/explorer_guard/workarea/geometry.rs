@@ -6,13 +6,92 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindowVisible, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SystemParametersInfoW,
+    EnumWindows, GetWindowRect, IsWindowVisible, SPI_GETWORKAREA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::BOOL;
 
 use super::super::guard::find_all_tray_hwnds;
+use super::super::tray_guard::{is_explorer_exe_hwnd, is_own_process_hwnd};
 use super::registry::{are_shell_taskbars_hidden, registry};
+
+/// Maximum top work-area inset (px) that can correspond to a stale `rune-mac-shell` MenuBar
+/// reservation (28 DIP up to 300% DPI = 84 px).
+pub(super) const STALE_MENUBAR_TOP_INSET_MAX_PX: i32 = 84;
+
+/// Pure sanitizer preventing stale MenuBar top reservations (e.g. after a crash or fast instance
+/// handoff) from poisoning the captured pre-shell baseline `rcWork`.
+///
+/// If `work_rc.top` sits `1..=STALE_MENUBAR_TOP_INSET_MAX_PX` below `mon_rc.top` and no external
+/// top-docked bar occupies that strip, snaps `top` back to `mon_rc.top` while preserving the
+/// bottom/side taskbar reservations untouched.
+pub fn sanitize_captured_monitor_workarea(
+    mon_rc: RECT,
+    mut work_rc: RECT,
+    has_external_top_bar: bool,
+) -> RECT {
+    if work_rc.right <= work_rc.left || work_rc.bottom <= work_rc.top {
+        return mon_rc;
+    }
+    let top_inset = work_rc.top.saturating_sub(mon_rc.top);
+    if !has_external_top_bar && top_inset > 0 && top_inset <= STALE_MENUBAR_TOP_INSET_MAX_PX {
+        work_rc.top = mon_rc.top;
+    }
+    work_rc
+}
+
+/// Returns `true` when any visible third-party (non-self, non-Explorer) top-level window spans at
+/// least half of `mon_rc`'s width along the top inset strip `[mon_rc.top, top_band_bottom]`.
+pub(super) fn has_external_top_docked_bar_on_monitor(mon_rc: RECT, top_band_bottom: i32) -> bool {
+    if top_band_bottom <= mon_rc.top || mon_rc.right <= mon_rc.left {
+        return false;
+    }
+    struct TopBarProbeCtx {
+        mon_rc: RECT,
+        top_band_bottom: i32,
+        found: bool,
+    }
+    unsafe extern "system" fn enum_top_bar_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if hwnd.0.is_null() || lparam.0 == 0 {
+            return BOOL(1);
+        }
+        let ctx = unsafe { &mut *(lparam.0 as *mut TopBarProbeCtx) };
+        if ctx.found
+            || is_own_process_hwnd(hwnd)
+            || is_explorer_exe_hwnd(hwnd)
+            || !unsafe { IsWindowVisible(hwnd).as_bool() }
+        {
+            return BOOL(1);
+        }
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+            return BOOL(1);
+        }
+        let overlap_w = rc.right.min(ctx.mon_rc.right) - rc.left.max(ctx.mon_rc.left);
+        let mon_w = ctx.mon_rc.right - ctx.mon_rc.left;
+        if overlap_w >= mon_w / 2
+            && rc.top <= ctx.mon_rc.top + 4
+            && rc.bottom >= ctx.top_band_bottom - 4
+            && rc.bottom <= ctx.top_band_bottom + 8
+        {
+            ctx.found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut ctx = TopBarProbeCtx {
+        mon_rc,
+        top_band_bottom,
+        found: false,
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_top_bar_proc),
+            LPARAM(&mut ctx as *mut TopBarProbeCtx as isize),
+        );
+    }
+    ctx.found
+}
 
 /// Queries the current live primary monitor work area via `SystemParametersInfoW(SPI_GETWORKAREA)`.
 pub fn query_primary_workarea() -> Option<RECT> {
@@ -96,9 +175,24 @@ pub fn query_monitor_workarea(hmonitor: isize) -> Option<RECT> {
 pub fn capture_original_workarea_once() -> Option<RECT> {
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let all_monitors = query_all_monitor_workareas();
-    let live_primary = query_primary_workarea();
+    let sanitized_monitors: Vec<(isize, RECT, RECT, bool)> = all_monitors
+        .into_iter()
+        .map(|(hmon, mon_rc, work, is_primary)| {
+            let top_inset = work.top.saturating_sub(mon_rc.top);
+            let has_ext = top_inset > 0
+                && top_inset <= STALE_MENUBAR_TOP_INSET_MAX_PX
+                && has_external_top_docked_bar_on_monitor(mon_rc, work.top);
+            let clean_work = sanitize_captured_monitor_workarea(mon_rc, work, has_ext);
+            (hmon, mon_rc, clean_work, is_primary)
+        })
+        .collect();
+    let live_primary = sanitized_monitors
+        .iter()
+        .find(|(_, _, _, is_primary)| *is_primary)
+        .map(|(_, _, work, _)| *work)
+        .or_else(query_primary_workarea);
     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-    for (hmon, mon_rc, work, _) in all_monitors {
+    for (hmon, mon_rc, work, _) in sanitized_monitors {
         if work.right > work.left && work.bottom > work.top {
             reg.original_monitor_workareas.entry(hmon).or_insert(work);
             reg.original_monitor_rects.entry(hmon).or_insert(mon_rc);

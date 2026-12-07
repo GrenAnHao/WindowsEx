@@ -11,21 +11,75 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_REMOVE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, PostThreadMessageW, SPI_SETWORKAREA, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, WM_QUIT,
+    IsWindow, IsWindowVisible, PostThreadMessageW, SPI_SETWORKAREA, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW, WM_QUIT,
 };
 use windows::core::BOOL;
 
 use super::super::guard::find_all_tray_hwnds;
 use super::super::tray_guard::{
-    TRAY_GUARD_THREAD_ID, WORKAREA_EPOCH, clear_tracked_tray_hwnds,
+    TRAY_GUARD_RUNNING, TRAY_GUARD_THREAD_ID, WORKAREA_EPOCH, clear_tracked_tray_hwnds,
     find_explorer_primary_tray_hwnd, mark_autohide_settled,
 };
-use super::enforce::notify_explorer_workarea_nonblocking;
+use super::enforce::{
+    notify_explorer_workarea_nonblocking, refresh_maximized_windows,
+    refresh_maximized_windows_on_monitor,
+};
+use super::geometry::{
+    STALE_MENUBAR_TOP_INSET_MAX_PX, has_external_top_docked_bar_on_monitor,
+    query_all_monitor_workareas, query_monitor_workarea, sanitize_captured_monitor_workarea,
+};
 use super::registry::{
     HID_SHELL_WINDOWS, WorkAreaReentrancyGuard, registry, run_extra_emergency_restore_hooks,
 };
+
+/// Bounded wait for `TaskbarKeepHiddenGuard` thread exit after posting `WM_QUIT` so restoration
+/// `ShowWindow(SW_SHOW)` calls can never race an in-flight `hide_tray_window_async`.
+pub(crate) fn wait_for_tray_guard_exit(timeout_ms: u64) -> bool {
+    if !TRAY_GUARD_RUNNING.load(Ordering::Acquire) {
+        return true;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    while TRAY_GUARD_RUNNING.load(Ordering::Acquire) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    true
+}
+
+/// Applies `SPI_SETWORKAREA` with read-back verification (up to 2 retries) for a single display.
+fn apply_restore_workarea_verified(hmon: isize, mut rect: RECT) -> bool {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return false;
+    }
+    for attempt in 0..=2u8 {
+        let spi_ok = unsafe {
+            SystemParametersInfoW(
+                SPI_SETWORKAREA,
+                0,
+                Some(&mut rect as *mut RECT as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .is_ok();
+        if hmon == 0 {
+            return spi_ok;
+        }
+        if let Some(readback) = query_monitor_workarea(hmon)
+            && readback.top == rect.top
+            && readback.bottom == rect.bottom
+        {
+            return true;
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    }
+    false
+}
 
 /// Captures `Shell_TrayWnd`'s original `ABM_GETSTATE` value (once) and switches the native
 /// Windows taskbar to `ABS_AUTOHIDE` via `SHAppBarMessage(ABM_SETSTATE)` so `explorer.exe`
@@ -121,36 +175,22 @@ pub fn restore_all_original_workareas(_synchronous_broadcast: bool) -> Vec<(isiz
 
     let _reentrancy_guard = WorkAreaReentrancyGuard::try_enter();
     let mut restored = Vec::with_capacity(per_monitor.len() + 1);
-    for (hmon, mut rect) in per_monitor {
+    for (hmon, rect) in per_monitor {
         if rect.right <= rect.left || rect.bottom <= rect.top {
             continue;
         }
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_SETWORKAREA,
-                0,
-                Some(&mut rect as *mut RECT as *mut c_void),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
-        }
+        let _ = apply_restore_workarea_verified(hmon, rect);
         restored.push((hmon, rect));
     }
 
-    if let Some(mut orig_rect) = orig_opt
+    if let Some(orig_rect) = orig_opt
         && orig_rect.right > orig_rect.left
         && orig_rect.bottom > orig_rect.top
     {
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_SETWORKAREA,
-                0,
-                Some(&mut orig_rect as *mut RECT as *mut c_void),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
-        }
+        let primary_hmon =
+            unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let _ = apply_restore_workarea_verified(primary_hmon.0 as isize, orig_rect);
         if !restored.iter().any(|(_, r)| *r == orig_rect) {
-            let primary_hmon =
-                unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
             restored.push((primary_hmon.0 as isize, orig_rect));
         }
     }
@@ -225,6 +265,9 @@ pub fn emergency_restore_all() {
             let _ = PostThreadMessageW(tray_guard_tid, WM_QUIT, WPARAM(0), LPARAM(0));
         }
     }
+    // Wait for `TaskbarKeepHiddenGuard` thread exit BEFORE calling `SW_SHOW` so an in-flight
+    // `hide_tray_window_async` can never re-hide `Shell_SecondaryTrayWnd` after restoration.
+    let _ = wait_for_tray_guard_exit(250);
     clear_tracked_tray_hwnds();
 
     let (hidden, appbars) = {
@@ -264,8 +307,66 @@ pub fn emergency_restore_all() {
         crate::tray::broadcast_taskbar_created();
     }
 
-    // 4. Restore original work areas for ALL monitors (primary + every secondary monitor).
-    let _ = restore_all_original_workareas(false);
+    // 4. Restore original work areas for ALL monitors (primary + every secondary monitor) and
+    // refresh maximized windows on each restored monitor so no top MenuBar gap lingers.
+    let restored_workareas = restore_all_original_workareas(false);
+    for (hmon, orig_work) in restored_workareas {
+        if hmon != 0 {
+            let _ = refresh_maximized_windows_on_monitor(hmon, orig_work);
+        } else {
+            let _ = refresh_maximized_windows(orig_work);
+        }
+    }
+}
+
+/// Summary returned by [`restore_desktop_environment_now`] (`shell-app --restore`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DesktopRestoreReport {
+    pub shown_tray_hwnds: usize,
+    pub restored_monitors: usize,
+    pub refreshed_windows: usize,
+}
+
+/// Standalone, idempotent desktop recovery (`shell-app --restore`): never terminates
+/// `explorer.exe`; shows every hidden `Shell_TrayWnd` / `Shell_SecondaryTrayWnd`, clears any
+/// orphaned MenuBar top work-area inset across all displays back to `rcMonitor.top`, notifies
+/// Explorer non-blockingly, and refreshes maximized windows on repaired monitors.
+pub fn restore_desktop_environment_now() -> DesktopRestoreReport {
+    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
+    let mut report = DesktopRestoreReport::default();
+
+    for raw in find_all_tray_hwnds() {
+        let hwnd = HWND(raw as *mut c_void);
+        let was_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        restore_single_hwnd(raw);
+        if !was_visible {
+            report.shown_tray_hwnds += 1;
+        }
+    }
+
+    let _reentrancy_guard = WorkAreaReentrancyGuard::try_enter();
+    let mut repaired: Vec<(isize, RECT)> = Vec::new();
+    for (hmon, mon_rc, work_rc, _) in query_all_monitor_workareas() {
+        let top_inset = work_rc.top.saturating_sub(mon_rc.top);
+        if top_inset <= 0 || top_inset > STALE_MENUBAR_TOP_INSET_MAX_PX {
+            continue;
+        }
+        let has_ext = has_external_top_docked_bar_on_monitor(mon_rc, work_rc.top);
+        let clean = sanitize_captured_monitor_workarea(mon_rc, work_rc, has_ext);
+        if clean != work_rc && apply_restore_workarea_verified(hmon, clean) {
+            report.restored_monitors += 1;
+            repaired.push((hmon, clean));
+        }
+    }
+
+    if report.shown_tray_hwnds > 0 || report.restored_monitors > 0 {
+        WORKAREA_EPOCH.fetch_add(1, Ordering::AcqRel);
+        notify_explorer_workarea_nonblocking();
+    }
+    for (hmon, clean) in repaired {
+        report.refreshed_windows += refresh_maximized_windows_on_monitor(hmon, clean);
+    }
+    report
 }
 
 pub(in crate::explorer_guard) fn restore_single_hwnd(raw: isize) {
@@ -285,6 +386,10 @@ pub(in crate::explorer_guard) fn restore_single_hwnd(raw: isize) {
                 0,
                 SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
         }
     }
 }

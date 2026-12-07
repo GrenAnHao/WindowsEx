@@ -961,3 +961,51 @@ fn extra_emergency_restore_hooks_deduplicate_survive_panics_and_prevent_reentran
     assert_eq!(REENTRANT_CALLS.load(Ordering::Acquire), 2);
     assert_eq!(HOOK_B_CALLS.load(Ordering::Acquire), 2);
 }
+
+#[test]
+fn sanitize_captured_monitor_workarea_clears_orphaned_menubar_inset_only() {
+    let sec_mon = RECT {
+        left: 2560,
+        top: 0,
+        right: 5120,
+        bottom: 1440,
+    };
+    // Stale 28px top MenuBar reservation left by a prior run on the right monitor must snap back.
+    let stale_sec_work = RECT {
+        left: 2560,
+        top: 28,
+        right: 5120,
+        bottom: 1400,
+    };
+    let clean = sanitize_captured_monitor_workarea(sec_mon, stale_sec_work, false);
+    assert_eq!(
+        clean,
+        RECT {
+            left: 2560,
+            top: 0,
+            right: 5120,
+            bottom: 1400,
+        }
+    );
+
+    // Genuine third-party top bar must be preserved.
+    let preserved = sanitize_captured_monitor_workarea(sec_mon, stale_sec_work, true);
+    assert_eq!(preserved, stale_sec_work);
+
+    // Non-stale bottom taskbar reservation with top == mon.top stays untouched.
+    let normal = RECT {
+        left: 2560,
+        top: 0,
+        right: 5120,
+        bottom: 1392,
+    };
+    assert_eq!(
+        sanitize_captured_monitor_workarea(sec_mon, normal, false),
+        normal
+    );
+}
+
+#[test]
+fn wait_for_tray_guard_exit_returns_immediately_when_idle() {
+    assert!(wait_for_tray_guard_exit(20));
+}

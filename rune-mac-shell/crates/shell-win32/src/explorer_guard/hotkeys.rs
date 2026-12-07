@@ -448,6 +448,16 @@ impl Drop for GlobalHotkeyListener {
 
 const INSTANCE_REPLACE_EVENT_NAME: PCWSTR = w!("Local\\RuneMacShellReplaceEvent");
 
+/// Returns `true` while a live `shell-app` instance currently owns `Local\RuneMacShellReplaceEvent`.
+pub fn is_previous_shell_instance_active() -> bool {
+    unsafe {
+        OpenEventW(EVENT_MODIFY_STATE, false, INSTANCE_REPLACE_EVENT_NAME)
+            .ok()
+            .and_then(OwnedHandle::from_raw)
+            .is_some()
+    }
+}
+
 /// Signals any previously running live `shell-app` instance to restore native Windows shell
 /// state cleanly (`emergency_restore_all()`) and exit. Returns `true` if an active instance
 /// event was found and signaled.

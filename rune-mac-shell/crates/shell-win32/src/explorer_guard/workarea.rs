@@ -18,7 +18,7 @@ pub use geometry::{
     compute_menubar_height_px, compute_menubar_height_px_for_scale,
     compute_monitor_menubar_work_rect, compute_topology_menubar_work_rects,
     evaluate_monitor_workarea_drift, find_drifted_monitors, query_all_monitor_workareas,
-    query_monitor_workarea, query_primary_workarea,
+    query_monitor_workarea, query_primary_workarea, sanitize_captured_monitor_workarea,
 };
 pub(crate) use geometry::refresh_original_workarea_for_display_change;
 pub use registry::{
@@ -34,9 +34,11 @@ pub(super) use registry::{
     EXTRA_EMERGENCY_RESTORE_HOOKS, WorkAreaReentrancyGuard, run_extra_emergency_restore_hooks,
 };
 pub use restore::{
-    emergency_restore_all, restore_all_original_workareas, restore_original_tray_state,
-    restore_original_workarea,
+    DesktopRestoreReport, emergency_restore_all, restore_all_original_workareas,
+    restore_desktop_environment_now, restore_original_tray_state, restore_original_workarea,
 };
+#[cfg(test)]
+pub(super) use restore::wait_for_tray_guard_exit;
 pub(super) use restore::{
     backup_and_enable_native_taskbar_autohide, console_ctrl_handler, restore_single_hwnd,
 };

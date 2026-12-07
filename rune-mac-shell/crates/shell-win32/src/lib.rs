@@ -103,18 +103,19 @@ pub use drop_target::{
     format_double_null_file_list, open_files_with_target, recycle_files,
 };
 pub use explorer_guard::{
-    ESCAPE_HOTKEY_ID, ESCAPE_HOTKEY_VK, EscapeHotkeyListener, ExplorerGuard, ExplorerGuardOptions,
-    GlobalHotkeyListener, HotkeySpec, InstanceReplaceListener, SPOTLIGHT_DEFAULT_VK,
-    SPOTLIGHT_HOTKEY_ID, capture_desktop_wallpaper_bgra, capture_original_workarea_once,
-    compute_bgra_mean_luma, compute_zoomed_window_pos_rect, emergency_restore_all,
-    enforce_all_monitors_menubar_workarea, enforce_monitor_workarea, enforce_primary_workarea,
-    find_all_tray_hwnds, find_desktop_listview_hwnd, find_explorer_primary_tray_hwnd,
+    DesktopRestoreReport, ESCAPE_HOTKEY_ID, ESCAPE_HOTKEY_VK, EscapeHotkeyListener, ExplorerGuard,
+    ExplorerGuardOptions, GlobalHotkeyListener, HotkeySpec, InstanceReplaceListener,
+    SPOTLIGHT_DEFAULT_VK, SPOTLIGHT_HOTKEY_ID, capture_desktop_wallpaper_bgra,
+    capture_original_workarea_once, compute_bgra_mean_luma, compute_zoomed_window_pos_rect,
+    emergency_restore_all, enforce_all_monitors_menubar_workarea, enforce_monitor_workarea,
+    enforce_primary_workarea, find_all_tray_hwnds, find_desktop_listview_hwnd,
+    find_explorer_primary_tray_hwnd, is_previous_shell_instance_active,
     is_workarea_update_in_progress, parse_hotkey_spec, query_all_monitor_workareas,
     query_monitor_workarea, query_primary_workarea, refresh_maximized_windows,
     refresh_maximized_windows_on_monitor, register_appbar_hwnd, register_escape_hotkey,
-    restore_original_tray_state, restore_original_workarea, shell_owner_pid,
-    signal_previous_shell_instance, trim_process_working_set, unregister_appbar_hwnd,
-    unregister_escape_hotkey,
+    restore_desktop_environment_now, restore_original_tray_state, restore_original_workarea,
+    sanitize_captured_monitor_workarea, shell_owner_pid, signal_previous_shell_instance,
+    trim_process_working_set, unregister_appbar_hwnd, unregister_escape_hotkey,
 };
 pub use genie_guards::{
     ActiveLayeredCloak, CLOAK_LAYERED_ALPHA, DEFAULT_MIN_ANIMATE_RESTORE_DELAY, LWA_ALPHA_FLAG,

@@ -43,6 +43,7 @@ where
                 | "--tree"
                 | "--list-windows"
                 | "--list-tray"
+                | "--restore"
                 | "--list-scenes"
                 | "--script"
                 | "--trace"
@@ -101,6 +102,10 @@ pub struct ShellCliArgs {
     /// ratio, registry `IsPromoted`, final `Kept(Pinned|Collapsible)` / `Filtered(reason)`) and exit
     /// without hiding the taskbar, registering AppBars, or touching the work area.
     pub list_tray: bool,
+    /// Standalone desktop recovery (`--restore`): shows all hidden Explorer primary & secondary
+    /// taskbars, clears any orphaned top MenuBar work-area inset across all displays, refreshes
+    /// maximized windows, and exits cleanly without touching `explorer.exe`.
+    pub restore_desktop: bool,
     /// Remaining arguments forwarded verbatim to Rune.
     pub rune_args: Vec<String>,
 }
@@ -131,6 +136,7 @@ impl ShellCliArgs {
         let mut show_help = false;
         let mut show_version = false;
         let mut list_tray = false;
+        let mut restore_desktop = false;
         let mut rune_args = Vec::new();
 
         let mut it = iter.into_iter();
@@ -189,6 +195,7 @@ impl ShellCliArgs {
                 "-h" | "--help" => show_help = true,
                 "-V" | "--version" => show_version = true,
                 "--list-tray" => list_tray = true,
+                "--restore" => restore_desktop = true,
                 _ => rune_args.push(arg),
             }
         }
@@ -207,6 +214,7 @@ impl ShellCliArgs {
             show_help,
             show_version,
             list_tray,
+            restore_desktop,
             rune_args,
         }
     }
@@ -233,6 +241,7 @@ impl ShellCliArgs {
     /// AppBar, or install global hotkeys.
     pub fn is_headless(&self) -> bool {
         self.list_tray
+            || self.restore_desktop
             || self.rune_args.iter().any(|arg| {
             matches!(
                 arg.as_str(),
@@ -289,6 +298,7 @@ impl ShellCliArgs {
         !self.is_headless()
             && !self.no_tray_tap
             && !self.list_tray
+            && !self.restore_desktop
             && !self.show_help
             && !self.show_version
     }
@@ -358,6 +368,7 @@ OPTIONS:
     --debug-log                  Enable verbose INFO diagnostic file logging in Release mode
     --startup-metrics            Print structured millisecond cold-start metrics to stdout
     --benchmark-startup[=MS]     Run live cold-start benchmark, print metrics after MS settle, and exit
+    --restore                    Restore any hidden Explorer taskbars & orphaned top work-area gaps and exit
     -V, --version                Show version information and exit
     -h, --help                   Show this help message and exit
 

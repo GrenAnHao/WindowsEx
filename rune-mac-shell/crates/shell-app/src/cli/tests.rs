@@ -286,6 +286,7 @@ fn tray_tap_flag_respects_no_tray_tap_and_all_headless_modes() {
         vec!["--first-pixels"],
         vec!["--help"],
         vec!["--version"],
+        vec!["--restore"],
     ] {
         let parsed = ShellCliArgs::parse(non_live_args.clone());
         assert!(
@@ -293,4 +294,17 @@ fn tray_tap_flag_respects_no_tray_tap_and_all_headless_modes() {
             "non-live/headless mode {non_live_args:?} MUST never enable tray_tap.dll"
         );
     }
+}
+
+#[test]
+fn restore_flag_is_headless_attaches_console_and_skips_guards() {
+    let cli = ShellCliArgs::parse(["--restore"]);
+    assert!(cli.restore_desktop);
+    assert!(cli.is_headless());
+    assert!(!cli.should_engage_explorer_guard());
+    assert!(!cli.should_register_appbar());
+    assert!(!cli.should_enable_wpn_takeover());
+    assert!(!cli.should_enable_tray_tap());
+    assert!(should_attach_parent_console(["shell-app.exe", "--restore"]));
+    assert!(cli.rune_args.is_empty());
 }

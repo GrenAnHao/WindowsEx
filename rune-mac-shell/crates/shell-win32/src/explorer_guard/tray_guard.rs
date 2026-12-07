@@ -30,6 +30,7 @@ const MAX_TRACKED_TRAYS: usize = 16;
 pub(super) static TRACKED_TRAY_HWNDS: [AtomicIsize; MAX_TRACKED_TRAYS] =
     [const { AtomicIsize::new(0) }; MAX_TRACKED_TRAYS];
 pub(super) static TRAY_GUARD_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+pub(super) static TRAY_GUARD_RUNNING: AtomicBool = AtomicBool::new(false);
 pub(super) static TRAY_GUARD_SKIP_OWN_PROCESS: AtomicBool = AtomicBool::new(true);
 pub(super) static TRAY_GUARD_LOCATION_PID: AtomicU32 = AtomicU32::new(0);
 static FOLLOWUP_TIMER_PENDING: AtomicBool = AtomicBool::new(false);
@@ -622,6 +623,7 @@ impl Drop for TrayGuardGlobalsCleanup {
             Ordering::AcqRel,
             Ordering::Acquire,
         );
+        TRAY_GUARD_RUNNING.store(false, Ordering::Release);
     }
 }
 
@@ -804,6 +806,7 @@ fn run_tray_guard_thread(
     TRAY_GUARD_SKIP_OWN_PROCESS.store(skip_own_process, Ordering::Release);
     tid_clone.store(tid, Ordering::Release);
     TRAY_GUARD_THREAD_ID.store(tid, Ordering::Release);
+    TRAY_GUARD_RUNNING.store(true, Ordering::Release);
     let _globals_cleanup = TrayGuardGlobalsCleanup { tid };
 
     if stop_clone.load(Ordering::Acquire) || !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
