@@ -1,5 +1,6 @@
 # Rust / Cargo build artifacts (covers rune-mac-shell/target/ and nested targets)
 target/
+dist/
 **/*.rs.bk
 *.pdb
 

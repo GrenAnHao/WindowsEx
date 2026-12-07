@@ -13,12 +13,12 @@ Runs directly on **Windows 11 x64 (22H2–25H2)** with a DirectX 12 GPU — no R
 
 | Download Option | Direct One-Click Download | How to Run |
 |---|---|---|
-| **Full Portable Bundle (Recommended)** | [Download `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | Extract anywhere and double-click **`shell-app.exe`** (includes `tray_tap.dll` for real-time system tray updates) |
-| **Standalone Executable** | [Download `shell-app.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/shell-app.exe) | Download and double-click directly (uses built-in injection-free tray fallback when `tray_tap.dll` is absent) |
-| **All Versions & SHA-256** | [Browse GitHub Releases](https://github.com/GrenAnHao/WindowsEx/releases) | Pick a specific release tag or verify `SHA256SUMS.txt` |
+| **Full Portable Bundle (Recommended)** | [Download `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | Extract anywhere and double-click **`WindowsEx.exe`** (includes `tray_tap.dll` for real-time system tray updates) |
+| **Standalone Executable** | [Download `WindowsEx-win64.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.exe) | Download and double-click directly (uses built-in injection-free tray fallback when `tray_tap.dll` is absent) |
+| **All Versions & Changelog** | [GitHub Releases](https://github.com/GrenAnHao/WindowsEx/releases) · [Changelog](CHANGELOG.md) | Pick a specific release tag (`WindowsEx-vX.Y.Z-win64.*`), view release notes, or verify `SHA256SUMS.txt` |
 
 **Quick Start Tips:**
-- **Want to test safely side-by-side first?** Open PowerShell in the folder and run `.\shell-app.exe --keep-taskbar` so your native Windows taskbar remains visible.
+- **Want to test safely side-by-side first?** Open PowerShell in the folder and run `.\WindowsEx.exe --keep-taskbar` (or `.\WindowsEx-win64.exe --keep-taskbar`) so your native Windows taskbar remains visible.
 - **Instant Exit / Restore:** Press **`Ctrl + Alt + Shift + Q`** at any time to immediately restore your stock Windows taskbar, desktop icons, and notifications (`explorer.exe` is never killed or modified).
 - **Windows SmartScreen notice?** If Windows shows *"Windows protected your PC"* on an unsigned open-source binary, click **More info** -> **Run anyway**.
 

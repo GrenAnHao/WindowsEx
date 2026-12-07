@@ -13,12 +13,12 @@
 
 | 下载方式 | 点击直接下载 | 使用方法 |
 |---|---|---|
-| **完整便携包（推荐）** | [点击下载 `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | 解压到任意文件夹后直接双击 **`shell-app.exe`**（内置 `tray_tap.dll`，托盘图标与通知同步更快） |
-| **独立单文件 EXE** | [点击下载 `shell-app.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/shell-app.exe) | 下载后直接双击运行（缺少 `tray_tap.dll` 时自动回退到免注入托盘管线） |
-| **历史版本与校验码** | [前往 GitHub Releases 页面](https://github.com/GrenAnHao/WindowsEx/releases) | 查看全部历史版本或校验 `SHA256SUMS.txt` |
+| **完整便携包（推荐）** | [点击下载 `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | 解压到任意文件夹后直接双击 **`WindowsEx.exe`**（内置 `tray_tap.dll`，托盘图标与通知同步更快） |
+| **独立单文件 EXE** | [点击下载 `WindowsEx-win64.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.exe) | 下载后直接双击运行（缺少 `tray_tap.dll` 时自动回退到免注入托盘管线） |
+| **历史版本与更新日志** | [GitHub Releases](https://github.com/GrenAnHao/WindowsEx/releases) · [更新日志 CHANGELOG.md](CHANGELOG.md) | 查看历史版本（`WindowsEx-vX.Y.Z-win64.*`）、更新说明或校验 `SHA256SUMS.txt` |
 
 **新手安全体验提示：**
-- **想先并排试用、保留原任务栏？** 在程序目录打开终端执行 `.\shell-app.exe --keep-taskbar`。
+- **想先并排试用、保留原任务栏？** 在程序目录打开终端执行 `.\WindowsEx.exe --keep-taskbar`（或 `.\WindowsEx-win64.exe --keep-taskbar`）。
 - **随时一键还原退出：** 任意时刻按下 **`Ctrl + Alt + Shift + Q`**，立即无损恢复 Windows 原生任务栏、桌面图标与通知设置（`explorer.exe` 全程不会被结束或改写注册表）。
 - **遇到 Windows Defender SmartScreen 拦截提示？** 由于开源程序暂未购买商业签名证书，若弹出“Windows 已保护你的电脑”，点击 **“更多信息” -> “仍要运行”** 即可。
 
