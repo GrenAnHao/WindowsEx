@@ -33,7 +33,8 @@ pub(in crate::tray) struct NisItemMeta {
 #[inline]
 pub(in crate::tray) fn should_include_unmatched_nis_item(
     strict_live_only: bool,
-    _explorer_reachable: bool,
+    tap_authoritative: bool,
+    reregister_useless: bool,
     meta: &NisItemMeta,
 ) -> bool {
     // Allowlisted `explorer.exe` user-system GUIDs enforce dedicated ghost-free liveness gates:
@@ -57,6 +58,12 @@ pub(in crate::tray) fn should_include_unmatched_nis_item(
     }
     if meta.rect_verified || meta.uia_verified {
         return true;
+    }
+    // Once `tray_tap.dll` has finished the `TaskbarCreated` re-registration grace period, live
+    // tray icons appear via `tap_items`. Unmatched registry rows cannot be proven alive by
+    // heuristic guesses unless the executable is known to ignore `TaskbarCreated`.
+    if tap_authoritative && !reregister_useless {
+        return false;
     }
     let file_name_lower = Path::new(&meta.entry.exe_name)
         .file_name()

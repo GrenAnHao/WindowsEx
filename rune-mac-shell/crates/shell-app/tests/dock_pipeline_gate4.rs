@@ -173,6 +173,7 @@ fn make_mixed_label_dock_items() -> Vec<DockItemState> {
             gpu_icon: shell_ui::MipmapIconHandle::new(),
             has_icon: false,
             unread_count: 0,
+            window_count: 0,
         })
         .collect()
 }

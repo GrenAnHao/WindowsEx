@@ -464,6 +464,27 @@ impl ShellRuntime {
             .and_then(|guard| guard.clone())
     }
 
+    /// Registers or clears the shared live [`crate::os_services::stage_manager::service::StageManagerHandle`].
+    pub fn set_stage_manager_handle(
+        &self,
+        handle: Option<crate::os_services::stage_manager::service::StageManagerHandle>,
+    ) {
+        if let Ok(mut guard) = self.core_flags.stage_manager_slot.lock() {
+            *guard = handle;
+        }
+    }
+
+    /// Returns a cloned handle to the live Stage Manager service, if active.
+    pub fn stage_manager_handle(
+        &self,
+    ) -> Option<crate::os_services::stage_manager::service::StageManagerHandle> {
+        self.core_flags
+            .stage_manager_slot
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
     /// Synchronously advances the global focus-intent generation at the moment of a user
     /// window-switch / launch / restore / minimize action so any older in-flight Genie restore
     /// animation cannot steal foreground focus upon completion.

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use shell_ui::{ControlCenterSheetKind, NetworkMenuTab, PopoverCallbacks, PopoverContent};
-use shell_win32::{copy_text_to_clipboard, open_settings_uri};
+use shell_win32::{DragTarget, MenuSessionEvent, copy_text_to_clipboard, open_settings_uri};
 
 use crate::state::ShellRuntime;
 
@@ -296,6 +296,15 @@ pub(super) fn wire_sheet_and_settings_callbacks(
     let rt_sheet = Arc::clone(runtime);
     let pop_sheet = Arc::clone(popovers);
     callbacks.on_cc_sheet_changed = Some(Arc::new(move |sheet: Option<ControlCenterSheetKind>| {
+        rt_sheet.set_cc_floating_sheet_open(sheet.is_some());
+        if sheet.is_none() {
+            if rt_sheet.menu_session_active_drag() == Some(DragTarget::VolumeSlider) {
+                let _ = rt_sheet.handle_menu_session(MenuSessionEvent::EndDrag);
+            }
+            if let Ok(mut ctrl) = pop_sheet.try_lock() {
+                ctrl.resume_dismiss_guard_after_sheet(&rt_sheet, &pop_sheet);
+            }
+        }
         if let Some(next_tab) = match sheet {
             Some(ControlCenterSheetKind::Wifi) => Some(NetworkMenuTab::Wifi),
             Some(ControlCenterSheetKind::Wired) => Some(NetworkMenuTab::Wired),
@@ -334,7 +343,9 @@ pub(super) fn wire_sheet_and_settings_callbacks(
                 hub.refresh_bluetooth_devices_async();
                 hub.start_bluetooth_nearby_scan();
             }
-            Some(ControlCenterSheetKind::Sound) | None => {
+            Some(ControlCenterSheetKind::Sound)
+            | Some(ControlCenterSheetKind::StageManager)
+            | None => {
                 hub.stop_bluetooth_nearby_scan();
                 rt_sheet.clear_cc_transient_sheet_state();
             }

@@ -788,30 +788,36 @@ fn align_ev(event: u32, pid: u32, hwnd: isize, rect: ScreenRectPx, now_ms: u64) 
 }
 
 /// Spec: the clicked pid shows a menu at `t = 120 ms` with `rect = [2200, 8, 2420, 320]`
-/// (top edge invading the MenuBar strip) -> exactly ONE move to
-/// `(rect.left, menubar_bottom + 2)`; every later event for that HWND (including the
-/// `EVENT_OBJECT_LOCATIONCHANGE` our own `SetWindowPos` provokes) is a no-op.
+/// (top edge invading the MenuBar strip) -> moved beneath the clicked icon at `menubar_bottom + 2`;
+/// our own `EVENT_OBJECT_LOCATIONCHANGE` landing within tolerance is a no-op (zero loop), while an
+/// app fight-back re-aligns at most once more (`<= 2` moves total) before yielding as `app_managed`.
 #[test]
-fn tray_menu_align_moves_menu_below_menubar_exactly_once_without_loop() {
+fn tray_menu_align_moves_menu_below_menubar_with_bounded_recorrection_without_loop() {
     let clicked_pid = 4242u32;
     let menubar = ScreenRectPx::new(1920, 0, 3840, 42);
+    let icon = ScreenRectPx::new(2298, 0, 2322, 42); // cx = 2310 -> 220px menu left = 2200
+    let work = ScreenRectPx::new(1920, 42, 3840, 1080);
     let mut fsm = TrayMenuMenubarAlignFsm::arm(
         HashSet::from([clicked_pid]),
         menubar,
+        icon,
+        work,
+        HashSet::new(),
         1_000,
     );
     assert!(fsm.is_within_window(1_000));
     assert!(fsm.is_within_window(1_000 + TRAY_CLICK_MENU_ALIGN_WINDOW_MS));
     assert!(!fsm.is_within_window(1_000 + TRAY_CLICK_MENU_ALIGN_WINDOW_MS + 1));
-    assert_eq!(TRAY_CLICK_MENU_ALIGN_WINDOW_MS, 350);
+    assert_eq!(TRAY_CLICK_MENU_ALIGN_WINDOW_MS, 1_000);
+    assert_eq!(TRAY_CLICK_MENU_ALIGN_RECORRECT_WINDOW_MS, 300);
+    assert_eq!(TRAY_CLICK_MENU_ALIGN_MAX_MOVES_PER_HWND, 2);
     assert_eq!(TRAY_CLICK_MENU_ALIGN_MAX_WIDTH_DIP, 520.0);
     assert_eq!(TRAY_CLICK_MENU_ALIGN_GAP_PX, 2);
 
     let menu_hwnd = 0x00AB_0102isize;
     let rect = ScreenRectPx::new(2200, 8, 2420, 320);
-    assert!(rect.top < menubar.bottom, "menu top edge invades the MenuBar strip");
 
-    // t = 120 ms: the menu becomes visible -> single-shot move.
+    // t = 120 ms: the menu becomes visible -> aligned under icon at bar.bottom + 2.
     let mv = fsm
         .on_event(&align_ev(
             WINEVENT_OBJECT_SHOW,
@@ -832,36 +838,67 @@ fn tray_menu_align_moves_menu_below_menubar_exactly_once_without_loop() {
     assert_eq!(mv.y, 44);
     assert_eq!(fsm.moved_count(), 1);
     assert!(fsm.has_moved(menu_hwnd));
+    assert!(!fsm.is_app_managed(menu_hwnd));
 
-    // Our own SetWindowPos fires EVENT_OBJECT_LOCATIONCHANGE; re-show / MENUPOPUPSTART for the
-    // same window must never move it again (strict single-shot, zero loop).
-    let after = fsm.on_event(&align_ev(
-        WINEVENT_OBJECT_LOCATIONCHANGE,
-        clicked_pid,
-        menu_hwnd,
-        ScreenRectPx::new(2200, 44, 2420, 356),
-        1_136,
-    ));
-    assert!(after.is_none());
-    let after = fsm.on_event(&align_ev(
-        WINEVENT_SYSTEM_MENUPOPUPSTART,
-        clicked_pid,
-        menu_hwnd,
-        ScreenRectPx::new(2200, 8, 2420, 320),
-        1_150,
-    ));
-    assert!(after.is_none(), "a moved HWND is never moved twice");
-    let after = fsm.on_event(&align_ev(
-        WINEVENT_OBJECT_SHOW,
-        clicked_pid,
-        menu_hwnd,
-        ScreenRectPx::new(2200, 8, 2420, 320),
-        1_200,
-    ));
-    assert!(after.is_none());
-    assert_eq!(fsm.moved_count(), 1, "move count must stay exactly 1 (zero loop)");
+    // Our own SetWindowPos fires EVENT_OBJECT_LOCATIONCHANGE at target (<= 2 px tolerance): no-op.
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_OBJECT_LOCATIONCHANGE,
+            clicked_pid,
+            menu_hwnd,
+            ScreenRectPx::new(2201, 45, 2421, 357),
+            1_136,
+        ))
+        .is_none()
+    );
+    // Duplicate MENUPOPUPSTART / SHOW for the already-tracked HWND must not re-fire.
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_SYSTEM_MENUPOPUPSTART,
+            clicked_pid,
+            menu_hwnd,
+            ScreenRectPx::new(2200, 8, 2420, 320),
+            1_150,
+        ))
+        .is_none()
+    );
+    assert_eq!(fsm.moved_count(), 1);
 
-    // A different popup window of the same app (e.g. a submenu) is still aligned once.
+    // App repositions its popup off-target within 300 ms -> 2nd corrective move allowed, then yields.
+    let recorrect = fsm
+        .on_event(&align_ev(
+            WINEVENT_OBJECT_LOCATIONCHANGE,
+            clicked_pid,
+            menu_hwnd,
+            ScreenRectPx::new(1930, 8, 2150, 320),
+            1_170,
+        ))
+        .expect("second corrective move allowed within 300 ms");
+    assert_eq!(
+        recorrect,
+        TrayMenuAlignMove {
+            hwnd: menu_hwnd,
+            x: 2200,
+            y: 44,
+        }
+    );
+    assert_eq!(fsm.moved_count(), 2);
+    assert!(fsm.is_app_managed(menu_hwnd));
+
+    // 3rd deviation for the same HWND is permanently ignored (zero fight / zero loop).
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_OBJECT_LOCATIONCHANGE,
+            clicked_pid,
+            menu_hwnd,
+            ScreenRectPx::new(1930, 8, 2150, 320),
+            1_200,
+        ))
+        .is_none()
+    );
+    assert_eq!(fsm.moved_count(), 2);
+
+    // Secondary cascading submenu invading the MenuBar keeps its own x and clamps below bar.bottom + 2.
     let submenu = fsm.on_event(&align_ev(
         WINEVENT_OBJECT_SHOW,
         clicked_pid,
@@ -877,60 +914,221 @@ fn tray_menu_align_moves_menu_below_menubar_exactly_once_without_loop() {
             y: 44
         })
     );
-    assert_eq!(fsm.moved_count(), 2);
+    // Secondary cascading submenu cleanly below bar.bottom on clicked monitor stays untouched.
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            clicked_pid,
+            menu_hwnd + 2,
+            ScreenRectPx::new(2420, 120, 2600, 320),
+            1_280,
+        ))
+        .is_none()
+    );
+    assert_eq!(fsm.moved_count(), 3);
 }
 
 #[test]
-fn tray_menu_align_ignores_foreign_pids_non_candidates_and_popups_already_below_bar() {
+fn tray_menu_align_handles_cross_monitor_offscreen_misaligned_and_candidate_filters() {
     let clicked_pid = 7u32;
-    let menubar = ScreenRectPx::new(0, 0, 1920, 42);
-    let mut fsm = TrayMenuMenubarAlignFsm::arm(HashSet::from([clicked_pid]), menubar, 0);
-    let h = 0x1isize;
+    // Stacked topology: upper monitor [0, 0, 1920, 1080], lower monitor [0, 1080, 1920, 2160].
+    let lower_bar = ScreenRectPx::new(0, 1080, 1920, 1122);
+    let lower_icon = ScreenRectPx::new(1688, 1080, 1712, 1122); // cx = 1700
+    let lower_work = ScreenRectPx::new(0, 1122, 1920, 2160);
+    let baseline_hwnd = 0x99isize;
+    let mut fsm = TrayMenuMenubarAlignFsm::arm(
+        HashSet::from([clicked_pid]),
+        lower_bar,
+        lower_icon,
+        lower_work,
+        HashSet::from([baseline_hwnd]),
+        0,
+    );
 
-    // Foreign pid (e.g. explorer's own flyouts) is never touched.
-    assert!(fsm
-        .on_event(&align_ev(WINEVENT_OBJECT_SHOW, 99, h, ScreenRectPx::new(10, 8, 300, 300), 10))
-        .is_none());
-    // Non candidate: a maximized app window.
-    let mut maximized = align_ev(WINEVENT_OBJECT_SHOW, clicked_pid, h, ScreenRectPx::new(0, 8, 1920, 1080), 20);
+    // Foreign pid, baseline HWND, maximized, wide, non-WS_POPUP, decorated, full-height all ignored.
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            99,
+            0x1,
+            ScreenRectPx::new(10, 8, 300, 300),
+            10
+        ))
+        .is_none()
+    );
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            clicked_pid,
+            baseline_hwnd,
+            ScreenRectPx::new(10, 8, 300, 300),
+            12
+        ))
+        .is_none()
+    );
+    let mut maximized = align_ev(
+        WINEVENT_OBJECT_SHOW,
+        clicked_pid,
+        0x2,
+        ScreenRectPx::new(0, 1088, 1920, 2160),
+        20,
+    );
     maximized.is_maximized = true;
     assert!(fsm.on_event(&maximized).is_none());
-    // Non candidate: a WS_POPUP wider than 520 DIP (a real application window).
-    let mut wide = align_ev(WINEVENT_OBJECT_SHOW, clicked_pid, h, ScreenRectPx::new(0, 8, 1400, 900), 30);
-    wide.max_width_px = 780; // 520 DIP @ 150 %
+    let mut wide = align_ev(
+        WINEVENT_OBJECT_SHOW,
+        clicked_pid,
+        0x3,
+        ScreenRectPx::new(0, 1088, 1400, 1900),
+        30,
+    );
+    wide.max_width_px = 780;
     assert!(fsm.on_event(&wide).is_none());
-    // Non candidate: an overlapped (non WS_POPUP) window that invades the strip.
-    let mut overlapped = align_ev(WINEVENT_OBJECT_SHOW, clicked_pid, h, ScreenRectPx::new(10, 8, 300, 300), 40);
+    let mut overlapped = align_ev(
+        WINEVENT_OBJECT_SHOW,
+        clicked_pid,
+        0x4,
+        ScreenRectPx::new(10, 1088, 300, 1300),
+        40,
+    );
     overlapped.style = 0;
     assert!(fsm.on_event(&overlapped).is_none());
-    // Already below the MenuBar: nothing to do.
-    assert!(fsm
-        .on_event(&align_ev(WINEVENT_OBJECT_SHOW, clicked_pid, h, ScreenRectPx::new(10, 44, 300, 300), 50))
-        .is_none());
-    // Outside the 350 ms window: ignored (and the caller disarms).
-    assert!(fsm
-        .on_event(&align_ev(WINEVENT_OBJECT_SHOW, clicked_pid, h, ScreenRectPx::new(10, 8, 300, 300), 351))
-        .is_none());
-    // Events other than SHOW / MENUPOPUPSTART never trigger.
-    assert!(fsm
-        .on_event(&align_ev(WINEVENT_OBJECT_LOCATIONCHANGE, clicked_pid, h, ScreenRectPx::new(10, 8, 300, 300), 60))
-        .is_none());
-    // A `#32768` menu is a candidate even without WS_POPUP in the reported style.
-    let mut native = TrayMenuAlignEvent {
+    let mut captioned = align_ev(
+        WINEVENT_OBJECT_SHOW,
+        clicked_pid,
+        0x5,
+        ScreenRectPx::new(10, 1088, 300, 1300),
+        42,
+    );
+    captioned.style = TRAY_POPUP_WS_POPUP | TRAY_POPUP_WS_CAPTION_OR_THICKFRAME;
+    assert!(fsm.on_event(&captioned).is_none());
+
+    // Untracked LOCATIONCHANGE never triggers.
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_OBJECT_LOCATIONCHANGE,
+            clicked_pid,
+            0x6,
+            ScreenRectPx::new(10, 8, 300, 300),
+            60
+        ))
+        .is_none()
+    );
+
+    // Cross-monitor popup spawned on UPPER monitor (y = 8..300) when LOWER monitor icon was clicked
+    // MUST be pulled onto the lower monitor directly beneath lower_icon (cx=1700, w=200 -> x=1600, y=1124).
+    let cross_mon = fsm
+        .on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            clicked_pid,
+            0x10,
+            ScreenRectPx::new(100, 8, 300, 300),
+            70,
+        ))
+        .expect("cross-monitor upper popup must relocate to lower monitor");
+    assert_eq!(
+        cross_mon,
+        TrayMenuAlignMove {
+            hwnd: 0x10,
+            x: 1600,
+            y: 1124,
+        }
+    );
+
+    // Fresh click: popup already below bar.bottom (y = 1124) but misaligned at x = 0 (offscreen /
+    // GetRect failure fallback) IS centered beneath lower_icon!
+    let mut fsm2 = TrayMenuMenubarAlignFsm::arm(
+        HashSet::from([clicked_pid]),
+        lower_bar,
+        lower_icon,
+        lower_work,
+        HashSet::new(),
+        0,
+    );
+    let misaligned = fsm2
+        .on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            clicked_pid,
+            0x20,
+            ScreenRectPx::new(0, 1124, 220, 1400),
+            80,
+        ))
+        .expect("horizontally misaligned popup already below bar must align under icon");
+    assert_eq!(
+        misaligned,
+        TrayMenuAlignMove {
+            hwnd: 0x20,
+            x: 1590,
+            y: 1124,
+        }
+    );
+
+    // Fresh click: popup already within <= 2 px of target emits no move and records as seen.
+    let mut fsm3 = TrayMenuMenubarAlignFsm::arm(
+        HashSet::from([clicked_pid]),
+        lower_bar,
+        lower_icon,
+        lower_work,
+        HashSet::new(),
+        0,
+    );
+    assert!(
+        fsm3.on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            clicked_pid,
+            0x30,
+            ScreenRectPx::new(1599, 1123, 1799, 1423),
+            90,
+        ))
+        .is_none()
+    );
+    assert!(!fsm3.has_moved(0x30));
+
+    // Outside the 1000 ms discovery window: ignored.
+    assert!(
+        fsm3.on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            clicked_pid,
+            0x31,
+            ScreenRectPx::new(0, 0, 200, 200),
+            1001,
+        ))
+        .is_none()
+    );
+
+    // Pure anchor origin clamping: near right edge + tall popup bottom clamping.
+    let right_icon = ScreenRectPx::new(1896, 1080, 1920, 1122);
+    assert_eq!(
+        compute_tray_popup_anchor_origin(
+            ScreenRectPx::new(0, 0, 300, 400),
+            right_icon,
+            lower_bar,
+            lower_work,
+        ),
+        (1616, 1124)
+    );
+    assert_eq!(
+        compute_tray_popup_anchor_origin(
+            ScreenRectPx::new(0, 0, 200, 1050),
+            lower_icon,
+            lower_bar,
+            lower_work,
+        ),
+        (1600, 1124)
+    );
+
+    let native = TrayMenuAlignEvent {
         style: 0,
         is_menu_class: true,
-        ..align_ev(WINEVENT_SYSTEM_MENUPOPUPSTART, clicked_pid, h + 2, ScreenRectPx::new(2200 - 1920, 8, 2420 - 1920, 320), 70)
+        ..align_ev(
+            WINEVENT_SYSTEM_MENUPOPUPSTART,
+            clicked_pid,
+            0x40,
+            ScreenRectPx::new(100, 8, 320, 320),
+            70,
+        )
     };
-    native.rect = ScreenRectPx::new(100, 8, 320, 320);
-    assert_eq!(
-        fsm.on_event(&native),
-        Some(TrayMenuAlignMove { hwnd: h + 2, x: 100, y: 44 })
-    );
-    // A popup horizontally outside the clicked monitor's MenuBar is ignored.
-    assert!(fsm
-        .on_event(&align_ev(WINEVENT_OBJECT_SHOW, clicked_pid, h + 3, ScreenRectPx::new(2000, 8, 2200, 300), 80))
-        .is_none());
     assert!(is_tray_menu_align_candidate(&native));
     assert!(!is_tray_menu_align_candidate(&overlapped));
-    assert_eq!(fsm.moved_count(), 1);
+    assert!(!is_tray_menu_align_candidate(&captioned));
 }

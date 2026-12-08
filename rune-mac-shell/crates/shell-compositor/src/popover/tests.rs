@@ -832,6 +832,7 @@ fn dismiss_guard_pause_and_unpause_rearms_tracker_cleanly() {
         rearm_generation: AtomicUsize::new(0),
         rearm_left_down: AtomicBool::new(false),
         rearm_right_down: AtomicBool::new(false),
+        pending_raw_buttons: std::sync::Mutex::new(std::collections::VecDeque::new()),
     });
     let ctx = HookThreadContext {
         thread_id: 1,

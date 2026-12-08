@@ -1,5 +1,13 @@
 use super::*;
-use crate::tray::tap_protocol::{TAP_NIF_GUID, TapIconRgba};
+use crate::ScreenRectPx;
+use crate::raii::OwnedHandle;
+use crate::tray::tap_protocol::{
+    TAP_NIF_GUID, TRAY_TAP_MAX_RECTS, TRAY_TAP_RECTS_MAGIC, TRAY_TAP_SHM_VERSION, TapIconRgba,
+    tray_tap_rects_shm_name,
+};
+use crate::tray::tap_rects::{
+    TrayTapRectEntry, TrayTapRectTable, publish_tray_anchor_rect, upsert_rect_entry,
+};
 
 fn make_hermetic_state() -> TrayState {
     TrayState {
@@ -356,4 +364,261 @@ fn tap_delta_tip_modify_preserves_icon_and_keeps_blink_off_intact() {
     assert!(list3[0].is_blank_frame);
     assert!(list3[0].icon.is_none());
     assert_eq!(list3[0].frame_hash, BLANK_FRAME_HASH);
+}
+
+#[test]
+fn overlapped_named_pipe_connect_completes_ready_across_helper_frame() {
+    use super::super::tap_client::{
+        TestPipeWaitOutcome, arm_tap_pipe, test_create_manual_reset_event,
+        test_wait_for_overlapped_connect,
+    };
+    use crate::raii::OwnedHandle;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use windows::Win32::Foundation::{ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::OVERLAPPED;
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::core::{HSTRING, PCWSTR};
+
+    fn arm_in_callee(
+        pipe_name: &str,
+        io_event: windows::Win32::Foundation::HANDLE,
+        connect_ov: &mut OVERLAPPED,
+    ) -> (OwnedHandle, bool) {
+        arm_tap_pipe(pipe_name, io_event, connect_ov).expect("arm_tap_pipe")
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pipe_name = format!(
+        r"\\.\pipe\rune-mac-shell-tray-tap-test-{}-{nanos}",
+        unsafe { GetCurrentProcessId() }
+    );
+    let stop_event = test_create_manual_reset_event(None).expect("stop event");
+    let io_event = test_create_manual_reset_event(None).expect("io event");
+
+    let mut connect_ov = OVERLAPPED::default();
+    let (pipe, already_connected) = arm_in_callee(&pipe_name, io_event.0, &mut connect_ov);
+
+    let client_pipe_name = pipe_name.clone();
+    let join_handle = std::thread::spawn(move || {
+        let wide = HSTRING::from(client_pipe_name.as_str());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match unsafe {
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    GENERIC_WRITE.0,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    None,
+                )
+            } {
+                Ok(h) => {
+                    let _owned = OwnedHandle::from_raw(h);
+                    return true;
+                }
+                Err(_) if Instant::now() < deadline => {
+                    if unsafe { GetLastError() } == ERROR_PIPE_BUSY {
+                        let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), 50) };
+                    } else {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    });
+
+    if !already_connected {
+        let outcome = test_wait_for_overlapped_connect(
+            pipe.0,
+            io_event.0,
+            stop_event.0,
+            &connect_ov,
+            Instant::now() + Duration::from_secs(3),
+        );
+        assert_eq!(outcome, TestPipeWaitOutcome::Ready);
+    }
+
+    assert!(join_handle.join().expect("client thread finished"));
+}
+
+#[test]
+fn tap_active_outside_grace_drops_unverified_ghost_nis_rows() {
+    let mut state = make_hermetic_state();
+    // Helper-only ghost NIS row (no rect_verified / uia_verified).
+    state.cached_nis_items.push(NisItemMeta {
+        entry: TrayIconEntry {
+            id: "nis:16854221836391842812".into(),
+            hwnd: 0,
+            uid: 420,
+            exe_name: r"C:\Program Files\Huorong\Sysdiag\bin\HipsTray.exe".into(),
+            tooltip: "火绒U盘防护".into(),
+            is_visible: true,
+            ..Default::default()
+        },
+        is_promoted: false,
+        explicit_reg_promoted: None,
+        ui_order: None,
+        rect_verified: false,
+        uia_verified: false,
+        helper_verified: true,
+        dedicated_tray_verified: true,
+        has_icon_snapshot: true,
+        explorer_allowlisted_guid: None,
+        bluetooth_live_verified: false,
+        process_live_verified: true,
+    });
+    // Rect-verified NIS row must still survive.
+    state.cached_nis_items.push(NisItemMeta {
+        entry: TrayIconEntry {
+            id: "nis:verified".into(),
+            hwnd: 0,
+            uid: 1,
+            exe_name: r"C:\Apps\Verified.exe".into(),
+            tooltip: "Verified".into(),
+            is_visible: true,
+            ..Default::default()
+        },
+        is_promoted: true,
+        explicit_reg_promoted: Some(true),
+        ui_order: Some(1),
+        rect_verified: true,
+        uia_verified: false,
+        helper_verified: false,
+        dedicated_tray_verified: false,
+        has_icon_snapshot: true,
+        explorer_allowlisted_guid: None,
+        bluetooth_live_verified: false,
+        process_live_verified: true,
+    });
+
+    // Ensure grace window is expired relative to monotonic_ms_now() and tap_active == true.
+    let list = state
+        .rebuild_and_commit(false, false, false)
+        .expect("rebuild should commit");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, "nis:verified");
+}
+
+#[test]
+fn rtpr_rect_upsert_preserves_distinct_guids_and_evicts_lru_after_32_slots() {
+    let mut entries = Vec::new();
+    let shared_hwnd = 0x4455_6677isize as i64;
+    let guid_a = [1u8; 16];
+    let guid_b = [2u8; 16];
+
+    upsert_rect_entry(
+        &mut entries,
+        TrayTapRectEntry {
+            hwnd: shared_hwnd,
+            uid: 0,
+            has_guid: 1,
+            guid: guid_a,
+            left: 100,
+            top: 0,
+            right: 124,
+            bottom: 24,
+        },
+    );
+    upsert_rect_entry(
+        &mut entries,
+        TrayTapRectEntry {
+            hwnd: shared_hwnd,
+            uid: 0,
+            has_guid: 1,
+            guid: guid_b,
+            left: 128,
+            top: 0,
+            right: 152,
+            bottom: 24,
+        },
+    );
+    assert_eq!(
+        entries.len(),
+        2,
+        "distinct GUID entries sharing an HWND must both remain cached"
+    );
+    assert_eq!(entries[0].guid, guid_b);
+    assert_eq!(entries[1].guid, guid_a);
+
+    // Fill past TRAY_TAP_MAX_RECTS (32) with distinct (hwnd, uid) slots; guid_a becomes LRU and drops.
+    for idx in 0..TRAY_TAP_MAX_RECTS as u32 {
+        upsert_rect_entry(
+            &mut entries,
+            TrayTapRectEntry {
+                hwnd: 0x9000 + i64::from(idx),
+                uid: idx + 1,
+                has_guid: 0,
+                guid: [0u8; 16],
+                left: 200 + idx as i32,
+                top: 4,
+                right: 224 + idx as i32,
+                bottom: 28,
+            },
+        );
+    }
+    assert_eq!(entries.len(), TRAY_TAP_MAX_RECTS);
+    assert!(
+        !entries.iter().any(|e| e.has_guid != 0 && e.guid == guid_a),
+        "LRU guid_a must be evicted once capacity exceeds 32"
+    );
+}
+
+#[test]
+fn publish_tray_anchor_rect_roundtrips_rtpr_shm_and_skips_empty_or_unidentified() {
+    use windows::Win32::System::Memory::{
+        FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::core::HSTRING;
+
+    // Empty rect and unidentified (hwnd=0, guid=None) are ignored cleanly.
+    publish_tray_anchor_rect(0, 0, None, ScreenRectPx::new(10, 0, 34, 24));
+    publish_tray_anchor_rect(0x1234, 7, None, ScreenRectPx::default());
+
+    let guid_str = "80ad1ac6-360c-4a59-a644-b10371cb3cf7";
+    let expected_rect = ScreenRectPx::new(1420, 1080, 1444, 1104);
+    publish_tray_anchor_rect(0x000D_0C9E, 9, Some(guid_str), expected_rect);
+
+    let pid = unsafe { GetCurrentProcessId() };
+    let wide = HSTRING::from(tray_tap_rects_shm_name(pid));
+    let raw_map = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &wide) }
+        .expect("RTPR shared memory must be created after non-empty publish");
+    let map = OwnedHandle::from_raw(raw_map).expect("valid SHM handle");
+    let view = unsafe {
+        MapViewOfFile(
+            map.0,
+            FILE_MAP_READ,
+            0,
+            0,
+            std::mem::size_of::<TrayTapRectTable>(),
+        )
+    };
+    assert!(!view.Value.is_null());
+    let table = unsafe { std::ptr::read_volatile(view.Value as *const TrayTapRectTable) };
+    unsafe {
+        let _ = UnmapViewOfFile(view);
+    }
+
+    assert_eq!(table.magic, TRAY_TAP_RECTS_MAGIC);
+    assert_eq!(table.version, TRAY_TAP_SHM_VERSION);
+    assert_eq!(table.seq % 2, 0);
+    assert!(table.count >= 1);
+    let head = table.entries[0];
+    assert_eq!(head.hwnd, 0x000D_0C9E);
+    assert_eq!(head.uid, 9);
+    assert_eq!(head.has_guid, 1);
+    assert_eq!(head.left, expected_rect.left);
+    assert_eq!(head.top, expected_rect.top);
+    assert_eq!(head.right, expected_rect.right);
+    assert_eq!(head.bottom, expected_rect.bottom);
 }

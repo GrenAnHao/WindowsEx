@@ -26,6 +26,7 @@ pub use protocol::{
 };
 pub(in crate::tray) use protocol::{
     lookup_recent_click_anchor_rect, make_dword, register_active_tray_screen_rects,
+    synthesize_click_anchor_rect,
 };
 
 pub(in crate::tray) use callbacks::{
@@ -43,12 +44,12 @@ pub use reregister::{
     request_tray_apps_reregister_via_proxy,
 };
 pub(in crate::tray) use reregister::{
-    forget_tray_reregister_useless, tray_app_data_dir, write_tray_app_data_file_atomic,
+    forget_tray_reregister_useless, tray_app_data_dir, tray_reregister_known_useless,
+    write_tray_app_data_file_atomic,
 };
 #[cfg(test)]
 pub(in crate::tray) use reregister::{
     TEST_APP_DATA_DIR, mark_tray_reregister_useless, reset_persisted_tray_caches_for_test,
-    tray_reregister_known_useless,
 };
 
 pub use hover::{

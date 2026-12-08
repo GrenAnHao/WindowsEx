@@ -10,6 +10,7 @@
 pub mod icon;
 pub mod protocol;
 pub mod raii;
+pub mod rect_answer;
 pub mod subclass;
 pub mod watchdog;
 
@@ -197,6 +198,7 @@ fn try_bootstrap_from_hook() -> Option<()> {
 
     let queue = Arc::new(EventQueue::new());
     install_runtime_state(
+        cfg.host_pid,
         detach_msg,
         destroy_event.raw(),
         subclass_removed_event.raw(),

@@ -164,4 +164,54 @@ pub(super) fn wire_system_toggle_callbacks(
     callbacks.on_toggle_energy_saver = Some(Arc::new(move || {
         rt_es.toggle_energy_saver();
     }));
+
+    // Control Center Stage Manager Bento tile & option sheet toggles (`0 ms` optimistic update).
+    let make_sm_toggle =
+        |mutate: fn(&mut shell_ui::StageManagerConfig)| -> Arc<dyn Fn() + Send + Sync> {
+            let rt_sm = Arc::clone(runtime);
+            Arc::new(move || {
+                if let Some(sm) = rt_sm.stage_manager_handle() {
+                    let mut cfg = sm.current_config();
+                    mutate(&mut cfg);
+                    sm.update_config(cfg);
+                }
+                let next_cc = build_control_center_state(&rt_sm);
+                push_control_center_if_changed(&rt_sm, next_cc);
+            })
+        };
+    callbacks.on_toggle_stage_manager = Some(make_sm_toggle(|c| c.enabled = !c.enabled));
+    callbacks.on_toggle_stage_sidebar = Some(make_sm_toggle(|c| {
+        c.show_recent_apps_sidebar = !c.show_recent_apps_sidebar;
+    }));
+    callbacks.on_toggle_stage_wallpaper_reveal = Some(make_sm_toggle(|c| {
+        c.click_wallpaper_to_reveal_desktop = !c.click_wallpaper_to_reveal_desktop;
+    }));
+    callbacks.on_toggle_stage_group_same_app = Some(make_sm_toggle(|c| {
+        c.group_same_app_windows_together = !c.group_same_app_windows_together;
+    }));
+    callbacks.on_toggle_stage_force_left_all = Some(make_sm_toggle(|c| {
+        c.force_left_on_all_monitors = !c.force_left_on_all_monitors;
+    }));
+
+    let rt_sm_anim = Arc::clone(runtime);
+    callbacks.on_set_stage_anim_mode = Some(Arc::new(move |mode| {
+        if let Some(sm) = rt_sm_anim.stage_manager_handle() {
+            let mut cfg = sm.current_config();
+            cfg.anim_mode = mode;
+            sm.update_config(cfg);
+        }
+        let next_cc = build_control_center_state(&rt_sm_anim);
+        push_control_center_if_changed(&rt_sm_anim, next_cc);
+    }));
+
+    let rt_sm_spring = Arc::clone(runtime);
+    callbacks.on_set_stage_spring_preset = Some(Arc::new(move |preset| {
+        if let Some(sm) = rt_sm_spring.stage_manager_handle() {
+            let mut cfg = sm.current_config();
+            cfg.spring_preset = preset;
+            sm.update_config(cfg);
+        }
+        let next_cc = build_control_center_state(&rt_sm_spring);
+        push_control_center_if_changed(&rt_sm_spring, next_cc);
+    }));
 }

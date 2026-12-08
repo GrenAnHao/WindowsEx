@@ -42,6 +42,7 @@ mod registry_sync;
 mod state;
 mod tap_client;
 mod tap_protocol;
+mod tap_rects;
 mod tracker;
 mod types;
 mod uia;
@@ -101,19 +102,21 @@ pub use tap_client::{
 pub use tap_protocol::{
     MAX_ICON_DIM, MAX_ICON_RGBA_LEN, MAX_INFO_TITLE_UTF8_LEN, MAX_INFO_UTF8_LEN,
     MAX_IPC_PAYLOAD_LEN, MAX_TIP_UTF8_LEN, ParsedRawShellTrayData, TAP_ABI_FLAG_DUAL_BG_RGBA,
-    TAP_ABI_FLAG_WATCHDOG, TAP_DETACHED_PAYLOAD_LEN, TAP_FRAME_HEADER_LEN, TAP_HELLO_PAYLOAD_LEN,
-    TAP_NIF_GUID, TAP_NIF_ICON, TAP_NIF_INFO, TAP_NIF_MESSAGE, TAP_NIF_REALTIME, TAP_NIF_SHOWTIP,
-    TAP_NIF_STATE, TAP_NIF_TIP, TAP_NIM_ADD, TAP_NIM_DELETE, TAP_NIM_MODIFY, TAP_NIM_SETFOCUS,
-    TAP_NIM_SETVERSION, TAP_NIS_HIDDEN, TAP_NIS_SHAREDICON, TAP_NOTIFY_ICON_FIXED_LEN,
-    TRAY_TAP_ACTIVE_MAGIC, TRAY_TAP_ACTIVE_SHM_NAME, TRAY_TAP_CONFIG_MAGIC,
-    TRAY_TAP_DETACH_MSG_NAME, TRAY_TAP_HOOK_EXPORT_NAME, TRAY_TAP_IPC_MAGIC,
-    TRAY_TAP_PROTOCOL_VERSION, TRAY_TAP_SHELL_MAGIC, TRAY_TAP_SHELL_MIN_BYTES,
-    TRAY_TAP_SHM_VERSION, TapCodecError, TapDetachReason, TapFrame, TapFrameHeader, TapFrameKind,
-    TapHello, TapIconRgba, TapNotifyIcon, TrayTapActive, TrayTapSharedConfig, decode_tap_frame,
+    TAP_ABI_FLAG_RECT_ANSWER, TAP_ABI_FLAG_WATCHDOG, TAP_DETACHED_PAYLOAD_LEN,
+    TAP_FRAME_HEADER_LEN, TAP_HELLO_PAYLOAD_LEN, TAP_NIF_GUID, TAP_NIF_ICON, TAP_NIF_INFO,
+    TAP_NIF_MESSAGE, TAP_NIF_REALTIME, TAP_NIF_SHOWTIP, TAP_NIF_STATE, TAP_NIF_TIP, TAP_NIM_ADD,
+    TAP_NIM_DELETE, TAP_NIM_MODIFY, TAP_NIM_SETFOCUS, TAP_NIM_SETVERSION, TAP_NIS_HIDDEN,
+    TAP_NIS_SHAREDICON, TAP_NOTIFY_ICON_FIXED_LEN, TRAY_TAP_ACTIVE_MAGIC,
+    TRAY_TAP_ACTIVE_SHM_NAME, TRAY_TAP_CONFIG_MAGIC, TRAY_TAP_DETACH_MSG_NAME,
+    TRAY_TAP_HOOK_EXPORT_NAME, TRAY_TAP_IPC_MAGIC, TRAY_TAP_MAX_RECTS,
+    TRAY_TAP_PROTOCOL_VERSION, TRAY_TAP_RECTS_MAGIC, TRAY_TAP_SHELL_MAGIC,
+    TRAY_TAP_SHELL_MIN_BYTES, TRAY_TAP_SHM_VERSION, TapCodecError, TapDetachReason, TapFrame,
+    TapFrameHeader, TapFrameKind, TapHello, TapIconRgba, TapNotifyIcon, TrayTapActive,
+    TrayTapRectEntry, TrayTapRectTable, TrayTapSharedConfig, decode_tap_frame,
     decode_tap_frame_header, decode_tap_frame_payload, decode_utf16_nul, encode_tap_frame,
     encode_utf16_fixed, guid_from_windows_bytes, parse_raw_shell_tray_data,
     sign_extend_win32_handle32, tray_tap_config_shm_name, tray_tap_pipe_name,
-    tray_tap_stop_event_name,
+    tray_tap_rects_shm_name, tray_tap_stop_event_name,
 };
 pub use tracker::{NotifyItem, TrayTracker};
 pub use types::{

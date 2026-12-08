@@ -148,14 +148,20 @@ pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool 
         None
     };
 
+    let dock_popover_open = is_dock_popover_open_global();
+    let tooltip_suppressed_changed = s.set_tooltip_suppressed_by_popover(dock_popover_open);
     let needs_rebuild = dock_poll_with_cursor(s, cursor_dip, now, tx);
+    if tooltip_suppressed_changed && !needs_rebuild {
+        tx.live_only();
+    }
 
     if !hidden {
         let pill_bounds = s.current_animated_bounds();
         let hit_rect_dip = s.current_pill_hit_rect();
-        let popover_open =
-            is_dock_popover_open_global() || DOCK_VSYNC_POPOVER_OPEN.load(Ordering::Acquire);
-        let hit_px = compute_effective_dock_hit_rect_px(pill_bounds, hit_rect_dip, popover_open, scale);
+        let hit_popover_open =
+            dock_popover_open || DOCK_VSYNC_POPOVER_OPEN.load(Ordering::Acquire);
+        let hit_px =
+            compute_effective_dock_hit_rect_px(pill_bounds, hit_rect_dip, hit_popover_open, scale);
         DOCK_VSYNC_HANDLES.with(|cell| {
             if let Some(h) = cell.borrow_mut().as_mut() {
                 if !s.is_hovering() {

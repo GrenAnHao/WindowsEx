@@ -228,6 +228,10 @@ pub type PopoverWifiConnectPasswordCallback =
     Arc<dyn Fn(&str, &[u8], &str, &str, u128) + Send + Sync>;
 /// Callback notifying `shell-app` whether the inline Wi-Fi password input needs keyboard focus.
 pub type PopoverBoolCallback = Arc<dyn Fn(bool) + Send + Sync>;
+/// Callback selecting Stage Manager sidebar group expansion animation mode.
+pub type PopoverStageAnimModeCallback = Arc<dyn Fn(crate::StageAnimMode) + Send + Sync>;
+/// Callback selecting Stage Manager 2nd-order spring physics preset.
+pub type PopoverStageSpringPresetCallback = Arc<dyn Fn(crate::StageSpringPreset) + Send + Sync>;
 /// Callback receiving `(device_id, container_id, currently_connected)` to connect/disconnect a
 /// paired Bluetooth device.
 pub type PopoverBtToggleDeviceCallback =
@@ -251,6 +255,13 @@ pub struct PopoverCallbacks {
     pub on_toggle_do_not_disturb: Option<PopoverSimpleCallback>,
     pub on_toggle_night_light: Option<PopoverSimpleCallback>,
     pub on_toggle_energy_saver: Option<PopoverSimpleCallback>,
+    pub on_toggle_stage_manager: Option<PopoverSimpleCallback>,
+    pub on_toggle_stage_sidebar: Option<PopoverSimpleCallback>,
+    pub on_toggle_stage_wallpaper_reveal: Option<PopoverSimpleCallback>,
+    pub on_toggle_stage_group_same_app: Option<PopoverSimpleCallback>,
+    pub on_toggle_stage_force_left_all: Option<PopoverSimpleCallback>,
+    pub on_set_stage_anim_mode: Option<PopoverStageAnimModeCallback>,
+    pub on_set_stage_spring_preset: Option<PopoverStageSpringPresetCallback>,
     pub on_toggle_wired: Option<PopoverWiredToggleCallback>,
     pub on_copy_ip: Option<PopoverMenuActionCallback>,
     pub on_toggle_wifi: Option<PopoverSimpleCallback>,

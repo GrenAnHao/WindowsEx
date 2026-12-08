@@ -47,8 +47,9 @@ use crate::raii::OwnedHandle;
 
 use super::proxy::broadcast_taskbar_created_and_rehide_shell;
 use super::tap_protocol::{
-    TRAY_TAP_ACTIVE_SHM_NAME, TapDetachReason, TapFrame, TapHello, TrayTapActive,
-    TrayTapSharedConfig, tray_tap_config_shm_name, tray_tap_pipe_name, tray_tap_stop_event_name,
+    TAP_ABI_FLAG_RECT_ANSWER, TRAY_TAP_ACTIVE_SHM_NAME, TapDetachReason, TapFrame, TapHello,
+    TrayTapActive, TrayTapSharedConfig, tray_tap_config_shm_name, tray_tap_pipe_name,
+    tray_tap_stop_event_name,
 };
 
 #[path = "tap_client_support/client_types.rs"]
@@ -71,6 +72,11 @@ use pipe_io::{
     PipeFrameReader, PipeIoHandles, PipeReadError, PipeWaitOutcome, cancel_and_drain_overlapped,
     create_manual_reset_event, create_tap_named_pipe, start_overlapped_connect,
     wait_for_overlapped_connect,
+};
+#[cfg(test)]
+pub(in crate::tray) use pipe_io::{
+    PipeWaitOutcome as TestPipeWaitOutcome, create_manual_reset_event as test_create_manual_reset_event,
+    wait_for_overlapped_connect as test_wait_for_overlapped_connect,
 };
 use shm_and_owners::{OwnedHModule, OwnedHook, OwnedSharedStruct, OwnerProcessTracker};
 
@@ -231,13 +237,29 @@ fn run_tap_client_loop(
     }
 }
 
+/// Creates a single-instance overlapped NamedPipe and initiates an asynchronous
+/// `ConnectNamedPipe` bound strictly to the caller-owned `connect_ov` (never moved while pending).
+pub(in crate::tray) fn arm_tap_pipe(
+    pipe_name: &str,
+    io_event: HANDLE,
+    connect_ov: &mut OVERLAPPED,
+) -> Result<(OwnedHandle, bool), &'static str> {
+    let Some(pipe) = create_tap_named_pipe(pipe_name) else {
+        return Err("CreateNamedPipeW failed");
+    };
+    let already_connected = start_overlapped_connect(pipe.0, io_event, connect_ov)
+        .map_err(|_| "ConnectNamedPipe failed")?;
+    Ok((pipe, already_connected))
+}
+
 fn prepare_tap_pipe_and_shm(
     host_pid: u32,
     tray_hwnd: HWND,
     io_event: HANDLE,
+    connect_ov: &mut OVERLAPPED,
     active_shm: &mut Option<OwnedSharedStruct>,
     config_shm: &mut Option<OwnedSharedStruct>,
-) -> Result<(OwnedHandle, OVERLAPPED, bool), AttachAttemptResult> {
+) -> Result<(OwnedHandle, bool), AttachAttemptResult> {
     let pipe_name = tray_tap_pipe_name(host_pid);
     let stop_event_name = tray_tap_stop_event_name(host_pid);
     let target_hwnd_u64 = tray_hwnd.0 as usize as u64;
@@ -250,15 +272,8 @@ fn prepare_tap_pipe_and_shm(
     };
 
     // 1. Create and arm the NamedPipe BEFORE installing the hook (zero connection race).
-    let Some(pipe) = create_tap_named_pipe(&pipe_name) else {
-        return Err(AttachAttemptResult::HardDegrade("CreateNamedPipeW failed"));
-    };
-
-    let mut connect_ov = OVERLAPPED::default();
-    let already_connected = match start_overlapped_connect(pipe.0, io_event, &mut connect_ov) {
-        Ok(connected) => connected,
-        Err(_) => return Err(AttachAttemptResult::HardDegrade("ConnectNamedPipe failed")),
-    };
+    let (pipe, already_connected) =
+        arm_tap_pipe(&pipe_name, io_event, connect_ov).map_err(AttachAttemptResult::HardDegrade)?;
 
     // 2. Publish TrayTapSharedConfig first, then update TrayTapActive pointer.
     let cfg_name = tray_tap_config_shm_name(host_pid);
@@ -268,7 +283,7 @@ fn prepare_tap_pipe_and_shm(
         match OwnedSharedStruct::create_and_write(&cfg_name, &cfg) {
             Some(shm) => *config_shm = Some(shm),
             None => {
-                cancel_and_drain_overlapped(pipe.0, &connect_ov);
+                cancel_and_drain_overlapped(pipe.0, connect_ov);
                 return Err(AttachAttemptResult::HardDegrade(
                     "failed to map TrayTapSharedConfig",
                 ));
@@ -284,13 +299,13 @@ fn prepare_tap_pipe_and_shm(
         match OwnedSharedStruct::create_and_write(TRAY_TAP_ACTIVE_SHM_NAME, &active) {
             Some(shm) => *active_shm = Some(shm),
             None => {
-                cancel_and_drain_overlapped(pipe.0, &connect_ov);
+                cancel_and_drain_overlapped(pipe.0, connect_ov);
                 return Err(AttachAttemptResult::HardDegrade("failed to map TrayTapActive"));
             }
         }
     }
 
-    Ok((pipe, connect_ov, already_connected))
+    Ok((pipe, already_connected))
 }
 
 fn install_tap_getmessage_hook(
@@ -522,6 +537,14 @@ fn stream_tap_session_events(
     }
 }
 
+fn warn_if_tap_dll_lacks_rect_answer(abi_flags: u32) {
+    if (abi_flags & TAP_ABI_FLAG_RECT_ANSWER) == 0 {
+        crate::logger::log_warn(format!(
+            "tray-tap: tray_tap.dll is stale (abi_flags=0x{abi_flags:x}): Shell_NotifyIconGetRect answering disabled; rebuild with `-p tray-tap-dll`"
+        ));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_single_tap_session(
     host_pid: u32,
@@ -543,11 +566,20 @@ fn run_single_tap_session(
         return AttachAttemptResult::TrayWindowNotFound;
     }
 
-    let (pipe, connect_ov, already_connected) =
-        match prepare_tap_pipe_and_shm(host_pid, tray_hwnd, io_event, active_shm, config_shm) {
-            Ok(ok) => ok,
-            Err(err) => return err,
-        };
+    // Declare `connect_ov` before `pipe` so `pipe` drops first and `connect_ov` stays pinned
+    // at a single stack address while overlapped `ConnectNamedPipe` is pending in the kernel.
+    let mut connect_ov = OVERLAPPED::default();
+    let (pipe, already_connected) = match prepare_tap_pipe_and_shm(
+        host_pid,
+        tray_hwnd,
+        io_event,
+        &mut connect_ov,
+        active_shm,
+        config_shm,
+    ) {
+        Ok(ok) => ok,
+        Err(err) => return err,
+    };
 
     // 3. Load tray_tap.dll by full path, install one-shot WH_GETMESSAGE on tray_tid, wake thread.
     let (host_hmod, one_shot_hook) =
@@ -594,8 +626,11 @@ fn run_single_tap_session(
         "tray-tap: attached to Shell_TrayWnd=0x{:x} (explorer_pid={}, tray_tid={}, abi_flags=0x{:x})",
         hello.tray_hwnd, hello.explorer_pid, hello.tray_tid, hello.dll_abi_flags
     ));
+    warn_if_tap_dll_lacks_rect_answer(hello.dll_abi_flags);
 
-    // 5. Mark Active, emit Connected, and broadcast TaskbarCreated once.
+    // 5. Stamp grace window BEFORE activating tap status so `tap_active && !within_grace`
+    //    never has a split-millisecond gap before `TaskbarCreated` finishes broadcasting.
+    super::types::mark_taskbar_created_broadcast_now();
     set_status(status, on_event, TapClientStatus::Active);
     on_event(TapClientEvent::Connected(hello));
     broadcast_taskbar_created_and_rehide_shell();

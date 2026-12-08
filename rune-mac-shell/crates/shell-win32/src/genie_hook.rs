@@ -24,7 +24,7 @@ use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId}
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, CHILDID_SELF, CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART,
-    GA_ROOT, GetAncestor, GetMessageW, GetWindowThreadProcessId, HHOOK, HTMINBUTTON, IsIconic,
+    GA_ROOT, GetAncestor, GetMessageW, GetWindowThreadProcessId, HHOOK, HOOKPROC, HTMINBUTTON, IsIconic,
     IsWindow, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PostThreadMessageW, SMTO_ABORTIFHUNG,
     SPI_GETANIMATION, SPI_SETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
     SetWindowsHookExW, SystemParametersInfoW, UnhookWindowsHookEx, WH_MOUSE_LL,
@@ -406,8 +406,33 @@ impl GenieHookWorkerCore {
     }
 }
 
-/// Dedicated `WH_MOUSE_LL` + `EVENT_SYSTEM_MINIMIZESTART` detector capturing both classic
-/// `HTMINBUTTON` titlebars and modern custom-chrome apps (Chrome/Edge/VSCode/Electron/Win+Down).
+/// Async feeder pushing discrete raw mouse left-button transitions into a running
+/// [`GenieMinimizeHook`] worker without installing any global `WH_MOUSE_LL` pointer hook.
+#[derive(Clone)]
+pub struct GenieRawMouseFeed {
+    tx: SyncSender<HookMouseEvent>,
+    animations_disabled: Arc<AtomicBool>,
+}
+
+impl GenieRawMouseFeed {
+    /// Forwards a discrete left-button press (`down = true`) or release (`down = false`) at
+    /// physical screen coordinates `(x, y)` to the Genie minimize worker thread.
+    #[inline]
+    pub fn notify_left_button(&self, down: bool, x: i32, y: i32) {
+        if self.animations_disabled.load(Ordering::Acquire) {
+            return;
+        }
+        let ev = if down {
+            HookMouseEvent::Down(x, y)
+        } else {
+            HookMouseEvent::Up(x, y)
+        };
+        let _ = self.tx.try_send(ev);
+    }
+}
+
+/// Dedicated minimize detector (`EVENT_SYSTEM_MINIMIZESTART` + either external raw-input feeder or
+/// legacy `WH_MOUSE_LL`) capturing classic `HTMINBUTTON` and modern custom-chrome apps.
 ///
 /// Supports live runtime animation-disable synchronization via [`Self::start_with_disabled_flag`]
 /// or [`Self::set_animations_disabled`]: when disabled, 100% bypasses `PrintWindow`/`BitBlt`
@@ -442,6 +467,30 @@ impl GenieMinimizeHook {
     where
         F: Fn(GenieMinimizeTrigger) + Send + Sync + 'static,
     {
+        let (hook, _feed) = Self::start_internal(true, animations_disabled, on_minimize)?;
+        Ok(hook)
+    }
+
+    /// Starts the minimize detector WITHOUT installing `WH_MOUSE_LL`, returning an external
+    /// [`GenieRawMouseFeed`] driven by the process-wide async `WM_INPUT` hub (`0` pointer lag).
+    pub fn start_without_mouse_ll<F>(
+        animations_disabled: Arc<AtomicBool>,
+        on_minimize: F,
+    ) -> Result<(Self, GenieRawMouseFeed)>
+    where
+        F: Fn(GenieMinimizeTrigger) + Send + Sync + 'static,
+    {
+        Self::start_internal(false, animations_disabled, on_minimize)
+    }
+
+    fn start_internal<F>(
+        install_mouse_ll: bool,
+        animations_disabled: Arc<AtomicBool>,
+        on_minimize: F,
+    ) -> Result<(Self, GenieRawMouseFeed)>
+    where
+        F: Fn(GenieMinimizeTrigger) + Send + Sync + 'static,
+    {
         let (tx, rx) = mpsc::sync_channel::<HookMouseEvent>(64);
         {
             let mut slot = hook_tx_slot().lock().unwrap_or_else(|e| e.into_inner());
@@ -467,19 +516,26 @@ impl GenieMinimizeHook {
         let pump_tid = Arc::new(AtomicU32::new(0));
         let pump_tid_clone = Arc::clone(&pump_tid);
         let pump_thread = std::thread::Builder::new()
-            .name("rune-genie-mouse-ll".into())
+            .name(
+                if install_mouse_ll {
+                    "rune-genie-mouse-ll"
+                } else {
+                    "rune-genie-winevent"
+                }
+                .to_string(),
+            )
             .spawn(move || {
                 let tid = unsafe { GetCurrentThreadId() };
                 pump_tid_clone.store(tid, Ordering::Release);
                 let hmod = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
-                let hook: windows::core::Result<HHOOK> = unsafe {
+                let hook: Option<windows::core::Result<HHOOK>> = install_mouse_ll.then(|| unsafe {
                     SetWindowsHookExW(
                         WH_MOUSE_LL,
                         Some(genie_mouse_ll_proc),
                         Some(HINSTANCE(hmod.0)),
                         0,
                     )
-                };
+                });
                 let win_hook = unsafe {
                     SetWinEventHook(
                         EVENT_SYSTEM_MINIMIZESTART,
@@ -502,7 +558,7 @@ impl GenieMinimizeHook {
                         let _ = UnhookWinEvent(win_hook);
                     }
                 }
-                if let Ok(h) = hook {
+                if let Some(Ok(h)) = hook {
                     unsafe {
                         let _ = UnhookWindowsHookEx(h);
                     }
@@ -510,13 +566,18 @@ impl GenieMinimizeHook {
             })
             .map_err(|e| ShellWin32Error::InvalidState(format!("spawn genie mouse hook: {e}")))?;
 
-        Ok(Self {
+        let feed = GenieRawMouseFeed {
+            tx: tx.clone(),
+            animations_disabled: Arc::clone(&animations_disabled),
+        };
+        let hook_guard = Self {
             pump_tid,
             animations_disabled,
             worker_tx: tx,
             pump_thread: Some(pump_thread),
             worker_thread: Some(worker_thread),
-        })
+        };
+        Ok((hook_guard, feed))
     }
 
     /// Updates the live runtime bypass flag (`true` => immediately skip all captures & triggers).
@@ -558,6 +619,31 @@ impl Drop for GenieMinimizeHook {
         }
         if let Some(h) = self.worker_thread.take() {
             let _ = h.join();
+        }
+    }
+}
+
+/// Minimal RAII wrapper for a Win32 `WH_MOUSE_LL` low-level mouse hook handle installed and
+/// dropped on the owning message-pump thread.
+pub struct LowLevelMouseHook(HHOOK);
+
+impl LowLevelMouseHook {
+    /// Installs a global `WH_MOUSE_LL` hook invoking `proc`.
+    pub fn install(proc: HOOKPROC) -> crate::Result<Self> {
+        let hmod = unsafe { GetModuleHandleW(None) }
+            .map_err(|e| crate::ShellWin32Error::win32("GetModuleHandleW", e))?;
+        let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, proc, Some(HINSTANCE(hmod.0)), 0) }
+            .map_err(|e| crate::ShellWin32Error::win32("SetWindowsHookExW(WH_MOUSE_LL)", e))?;
+        Ok(Self(hook))
+    }
+}
+
+impl Drop for LowLevelMouseHook {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(self.0);
+            }
         }
     }
 }

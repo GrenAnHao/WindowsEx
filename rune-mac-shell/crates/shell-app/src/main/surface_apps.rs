@@ -24,12 +24,14 @@ use shell_win32::{
 use crate::app::bootstrap::{
     build_fallback_demo_items, build_fast_initial_dock_entries_with_recents,
     build_fast_initial_menubar_state, build_initial_dock_entries_with_recents,
-    build_initial_menubar_state, dock_scene_hover, menubar_scene_battery_80_on_battery,
+    build_initial_menubar_state, dock_scene_hover, dock_scene_hover_multi_dark,
+    dock_scene_hover_multi_light, dock_scene_hover_multi_rt, menubar_scene_battery_80_on_battery,
     menubar_scene_battery_full_charging, popover_scene_apple_menu,
     popover_scene_apple_menu_light, popover_scene_apple_menu_power, popover_scene_apple_menu_rt,
     popover_scene_apple_menu_tools, popover_scene_battery_dark, popover_scene_battery_light,
     popover_scene_battery_rt, popover_scene_cc_bluetooth, popover_scene_cc_main,
-    popover_scene_cc_wifi, popover_scene_cc_wired, popover_scene_menubar_network_wifi,
+    popover_scene_cc_stage_manager_dark, popover_scene_cc_stage_manager_light,
+    popover_scene_cc_stage_manager_rt, popover_scene_cc_wifi, popover_scene_cc_wired, popover_scene_menubar_network_wifi,
     popover_scene_menubar_network_wired, popover_scene_window_fan_dark,
     popover_scene_window_fan_light, popover_scene_window_fan_rt, select_primary_display,
 };
@@ -357,7 +359,12 @@ fn build_dock_app(
     hosts: &ShellHostBundle,
 ) -> (App<DockState>, AppHandle<DockState>) {
     let dock_spec = AppSpec {
-        scenes: &[("hover", dock_scene_hover)],
+        scenes: &[
+            ("hover", dock_scene_hover),
+            ("hover-multi-dark", dock_scene_hover_multi_dark),
+            ("hover-multi-light", dock_scene_hover_multi_light),
+            ("hover-multi-rt", dock_scene_hover_multi_rt),
+        ],
         poll: Some(shell_dock_poll),
         ..AppSpec::new(
             "Rune Dock",
@@ -571,6 +578,9 @@ fn build_secondary_overlay_apps(
             ("cc-wired", popover_scene_cc_wired),
             ("cc-wifi", popover_scene_cc_wifi),
             ("cc-bluetooth", popover_scene_cc_bluetooth),
+            ("cc-stage-manager-dark", popover_scene_cc_stage_manager_dark),
+            ("cc-stage-manager-light", popover_scene_cc_stage_manager_light),
+            ("cc-stage-manager-rt", popover_scene_cc_stage_manager_rt),
             ("menubar-network-wifi", popover_scene_menubar_network_wifi),
             ("menubar-network-wired", popover_scene_menubar_network_wired),
             ("apple-menu", popover_scene_apple_menu),
@@ -839,8 +849,10 @@ fn sync_initial_motion_and_toast_callbacks(
     let cfg_d = init_cfg.clone();
     dock_handle.update(move |st, _| {
         st.set_motion_config(cfg_d);
-        st.set_reduce_motion(init_rm);
-        st.set_reduce_transparency(init_rt);
+        if !is_headless {
+            st.set_reduce_motion(init_rm);
+            st.set_reduce_transparency(init_rt);
+        }
     });
     let cfg_m = init_cfg.clone();
     menubar_handle.update(move |st, _| {

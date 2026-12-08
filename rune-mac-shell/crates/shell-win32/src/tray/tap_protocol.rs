@@ -27,6 +27,8 @@ pub const TRAY_TAP_ACTIVE_MAGIC: u32 = u32::from_le_bytes(*b"RTPA");
 pub const TRAY_TAP_CONFIG_MAGIC: u32 = u32::from_le_bytes(*b"RTPC");
 /// Magic for binary NamedPipe IPC frames (`*b"RTAP"`, `0x5041_5452` LE).
 pub const TRAY_TAP_IPC_MAGIC: u32 = u32::from_le_bytes(*b"RTAP");
+/// Magic for [`TrayTapRectTable`] (`*b"RTPR"`, `0x5250_5452` LE).
+pub const TRAY_TAP_RECTS_MAGIC: u32 = u32::from_le_bytes(*b"RTPR");
 
 /// Shared-memory structure version (`1`).
 pub const TRAY_TAP_SHM_VERSION: u32 = 1;
@@ -46,6 +48,8 @@ pub const TAP_HELLO_PAYLOAD_LEN: usize = 20;
 pub const TAP_NOTIFY_ICON_FIXED_LEN: usize = 64;
 /// Fixed payload length of [`TapFrame::Detached`].
 pub const TAP_DETACHED_PAYLOAD_LEN: usize = 4;
+/// Maximum tray anchor rect entries cached in the `RTPR` shared-memory table.
+pub const TRAY_TAP_MAX_RECTS: usize = 32;
 
 /// Hard upper bound (`256 KiB`) on any IPC frame payload length.
 pub const MAX_IPC_PAYLOAD_LEN: u32 = 262_144;
@@ -64,6 +68,8 @@ pub const MAX_ICON_RGBA_LEN: usize = (MAX_ICON_DIM as usize) * (MAX_ICON_DIM as 
 pub const TAP_ABI_FLAG_DUAL_BG_RGBA: u32 = 0x1;
 /// `Hello::dll_abi_flags` bit 1: Watchdog deterministic unload thread active.
 pub const TAP_ABI_FLAG_WATCHDOG: u32 = 0x2;
+/// `Hello::dll_abi_flags` bit 2: subclass answers `WM_COPYDATA (dwData == 3)` rect queries.
+pub const TAP_ABI_FLAG_RECT_ANSWER: u32 = 0x4;
 
 /// `Shell_NotifyIconW` message identifiers.
 pub const TAP_NIM_ADD: u32 = 0;
@@ -100,6 +106,13 @@ pub fn tray_tap_pipe_name(host_pid: u32) -> String {
 pub fn tray_tap_stop_event_name(host_pid: u32) -> String {
     format!("Local\\RuneMacShellTrayTapStop_{host_pid}")
 }
+
+/// Per-host shared-memory anchor rect table name (`Local\RuneMacShellTrayTapRects_<host_pid>`).
+pub fn tray_tap_rects_shm_name(host_pid: u32) -> String {
+    format!("Local\\RuneMacShellTrayTapRects_{host_pid}")
+}
+
+pub use super::tap_rects::{TrayTapRectEntry, TrayTapRectTable};
 
 // ---------------------------------------------------------------------------
 // Shared-memory layouts (byte-exact #[repr(C)], zero implicit padding)

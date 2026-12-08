@@ -36,7 +36,7 @@ fn handle_slider_mouse_down(
     sub_for_hook: &Weak<Mutex<MenuSurfaceSubclass>>,
     slider_cache: &SliderRectDipSlot,
 ) {
-    if !rt_ev.is_control_center_open() {
+    if !rt_ev.is_control_center_open() || rt_ev.is_cc_floating_sheet_open() {
         return;
     }
     let eff_scale = get_hwnd_dpi_scale(hwnd).max(0.5);
@@ -448,6 +448,7 @@ impl PopoverController {
         runtime.set_notification_center_open(false);
         runtime.set_battery_popover_open(false);
         runtime.set_window_fan_open(false);
+        runtime.set_cc_floating_sheet_open(false);
         runtime.clear_cc_transient_sheet_state();
         if let Some(hub) = runtime.os_services_hub() {
             hub.stop_bluetooth_nearby_scan();
@@ -609,6 +610,7 @@ impl PopoverController {
         runtime.set_notification_center_open(false);
         runtime.set_battery_popover_open(false);
         runtime.set_window_fan_open(false);
+        runtime.set_cc_floating_sheet_open(false);
         runtime.clear_cc_transient_sheet_state();
         if let Some(hub) = runtime.os_services_hub() {
             hub.stop_bluetooth_nearby_scan();

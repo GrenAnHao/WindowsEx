@@ -46,8 +46,9 @@ pub(crate) use discovery::is_tray_popup_or_flyout_candidate;
 #[allow(unused_imports)]
 pub(super) use discovery::{
     LiveTrayPopupWindow, collect_tray_entry_tree_pids, enumerate_live_tray_popups_filtered,
-    is_cursor_over_tray_popups_with_pids, query_monitor_bounds_near,
-    record_transient_tray_popups, snapshot_tray_visible_hwnds_with_pids,
+    is_cursor_over_tray_popups_with_pids, monitor_handle_for_point, monitor_handle_for_rect,
+    query_monitor_bounds_near, query_monitor_work_area_for_rect, record_transient_tray_popups,
+    snapshot_tray_visible_hwnds_with_pids,
 };
 
 pub use foreground::{
@@ -59,7 +60,7 @@ pub(crate) use foreground::{
 };
 #[allow(unused_imports)]
 pub(super) use foreground::{
-    MK_LBUTTON_FLAG, MK_RBUTTON_FLAG, record_tray_menu_owner,
+    MK_LBUTTON_FLAG, MK_RBUTTON_FLAG, is_tray_menu_hwnd_app_managed, record_tray_menu_owner,
     restore_foreground_after_silent_tray_handoff,
 };
 
@@ -67,7 +68,11 @@ pub use stabilize::{
     compute_clamped_tray_popup_origin, dismiss_lingering_hover_popups_excluding,
     stabilize_tray_app_popups, stabilize_tray_app_popups_excluding,
 };
-pub(super) use stabilize::{force_dismiss_lingering_tray_popups, stabilize_tray_popups_with_pids};
+pub(super) use stabilize::{
+    force_dismiss_lingering_tray_popups, stabilize_tray_popups_with_icon,
+};
+#[cfg(test)]
+pub(super) use stabilize::stabilize_tray_popups_with_pids;
 
 pub(super) static ACTIVE_TRAY_POPUP_GUARD_GEN: AtomicU64 = AtomicU64::new(0);
 pub(super) static ACTIVE_TRAY_POPUP_GUARD_TID: AtomicU32 = AtomicU32::new(0);
@@ -302,9 +307,14 @@ fn step_popup_guard_message(state: &mut PopupGuardLoopState, msg: &MSG) -> bool 
         }
     }
 
-    let live_popups = stabilize_tray_popups_with_pids(
+    let live_popups = stabilize_tray_popups_with_icon(
         &state.tree_pids,
         state.menubar_rect_px,
+        if state.include_win32_menu {
+            state.icon_grace_rect
+        } else {
+            None
+        },
         state.include_win32_menu,
         state.activate_popup && !state.activated_once,
         Some(&state.baseline_visible),
@@ -500,9 +510,10 @@ pub(super) fn probe_unknown_tray_version_with_v4_packing(
     }
     for step_ms in [25u64, 45] {
         thread::sleep(Duration::from_millis(step_ms));
-        let found = stabilize_tray_popups_with_pids(
+        let found = stabilize_tray_popups_with_icon(
             tree_pids,
             menubar_rect_px,
+            icon_rect_px,
             true,
             true,
             Some(baseline_visible),
@@ -565,9 +576,14 @@ pub(super) fn post_click_popup_stabilizer_burst(
             return !initial_popups.is_empty();
         }
         thread::sleep(Duration::from_millis(delay_ms));
-        let popups = stabilize_tray_popups_with_pids(
+        let popups = stabilize_tray_popups_with_icon(
             &tree_pids,
             menubar_rect_px,
+            if include_win32_menu {
+                icon_rect_px
+            } else {
+                None
+            },
             include_win32_menu,
             activate_popup && initial_popups.is_empty(),
             Some(&baseline_visible),

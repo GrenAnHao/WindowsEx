@@ -130,6 +130,35 @@ impl OwnedMapView {
         // SAFETY: `self.addr.Value` is non-null and mapped for at least `self.len` bytes until drop.
         unsafe { std::slice::from_raw_parts(self.addr.Value as *const u8, self.len) }
     }
+
+    /// Reads an unaligned little-endian `u32` via bytewise `read_volatile` loads.
+    #[inline]
+    pub fn read_volatile_u32(&self, offset: usize) -> Option<u32> {
+        let end = offset.checked_add(4)?;
+        if self.addr.Value.is_null() || self.len < end {
+            return None;
+        }
+        let src = unsafe { (self.addr.Value as *const u8).add(offset) };
+        let mut buf = [0u8; 4];
+        for (i, slot) in buf.iter_mut().enumerate() {
+            // SAFETY: `offset + 4 <= self.len`, so `src.add(i)` is within the mapped view.
+            *slot = unsafe { std::ptr::read_volatile(src.add(i)) };
+        }
+        Some(u32::from_le_bytes(buf))
+    }
+
+    /// Copies `dst.len()` bytes from the mapped view via `read_volatile` loads.
+    pub fn read_volatile_bytes(&self, dst: &mut [u8]) -> bool {
+        if self.addr.Value.is_null() || self.len < dst.len() {
+            return false;
+        }
+        let src = self.addr.Value as *const u8;
+        for (i, slot) in dst.iter_mut().enumerate() {
+            // SAFETY: `dst.len() <= self.len`, so `src.add(i)` is within the mapped view.
+            *slot = unsafe { std::ptr::read_volatile(src.add(i)) };
+        }
+        true
+    }
 }
 
 impl Drop for OwnedMapView {

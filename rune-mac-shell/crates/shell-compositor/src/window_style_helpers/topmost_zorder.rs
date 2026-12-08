@@ -1,6 +1,7 @@
 //! Topmost Z-order verification (`GW_HWNDPREV` walk) and zero-churn raise helpers.
 
 use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -18,6 +19,21 @@ use super::{record_set_window_pos, strip_window_transparent_ex_style};
 /// Maximum number of `GW_HWNDPREV` hops inspected by [`needs_topmost_raise_with`] before stopping
 /// to guard against malformed or cyclic Z-order chains.
 pub const MAX_TOPMOST_ZORDER_WALK_STEPS: usize = 512;
+
+static OVERLAY_TOPMOST_DRAG_PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Pauses or resumes global `SetWindowPos(HWND_TOPMOST)` re-assertions on shell overlays while
+/// Stage Manager tracks an external window drag (`MOVESIZESTART..MOVESIZEEND`).
+#[inline]
+pub fn set_shell_overlay_topmost_drag_paused(paused: bool) {
+    OVERLAY_TOPMOST_DRAG_PAUSED.store(paused, Ordering::Release);
+}
+
+/// Returns `true` while shell overlay Z-order re-assertions are paused during an active window drag.
+#[inline]
+pub fn is_shell_overlay_topmost_drag_paused() -> bool {
+    OVERLAY_TOPMOST_DRAG_PAUSED.load(Ordering::Acquire)
+}
 
 /// Raw Win32 `WS_EX_TOPMOST` bitmask (`0x0000_0008`), re-exported for mock [`TopmostZOrderOps`]
 /// tests in downstream crates without requiring direct Win32 constant imports.
@@ -281,14 +297,20 @@ pub fn ensure_shell_overlay_topmost_with(
 /// For non-layered overlays (`MenuBar` / `Spotlight`), still strips any stray `WS_EX_TRANSPARENT`
 /// bit so visible MenuBars can never click-through.
 pub fn ensure_shell_overlay_topmost(hwnd: isize) -> Result<()> {
+    if is_shell_overlay_topmost_drag_paused() {
+        return Ok(());
+    }
     let _ = ensure_shell_overlay_topmost_with(hwnd, &Win32TopmostZOrderOps)?;
     Ok(())
 }
 
 /// Enforces that a visible primary or secondary `MenuBar` `HWND` carries zero `WS_EX_TRANSPARENT`
 /// and sits firmly at `HWND_TOPMOST` without moving, resizing, or activating (skipping
-/// `SetWindowPos(HWND_TOPMOST)` whenever [`needs_topmost_raise`] is `false`).
+/// `SetWindowPos(HWND_TOPMOST)` whenever [`needs_topmost_raise`] is `false` or drag-freeze is active).
 pub fn ensure_menubar_overlay_topmost_interactive(hwnd: isize) -> Result<()> {
+    if is_shell_overlay_topmost_drag_paused() {
+        return Ok(());
+    }
     let _ = strip_window_transparent_ex_style(hwnd)?;
     ensure_shell_overlay_topmost(hwnd)
 }

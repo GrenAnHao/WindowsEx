@@ -3,7 +3,9 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromRect,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -134,6 +136,74 @@ pub(in crate::tray) fn collect_tray_entry_tree_pids(item: &TrayIconEntry) -> Has
         }
     }
     collect_process_tree_pids(&seeds)
+}
+
+#[inline]
+pub(in crate::tray) fn monitor_handle_for_point(pt: (i32, i32)) -> isize {
+    unsafe { MonitorFromPoint(POINT { x: pt.0, y: pt.1 }, MONITOR_DEFAULTTONEAREST) }.0 as isize
+}
+
+#[inline]
+pub(in crate::tray) fn monitor_handle_for_rect(rect: ScreenRectPx) -> isize {
+    let rc = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    unsafe { MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST) }.0 as isize
+}
+
+pub(in crate::tray) fn query_monitor_bounds_for_rect(rect: ScreenRectPx) -> RECT {
+    let rc = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    unsafe {
+        let hmon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        if !hmon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool()
+                && mi.rcMonitor.right > mi.rcMonitor.left
+                && mi.rcMonitor.bottom > mi.rcMonitor.top
+            {
+                return mi.rcMonitor;
+            }
+        }
+    }
+    query_monitor_bounds_near(((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2))
+}
+
+pub(in crate::tray) fn query_monitor_work_area_for_rect(rect: ScreenRectPx) -> RECT {
+    let rc = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    unsafe {
+        let hmon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        if !hmon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                if mi.rcWork.right > mi.rcWork.left && mi.rcWork.bottom > mi.rcWork.top {
+                    return mi.rcWork;
+                }
+                if mi.rcMonitor.right > mi.rcMonitor.left && mi.rcMonitor.bottom > mi.rcMonitor.top {
+                    return mi.rcMonitor;
+                }
+            }
+        }
+    }
+    query_monitor_bounds_near(((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2))
 }
 
 pub(in crate::tray) fn query_monitor_bounds_near(pt: (i32, i32)) -> RECT {

@@ -194,6 +194,7 @@ impl ShellRuntime {
     pub fn set_popover_hwnd(&self, hwnd: isize) {
         self.popover_hwnd.store(hwnd, Ordering::Release);
         self.register_own_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     #[inline]
@@ -215,6 +216,37 @@ impl ShellRuntime {
     #[inline]
     pub fn is_menubar_popover_open(&self) -> bool {
         self.menubar_popover_open.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_cc_floating_sheet_open(&self, open: bool) {
+        self.core_flags.cc_floating_sheet_open.store(open, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_cc_floating_sheet_open(&self) -> bool {
+        self.core_flags.cc_floating_sheet_open.load(Ordering::Acquire)
+    }
+
+    pub fn set_dismiss_popovers_callback(&self, cb: crate::state::runtime::types::SurfaceWakeFn) {
+        if let Ok(mut slot) = self.core_callbacks.dismiss_popovers_cb.lock() {
+            *slot = Some(cb);
+        }
+    }
+
+    pub fn dismiss_open_popovers(&self) {
+        if !self.is_popover_open() {
+            return;
+        }
+        let cb = self
+            .core_callbacks
+            .dismiss_popovers_cb
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(cb) = cb {
+            cb();
+        }
     }
 
     /// Pushes a new [`MotionConfig`] to `ShellRuntime`, `DockState`, `MenuBarState`, and `PopoverState`.

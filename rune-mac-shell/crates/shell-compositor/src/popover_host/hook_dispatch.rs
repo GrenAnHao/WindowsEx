@@ -13,12 +13,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_REMOVE, PeekMessageW,
-    PostThreadMessageW, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUIT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    GetCursorPos, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_REMOVE, PeekMessageW,
+    PostThreadMessageW, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::hit_test::RectPx;
+use crate::raw_mouse_hub::{
+    RI_MOUSE_LEFT_BUTTON_DOWN_FLAG, RI_MOUSE_LEFT_BUTTON_UP_FLAG,
+    RI_MOUSE_MIDDLE_BUTTON_DOWN_FLAG, RI_MOUSE_RIGHT_BUTTON_DOWN_FLAG,
+    RI_MOUSE_RIGHT_BUTTON_UP_FLAG,
+};
 
 use super::dismiss_tracker::{
     OutsideClickDismissOptions, OutsideHookShared, PopoverDismissAction, PopoverDismissTarget,
@@ -41,6 +45,10 @@ pub(super) const WM_ALT_STATE_CHANGED: u32 = WM_APP + 0x43;
 /// Private thread message posted when physical `Win+X` is intercepted by [`super::WinXHotkeyGuard`] so
 /// Start Menu suppression (`0xFF` mask) and callback dispatch run outside the LL hook callback.
 pub(super) const WM_WIN_X_TRIGGERED: u32 = WM_APP + 0x44;
+
+/// Private thread message waking the dismiss thread when the async `WM_INPUT` hub delivers discrete
+/// mouse button transitions (`RI_MOUSE_*`).
+pub(super) const WM_RAW_MOUSE_BUTTON: u32 = WM_APP + 0x45;
 
 pub(super) struct HookThreadContext {
     pub(super) thread_id: u32,
@@ -175,6 +183,16 @@ pub(super) unsafe fn drain_dismiss_hook_messages(
             });
             update_alt_state_if_changed(shared, options, last_alt, alt_now);
         }
+        if msg.message == WM_RAW_MOUSE_BUTTON && !shared.stopped.load(Ordering::Acquire) {
+            let queued: Vec<(u16, (i32, i32))> = shared
+                .pending_raw_buttons
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
+            for (btn_flags, pt) in queued {
+                handle_raw_mouse_button_event(btn_flags, pt);
+            }
+        }
         // `WM_SYNC_BUTTON_STATE` intentionally wakes the loop to sample live key state below.
     }
 }
@@ -249,23 +267,26 @@ pub(super) fn evaluate_dismiss_poll_tick(
     })
 }
 
-pub(super) fn handle_mouse_hook_event(wparam: WPARAM, lparam: LPARAM) {
-    let msg = wparam.0 as u32;
-    if msg == WM_LBUTTONUP || msg == WM_RBUTTONUP {
+pub(super) fn handle_raw_mouse_button_event(btn_flags: u16, pt: (i32, i32)) {
+    let left_up = (btn_flags & RI_MOUSE_LEFT_BUTTON_UP_FLAG) != 0;
+    let right_up = (btn_flags & RI_MOUSE_RIGHT_BUTTON_UP_FLAG) != 0;
+    let left_down = (btn_flags & RI_MOUSE_LEFT_BUTTON_DOWN_FLAG) != 0;
+    let right_down = (btn_flags & RI_MOUSE_RIGHT_BUTTON_DOWN_FLAG) != 0;
+    let middle_down = (btn_flags & RI_MOUSE_MIDDLE_BUTTON_DOWN_FLAG) != 0;
+
+    if left_up || right_up {
         HOOK_THREAD_CTX.with(|cell| {
             if let Some(ctx) = cell.borrow().as_ref()
                 && !ctx.shared.stopped.load(Ordering::Acquire)
             {
                 sync_rearm_if_needed(ctx);
-                if msg == WM_LBUTTONUP {
+                if left_up {
                     ctx.pending_hook_left.set(false);
-                } else {
+                }
+                if right_up {
                     ctx.pending_hook_right.set(false);
                 }
                 if !ctx.shared.paused.load(Ordering::Acquire) {
-                    // Wake our own hook loop right after `CallNextHookEx` finishes so
-                    // `GetAsyncKeyState` is sampled cleanly after the OS updates button state.
-                    // SAFETY: Non-blocking post to our own hook thread queue.
                     unsafe {
                         let _ = PostThreadMessageW(
                             ctx.thread_id,
@@ -277,9 +298,9 @@ pub(super) fn handle_mouse_hook_event(wparam: WPARAM, lparam: LPARAM) {
                 }
             }
         });
-    } else if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) && lparam.0 != 0 {
-        // SAFETY: For `WH_MOUSE_LL` with `ncode >= 0`, `lparam` points to `MSLLHOOKSTRUCT`.
-        let hook_pt = unsafe { (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt };
+    }
+
+    if left_down || right_down || middle_down {
         HOOK_THREAD_CTX.with(|cell| {
             if let Some(ctx) = cell.borrow().as_ref()
                 && !ctx.shared.stopped.load(Ordering::Acquire)
@@ -290,39 +311,51 @@ pub(super) fn handle_mouse_hook_event(wparam: WPARAM, lparam: LPARAM) {
                     return;
                 }
                 let mut tracker = ctx.tracker.borrow_mut();
-                // NEVER allow outside-click dismissal while awaiting initial release!
                 if tracker.is_waiting_initial_release() {
-                    if msg == WM_LBUTTONDOWN {
+                    if left_down {
                         tracker.prev_left_down = true;
-                    } else {
+                    }
+                    if right_down {
                         tracker.prev_right_down = true;
                     }
                     return;
                 }
 
-                let next_left = if msg == WM_LBUTTONDOWN {
+                let next_left = if left_down {
                     ctx.pending_hook_left.set(true);
                     true
                 } else {
                     tracker.prev_left_down
                 };
-                let next_right = if msg == WM_RBUTTONDOWN {
+                let next_right = if right_down {
                     ctx.pending_hook_right.set(true);
                     true
                 } else {
                     tracker.prev_right_down
                 };
 
-                let cursor_px = query_live_cursor_px().or(Some((hook_pt.x, hook_pt.y)));
+                let cursor_px = query_live_cursor_px().or(Some(pt));
                 let action = if let Ok(target) = ctx.shared.target.try_read() {
                     let (popover_rects, trigger_rects) = target.resolve_all_physical_rects();
-                    tracker.evaluate_multi(
-                        next_left,
-                        next_right,
-                        cursor_px,
-                        &popover_rects,
-                        &trigger_rects,
-                    )
+                    if left_down || right_down {
+                        tracker.evaluate_multi(
+                            next_left,
+                            next_right,
+                            cursor_px,
+                            &popover_rects,
+                            &trigger_rects,
+                        )
+                    } else if let Some((cx, cy)) = cursor_px {
+                        let inside = popover_rects.iter().any(|r| r.contains(cx, cy))
+                            || trigger_rects.iter().any(|r| r.contains(cx, cy));
+                        if inside {
+                            PopoverDismissAction::KeepOpen
+                        } else {
+                            PopoverDismissAction::Dismiss
+                        }
+                    } else {
+                        PopoverDismissAction::KeepOpen
+                    }
                 } else {
                     PopoverDismissAction::KeepOpen
                 };
@@ -330,8 +363,6 @@ pub(super) fn handle_mouse_hook_event(wparam: WPARAM, lparam: LPARAM) {
                 if action == PopoverDismissAction::Dismiss
                     && !ctx.shared.dismissed.swap(true, Ordering::AcqRel)
                 {
-                    // SAFETY: Non-blocking post to our own hook thread so user callback runs
-                    // outside the OS low-level hook callback.
                     unsafe {
                         let _ = PostThreadMessageW(
                             ctx.thread_id,

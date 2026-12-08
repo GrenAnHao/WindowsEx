@@ -14,9 +14,13 @@ impl ShellRuntime {
     pub fn set_popover_open(&self, open: bool, is_dock_popover: bool) {
         let dock_open = open && is_dock_popover;
         self.popover_open.store(open, Ordering::Release);
-        self.dock_popover_open.store(dock_open, Ordering::Release);
+        let prev_dock_open = self.dock_popover_open.swap(dock_open, Ordering::AcqRel);
         if !self.is_headless {
             DOCK_POPOVER_OPEN_GLOBAL.store(dock_open, Ordering::Release);
+            if prev_dock_open != dock_open {
+                self.dock_handle.wake();
+                self.wake_dock_surface();
+            }
         }
     }
 

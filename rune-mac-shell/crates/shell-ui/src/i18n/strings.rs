@@ -273,4 +273,20 @@ pub struct I18nStrings {
     pub battery_note_uncalibrated: &'static str,
     pub battery_time_until_full_suffix: &'static str,
     pub battery_time_remaining_suffix: &'static str,
+
+    // Stage Manager (Control Center)
+    pub cc_stage_manager: &'static str,
+    pub cc_stage_manager_options: &'static str,
+    pub cc_stage_anim_mode: &'static str,
+    pub cc_stage_anim_native: &'static str,
+    pub cc_stage_anim_strip: &'static str,
+    pub cc_stage_anim_arc: &'static str,
+    pub cc_stage_spring_preset: &'static str,
+    pub cc_stage_spring_apple: &'static str,
+    pub cc_stage_spring_bouncy: &'static str,
+    pub cc_stage_spring_smooth: &'static str,
+    pub cc_stage_show_sidebar: &'static str,
+    pub cc_stage_click_wallpaper: &'static str,
+    pub cc_stage_group_same_app: &'static str,
+    pub cc_stage_force_left_all: &'static str,
 }

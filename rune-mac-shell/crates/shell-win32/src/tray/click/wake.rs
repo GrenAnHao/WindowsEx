@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST,
 };
 
+use crate::tray_popup_detector::compute_tray_popup_anchor_origin;
 use crate::window_tracker::{ScreenRectPx, WindowFilterInput, focus_window_hwnd, is_taskbar_eligible_window};
 use crate::{Result, ShellWin32Error};
 
@@ -23,7 +24,8 @@ use super::super::enumerate::{
 };
 use super::super::popup_guard::{
     collect_tray_entry_tree_pids, enumerate_live_tray_popups_filtered, force_grant_tray_foreground,
-    query_monitor_bounds_near, set_window_pos_topmost_with_foreground_rights,
+    is_tray_menu_hwnd_app_managed, monitor_handle_for_point, monitor_handle_for_rect,
+    query_monitor_work_area_for_rect, set_window_pos_topmost_with_foreground_rights,
     snapshot_tray_visible_hwnds_with_pids,
 };
 use super::super::types::{
@@ -35,7 +37,10 @@ use super::callbacks::{
     is_pid_uipi_restricted, lookup_learned_rect_query_owner, lookup_verified_tray_callback,
     probe_uipi_tray_callback, record_forwarded_tray_target, record_verified_tray_callback,
 };
-use super::protocol::{normalize_tray_protocol_version, pack_tray_click_messages_with_anchor};
+use super::protocol::{
+    normalize_tray_protocol_version, pack_tray_click_messages_with_anchor,
+    synthesize_click_anchor_rect,
+};
 
 /// Focuses an already-live main window belonging to `pids` without launching a new process.
 pub(super) fn focus_existing_tray_window(pids: &[u32]) -> bool {
@@ -125,30 +130,41 @@ impl TrayIconEntry {
     }
 }
 
-/// If a popup was invoked via Explorer's hidden bottom-taskbar `NotifyIconView` UIA element and
-/// therefore spawned down in the lower region of the monitor (`top > menubar.bottom + 120`),
-/// relocate it cleanly beneath `(anchor_x, menubar.bottom)`.
+/// Relocates a popup invoked via Explorer's hidden bottom-taskbar `NotifyIconView` UIA element
+/// (or spawned off the clicked monitor / overlapping MenuBar / down at `top > bar.bottom + 120`)
+/// cleanly beneath `icon_rect_px` on the clicked monitor.
 pub(super) fn relocate_bottom_uia_popups_to_menubar(
     tree_pids: &HashSet<u32>,
     menubar_rect_px: Option<ScreenRectPx>,
+    icon_rect_px: Option<ScreenRectPx>,
     anchor_pt_phys: (i32, i32),
     include_win32_menu: bool,
     baseline_visible: &HashSet<isize>,
 ) {
-    let Some(bar_rc) = menubar_rect_px else {
+    let Some(bar_rc) = menubar_rect_px.filter(|r| !r.is_empty()) else {
         return;
     };
+    let bar_hmon = monitor_handle_for_rect(bar_rc);
+    let work = query_monitor_work_area_for_rect(bar_rc);
+    let work_rect = ScreenRectPx::new(work.left, work.top, work.right, work.bottom);
+    let icon_rc = synthesize_click_anchor_rect(anchor_pt_phys, Some(bar_rc), icon_rect_px);
     let popups =
         enumerate_live_tray_popups_filtered(tree_pids, include_win32_menu, Some(baseline_visible));
     for p in popups {
-        if p.rect.top > bar_rc.bottom + 120 {
-            let w = (p.rect.right - p.rect.left).max(1);
-            let h = (p.rect.bottom - p.rect.top).max(1);
-            let mon = query_monitor_bounds_near(anchor_pt_phys);
-            let min_x = mon.left + 4;
-            let max_x = (mon.right - 4 - w).max(min_x);
-            let target_x = (anchor_pt_phys.0 - w / 2).clamp(min_x, max_x);
-            let target_y = bar_rc.bottom.min((mon.bottom - 4 - h).max(bar_rc.bottom));
+        if is_tray_menu_hwnd_app_managed(p.hwnd) {
+            continue;
+        }
+        let popup_hmon = monitor_handle_for_point((
+            (p.rect.left + p.rect.right) / 2,
+            (p.rect.top + p.rect.bottom) / 2,
+        ));
+        let off_monitor = bar_hmon != 0 && popup_hmon != 0 && popup_hmon != bar_hmon;
+        if off_monitor || p.rect.top < bar_rc.bottom || p.rect.top > bar_rc.bottom + 120 {
+            let (target_x, target_y) =
+                compute_tray_popup_anchor_origin(p.rect, icon_rc, bar_rc, work_rect);
+            if target_x == p.rect.left && target_y == p.rect.top {
+                continue;
+            }
             let win = HWND(p.hwnd as *mut c_void);
             let needs_topmost = (p.ex_style & WS_EX_TOPMOST.0) == 0;
             if needs_topmost {

@@ -48,6 +48,7 @@ pub struct LiveWindowCapture {
     frame_pool: Option<Direct3D11CaptureFramePool>,
     session: Option<GraphicsCaptureSession>,
     frame_arrived_token: Option<i64>,
+    closed_token: Option<i64>,
     pub(super) mailbox: Arc<LatestFrameMailbox<AcquiredWgcFrame>>,
 }
 
@@ -57,6 +58,27 @@ impl LiveWindowCapture {
     /// Pass `d3d_device = Some(genie_overlay.d3d11_device())` for zero-copy GPU texture sharing
     /// with `GpuGenieOverlay`, or `None` to create a dedicated temporary BGRA D3D11 device.
     pub fn start(hwnd: isize, d3d_device: Option<&ID3D11Device>) -> Result<Self, String> {
+        Self::start_with_callbacks(hwnd, d3d_device, None, None)
+    }
+
+    /// Starts a free-threaded WGC capture session with an optional lock-free arrival hook
+    /// invoked immediately after publishing a new frame into the internal mailbox.
+    pub fn start_with_notify(
+        hwnd: isize,
+        d3d_device: Option<&ID3D11Device>,
+        on_frame: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, String> {
+        Self::start_with_callbacks(hwnd, d3d_device, on_frame, None)
+    }
+
+    /// Starts a free-threaded WGC capture session with both frame-arrival and `GraphicsCaptureItem::Closed`
+    /// notifications (supporting immediate ghost cleanup across UIPI boundaries).
+    pub fn start_with_callbacks(
+        hwnd: isize,
+        d3d_device: Option<&ID3D11Device>,
+        on_frame: Option<Arc<dyn Fn() + Send + Sync>>,
+        on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, String> {
         if hwnd == 0 {
             return Err("invalid target HWND (0)".to_string());
         }
@@ -69,7 +91,6 @@ impl LiveWindowCapture {
         }
 
         let _com = MtaComGuard::enter();
-
         if let Ok(false) = GraphicsCaptureSession::IsSupported() {
             return Err("Windows.Graphics.Capture is not supported on this OS".to_string());
         }
@@ -79,12 +100,8 @@ impl LiveWindowCapture {
                 enable_d3d11_multithread(existing);
                 existing.clone()
             }
-            None => {
-                let (dev, _ctx) = create_bgra_d3d11_device()?;
-                dev
-            }
+            None => create_bgra_d3d11_device()?.0,
         };
-
         let direct3d_device = wrap_d3d11_as_winrt_device(&device)?;
         let agile_device = AgileReference::new(&direct3d_device)
             .map_err(|e| format!("AgileReference<IDirect3DDevice> failed: {e}"))?;
@@ -117,74 +134,30 @@ impl LiveWindowCapture {
         }
 
         let mailbox = Arc::new(LatestFrameMailbox::<AcquiredWgcFrame>::new());
-        let pool_size = Arc::new(AtomicU64::new(pack_size(
-            initial_size.Width as u32,
-            initial_size.Height as u32,
-        )));
-
-        let mailbox_cb = Arc::clone(&mailbox);
-        let pool_size_cb = Arc::clone(&pool_size);
-        let handler = TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
-            move |sender, _args| {
-                if mailbox_cb.is_closed() || is_process_shutting_down() {
-                    return Ok(());
-                }
-                let Some(pool) = sender.as_ref() else {
-                    return Ok(());
-                };
-                let Ok(frame) = pool.TryGetNextFrame() else {
-                    return Ok(());
-                };
-                let Ok(content_size) = frame.ContentSize() else {
-                    let _ = frame.Close();
-                    return Ok(());
-                };
-                if content_size.Width <= 0 || content_size.Height <= 0 {
-                    let _ = frame.Close();
-                    return Ok(());
-                }
-
-                let width = content_size.Width as u32;
-                let height = content_size.Height as u32;
-                let acquired = AcquiredWgcFrame {
-                    frame,
-                    width,
-                    height,
-                    seq: 0,
-                };
-
-                // Publish atomically; any displaced older frame (or rejected frame after close)
-                // is dropped OUTSIDE the mutex lock so `Close()` never stalls the 2-buffer pool.
-                let (_assigned, displaced) = mailbox_cb.publish(acquired, width, height);
-                drop(displaced);
-
-                let current_packed = pack_size(width, height);
-                let prev_packed = pool_size_cb.load(Ordering::Acquire);
-                if current_packed != prev_packed
-                    && !mailbox_cb.is_closed()
-                    && let Ok(dev) = agile_device.resolve()
-                    && pool
-                        .Recreate(&dev, WGC_PIXEL_FORMAT, WGC_BUFFER_COUNT, content_size)
-                        .is_ok()
-                {
-                    pool_size_cb.store(current_packed, Ordering::Release);
-                }
-
-                Ok(())
-            },
-        );
-
-        let token = match frame_pool.FrameArrived(&handler) {
+        let closed_token = register_item_closed_handler(&item, &mailbox, on_closed);
+        let token = match register_frame_arrived_handler(
+            &frame_pool,
+            &mailbox,
+            agile_device,
+            initial_size,
+            on_frame,
+        ) {
             Ok(tok) => tok,
             Err(e) => {
+                if let Some(ctok) = closed_token {
+                    let _ = item.RemoveClosed(ctok);
+                }
                 let _ = session.Close();
                 let _ = frame_pool.Close();
-                return Err(format!("FrameArrived registration failed: {e}"));
+                return Err(e);
             }
         };
 
         if let Err(e) = session.StartCapture() {
             let _ = frame_pool.RemoveFrameArrived(token);
+            if let Some(ctok) = closed_token {
+                let _ = item.RemoveClosed(ctok);
+            }
             let _ = session.Close();
             let _ = frame_pool.Close();
             return Err(format!("GraphicsCaptureSession::StartCapture failed: {e}"));
@@ -198,6 +171,7 @@ impl LiveWindowCapture {
             frame_pool: Some(frame_pool),
             session: Some(session),
             frame_arrived_token: Some(token),
+            closed_token,
             mailbox,
         })
     }
@@ -249,6 +223,7 @@ impl LiveWindowCapture {
 
         if is_process_shutting_down() {
             self.frame_arrived_token = None;
+            self.closed_token = None;
             self.session = None;
             self.frame_pool = None;
             self.item = None;
@@ -259,6 +234,9 @@ impl LiveWindowCapture {
 
         let _com = MtaComGuard::enter();
 
+        if let (Some(item), Some(tok)) = (self.item.as_ref(), self.closed_token.take()) {
+            let _ = item.RemoveClosed(tok);
+        }
         if let (Some(pool), Some(tok)) = (self.frame_pool.as_ref(), self.frame_arrived_token.take())
         {
             let _ = pool.RemoveFrameArrived(tok);
@@ -300,6 +278,85 @@ impl Drop for LiveWindowCapture {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+fn register_item_closed_handler(
+    item: &GraphicsCaptureItem,
+    mailbox: &Arc<LatestFrameMailbox<AcquiredWgcFrame>>,
+    on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Option<i64> {
+    let cb = on_closed?;
+    let mailbox_cb = Arc::clone(mailbox);
+    let handler = TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_sender, _| {
+        if !mailbox_cb.is_closed() && !is_process_shutting_down() {
+            cb();
+        }
+        Ok(())
+    });
+    item.Closed(&handler).ok()
+}
+
+fn register_frame_arrived_handler(
+    frame_pool: &Direct3D11CaptureFramePool,
+    mailbox: &Arc<LatestFrameMailbox<AcquiredWgcFrame>>,
+    agile_device: AgileReference<IDirect3DDevice>,
+    initial_size: windows::Graphics::SizeInt32,
+    on_frame: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<i64, String> {
+    let pool_size = Arc::new(AtomicU64::new(pack_size(
+        initial_size.Width as u32,
+        initial_size.Height as u32,
+    )));
+    let mailbox_cb = Arc::clone(mailbox);
+    let handler = TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
+        move |sender, _args| {
+            if mailbox_cb.is_closed() || is_process_shutting_down() {
+                return Ok(());
+            }
+            let Some(pool) = sender.as_ref() else {
+                return Ok(());
+            };
+            let Ok(frame) = pool.TryGetNextFrame() else {
+                return Ok(());
+            };
+            let Ok(content_size) = frame.ContentSize() else {
+                let _ = frame.Close();
+                return Ok(());
+            };
+            if content_size.Width <= 0 || content_size.Height <= 0 {
+                let _ = frame.Close();
+                return Ok(());
+            }
+            let width = content_size.Width as u32;
+            let height = content_size.Height as u32;
+            let acquired = AcquiredWgcFrame {
+                frame,
+                width,
+                height,
+                seq: 0,
+            };
+            let (_assigned, displaced) = mailbox_cb.publish(acquired, width, height);
+            drop(displaced);
+            if let Some(cb) = &on_frame {
+                cb();
+            }
+            let current_packed = pack_size(width, height);
+            let prev_packed = pool_size.load(Ordering::Acquire);
+            if current_packed != prev_packed
+                && !mailbox_cb.is_closed()
+                && let Ok(dev) = agile_device.resolve()
+                && pool
+                    .Recreate(&dev, WGC_PIXEL_FORMAT, WGC_BUFFER_COUNT, content_size)
+                    .is_ok()
+            {
+                pool_size.store(current_packed, Ordering::Release);
+            }
+            Ok(())
+        },
+    );
+    frame_pool
+        .FrameArrived(&handler)
+        .map_err(|e| format!("FrameArrived registration failed: {e}"))
 }
 
 /// Captures a single fresh WGC frame for `hwnd` within `timeout`, crops visible bounds via

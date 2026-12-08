@@ -12,6 +12,7 @@ use shell_win32::{
 };
 
 use crate::genie_actor::GenieActorGuard;
+use crate::os_services::stage_manager::service::StageManagerService;
 use crate::os_services::wpn::WpnServiceHandle;
 use crate::startup_metrics;
 use crate::state::ShellRuntime;
@@ -95,8 +96,11 @@ pub(crate) struct LiveServices {
     pub(crate) _hotkey: Option<GlobalHotkeyListener>,
     pub(crate) _window_cycle_hotkey: Option<GlobalHotkeyGuard>,
     pub(crate) _win_x_hotkey: Option<WinXHotkeyGuard>,
+    pub(crate) _stage_manager_hotkey: Option<GlobalHotkeyGuard>,
+    pub(crate) _stage_manager_service: Option<StageManagerService>,
     pub(crate) _replace_listener: Option<InstanceReplaceListener>,
     pub(crate) _genie_hook: Option<GenieMinimizeHook>,
+    pub(crate) _genie_raw_mouse_sub: Option<shell_compositor::RawMouseSubscription>,
     pub(crate) _genie_actor: Option<GenieActorGuard>,
 }
 
@@ -115,8 +119,11 @@ impl LiveServices {
             _hotkey: None,
             _window_cycle_hotkey: None,
             _win_x_hotkey: None,
+            _stage_manager_hotkey: None,
+            _stage_manager_service: None,
             _replace_listener: None,
             _genie_hook: None,
+            _genie_raw_mouse_sub: None,
             _genie_actor: None,
         }
     }
@@ -131,9 +138,12 @@ impl Drop for LiveServices {
         self.stop_flag.store(true, Ordering::Release);
         if let Some(rt) = self.runtime.take() {
             rt.set_os_services_hub(None);
+            rt.set_stage_manager_handle(None);
             rt.notify_status_worker();
             rt.notify_autohide_poller();
         }
+        self._stage_manager_hotkey.take();
+        self._stage_manager_service.take();
         self._os_services_hub.take();
         if let Some(handle) = self.status_thread.take() {
             let _ = handle.join();

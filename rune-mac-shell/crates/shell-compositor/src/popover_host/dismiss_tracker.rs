@@ -1,7 +1,8 @@
 //! Outside-click dismiss geometry, rising-edge state machine, and shared hook options/state.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -347,6 +348,7 @@ pub(super) struct OutsideHookShared {
     pub(super) rearm_generation: AtomicUsize,
     pub(super) rearm_left_down: AtomicBool,
     pub(super) rearm_right_down: AtomicBool,
+    pub(super) pending_raw_buttons: Mutex<VecDeque<(u16, (i32, i32))>>,
 }
 
 impl OutsideHookShared {

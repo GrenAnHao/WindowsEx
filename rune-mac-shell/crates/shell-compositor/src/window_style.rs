@@ -40,7 +40,8 @@ pub use dpi_sync::{
 pub use topmost_zorder::{
     MAX_TOPMOST_ZORDER_WALK_STEPS, TopmostZOrderOps, WS_EX_TOPMOST_FLAG, Win32TopmostZOrderOps,
     ensure_menubar_overlay_topmost_interactive, ensure_shell_overlay_topmost,
-    ensure_shell_overlay_topmost_with, needs_topmost_raise, needs_topmost_raise_with,
+    ensure_shell_overlay_topmost_with, is_shell_overlay_topmost_drag_paused, needs_topmost_raise,
+    needs_topmost_raise_with, set_shell_overlay_topmost_drag_paused,
 };
 
 /// Maximum physical window extent (width or height in pixels) permitted by

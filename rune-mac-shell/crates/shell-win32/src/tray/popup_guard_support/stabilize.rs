@@ -9,11 +9,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, SetWindowPos, WM_CANCELMODE, WM_NULL, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
 
+use crate::tray_popup_detector::compute_tray_popup_anchor_origin;
 use crate::window_tracker::ScreenRectPx;
 
 use super::super::click::activate_custom_tray_popup;
 use super::super::enumerate::read_hwnd_class;
 use super::super::types::TrayIconEntry;
+use super::discovery::{
+    monitor_handle_for_point, monitor_handle_for_rect, query_monitor_bounds_for_rect,
+    query_monitor_work_area_for_rect,
+};
+use super::foreground::is_tray_menu_hwnd_app_managed;
 use super::{
     ACTIVE_TRAY_POPUP_GUARD_GEN, ACTIVE_TRAY_POPUP_GUARD_IS_HOVER, ACTIVE_TRAY_POPUP_GUARD_TID,
     cancel_active_tray_popup_guard_with_kind, collect_tray_entry_tree_pids,
@@ -67,9 +73,52 @@ pub fn compute_clamped_tray_popup_origin(
     }
 }
 
-pub(in crate::tray) fn stabilize_tray_popups_with_pids(
+fn compute_click_or_hover_reposition(
+    popup: &super::LiveTrayPopupWindow,
+    bar_rc: ScreenRectPx,
+    icon_rect_px: Option<ScreenRectPx>,
+    include_any_win32_menu: bool,
+) -> Option<(i32, i32)> {
+    if !include_any_win32_menu {
+        let mon = query_monitor_bounds_near((
+            (popup.rect.left + popup.rect.right) / 2,
+            (popup.rect.top + popup.rect.bottom) / 2,
+        ));
+        return compute_clamped_tray_popup_origin(popup.rect, bar_rc, mon);
+    }
+    if is_tray_menu_hwnd_app_managed(popup.hwnd) {
+        return None;
+    }
+    let popup_hmon = monitor_handle_for_point((
+        (popup.rect.left + popup.rect.right) / 2,
+        (popup.rect.top + popup.rect.bottom) / 2,
+    ));
+    let bar_hmon = monitor_handle_for_rect(bar_rc);
+    let off_clicked_monitor = popup_hmon != 0 && bar_hmon != 0 && popup_hmon != bar_hmon;
+    if let Some(icon_rc) = icon_rect_px.filter(|r| !r.is_empty()) {
+        if off_clicked_monitor || popup.rect.top < bar_rc.bottom {
+            let work = query_monitor_work_area_for_rect(bar_rc);
+            let work_rect = ScreenRectPx::new(work.left, work.top, work.right, work.bottom);
+            let next = compute_tray_popup_anchor_origin(popup.rect, icon_rc, bar_rc, work_rect);
+            return (next.0 != popup.rect.left || next.1 != popup.rect.top).then_some(next);
+        }
+        return None;
+    }
+    let mon = if off_clicked_monitor {
+        query_monitor_bounds_for_rect(bar_rc)
+    } else {
+        query_monitor_bounds_near((
+            (popup.rect.left + popup.rect.right) / 2,
+            (popup.rect.top + popup.rect.bottom) / 2,
+        ))
+    };
+    compute_clamped_tray_popup_origin(popup.rect, bar_rc, mon)
+}
+
+pub(in crate::tray) fn stabilize_tray_popups_with_icon(
     tree_pids: &HashSet<u32>,
     menubar_rect_px: Option<ScreenRectPx>,
+    icon_rect_px: Option<ScreenRectPx>,
     include_any_win32_menu: bool,
     activate_popup: bool,
     excluded_hwnds: Option<&HashSet<isize>>,
@@ -91,11 +140,9 @@ pub(in crate::tray) fn stabilize_tray_popups_with_pids(
         let h = HWND(p.hwnd as *mut c_void);
         let needs_topmost = (p.ex_style & WS_EX_TOPMOST.0) == 0 && !p.is_app_window;
         if let Some(bar_rc) = menubar_rect_px {
-            let mon = query_monitor_bounds_near((
-                (p.rect.left + p.rect.right) / 2,
-                (p.rect.top + p.rect.bottom) / 2,
-            ));
-            if let Some((nx, ny)) = compute_clamped_tray_popup_origin(p.rect, bar_rc, mon) {
+            if let Some((nx, ny)) =
+                compute_click_or_hover_reposition(p, bar_rc, icon_rect_px, include_any_win32_menu)
+            {
                 unsafe {
                     if needs_topmost {
                         let _ = set_window_pos_topmost_with_foreground_rights(
@@ -146,6 +193,23 @@ pub(in crate::tray) fn stabilize_tray_popups_with_pids(
         record_transient_tray_popups(&hwnds);
     }
     hwnds
+}
+
+pub(in crate::tray) fn stabilize_tray_popups_with_pids(
+    tree_pids: &HashSet<u32>,
+    menubar_rect_px: Option<ScreenRectPx>,
+    include_any_win32_menu: bool,
+    activate_popup: bool,
+    excluded_hwnds: Option<&HashSet<isize>>,
+) -> Vec<isize> {
+    stabilize_tray_popups_with_icon(
+        tree_pids,
+        menubar_rect_px,
+        None,
+        include_any_win32_menu,
+        activate_popup,
+        excluded_hwnds,
+    )
 }
 
 /// Variant of [`stabilize_tray_app_popups`] that skips `excluded_hwnds` (pre-existing visible app

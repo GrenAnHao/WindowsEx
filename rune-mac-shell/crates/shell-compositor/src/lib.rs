@@ -26,6 +26,7 @@ pub mod hit_test;
 pub mod home_indicator;
 pub mod hotkey;
 pub mod popover;
+pub mod raw_mouse_hub;
 pub mod timer;
 pub mod toast_banner;
 pub mod window_style;
@@ -80,6 +81,13 @@ pub use popover::{
     show_popover_window_with_regions, show_spotlight_window, show_spotlight_window_with_margin,
     show_volume_hud_window, show_volume_hud_window_with_margin,
 };
+pub use raw_mouse_hub::{
+    RAW_MOUSE_BUTTON_EVENT_MASK, RI_MOUSE_LEFT_BUTTON_DOWN_FLAG, RI_MOUSE_LEFT_BUTTON_UP_FLAG,
+    RI_MOUSE_MIDDLE_BUTTON_DOWN_FLAG, RI_MOUSE_RIGHT_BUTTON_DOWN_FLAG,
+    RI_MOUSE_RIGHT_BUTTON_UP_FLAG, RawMouseButtonCallback, RawMouseSubscription,
+    ensure_raw_mouse_hub_started, is_raw_mouse_button_packet, raw_mouse_dy_handle,
+    raw_mouse_is_absolute_handle, subscribe_raw_mouse_buttons,
+};
 pub use timer::{
     HighResTimerPeriodGuard, HighResWaitTimer, MAX_REFRESH_PERIOD_S, MIN_REFRESH_PERIOD_S,
     active_timer_period_ref_count, query_monitor_refresh_period_s,
@@ -101,11 +109,12 @@ pub use window_style::{
     ensure_menubar_overlay_topmost_interactive, ensure_shell_overlay_topmost,
     ensure_shell_overlay_topmost_with, get_hwnd_dpi_scale, has_window_no_activate_ex_style,
     has_window_transparent_ex_style, hide_home_indicator_window, is_os_version_win11_22h2_or_newer,
-    is_os_version_win11_or_newer, is_win11_22h2_or_newer, is_win11_or_newer, is_window_topmost,
-    needs_topmost_raise, needs_topmost_raise_with, notify_window_geometry_sync,
-    notify_window_geometry_sync_at, position_window_px, position_window_px_no_zorder,
-    register_tracked_dock_hwnd, reposition_window_px_atomic, reset_dock_set_window_pos_count,
-    set_menubar_fullscreen_hidden, set_shell_overlay_fullscreen_hidden,
+    is_os_version_win11_or_newer, is_shell_overlay_topmost_drag_paused, is_win11_22h2_or_newer,
+    is_win11_or_newer, is_window_topmost, needs_topmost_raise, needs_topmost_raise_with,
+    notify_window_geometry_sync, notify_window_geometry_sync_at, position_window_px,
+    position_window_px_no_zorder, register_tracked_dock_hwnd, reposition_window_px_atomic,
+    reset_dock_set_window_pos_count, set_menubar_fullscreen_hidden,
+    set_shell_overlay_fullscreen_hidden, set_shell_overlay_topmost_drag_paused,
     should_reconcile_post_dpi_rect, show_home_indicator_window, strip_window_transparent_ex_style,
     sync_window_click_through_ex_style, sync_window_dpi_scale, total_set_window_pos_count,
 };

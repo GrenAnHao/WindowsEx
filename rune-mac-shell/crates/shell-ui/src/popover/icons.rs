@@ -266,3 +266,10 @@ pub(super) static BATTERY_HERO_BOLT_KNOCKOUT_ICON: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M13.4 2.5L6.2 13h5.2l-1.3 8.5L17.8 11h-5.2l.8-8.5z" fill="currentColor" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>"#,
 };
+
+/// Crisp `24×24` Stage Manager emblem (3 stacked side windows + active stage canvas).
+pub(super) static CC_STAGE_MANAGER_ICON: Icon = Icon {
+    name: "cc-stage-manager",
+    view: 24.0,
+    body: r#"<rect x="8.5" y="4.5" width="12.5" height="15" rx="2.4" fill="currentColor"/><rect x="3" y="5.5" width="3.5" height="3.2" rx="0.9" fill="currentColor" opacity="0.88"/><rect x="3" y="10.4" width="3.5" height="3.2" rx="0.9" fill="currentColor" opacity="0.72"/><rect x="3" y="15.3" width="3.5" height="3.2" rx="0.9" fill="currentColor" opacity="0.56"/>"#,
+};

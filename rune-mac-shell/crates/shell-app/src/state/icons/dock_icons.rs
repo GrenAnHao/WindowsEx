@@ -669,6 +669,7 @@ impl UiIconStore {
                     icon: pixels,
                     gpu_icon,
                     has_icon,
+                    window_count: if is_virtual_apps { 0 } else { entry.windows.len() },
                 }
             })
             .collect();

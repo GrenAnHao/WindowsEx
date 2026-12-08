@@ -264,7 +264,7 @@ pub fn format_nis_diag_report(diag: &NisScanDiag) -> String {
     ));
     if !diag.explorer_tray_rendering {
         out.push_str(
-            "[list-tray] nis NOTE Explorer Shell_TrayWnd is hidden right now: rect/uia proofs are unavailable for every row; the live tracker falls back to helper/dedicated/process_live proofs and keeps registry rows across TaskbarCreated re-registration.\n",
+            "[list-tray] nis NOTE Explorer Shell_TrayWnd is hidden right now: rect/uia proofs are unavailable for every row; while tray-tap is active, unmatched registry rows require Explorer proof after TaskbarCreated grace.\n",
         );
     }
     for (idx, row) in diag.rows.iter().enumerate() {

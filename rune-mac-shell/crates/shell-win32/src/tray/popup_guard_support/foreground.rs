@@ -6,11 +6,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    GetForegroundWindow, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_MESSAGE, HWND_TOPMOST, IsWindow, IsWindowVisible, IsZoomed,
-    PostMessageW, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOSIZE, SetForegroundWindow,
-    SetWindowPos, WM_CANCELMODE, WS_EX_TOPMOST,
+    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EVENT_OBJECT_LOCATIONCHANGE, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, GetForegroundWindow, GetParent, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_TOPMOST, IsWindow,
+    IsWindowVisible, IsZoomed, PostMessageW, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WM_CANCELMODE, WS_EX_TOPMOST,
 };
 #[cfg(not(test))]
 use std::mem::size_of;
@@ -25,8 +25,10 @@ use crate::tray_popup_detector::{
 };
 use crate::window_tracker::{ScreenRectPx, WindowFilterInput, is_taskbar_eligible_window};
 
-use super::super::enumerate::read_hwnd_class;
+use super::super::click::synthesize_click_anchor_rect;
+use super::super::enumerate::{is_plumbing_window_class, read_hwnd_class};
 use super::super::types::monotonic_ms_now;
+use super::discovery::query_monitor_work_area_for_rect;
 
 /// Promotes `hwnd` into the `WS_EX_TOPMOST` band (optionally moving it to `(x, y)`
 /// per `flags`). Returns `true` only when the window really carries `WS_EX_TOPMOST` afterwards.
@@ -308,11 +310,14 @@ fn tray_menu_align_fsm() -> &'static Mutex<Option<TrayMenuMenubarAlignFsm>> {
 }
 
 /// Arms the `TRAY_CLICK_MENU_ALIGN_WINDOW_MS` window during which popups / `#32768` menus
-/// shown by any pid in `tree_pids` whose top edge invades the MenuBar strip are moved down to
-/// `menubar.bottom + 2` exactly once per `HWND` (strictly single-shot, zero loops).
+/// shown by any pid in `tree_pids` are aligned beneath `icon_rect_px` at `menubar.bottom + 2`
+/// on the clicked monitor (`work_area` derived from `menubar_rect_px`).
 pub fn arm_tray_menu_menubar_align(
     tree_pids: &HashSet<u32>,
     menubar_rect_px: Option<ScreenRectPx>,
+    icon_rect_px: Option<ScreenRectPx>,
+    anchor_pt_phys: (i32, i32),
+    baseline: &HashSet<isize>,
 ) {
     let Some(bar) = menubar_rect_px.filter(|r| !r.is_empty()) else {
         return;
@@ -320,15 +325,61 @@ pub fn arm_tray_menu_menubar_align(
     if tree_pids.is_empty() {
         return;
     }
-    let fsm = TrayMenuMenubarAlignFsm::arm(tree_pids.clone(), bar, monotonic_ms_now());
+    let effective_icon = synthesize_click_anchor_rect(anchor_pt_phys, Some(bar), icon_rect_px);
+    let work = query_monitor_work_area_for_rect(bar);
+    let work_rect = ScreenRectPx::new(work.left, work.top, work.right, work.bottom);
+    let fsm = TrayMenuMenubarAlignFsm::arm(
+        tree_pids.clone(),
+        bar,
+        effective_icon,
+        work_rect,
+        baseline.clone(),
+        monotonic_ms_now(),
+    );
     if let Ok(mut guard) = tray_menu_align_fsm().lock() {
         *guard = Some(fsm);
         TRAY_MENU_ALIGN_ACTIVE.store(true, Ordering::Release);
     }
 }
 
-/// `win_event_proc` fast path: zero-lock atomic check first, then at most one short critical
-/// section per event inside the armed window. `SetWindowPos` runs strictly outside the lock.
+/// Returns `true` when the active click-alignment FSM yielded `hwnd` to application management
+/// after hitting its 2-move limit.
+pub(in crate::tray) fn is_tray_menu_hwnd_app_managed(hwnd: isize) -> bool {
+    if !TRAY_MENU_ALIGN_ACTIVE.load(Ordering::Acquire) || hwnd == 0 {
+        return false;
+    }
+    tray_menu_align_fsm()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|fsm| fsm.is_app_managed(hwnd)))
+        .unwrap_or(false)
+}
+
+fn should_probe_align_win_event(event: u32, pid: u32, raw_hwnd: isize, now_ms: u64) -> bool {
+    let Ok(mut guard) = tray_menu_align_fsm().lock() else {
+        return false;
+    };
+    let is_loc = event == EVENT_OBJECT_LOCATIONCHANGE;
+    let outcome = match guard.as_ref() {
+        Some(fsm) if !fsm.is_active_at(now_ms) => None,
+        Some(fsm) => Some(
+            fsm.contains_pid(pid)
+                && (!is_loc || (fsm.has_moved(raw_hwnd) && !fsm.is_app_managed(raw_hwnd))),
+        ),
+        None => None,
+    };
+    match outcome {
+        Some(keep) => keep,
+        None => {
+            *guard = None;
+            TRAY_MENU_ALIGN_ACTIVE.store(false, Ordering::Release);
+            false
+        }
+    }
+}
+
+/// `win_event_proc` fast path: zero-lock atomic check first, then a quick pid/tracked check under
+/// lock before touching any Win32 window queries. `SetWindowPos` runs strictly outside the lock.
 pub(crate) fn on_tray_menu_align_win_event(event: u32, pid: u32, hwnd: HWND) {
     if !TRAY_MENU_ALIGN_ACTIVE.load(Ordering::Acquire) {
         return;
@@ -340,18 +391,27 @@ pub(crate) fn on_tray_menu_align_win_event(event: u32, pid: u32, hwnd: HWND) {
         return;
     }
     let now_ms = monotonic_ms_now();
+    let raw = hwnd.0 as isize;
+    if !should_probe_align_win_event(event, pid, raw, now_ms) {
+        return;
+    }
+    let cls = read_hwnd_class(hwnd);
+    let is_menu_class = cls == "#32768";
+    if !is_menu_class
+        && (is_plumbing_window_class(&cls.trim().to_ascii_lowercase())
+            || !unsafe { IsWindowVisible(hwnd) }.as_bool())
+    {
+        return;
+    }
     let mut rc = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
         return;
     }
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     let is_maximized = unsafe { IsZoomed(hwnd) }.as_bool();
-    let is_menu_class = read_hwnd_class(hwnd) == "#32768";
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
     let max_width_px = (TRAY_CLICK_MENU_ALIGN_MAX_WIDTH_DIP * scale).round() as i32;
-    // A window that would earn its own taskbar button is an application main window (e.g. a
-    // compact `WS_POPUP` tool window opened by a LEFT click), never a menu or flyout.
     let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
     let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
         .map(|o| !o.0.is_null())
@@ -368,10 +428,10 @@ pub(crate) fn on_tray_menu_align_win_event(event: u32, pid: u32, hwnd: HWND) {
     let ev = TrayMenuAlignEvent {
         event,
         pid,
-        hwnd: hwnd.0 as isize,
+        hwnd: raw,
         rect: ScreenRectPx::new(rc.left, rc.top, rc.right, rc.bottom),
         style,
-        is_maximized: is_menu_class || is_maximized || is_app_window,
+        is_maximized: !is_menu_class && (is_maximized || is_app_window),
         is_menu_class,
         max_width_px,
         now_ms,
@@ -380,15 +440,11 @@ pub(crate) fn on_tray_menu_align_win_event(event: u32, pid: u32, hwnd: HWND) {
     let mut disarm = false;
     if let Ok(mut guard) = tray_menu_align_fsm().lock() {
         match guard.as_mut() {
-            Some(fsm) => {
-                if fsm.is_within_window(now_ms) {
-                    move_req = fsm.on_event(&ev);
-                } else {
-                    *guard = None;
-                    disarm = true;
-                }
+            Some(fsm) if fsm.is_active_at(now_ms) => move_req = fsm.on_event(&ev),
+            _ => {
+                *guard = None;
+                disarm = true;
             }
-            None => disarm = true,
         }
     }
     if disarm {
@@ -402,10 +458,26 @@ pub(crate) fn on_tray_menu_align_win_event(event: u32, pid: u32, hwnd: HWND) {
         "tray menu aligned below MenuBar hwnd=0x{:x} pid={} -> ({}, {})",
         mv.hwnd, pid, mv.x, mv.y
     ));
-    let _ = set_window_pos_topmost_with_foreground_rights(
-        HWND(mv.hwnd as *mut c_void),
-        mv.x,
-        mv.y,
-        SWP_NOSIZE | SWP_NOACTIVATE,
-    );
+    let h = HWND(mv.hwnd as *mut c_void);
+    let needs_topmost = (ex_style & WS_EX_TOPMOST.0) == 0 && !is_app_window;
+    if needs_topmost {
+        let _ = set_window_pos_topmost_with_foreground_rights(
+            h,
+            mv.x,
+            mv.y,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    } else {
+        unsafe {
+            let _ = SetWindowPos(
+                h,
+                None,
+                mv.x,
+                mv.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
 }

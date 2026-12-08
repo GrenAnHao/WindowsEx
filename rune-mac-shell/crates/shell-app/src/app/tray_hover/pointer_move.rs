@@ -328,7 +328,7 @@ fn spawn_enter_new_tray_hover_worker(
         }
 
         // `t = 0 ms`: immediately send unthrottled `WM_MOUSEMOVE`.
-        let _ = forward_tray_hover_move_immediate(&args.entry, args.pt);
+        let _ = forward_tray_hover_move_immediate(&args.entry, args.pt, Some(args.icon_rect_px));
 
         if !supports_nin_popup {
             return;
@@ -459,12 +459,18 @@ fn wait_and_forward_tray_hover_open(
                     a.anchor_x_dip,
                     (a.menubar_rect_px.left, a.menubar_rect_px.top),
                     a.dpi_scale,
+                    a.icon_rect_px,
                 )
             })
         }
     };
-    let Some((live_anchor_pt_phys, live_anchor_x_dip, live_menubar_pos, live_scale)) =
-        open_anchor_opt
+    let Some((
+        live_anchor_pt_phys,
+        live_anchor_x_dip,
+        live_menubar_pos,
+        live_scale,
+        live_icon_rect_px,
+    )) = open_anchor_opt
     else {
         return;
     };
@@ -490,7 +496,7 @@ fn wait_and_forward_tray_hover_open(
         }
     };
     if mark_sent {
-        let _ = forward_tray_hover_open(entry, cur_pt, live_anchor_pt_phys);
+        let _ = forward_tray_hover_open(entry, cur_pt, live_anchor_pt_phys, Some(live_icon_rect_px));
     }
 }
 

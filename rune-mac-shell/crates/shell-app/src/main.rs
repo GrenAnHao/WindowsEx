@@ -25,6 +25,8 @@ mod layout;
 mod host_bundle;
 #[path = "main/post_frame0_bootstrap.rs"]
 mod post_frame0_bootstrap;
+#[path = "main/stage_bootstrap.rs"]
+mod stage_bootstrap;
 #[path = "main/startup.rs"]
 mod startup;
 #[path = "main/surface_apps.rs"]
@@ -86,6 +88,10 @@ fn hide_native_taskbars_on_frame0(guard: &ExplorerGuard) -> bool {
 
 fn main() {
     let dpi_v2_ok = shell_win32::dpi::enable_process_per_monitor_dpi_v2();
+    if let Some(watchdog_pid) = os_services::stage_manager::shm_watchdog::parse_watchdog_arg_from_env() {
+        os_services::stage_manager::shm_watchdog::run_watchdog_child(watchdog_pid);
+        return;
+    }
     startup_metrics::mark_process_start();
 
     let raw_args: Vec<String> = std::env::args().skip(1).collect();

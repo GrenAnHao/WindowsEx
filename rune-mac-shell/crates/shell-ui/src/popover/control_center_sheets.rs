@@ -22,6 +22,8 @@ use super::model::{
 mod bluetooth;
 #[path = "cc_sheets/sound.rs"]
 mod sound;
+#[path = "cc_sheets/stage_manager.rs"]
+mod stage_manager;
 #[path = "cc_sheets/wifi.rs"]
 mod wifi;
 #[path = "cc_sheets/wired.rs"]
@@ -29,6 +31,7 @@ mod wired;
 
 pub(super) use bluetooth::build_bluetooth_sheet_content;
 pub(super) use sound::build_sound_sheet_content;
+pub(in crate::popover) use stage_manager::build_stage_manager_sheet_content;
 pub(super) use wifi::build_wifi_sheet_content;
 pub(super) use wired::build_wired_sheet_content;
 

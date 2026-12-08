@@ -320,8 +320,13 @@ impl DockState {
             if let Some(active_slot) = active {
                 let idx = active_slot.slot_index;
                 self.hovered_index = Some(idx);
-                let maybe_title = if idx < app_count {
-                    self.items.get(idx).map(|item| item.title.clone())
+                let maybe_title = if self.tooltip_suppressed_by_popover {
+                    None
+                } else if idx < app_count {
+                    self.items
+                        .get(idx)
+                        .filter(|item| item.window_count < 2 || item.is_virtual_apps_launcher())
+                        .map(|item| item.title.clone())
                 } else if dl_idx == Some(idx) {
                     Some(self.downloads_stack.tooltip_text_for(self.locale))
                 } else if idx == trash_idx {

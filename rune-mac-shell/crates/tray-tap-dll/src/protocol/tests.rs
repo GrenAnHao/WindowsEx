@@ -301,3 +301,81 @@ fn ipc_decoder_rejects_corrupt_and_oversized_frames() {
         Err(ProtocolError::InvalidDetachReason)
     );
 }
+
+#[test]
+fn rtpr_rect_table_query_decode_lookup_and_lresult_packing() {
+    use crate::rect_answer::{
+        TrayTapRectEntry, TrayTapRectTable, decode_rect_table_from_bytes, find_tap_rect_entry,
+        pack_get_rect_lresult, parse_notify_icon_rect_query,
+    };
+
+    assert_eq!(std::mem::size_of::<TrayTapRectEntry>(), 48);
+    assert_eq!(std::mem::size_of::<TrayTapRectTable>(), 1552);
+    assert_eq!(ABI_FLAG_RECT_ANSWER, 0x4);
+    assert_eq!(
+        format_rects_shm_name_wide_nul(12345),
+        encode_wide_nul(r"Local\RuneMacShellTrayTapRects_12345")
+    );
+
+    let guid = [
+        0xC6, 0x1A, 0xAD, 0x80, 0x0C, 0x36, 0x59, 0x4A, 0xA6, 0x44, 0xB1, 0x03, 0x71, 0xCB, 0x3C,
+        0xF7,
+    ];
+    let mut raw = vec![0u8; TRAY_TAP_RECTS_SIZE];
+    raw[0..4].copy_from_slice(b"RTPR");
+    raw[4..8].copy_from_slice(&1u32.to_le_bytes());
+    raw[8..12].copy_from_slice(&4u32.to_le_bytes()); // even seq
+    raw[12..16].copy_from_slice(&2u32.to_le_bytes()); // 2 entries
+
+    // Entry 0: GUID icon
+    raw[16..24].copy_from_slice(&(0x000D_0C9Ei64).to_le_bytes());
+    raw[24..28].copy_from_slice(&0u32.to_le_bytes());
+    raw[28..32].copy_from_slice(&1u32.to_le_bytes());
+    raw[32..48].copy_from_slice(&guid);
+    raw[48..52].copy_from_slice(&(-120i32).to_le_bytes());
+    raw[52..56].copy_from_slice(&1080i32.to_le_bytes());
+    raw[56..60].copy_from_slice(&(-96i32).to_le_bytes());
+    raw[60..64].copy_from_slice(&1104i32.to_le_bytes());
+
+    // Entry 1: legacy high-bit-set HWND + uid=7
+    let base1 = 16 + 48;
+    raw[base1..base1 + 8].copy_from_slice(&(0x8001_2340u32 as i32 as i64).to_le_bytes());
+    raw[base1 + 8..base1 + 12].copy_from_slice(&7u32.to_le_bytes());
+    raw[base1 + 32..base1 + 36].copy_from_slice(&1800i32.to_le_bytes());
+    raw[base1 + 36..base1 + 40].copy_from_slice(&0i32.to_le_bytes());
+    raw[base1 + 40..base1 + 44].copy_from_slice(&1824i32.to_le_bytes());
+    raw[base1 + 44..base1 + 48].copy_from_slice(&28i32.to_le_bytes());
+
+    let table = decode_rect_table_from_bytes(&raw).expect("even seqlock RTPR table decodes");
+    assert_eq!(table.count, 2);
+
+    // Odd seqlock must be rejected cleanly.
+    raw[8..12].copy_from_slice(&5u32.to_le_bytes());
+    assert!(decode_rect_table_from_bytes(&raw).is_none());
+
+    // 40-byte x64 dwData==3 GUID query (msg=1 top/left, msg=2 h/w)
+    let mut q40 = vec![0u8; 40];
+    q40[0..4].copy_from_slice(&SHELL_TRAY_MAGIC.to_le_bytes());
+    q40[4..8].copy_from_slice(&1u32.to_le_bytes());
+    q40[8..12].copy_from_slice(&32u32.to_le_bytes());
+    q40[24..40].copy_from_slice(&guid);
+    let parsed_q40 = parse_notify_icon_rect_query(&q40).expect("40B dwData==3 query");
+    let hit_guid = find_tap_rect_entry(&table, &parsed_q40).expect("GUID match");
+    let pos_packed = pack_get_rect_lresult(1, &hit_guid).unwrap() as u32;
+    assert_eq!((pos_packed & 0xFFFF) as i16 as i32, -120);
+    assert_eq!(((pos_packed >> 16) & 0xFFFF) as i16 as i32, 1080);
+    let size_packed = pack_get_rect_lresult(2, &hit_guid).unwrap() as u32;
+    assert_eq!((size_packed & 0xFFFF) as i16 as i32, 24);
+    assert_eq!(((size_packed >> 16) & 0xFFFF) as i16 as i32, 24);
+
+    // 36-byte compact dwData==3 HWND-only fallback with high-bit-set HWND (sign-extend match)
+    let mut q36 = vec![0u8; 36];
+    q36[0..4].copy_from_slice(&SHELL_TRAY_MAGIC.to_le_bytes());
+    q36[4..8].copy_from_slice(&2u32.to_le_bytes());
+    q36[8..12].copy_from_slice(&28u32.to_le_bytes());
+    q36[12..16].copy_from_slice(&0x8001_2340u32.to_le_bytes());
+    let parsed_q36 = parse_notify_icon_rect_query(&q36).expect("36B dwData==3 query");
+    let hit_hwnd = find_tap_rect_entry(&table, &parsed_q36).expect("HWND fallback match");
+    assert_eq!(hit_hwnd.left, 1800);
+    assert_eq!(pack_get_rect_lresult(3, &hit_hwnd), None);
+}

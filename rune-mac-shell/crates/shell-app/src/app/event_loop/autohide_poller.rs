@@ -142,6 +142,7 @@ fn run_autohide_poller_loop(svc: PollerServices) {
             now_ms,
             frame.cursor_opt,
             discrete_due,
+            frame.window_movesize_active,
             &svc.menubar_compositor,
         );
         let cursor_moved = frame.cursor_opt != state.last_cursor;
@@ -151,6 +152,7 @@ fn run_autohide_poller_loop(svc: PollerServices) {
             dirty,
             discrete_due,
             cursor_moved,
+            frame.window_movesize_active,
         );
         state.ecology.update_dock_dodge(&svc.runtime, &frame.motion_cfg);
 

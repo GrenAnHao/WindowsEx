@@ -265,9 +265,17 @@ fn evaluate_nis_candidate(
             win_map,
         );
 
-    let owner_probe = owner
-        .map(|o| o.rect_probe)
-        .unwrap_or(ExplorerRectProbeResult::NotRegistered);
+    // For GUID-less rows, only an owner probe whose matched `uID` equals the registry row's
+    // `uID` (when present) may verify registration; a `[0..=3]` fallback match must never
+    // silently verify a sibling icon slot (e.g. 火绒 uid=420 riding uid=421).
+    let owner_uid_matches = owner.is_some_and(|o| raw.uid.is_none_or(|ru| ru == o.uid));
+    let owner_probe = if raw.parsed_guid.is_none() && owner_uid_matches {
+        owner
+            .map(|o| o.rect_probe)
+            .unwrap_or(ExplorerRectProbeResult::NotRegistered)
+    } else {
+        ExplorerRectProbeResult::NotRegistered
+    };
     // A row that carries `IconGuid` is identified by Explorer through that GUID ALONE. The
     // owner resolution above probed `(hwnd, uid)` only to locate the window for click
     // forwarding, and that probe matches whichever icon the process registered in that slot —
@@ -498,7 +506,14 @@ fn build_nis_built_row(
     };
 
     let (hwnd, uid, callback_message, version) = match cand.owner {
-        Some(o) => (o.hwnd, o.uid, o.callback_message, o.version),
+        Some(o) => {
+            let uid = if cand.raw.icon_guid.is_some() {
+                o.uid
+            } else {
+                cand.raw.uid.unwrap_or(o.uid)
+            };
+            (o.hwnd, uid, o.callback_message, o.version)
+        }
         None => (0, cand.raw.uid.unwrap_or(0), 0, 0),
     };
 
@@ -783,7 +798,7 @@ pub struct NisScanDiag {
 
 /// Reason slug when a row fails [`should_include_unmatched_nis_item`] in strict live mode.
 fn nis_filter_reason(meta: &NisItemMeta, strict_live_only: bool) -> Option<&'static str> {
-    if should_include_unmatched_nis_item(strict_live_only, true, meta) {
+    if should_include_unmatched_nis_item(strict_live_only, false, false, meta) {
         return None;
     }
     if meta.explorer_allowlisted_guid.is_some() {
@@ -837,7 +852,7 @@ pub fn diagnose_notify_icon_settings() -> NisScanDiag {
         .map(|(m, dup_reason)| {
             let is_duplicate = dup_reason.is_some();
             let included = !is_duplicate
-                && should_include_unmatched_nis_item(true, scan.explorer_reachable, m);
+                && should_include_unmatched_nis_item(true, false, false, m);
             NisRowDiag {
                 reg_key: m.entry.id.strip_prefix("nis:").unwrap_or(&m.entry.id).to_string(),
                 exe_path: m.entry.exe_name.clone(),
@@ -878,10 +893,9 @@ pub fn enumerate_notify_icon_settings() -> Vec<TrayIconEntry> {
     let mut path_cache = HashMap::new();
     let target_px = query_default_tray_icon_size_px();
     let scan = enumerate_notify_icon_settings_cached(&mut png_cache, &mut path_cache, target_px);
-    let explorer_reachable = scan.explorer_reachable;
     scan.items
         .into_iter()
-        .filter(|m| should_include_unmatched_nis_item(true, explorer_reachable, m))
+        .filter(|m| should_include_unmatched_nis_item(true, false, false, m))
         .map(|m| m.entry)
         .collect()
 }

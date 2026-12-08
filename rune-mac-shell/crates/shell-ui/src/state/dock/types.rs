@@ -76,6 +76,8 @@ pub struct DockItemState {
     pub gpu_icon: macos_optical::MipmapIconHandle,
     /// Tracks whether `icon` has been populated with valid RGBA bytes.
     pub has_icon: bool,
+    /// Live open window count for this app (`>= 2` shows multi-window Window Fan instead of hover tooltip).
+    pub window_count: usize,
 }
 
 impl DockItemState {
@@ -93,6 +95,7 @@ impl DockItemState {
             icon: Pixels::new(),
             gpu_icon: macos_optical::MipmapIconHandle::new(),
             has_icon: false,
+            window_count: 0,
         }
     }
 
@@ -579,6 +582,7 @@ pub struct DockState {
     pub(crate) tooltip_label_rect: Live<[f32; 4]>,
     pub(crate) tooltip_opacity: Live<f32>,
     pub(crate) tooltip_visible: bool,
+    pub(crate) tooltip_suppressed_by_popover: bool,
     pub(crate) tooltip_width_cache: HashMap<String, (f32, f32)>,
     pub(crate) tooltip_measure_count: u64,
     pub(crate) current_tooltip_rect: Option<[f32; 4]>,
@@ -695,6 +699,7 @@ impl DockState {
             ]),
             tooltip_opacity: Live::new(0.0),
             tooltip_visible: false,
+            tooltip_suppressed_by_popover: false,
             tooltip_width_cache: HashMap::new(),
             tooltip_measure_count: 0,
             current_tooltip_rect: None,

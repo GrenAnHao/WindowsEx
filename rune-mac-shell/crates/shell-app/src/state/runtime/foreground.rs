@@ -17,6 +17,9 @@ impl ShellRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(hwnd);
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.register_own_hwnd(hwnd);
+        }
     }
 
     /// Removes a released/destroyed shell window HWND from `own_hwnds`.
@@ -31,10 +34,18 @@ impl ShellRuntime {
             .remove(&hwnd);
     }
 
+    /// Pushes current `[MenuBar, Dock, Popover]` HWND anchors to Stage Manager for Z-order clamping.
+    pub fn sync_stage_manager_anchors(&self) {
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.set_shell_anchors(self.menubar_hwnd(), self.dock_hwnd(), self.popover_hwnd());
+        }
+    }
+
     /// Records the live top MenuBar window `HWND` and registers it in `own_hwnds`.
     pub fn set_menubar_hwnd(&self, hwnd: isize) {
         self.menubar_hwnd.store(hwnd, Ordering::Release);
         self.register_own_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     /// Returns the live top MenuBar window `HWND` (`0` if not yet created / headless).
@@ -48,6 +59,7 @@ impl ShellRuntime {
     pub fn set_dock_hwnd(&self, hwnd: isize) {
         self.dock_hwnd.store(hwnd, Ordering::Release);
         self.register_own_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     /// Returns the live bottom Dock window `HWND` (`0` if not yet created / headless).
@@ -79,6 +91,9 @@ impl ShellRuntime {
         self.core_flags
             .display_dirty
             .store(true, Ordering::Release);
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.notify_display_changed();
+        }
     }
 
     /// Atomically consumes the display-dirty flag.

@@ -31,6 +31,7 @@ pub(super) fn default_cc_sheet_origin_rect(kind: ControlCenterSheetKind) -> [f32
         ControlCenterSheetKind::Wifi => [14.0, 72.0, 138.0, CC_CONNECTIVITY_ROW_HEIGHT_DIP],
         ControlCenterSheetKind::Bluetooth => [14.0, 130.0, 138.0, CC_CONNECTIVITY_ROW_HEIGHT_DIP],
         ControlCenterSheetKind::Sound => [10.0, 258.0, 300.0, CC_FULL_CARD_HEIGHT_DIP],
+        ControlCenterSheetKind::StageManager => [164.0, 260.0, 146.0, CC_TOGGLE_CARD_HEIGHT_DIP],
     }
 }
 
@@ -230,8 +231,8 @@ pub fn compute_popover_size_dip(content: &PopoverContent) -> (f32, f32) {
         }
         PopoverContent::ControlCenter(cc) => {
             let mut extra_h = 0.0_f32;
-            // Row 2 always pairs Reduce Motion + Energy Saver symmetrically; only Night Shift adds an optional row.
-            if cc.night_light_enabled.is_some() {
+            // Row 2 always pairs Reduce Motion + Energy Saver symmetrically; Night Shift and Stage Manager share an optional row.
+            if cc.night_light_enabled.is_some() || cc.stage_manager.is_some() {
                 extra_h += CC_TOGGLE_CARD_HEIGHT_DIP + CC_GAP_DIP;
             }
             if cc.brightness_percent.is_some() {

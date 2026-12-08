@@ -319,8 +319,9 @@ fn unverified_callback_probes_v4_once_after_silent_legacy_and_never_probes_verif
         GetWindowRect(popup_hwnd, &mut rc_pop).expect("popup rect");
     }
     assert_eq!(
-        rc_pop.top, menubar.bottom,
-        "legacy popup must also be clamped flush to menubar.bottom"
+        rc_pop.top,
+        menubar.bottom + crate::tray_popup_detector::TRAY_CLICK_MENU_ALIGN_GAP_PX,
+        "legacy popup must also be clamped directly below menubar.bottom (+ 2px gap)"
     );
     let _ = cancel_active_tray_popup_guard();
     unsafe {
@@ -371,7 +372,12 @@ fn unverified_callback_probes_v4_once_after_silent_legacy_and_never_probes_verif
     set_mode(3);
     let baseline_hover = snapshot_tray_app_visible_hwnds(&unverified_entry);
     assert!(
-        forward_tray_hover_open(&unverified_entry, (520, 16), (520, 42)),
+        forward_tray_hover_open(
+            &unverified_entry,
+            (520, 16),
+            (520, 42),
+            Some(ScreenRectPx::new(508, 0, 532, 28)),
+        ),
         "forward_tray_hover_open must succeed on cross-process tray helper"
     );
     for _ in 0..25 {

@@ -1178,3 +1178,82 @@ fn native_tray_borrow_makes_explorer_layout_answers_neutral() {
         assert!(!explorer_tray_is_rendering());
     });
 }
+
+#[test]
+fn stabilize_tray_popups_with_icon_centers_invading_popup_below_menubar_without_loop() {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+
+    let _serial = LIVE_TRAY_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    unsafe extern "system" fn noop_popup_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let cls = w!("RuneStabilizeIconAlignTestCls");
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(noop_popup_wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: cls,
+        ..Default::default()
+    };
+    let _ = unsafe { RegisterClassExW(&wc) };
+
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let tree_pids = HashSet::from([self_pid]);
+    let baseline = snapshot_tray_visible_hwnds_with_pids(&tree_pids);
+
+    let mon = query_monitor_bounds_near((400, 20));
+    let menubar = ScreenRectPx::new(mon.left, mon.top, mon.right, mon.top + 42);
+    let icon = ScreenRectPx::new(mon.left + 788, mon.top, mon.left + 812, mon.top + 42); // cx = mon.left + 800
+
+    let popup = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            cls,
+            w!("MisplacedMenu"),
+            WS_POPUP,
+            mon.left + 100,
+            mon.top + 10,
+            200,
+            240,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+    }
+    .expect("create popup");
+    unsafe {
+        let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
+    }
+
+    let found = super::popup_guard::stabilize_tray_popups_with_icon(
+        &tree_pids,
+        Some(menubar),
+        Some(icon),
+        true,
+        false,
+        Some(&baseline),
+    );
+    assert!(found.contains(&(popup.0 as isize)));
+
+    let mut rc = RECT::default();
+    unsafe {
+        GetWindowRect(popup, &mut rc).expect("popup rect");
+    }
+    assert_eq!(rc.left, mon.left + 700);
+    assert_eq!(rc.top, menubar.bottom + 2);
+
+    unsafe {
+        let _ = DestroyWindow(popup);
+    }
+}

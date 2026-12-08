@@ -509,6 +509,16 @@ impl PopoverState {
                                     cb();
                                 }
                             }
+                            ControlCenterSheetKind::StageManager => {
+                                if let PopoverContent::ControlCenter(inner) = &mut self.content
+                                    && let Some(ref mut cfg) = inner.stage_manager
+                                {
+                                    cfg.enabled = !cfg.enabled;
+                                }
+                                if let Some(cb) = &self.callbacks.on_toggle_stage_manager {
+                                    cb();
+                                }
+                            }
                         },
                         ControlCenterHitZone::OuterExpandZone => {
                             self.open_cc_floating_sheet(kind, Some(tx));

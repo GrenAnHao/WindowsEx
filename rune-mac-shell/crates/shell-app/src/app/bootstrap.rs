@@ -208,6 +208,37 @@ pub(crate) fn dock_scene_hover(state: &mut DockState) {
     state.set_hover_window_x(Some(bounds.x + bounds.width * 0.5));
 }
 
+fn apply_dock_hover_multi_scene(state: &mut DockState, dark: bool, reduce_transparency: bool) {
+    state.dark = dark;
+    state.set_reduce_transparency(reduce_transparency);
+    if state.items.len() < 3 {
+        state.set_items(build_fallback_demo_items());
+    }
+    let mut next_items = state.items.clone();
+    for item in &mut next_items {
+        if !item.is_virtual_apps_launcher() {
+            item.is_running = true;
+            item.window_count = 3;
+        }
+    }
+    state.set_items(next_items);
+    let bounds = state.current_resting_bounds();
+    state.set_hover_window_x(Some(bounds.x + bounds.width * 0.42));
+    state.snap_fisheye_envelope(1.0);
+}
+
+pub(crate) fn dock_scene_hover_multi_dark(state: &mut DockState) {
+    apply_dock_hover_multi_scene(state, true, false);
+}
+
+pub(crate) fn dock_scene_hover_multi_light(state: &mut DockState) {
+    apply_dock_hover_multi_scene(state, false, false);
+}
+
+pub(crate) fn dock_scene_hover_multi_rt(state: &mut DockState) {
+    apply_dock_hover_multi_scene(state, true, true);
+}
+
 pub(crate) fn sample_cc_state_for_snap() -> ControlCenterState {
     ControlCenterState {
         volume_percent: 68,
@@ -343,6 +374,7 @@ pub(crate) fn sample_cc_state_for_snap() -> ControlCenterState {
         reduce_motion: false,
         do_not_disturb: false,
         locale: UiLocale::ZhCn,
+        stage_manager: Some(shell_ui::StageManagerCcState::default()),
     }
 }
 
@@ -465,6 +497,44 @@ pub(crate) fn popover_scene_cc_bluetooth(state: &mut PopoverState) {
     state.open(PopoverContent::ControlCenter(cc));
     state.snap_open_settled();
     state.snap_cc_floating_sheet_settled(ControlCenterSheetKind::Bluetooth);
+}
+
+fn apply_cc_stage_manager_scene(
+    state: &mut PopoverState,
+    dark: bool,
+    reduce_transparency: bool,
+    locale: UiLocale,
+) {
+    state.dark = dark;
+    state.set_reduce_transparency(reduce_transparency);
+    state.set_locale(locale);
+    state.set_shadow_margin_dip(0.0);
+    let mut cc = sample_cc_state_for_snap();
+    cc.locale = locale;
+    cc.stage_manager = Some(shell_ui::StageManagerCcState {
+        enabled: true,
+        show_recent_apps_sidebar: true,
+        click_wallpaper_to_reveal_desktop: true,
+        group_same_app_windows_together: true,
+        force_left_on_all_monitors: false,
+        anim_mode: shell_ui::StageAnimMode::Strip,
+        spring_preset: shell_ui::StageSpringPreset::Apple,
+    });
+    state.open(PopoverContent::ControlCenter(cc));
+    state.snap_open_settled();
+    state.snap_cc_floating_sheet_settled(ControlCenterSheetKind::StageManager);
+}
+
+pub(crate) fn popover_scene_cc_stage_manager_dark(state: &mut PopoverState) {
+    apply_cc_stage_manager_scene(state, true, false, UiLocale::ZhCn);
+}
+
+pub(crate) fn popover_scene_cc_stage_manager_light(state: &mut PopoverState) {
+    apply_cc_stage_manager_scene(state, false, false, UiLocale::ZhCn);
+}
+
+pub(crate) fn popover_scene_cc_stage_manager_rt(state: &mut PopoverState) {
+    apply_cc_stage_manager_scene(state, true, true, UiLocale::ZhCn);
 }
 
 fn find_apple_submenu_index(items: &[PopoverMenuItem], action_id: &str) -> usize {

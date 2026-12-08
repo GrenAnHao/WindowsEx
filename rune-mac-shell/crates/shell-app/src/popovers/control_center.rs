@@ -469,6 +469,7 @@ pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState 
         reduce_motion: runtime.effective_reduce_motion(),
         do_not_disturb: runtime.is_do_not_disturb(),
         locale: runtime.locale(),
+        stage_manager: runtime.stage_manager_handle().map(|sm| sm.current_config()),
     }
 }
 

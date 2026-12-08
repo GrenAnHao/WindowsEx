@@ -23,7 +23,7 @@ use super::super::popup_guard::{
     collect_tray_entry_tree_pids, enumerate_live_tray_popups_filtered, force_grant_tray_foreground,
     post_click_popup_stabilizer_burst, probe_unknown_tray_version_with_v4_packing,
     record_tray_menu_owner, restore_foreground_after_silent_tray_handoff,
-    snapshot_tray_visible_hwnds_with_pids, stabilize_tray_popups_with_pids,
+    snapshot_tray_visible_hwnds_with_pids, stabilize_tray_popups_with_icon,
 };
 use super::super::types::{
     ExplorerAllowlistedTrayGuid, TrayClickKind, TrayClickOutcome, TrayIconEntry,
@@ -36,7 +36,7 @@ use super::callbacks::{
 };
 use super::protocol::{
     ensure_cursor_on_tray_icon, pack_tray_click_messages_with_anchor,
-    sync_tray_click_anchor_rect, tray_icon_center_pt_phys,
+    sync_tray_click_anchor_rect, synthesize_click_anchor_rect, tray_icon_center_pt_phys,
 };
 use super::resolve::{
     PreparedClickTarget, collect_pre_click_baseline_visible, resolve_click_target_entry,
@@ -88,6 +88,7 @@ fn invoke_uia_with_stabilizer(args: &StabilizerBurstArgs<'_>) -> bool {
     relocate_bottom_uia_popups_to_menubar(
         args.tree_pids,
         args.menubar_rect_px,
+        args.icon_rect_px,
         args.anchor_pt_phys,
         true,
         args.baseline_visible,
@@ -218,11 +219,44 @@ fn check_click_reaction(ctx: &ClickDispatchCtx<'_>, owner_hwnd: HWND, tree_pids:
     }
 }
 
+fn collect_expanded_tree_pids(effective: &TrayIconEntry, pids: &[u32]) -> Vec<u32> {
+    let mut set = collect_tray_entry_tree_pids(effective);
+    for &p in pids {
+        if p != 0 {
+            set.insert(p);
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn arm_click_align(
+    tree_pids: &HashSet<u32>,
+    menubar_rect_px: Option<ScreenRectPx>,
+    icon_rect_px: Option<ScreenRectPx>,
+    anchor_pt_phys: (i32, i32),
+    baseline_visible: &HashSet<isize>,
+) {
+    arm_tray_menu_menubar_align(
+        tree_pids,
+        menubar_rect_px,
+        icon_rect_px,
+        anchor_pt_phys,
+        baseline_visible,
+    );
+}
+
 fn try_double_click_escalation(
     ctx: &ClickDispatchCtx<'_>,
     owner_hwnd: HWND,
     tree_pids: &HashSet<u32>,
 ) -> bool {
+    arm_click_align(
+        tree_pids,
+        ctx.menubar_rect_px,
+        ctx.icon_rect_px,
+        ctx.anchor_pt_phys,
+        ctx.baseline_visible,
+    );
     let dbl_msgs = pack_tray_click_messages_with_anchor(
         ctx.effective,
         TrayClickKind::DoubleClick,
@@ -244,9 +278,10 @@ fn try_double_click_escalation(
     }
     for step_ms in [25u64, 45] {
         thread::sleep(Duration::from_millis(step_ms));
-        let _ = stabilize_tray_popups_with_pids(
+        let _ = stabilize_tray_popups_with_icon(
             tree_pids,
             ctx.menubar_rect_px,
+            ctx.icon_rect_px,
             true,
             true,
             Some(ctx.baseline_visible),
@@ -275,6 +310,13 @@ fn escalate_posted_left_click(
     //    ignored, so replay once in v4 packing (still through the callback message) and
     //    remember the answer. Authoritatively-legacy owners are never probed.
     if !reacted && !ctx.version_verified && ctx.effective.version == 0 {
+        arm_click_align(
+            tree_pids,
+            ctx.menubar_rect_px,
+            ctx.icon_rect_px,
+            ctx.anchor_pt_phys,
+            ctx.baseline_visible,
+        );
         let v4_reacted = probe_unknown_tray_version_with_v4_packing(
             ctx.effective,
             ctx.kind,
@@ -348,6 +390,13 @@ fn escalate_posted_right_click(
     //    packing (`WM_RBUTTONDOWN -> WM_RBUTTONUP -> WM_CONTEXTMENU`, all through the
     //    callback message) and remember v4 for this owner if the menu appears.
     if !popup_opened && !ctx.version_verified && ctx.effective.version == 0 {
+        arm_click_align(
+            tree_pids,
+            ctx.menubar_rect_px,
+            ctx.icon_rect_px,
+            ctx.anchor_pt_phys,
+            ctx.baseline_visible,
+        );
         popup_opened = probe_unknown_tray_version_with_v4_packing(
             ctx.effective,
             ctx.kind,
@@ -556,6 +605,135 @@ fn fallback_unposted_click(
     }
 }
 
+struct PreparedClickDispatch {
+    baseline_visible: HashSet<isize>,
+    expanded_pids: Vec<u32>,
+    posted_cleanly: bool,
+    relayed_via_explorer: bool,
+    uipi_denied: bool,
+    target_pid: u32,
+    fg_handoff_applied: bool,
+    early_outcome: Option<TrayClickOutcome>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_and_dispatch_live_or_unposted(
+    item: &TrayIconEntry,
+    effective: &mut TrayIconEntry,
+    pids: &mut Vec<u32>,
+    callback_verified: &mut bool,
+    version_verified: &mut bool,
+    authoritative_class: &mut bool,
+    kind: TrayClickKind,
+    cursor_pt_phys: (i32, i32),
+    anchor_pt_phys: (i32, i32),
+    menubar_rect_px: Option<ScreenRectPx>,
+    effective_icon_rect: Option<ScreenRectPx>,
+    session_gen: u64,
+) -> PreparedClickDispatch {
+    if effective.hwnd != 0
+        && unsafe { IsWindow(Some(HWND(effective.hwnd as *mut c_void))) }.as_bool()
+    {
+        let hwnd = HWND(effective.hwnd as *mut c_void);
+        let (target_pid, baseline_visible, target_uipi) = supplement_live_owner_metadata(
+            effective,
+            hwnd,
+            pids,
+            callback_verified,
+            version_verified,
+            authoritative_class,
+        );
+        let expanded_pids = collect_expanded_tree_pids(effective, pids);
+        let align_pids: HashSet<u32> = expanded_pids.iter().copied().collect();
+        arm_click_align(
+            &align_pids,
+            menubar_rect_px,
+            effective_icon_rect,
+            anchor_pt_phys,
+            &baseline_visible,
+        );
+
+        if !*callback_verified
+            && (target_uipi || !*authoritative_class)
+            && matches!(kind, TrayClickKind::LeftClick | TrayClickKind::RightClick)
+            && try_invoke_tray_icon_uia(effective, kind)
+        {
+            if menubar_rect_px.is_some() || kind == TrayClickKind::RightClick {
+                let _ = invoke_uia_with_stabilizer(&StabilizerBurstArgs {
+                    session_gen,
+                    effective,
+                    kind,
+                    menubar_rect_px,
+                    icon_rect_px: effective_icon_rect,
+                    anchor_pt_phys,
+                    tree_pids: &align_pids,
+                    baseline_visible: &baseline_visible,
+                });
+            }
+            return PreparedClickDispatch {
+                baseline_visible,
+                expanded_pids,
+                posted_cleanly: false,
+                relayed_via_explorer: false,
+                uipi_denied: false,
+                target_pid,
+                fg_handoff_applied: false,
+                early_outcome: Some(TrayClickOutcome::Delivered),
+            };
+        }
+
+        let (posted_cleanly, relayed_via_explorer, uipi_denied, fg_handoff_applied) =
+            if effective.callback_message != 0 {
+                post_live_callback_messages(&LiveCallbackPost {
+                    effective,
+                    hwnd,
+                    kind,
+                    cursor_pt_phys,
+                    anchor_pt_phys,
+                    target_pid,
+                    target_uipi,
+                    callback_verified: *callback_verified,
+                    authoritative_class: *authoritative_class,
+                    item_id: &item.id,
+                    item_exe: &item.exe_name,
+                })
+            } else {
+                (false, false, false, false)
+            };
+        return PreparedClickDispatch {
+            baseline_visible,
+            expanded_pids,
+            posted_cleanly,
+            relayed_via_explorer,
+            uipi_denied,
+            target_pid,
+            fg_handoff_applied,
+            early_outcome: None,
+        };
+    }
+
+    let baseline_visible = collect_pre_click_baseline_visible(effective, pids);
+    let expanded_pids = collect_expanded_tree_pids(effective, pids);
+    let align_pids: HashSet<u32> = expanded_pids.iter().copied().collect();
+    arm_click_align(
+        &align_pids,
+        menubar_rect_px,
+        effective_icon_rect,
+        anchor_pt_phys,
+        &baseline_visible,
+    );
+    PreparedClickDispatch {
+        baseline_visible,
+        expanded_pids,
+        posted_cleanly: false,
+        relayed_via_explorer: false,
+        uipi_denied: false,
+        target_pid: 0,
+        fg_handoff_applied: false,
+        early_outcome: None,
+    }
+}
+
 /// Forwards a left-click, double-click, or right-click at `cursor_pt_phys` with MenuBar popup
 /// anchor `anchor_pt_phys`, clamping any resulting tray menu/popup below `menubar_rect_px` and
 /// arming automatic outside-click dismissal.
@@ -602,111 +780,54 @@ pub fn forward_tray_click_with_anchor(
         mut authoritative_class,
     } = resolve_click_target_entry(item);
 
+    let effective_icon_rect = menubar_rect_px
+        .filter(|b| !b.is_empty())
+        .map(|_| synthesize_click_anchor_rect(anchor_pt_phys, menubar_rect_px, icon_rect_px))
+        .or(icon_rect_px);
+    let published_anchor_rect =
+        synthesize_click_anchor_rect(anchor_pt_phys, menubar_rect_px, effective_icon_rect);
+    super::super::tap_rects::publish_tray_anchor_rect(
+        effective.hwnd,
+        effective.uid,
+        effective.guid.as_deref(),
+        published_anchor_rect,
+    );
+
     let initial_fg = unsafe { GetForegroundWindow() };
     let pre_notify_seq = PROXY_NOTIFY_SEQ.load(Ordering::Acquire);
-    let baseline_visible;
-    let mut posted_cleanly = false;
-    let mut relayed_via_explorer = false;
-    let mut uipi_denied = false;
-    let mut target_pid: u32 = 0;
-    let mut fg_handoff_applied = false;
-
-    if effective.hwnd != 0
-        && unsafe { IsWindow(Some(HWND(effective.hwnd as *mut c_void))) }.as_bool()
-    {
-        let hwnd = HWND(effective.hwnd as *mut c_void);
-        let (pid, baseline, target_uipi) = supplement_live_owner_metadata(
-            &mut effective,
-            hwnd,
-            &mut pids,
-            &mut callback_verified,
-            &mut version_verified,
-            &mut authoritative_class,
-        );
-        target_pid = pid;
-        baseline_visible = baseline;
-
-        // When UIPI blocks direct `PostMessageW` (elevated High-IL process) and the callback could
-        // not be proven, OR the callback message was only a generic fallback guess
-        // (`!callback_verified && !authoritative_class`), try
-        // Explorer's live XAML `NotifyIconView` via UIAutomation FIRST because Explorer knows the
-        // exact registered `uCallbackMessage` & `uVersion` and holds shell UIPI privileges.
-        if !callback_verified
-            && (target_uipi || !authoritative_class)
-            && matches!(kind, TrayClickKind::LeftClick | TrayClickKind::RightClick)
-            && try_invoke_tray_icon_uia(&effective, kind)
-        {
-            let tree_pids = collect_tray_entry_tree_pids(&effective);
-            if menubar_rect_px.is_some() || kind == TrayClickKind::RightClick {
-                let _ = invoke_uia_with_stabilizer(&StabilizerBurstArgs {
-                    session_gen,
-                    effective: &effective,
-                    kind,
-                    menubar_rect_px,
-                    icon_rect_px,
-                    anchor_pt_phys,
-                    tree_pids: &tree_pids,
-                    baseline_visible: &baseline_visible,
-                });
-            }
-            return Ok(TrayClickOutcome::Delivered);
-        }
-
-        if effective.callback_message != 0 {
-            (
-                posted_cleanly,
-                relayed_via_explorer,
-                uipi_denied,
-                fg_handoff_applied,
-            ) = post_live_callback_messages(&LiveCallbackPost {
-                effective: &effective,
-                hwnd,
-                kind,
-                cursor_pt_phys,
-                anchor_pt_phys,
-                target_pid,
-                target_uipi,
-                callback_verified,
-                authoritative_class,
-                item_id: &item.id,
-                item_exe: &item.exe_name,
-            });
-        }
-    } else {
-        baseline_visible = collect_pre_click_baseline_visible(&effective, &pids);
+    let dispatched = prepare_and_dispatch_live_or_unposted(
+        item,
+        &mut effective,
+        &mut pids,
+        &mut callback_verified,
+        &mut version_verified,
+        &mut authoritative_class,
+        kind,
+        cursor_pt_phys,
+        anchor_pt_phys,
+        menubar_rect_px,
+        effective_icon_rect,
+        session_gen,
+    );
+    if let Some(outcome) = dispatched.early_outcome {
+        return Ok(outcome);
     }
 
-    let expanded_pids: Vec<u32> = {
-        let mut set = collect_tray_entry_tree_pids(&effective);
-        for &p in &pids {
-            if p != 0 {
-                set.insert(p);
-            }
-        }
-        set.into_iter().collect()
-    };
-
-    if posted_cleanly || relayed_via_explorer {
-        record_tray_menu_owner(effective.hwnd, target_pid);
-        // 350 ms window in which any menu / popup the owner shows is nudged below the MenuBar.
-        let align_pids: HashSet<u32> = expanded_pids.iter().copied().collect();
-        arm_tray_menu_menubar_align(&align_pids, menubar_rect_px);
+    if dispatched.posted_cleanly || dispatched.relayed_via_explorer {
+        record_tray_menu_owner(effective.hwnd, dispatched.target_pid);
     }
 
-    if relayed_via_explorer {
-        // explorer.exe drove the physical click into its own `ToolbarWindow32`; the elevated
-        // owner's window procedure runs with its own foreground rights. Keep the popup guard
-        // armed so the resulting menu is clamped / dismissed like any other.
-        let tree_pids: HashSet<u32> = expanded_pids.iter().copied().collect();
+    if dispatched.relayed_via_explorer {
+        let tree_pids: HashSet<u32> = dispatched.expanded_pids.iter().copied().collect();
         let _ = invoke_uia_with_stabilizer(&StabilizerBurstArgs {
             session_gen,
             effective: &effective,
             kind,
             menubar_rect_px,
-            icon_rect_px,
+            icon_rect_px: effective_icon_rect,
             anchor_pt_phys,
             tree_pids: &tree_pids,
-            baseline_visible: &baseline_visible,
+            baseline_visible: &dispatched.baseline_visible,
         });
         return Ok(TrayClickOutcome::Delivered);
     }
@@ -717,22 +838,27 @@ pub fn forward_tray_click_with_anchor(
         cursor_pt_phys,
         anchor_pt_phys,
         menubar_rect_px,
-        icon_rect_px,
+        icon_rect_px: effective_icon_rect,
         session_gen,
         callback_verified,
         version_verified,
         explorer_allowlisted,
-        expanded_pids: &expanded_pids,
+        expanded_pids: &dispatched.expanded_pids,
         initial_fg,
         pre_notify_seq,
-        baseline_visible: &baseline_visible,
+        baseline_visible: &dispatched.baseline_visible,
     };
 
-    if posted_cleanly {
-        return Ok(handle_posted_click_escalation(&ctx, target_pid));
+    if dispatched.posted_cleanly {
+        return Ok(handle_posted_click_escalation(&ctx, dispatched.target_pid));
     }
 
-    fallback_unposted_click(&ctx, &resolved_exe, uipi_denied, fg_handoff_applied)
+    fallback_unposted_click(
+        &ctx,
+        &resolved_exe,
+        dispatched.uipi_denied,
+        dispatched.fg_handoff_applied,
+    )
 }
 
 /// Forwards a click to a MenuBar tray icon using its physical screen click anchor

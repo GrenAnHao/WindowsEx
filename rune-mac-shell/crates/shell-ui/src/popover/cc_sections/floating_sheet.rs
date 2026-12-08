@@ -17,12 +17,12 @@ use crate::tokens::{
 };
 
 use super::super::control_center_sheets::{
-    build_bluetooth_sheet_content, build_sound_sheet_content, build_wifi_sheet_content,
-    build_wired_sheet_content,
+    build_bluetooth_sheet_content, build_sound_sheet_content, build_stage_manager_sheet_content,
+    build_wifi_sheet_content, build_wired_sheet_content,
 };
 use super::super::icons::{
-    BLUETOOTH_ICON, CC_CHEVRON_RIGHT_ICON, ETHERNET_RJ45_ICON, SPEAKER_ICON, SPEAKER_MUTED_ICON,
-    wifi_signal_icon_for_bars,
+    BLUETOOTH_ICON, CC_CHEVRON_RIGHT_ICON, CC_STAGE_MANAGER_ICON, ETHERNET_RJ45_ICON,
+    SPEAKER_ICON, SPEAKER_MUTED_ICON, wifi_signal_icon_for_bars,
 };
 use super::super::layout::compute_popover_size_dip;
 use super::super::model::{
@@ -94,6 +94,20 @@ fn resolve_sheet_header_meta(
                 } else {
                     &SPEAKER_ICON
                 },
+                dimmed: false,
+            }
+        }
+        ControlCenterSheetKind::StageManager => {
+            let enabled = cc.stage_manager.as_ref().is_some_and(|s| s.enabled);
+            SheetHeaderMeta {
+                title: strings.cc_stage_manager,
+                subtitle: if enabled {
+                    strings.cc_on.to_string()
+                } else {
+                    strings.cc_off.to_string()
+                },
+                active: enabled,
+                glyph: &CC_STAGE_MANAGER_ICON,
                 dimmed: false,
             }
         }
@@ -217,6 +231,16 @@ fn render_sheet_header_row(
                     cb();
                 }
             }
+            ControlCenterSheetKind::StageManager => {
+                if let PopoverContent::ControlCenter(inner) = &mut state.content
+                    && let Some(ref mut sm) = inner.stage_manager
+                {
+                    sm.enabled = !sm.enabled;
+                }
+                if let Some(cb) = &state.callbacks.on_toggle_stage_manager {
+                    cb();
+                }
+            }
         })
         .child(icon(meta.glyph, 17.0).color(if meta.active {
             Color::WHITE.alpha(0.98)
@@ -318,6 +342,7 @@ fn render_sheet_settings_footer(
                             &state.callbacks.on_open_bluetooth_settings
                         }
                         ControlCenterSheetKind::Sound => &state.callbacks.on_open_sound_settings,
+                        ControlCenterSheetKind::StageManager => &None,
                     };
                     if let Some(f) = cb {
                         f();
@@ -453,6 +478,14 @@ fn render_sheet_scroll_body(
             reduce_transparency,
             reduce_motion,
         ),
+        ControlCenterSheetKind::StageManager => build_stage_manager_sheet_content(
+            cc,
+            dark,
+            item_card_bg,
+            hover_bg,
+            medallion_blue,
+            reduce_transparency,
+        ),
     };
 
     let mut scroll_body = col()
@@ -535,13 +568,15 @@ pub(super) fn build_cc_floating_sheet(
     );
 
     let footer_label = match kind {
-        ControlCenterSheetKind::Wired => strings.cc_open_ethernet_settings,
-        ControlCenterSheetKind::Wifi => strings.cc_open_wifi_settings,
-        ControlCenterSheetKind::Bluetooth => strings.cc_open_bluetooth_settings,
-        ControlCenterSheetKind::Sound => strings.cc_open_sound_settings,
+        ControlCenterSheetKind::Wired => Some(strings.cc_open_ethernet_settings),
+        ControlCenterSheetKind::Wifi => Some(strings.cc_open_wifi_settings),
+        ControlCenterSheetKind::Bluetooth => Some(strings.cc_open_bluetooth_settings),
+        ControlCenterSheetKind::Sound => Some(strings.cc_open_sound_settings),
+        ControlCenterSheetKind::StageManager => None,
     };
-    let settings_footer =
-        render_sheet_settings_footer(kind, footer_label, sep_color, hover_bg, secondary, muted);
+    let settings_footer = footer_label.map(|lbl| {
+        render_sheet_settings_footer(kind, lbl, sep_color, hover_bg, secondary, muted)
+    });
 
     let sheet_inner = col()
         .key("cc-floating-sheet-inner")
@@ -555,7 +590,7 @@ pub(super) fn build_cc_floating_sheet(
         .child(top_drag_zone)
         .child(el().w_full().h(1.0).fill(sep_color))
         .child(scroll_body)
-        .child(settings_footer);
+        .children(settings_footer);
 
     let sheet_opacity_clamped = if sheet_opacity >= 0.99 {
         1.0

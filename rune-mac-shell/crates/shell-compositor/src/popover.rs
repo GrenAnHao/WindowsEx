@@ -6,12 +6,14 @@
 //!
 //! - [`FocusDismissSubclass`] — `SetWindowSubclass` intercepting `WM_ACTIVATE` (`WA_INACTIVE`)
 //!   for focus-bearing windows (`SpotlightWindow`).
-//! - [`OutsideClickDismissGuard`] — on-demand dedicated-thread `WH_MOUSE_LL` (and optional
-//!   `WH_KEYBOARD_LL` `VK_ESCAPE`) hook active strictly while a `WS_EX_NOACTIVATE` popover is
-//!   visible, immediately unhooking on `Drop` for 0% idle hook/CPU cost.
+//! - [`OutsideClickDismissGuard`] — async `WM_INPUT` (`RIDEV_INPUTSINK`) button watcher
+//!   plus optional dedicated-thread `WH_KEYBOARD_LL` (`VK_ESCAPE` / `VK_MENU`) active strictly
+//!   while a `WS_EX_NOACTIVATE` popover is visible, with 0 `WH_MOUSE_LL` pointer hooks and
+//!   0% idle CPU cost.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock, mpsc};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -20,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, HHOOK, HOOKPROC, MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE,
     PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_QUIT, WM_USER,
+    WH_KEYBOARD_LL, WINDOWS_HOOK_ID, WM_QUIT, WM_USER,
 };
 
 use crate::hit_test::RectPx;
@@ -68,10 +70,11 @@ pub use win_x_key::{WinXKeyDecision, WinXKeyState};
 
 use dismiss_tracker::{OutsideHookShared, is_vk_high_bit_down};
 use hook_dispatch::{
-    HookThreadCtxGuard, WM_SYNC_BUTTON_STATE, WM_WIN_X_TRIGGERED, WinXThreadCtxGuard,
-    drain_dismiss_hook_messages, evaluate_dismiss_poll_tick, handle_keyboard_hook_event,
-    handle_mouse_hook_event, handle_winx_keyboard_event, init_hook_thread_ctx, init_winx_hook_ctx,
-    replace_shared_target, replace_shared_target_rects, sync_initial_button_release,
+    HookThreadCtxGuard, WM_RAW_MOUSE_BUTTON, WM_SYNC_BUTTON_STATE, WM_WIN_X_TRIGGERED,
+    WinXThreadCtxGuard, drain_dismiss_hook_messages, evaluate_dismiss_poll_tick,
+    handle_keyboard_hook_event, handle_winx_keyboard_event, init_hook_thread_ctx,
+    init_winx_hook_ctx, replace_shared_target, replace_shared_target_rects,
+    sync_initial_button_release,
 };
 use win_x_key::inject_win_menu_mask_keyup;
 
@@ -115,8 +118,8 @@ pub struct OutsideClickDismissGuard {
 }
 
 impl OutsideClickDismissGuard {
-    /// Installs an active `WH_MOUSE_LL` + `WH_KEYBOARD_LL` (`VK_ESCAPE`) dismiss guard for the
-    /// popover at `popover_rect_px`, ignoring clicks inside optional `grace_rect_px`.
+    /// Installs an active async `WM_INPUT` (`RIDEV_INPUTSINK`) + `WH_KEYBOARD_LL` (`VK_ESCAPE`)
+    /// dismiss guard for the popover at `popover_rect_px`, ignoring clicks inside `grace_rect_px`.
     pub fn start(
         popover_rect_px: RectPx,
         grace_rect_px: Option<RectPx>,
@@ -129,8 +132,8 @@ impl OutsideClickDismissGuard {
         )
     }
 
-    /// Installs an active `WH_MOUSE_LL` dismiss guard, optionally also watching `VK_ESCAPE` via
-    /// `WH_KEYBOARD_LL`.
+    /// Installs an active async `WM_INPUT` (`RIDEV_INPUTSINK`) dismiss guard, optionally also
+    /// watching `VK_ESCAPE` via `WH_KEYBOARD_LL`.
     pub fn start_with_options(
         popover_rect_px: RectPx,
         grace_rect_px: Option<RectPx>,
@@ -184,6 +187,7 @@ impl OutsideClickDismissGuard {
             rearm_generation: AtomicUsize::new(0),
             rearm_left_down: AtomicBool::new(false),
             rearm_right_down: AtomicBool::new(false),
+            pending_raw_buttons: Mutex::new(VecDeque::new()),
         });
         let thread_shared = Arc::clone(&shared);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32>>(1);
@@ -345,18 +349,24 @@ fn run_dismiss_hook_thread(
         // `_ctx_guard`, guaranteeing zero leaks and zero callbacks against a cleared context.
         let _ctx_guard = HookThreadCtxGuard;
 
-        let _mouse_hook = match OwnedHook::install(
-            WH_MOUSE_LL,
-            Some(low_level_mouse_proc),
-            "SetWindowsHookExW(WH_MOUSE_LL)",
-        ) {
-            Ok(hook) => hook,
-            Err(err) => {
-                drop(_ctx_guard);
-                let _ = ready_tx.send(Err(err));
-                return;
-            }
-        };
+        let shared_cb = Arc::clone(&shared);
+        let _raw_mouse_sub = crate::raw_mouse_hub::subscribe_raw_mouse_buttons(Arc::new(
+            move |btn_flags, pt| {
+                if !shared_cb.stopped.load(Ordering::Acquire)
+                    && !shared_cb.dismissed.load(Ordering::Acquire)
+                {
+                    if let Ok(mut q) = shared_cb.pending_raw_buttons.lock() {
+                        q.push_back((btn_flags, pt));
+                    }
+                    let _ = PostThreadMessageW(
+                        thread_id,
+                        WM_RAW_MOUSE_BUTTON,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            },
+        ));
 
         let _key_hook: Option<OwnedHook> = if install_key_hook {
             match OwnedHook::install(
@@ -366,7 +376,7 @@ fn run_dismiss_hook_thread(
             ) {
                 Ok(hook) => Some(hook),
                 Err(err) => {
-                    drop(_mouse_hook);
+                    drop(_raw_mouse_sub);
                     drop(_ctx_guard);
                     let _ = ready_tx.send(Err(err));
                     return;
@@ -408,18 +418,6 @@ fn run_dismiss_hook_thread(
             }
         }
     }
-}
-
-unsafe extern "system" fn low_level_mouse_proc(
-    ncode: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if ncode >= 0 {
-        handle_mouse_hook_event(wparam, lparam);
-    }
-    // SAFETY: Always pass through immediately so system mouse input never lags.
-    unsafe { CallNextHookEx(None, ncode, wparam, lparam) }
 }
 
 unsafe extern "system" fn low_level_keyboard_proc(

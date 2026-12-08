@@ -8,7 +8,7 @@ use std::path::Path;
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_NOT_ALL_ASSIGNED, FreeLibrary, GENERIC_READ, GENERIC_WRITE, GetLastError,
-    GlobalFree, HANDLE, HGLOBAL, HLOCAL, HMODULE, LUID, LocalFree, WAIT_OBJECT_0,
+    GlobalFree, HANDLE, HGLOBAL, HLOCAL, HMODULE, HWND, LUID, LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
@@ -16,8 +16,8 @@ use windows::Win32::Security::{
     TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
-    SelectObject,
+    CombineRgn, CreateCompatibleDC, CreateRectRgn, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC,
+    HGDIOBJ, RGN_OR, ReleaseDC, SelectObject, SetWindowRgn,
 };
 use windows::Win32::NetworkManagement::WiFi::{WlanCloseHandle, WlanFreeMemory};
 use windows::Win32::Storage::FileSystem::{
@@ -85,6 +85,45 @@ impl Drop for OwnedHBitmap {
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(self.0.0));
             }
+        }
+    }
+}
+
+/// Applies an optional union of physical client-space rectangles as the window's `HRGN` hit/paint
+/// region (`SetWindowRgn`), or clears the region cleanly when `rects_px` is `None` or empty.
+pub fn apply_window_rect_region(hwnd_raw: isize, rects_px: Option<&[(i32, i32, i32, i32)]>) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    let Some(rects) = rects_px.filter(|r| !r.is_empty()) else {
+        unsafe {
+            let _ = SetWindowRgn(hwnd, None, false);
+        }
+        return;
+    };
+    let mut iter = rects.iter();
+    let Some(&(l0, t0, r0, b0)) = iter.next() else {
+        return;
+    };
+    let acc = unsafe { CreateRectRgn(l0, t0, r0.max(l0 + 1), b0.max(t0 + 1)) };
+    if acc.is_invalid() || acc.0.is_null() {
+        return;
+    }
+    for &(l, t, r, b) in iter {
+        let next = unsafe { CreateRectRgn(l, t, r.max(l + 1), b.max(t + 1)) };
+        if !next.is_invalid() && !next.0.is_null() {
+            unsafe {
+                let _ = CombineRgn(Some(acc), Some(acc), Some(next), RGN_OR);
+                let _ = DeleteObject(HGDIOBJ(next.0));
+            }
+        }
+    }
+    // Windows owns `acc` upon non-zero `SetWindowRgn`; free only when rejected.
+    let ok = unsafe { SetWindowRgn(hwnd, Some(acc), false) };
+    if ok == 0 {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(acc.0));
         }
     }
 }

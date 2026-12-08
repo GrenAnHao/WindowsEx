@@ -115,6 +115,24 @@ impl DockState {
         self.tooltip_visible
     }
 
+    /// Returns whether Dock hover tooltips are currently suppressed by an open Dock popover.
+    #[inline]
+    pub fn is_tooltip_suppressed_by_popover(&self) -> bool {
+        self.tooltip_suppressed_by_popover
+    }
+
+    /// Suppresses or re-enables Dock hover tooltips while a Dock-anchored popover (e.g. Window
+    /// Fan, context menu, or Downloads Stack) is open, returning `true` when tooltip visibility changed.
+    pub fn set_tooltip_suppressed_by_popover(&mut self, suppressed: bool) -> bool {
+        if self.tooltip_suppressed_by_popover == suppressed {
+            return false;
+        }
+        let was_visible = self.tooltip_visible;
+        self.tooltip_suppressed_by_popover = suppressed;
+        let _ = self.refresh_live_transforms();
+        was_visible != self.tooltip_visible
+    }
+
     /// Returns slot `index`'s latest vertical icon lift/bounce offset in DIPs (negative = upward).
     #[inline]
     pub fn slot_icon_lift_y(&self, index: usize) -> f32 {

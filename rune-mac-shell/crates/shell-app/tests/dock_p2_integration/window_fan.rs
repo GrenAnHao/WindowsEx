@@ -10,7 +10,7 @@ fn window_fan_hover_dwell_seam_grace_suppression_cancellation_and_cards() {
         make_pin("app.single", "SingleApp"),
         make_pin("app.code", "VS Code"),
     ];
-    let fx = build_p2_runtime("window_fan", pins, entries);
+    let fx = build_p2_runtime("window_fan", pins, entries.clone());
 
     // 1. Frame-0 card builder: `< 2` windows and virtual `rune:apps` return `None`; 10 windows cap at 8.
     assert!(build_window_fan_content("app.single", UiLocale::EnUs, &fx.runtime).is_none());
@@ -184,5 +184,23 @@ fn window_fan_hover_dwell_seam_grace_suppression_cancellation_and_cards() {
         WindowFanAction::None,
         "dismissed Window Fan must not reopen while pointer remains on the same slot"
     );
+
+    // 6. `build_dock_items_for_entries` forwards window counts so hovering a multi-window Dock
+    //    icon suppresses the Dock hover tooltip immediately (no double popup before/during fan).
+    let dock_items = fx.runtime.build_dock_items_for_entries(&entries);
+    assert_eq!(dock_items[0].window_count, 1);
+    assert_eq!(dock_items[1].window_count, 10);
+    let mut dock_state = DockState::new(
+        dock_items,
+        DockCallbacks::default(),
+        (900.0, DOCK_WINDOW_HEIGHT_DIP),
+    );
+    let bounds = dock_state.current_resting_bounds();
+    dock_state.set_hover_window_x(Some(bounds.x + 28.0));
+    assert_eq!(dock_state.hovered_index, Some(0));
+    assert!(dock_state.is_tooltip_visible());
+    dock_state.set_hover_window_x(Some(bounds.x + 86.0));
+    assert_eq!(dock_state.hovered_index, Some(1));
+    assert!(!dock_state.is_tooltip_visible());
 }
 

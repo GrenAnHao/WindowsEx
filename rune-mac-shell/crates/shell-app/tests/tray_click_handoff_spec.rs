@@ -214,8 +214,17 @@ fn tray_menu_shown_by_clicked_pid_is_aligned_below_menubar_once_without_loop() {
     let clicked_pid = 0x1F4_u32;
     let menubar_bottom_px = 42i32;
     let menubar = ScreenRectPx::new(1920, 0, 3840, menubar_bottom_px);
-    let mut fsm = TrayMenuMenubarAlignFsm::arm(HashSet::from([clicked_pid]), menubar, 10_000);
-    assert_eq!(TRAY_CLICK_MENU_ALIGN_WINDOW_MS, 350);
+    let icon = ScreenRectPx::new(2298, 0, 2322, menubar_bottom_px);
+    let work = ScreenRectPx::new(1920, menubar_bottom_px, 3840, 1080);
+    let mut fsm = TrayMenuMenubarAlignFsm::arm(
+        HashSet::from([clicked_pid]),
+        menubar,
+        icon,
+        work,
+        HashSet::new(),
+        10_000,
+    );
+    assert_eq!(TRAY_CLICK_MENU_ALIGN_WINDOW_MS, 1_000);
     assert_eq!(TRAY_CLICK_MENU_ALIGN_GAP_PX, 2);
 
     let menu = 0x0030_0201isize;
@@ -237,12 +246,19 @@ fn tray_menu_shown_by_clicked_pid_is_aligned_below_menubar_once_without_loop() {
         Some(TrayMenuAlignMove { hwnd: menu, x: 2200, y: menubar_bottom_px + 2 })
     );
     assert_eq!(fsm.moved_count(), 1);
-    // The LOCATIONCHANGE our own SetWindowPos provokes, then a re-show: no second move.
+    // The LOCATIONCHANGE our own SetWindowPos provokes (within 2 px tolerance) and a duplicate
+    // MENUPOPUPSTART leave the move count at 1 (zero loop).
     assert!(fsm.on_event(&ev(WINEVENT_OBJECT_LOCATIONCHANGE, ScreenRectPx::new(2200, 44, 2420, 356), 10_136)).is_none());
     assert!(fsm.on_event(&ev(WINEVENT_SYSTEM_MENUPOPUPSTART, rect, 10_150)).is_none());
     assert_eq!(fsm.moved_count(), 1, "move count must stay 1 (zero loop)");
-    // Outside the 350 ms window nothing is touched any more.
-    assert!(fsm.on_event(&ev(WINEVENT_OBJECT_SHOW, rect, 10_120 + TRAY_CLICK_MENU_ALIGN_WINDOW_MS + 1)).is_none());
+    // Outside the 1000 ms window a brand-new popup is not touched.
+    assert!(
+        fsm.on_event(&TrayMenuAlignEvent {
+            hwnd: menu + 1,
+            ..ev(WINEVENT_OBJECT_SHOW, rect, 10_000 + TRAY_CLICK_MENU_ALIGN_WINDOW_MS + 1)
+        })
+        .is_none()
+    );
 }
 
 /// Rule 6 Argus acrylic-cover assertion: `SC_RESTORE` at `t = 0`, first brand-new WGC frame

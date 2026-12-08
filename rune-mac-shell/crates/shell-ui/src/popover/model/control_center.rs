@@ -38,7 +38,11 @@ pub enum ControlCenterSheetKind {
     Wifi,
     Bluetooth,
     Sound,
+    StageManager,
 }
+
+/// Control Center view model for Stage Manager settings (`crate::stage_manager::StageManagerConfig`).
+pub type StageManagerCcState = crate::stage_manager::StageManagerConfig;
 
 /// Interactive hotzone inside an iOS-style Control Center connectivity/audio row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -143,6 +147,7 @@ pub struct ControlCenterState {
     pub brightness_percent: Option<u8>,
     pub night_light_enabled: Option<bool>,
     pub energy_saver_enabled: Option<bool>,
+    pub stage_manager: Option<StageManagerCcState>,
     pub media_title: Option<String>,
     pub media_artist: Option<String>,
     pub media_is_playing: bool,
@@ -192,6 +197,7 @@ impl Default for ControlCenterState {
             brightness_percent: None,
             night_light_enabled: None,
             energy_saver_enabled: None,
+            stage_manager: None,
             media_title: None,
             media_artist: None,
             media_is_playing: false,

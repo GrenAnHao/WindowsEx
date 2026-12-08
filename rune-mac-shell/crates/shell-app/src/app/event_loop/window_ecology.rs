@@ -71,6 +71,7 @@ impl WindowEcologyState {
         now_ms: u64,
         cursor_opt: Option<(i32, i32)>,
         discrete_due: bool,
+        window_movesize_active: bool,
         menubar_compositor: &Arc<Mutex<MenuBarCompositorState>>,
     ) -> bool {
         let mut modes_refreshed = false;
@@ -86,7 +87,8 @@ impl WindowEcologyState {
             }
             self.fg_location_tracker.seed_focus_monitor(focus_hmon);
             modes_refreshed = true;
-        } else if is_foreground_location_dirty()
+        } else if !window_movesize_active
+            && is_foreground_location_dirty()
             && self
                 .last_fg_location_probe_ms
                 .is_none_or(|prev| now_ms.saturating_sub(prev) >= FOREGROUND_LOCATION_COOLDOWN_MS)
@@ -208,7 +210,13 @@ impl WindowEcologyState {
         dirty: bool,
         discrete_due: bool,
         cursor_moved: bool,
+        window_movesize_active: bool,
     ) -> bool {
+        if window_movesize_active {
+            return self
+                .cached_immersive_snap
+                .is_some_and(evaluate_immersive_hide);
+        }
         // Coalesce bursts of `EVENT_SYSTEM_FOREGROUND` / `EVENT_SYSTEM_MINIMIZESTART` /
         // `EVENT_SYSTEM_MINIMIZEEND` arriving within `< 16 ms` into a single topmost check.
         // Each call passes through `shell_compositor::needs_topmost_raise` (`0` SetWindowPos

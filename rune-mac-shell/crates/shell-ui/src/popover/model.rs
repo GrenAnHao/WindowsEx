@@ -10,6 +10,7 @@ pub use content::{
     DownloadsStackAction, DownloadsStackItem, PopoverBoolCallback, PopoverBtToggleDeviceCallback,
     PopoverCallbacks, PopoverContent, PopoverLocaleCallback, PopoverMenuActionCallback,
     PopoverNotificationIdCallback, PopoverSheetChangedCallback, PopoverSimpleCallback,
+    PopoverStageAnimModeCallback, PopoverStageSpringPresetCallback,
     PopoverVolumeCallback, PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback,
     PopoverWiredToggleCallback, RgbaImage, parse_downloads_stack_action,
     popover_corner_radius_dip,
@@ -22,8 +23,9 @@ pub use control_center::{
     CC_SLIDER_THUMB_REST_H_DIP, CC_SLIDER_THUMB_REST_W_DIP, CC_SOUND_OUTPUT_MAX_VISIBLE,
     CC_SOUND_OUTPUT_ROW_HEIGHT_DIP, ControlCenterHitZone, ControlCenterNetworkKind,
     ControlCenterSheetKind, ControlCenterState, EthernetAdapterViewItem, NetworkMenuState,
-    NetworkMenuTab, WifiNetworkViewItem, control_center_sound_outputs_extra_height_dip,
-    format_bluetooth_subtitle, format_wifi_subtitle, format_wired_subtitle,
+    NetworkMenuTab, StageManagerCcState, WifiNetworkViewItem,
+    control_center_sound_outputs_extra_height_dip, format_bluetooth_subtitle,
+    format_wifi_subtitle, format_wired_subtitle,
 };
 pub(crate) use menu_items::MenuConfirmFlash;
 pub use menu_items::{

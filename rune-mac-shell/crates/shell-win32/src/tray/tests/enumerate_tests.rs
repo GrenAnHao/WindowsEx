@@ -203,28 +203,47 @@ fn strict_live_only_keeps_proven_live_and_rejects_ghost_registry_entries() {
     let ghost_arp = make_meta("ARPProtection", 0x3001, false, None, false, false, false, false, true);
     let ghost_generic = make_meta("RandomBackgroundSvc", 0x3002, false, None, false, false, false, false, true);
 
-    assert!(should_include_unmatched_nis_item(true, true, &elevated_rect));
-    assert!(should_include_unmatched_nis_item(true, true, &uia_only));
-    // On Win11 with hidden `Shell_TrayWnd` or closed overflow island, `explorer_reachable`
-    // stays true while `rect_verified` and `uia_verified` are false; authoritative helper
-    // classes and dedicated tray executables MUST be admitted regardless of `explorer_reachable`.
-    assert!(should_include_unmatched_nis_item(true, true, &overflow_helper));
-    assert!(should_include_unmatched_nis_item(true, false, &overflow_helper));
-    assert!(should_include_unmatched_nis_item(true, true, &popblock_helper));
-    assert!(should_include_unmatched_nis_item(true, true, &clash_helper));
-    assert!(should_include_unmatched_nis_item(true, true, &soda_helper));
-    assert!(should_include_unmatched_nis_item(true, true, &antigravity_helper));
-    assert!(should_include_unmatched_nis_item(true, true, &rav_dedicated));
-    assert!(should_include_unmatched_nis_item(true, true, &lghub_dedicated));
-    assert!(should_include_unmatched_nis_item(true, true, &promoted_desktop));
+    assert!(should_include_unmatched_nis_item(true, false, false, &elevated_rect));
+    assert!(should_include_unmatched_nis_item(true, false, false, &uia_only));
+    assert!(should_include_unmatched_nis_item(true, true, false, &elevated_rect));
+    assert!(should_include_unmatched_nis_item(true, true, false, &uia_only));
+    // When tap is NOT authoritative (`tap_authoritative == false`, e.g. degraded / TaskbarCreated
+    // grace), helper classes and dedicated tray executables are admitted as fallback.
+    assert!(should_include_unmatched_nis_item(true, false, false, &overflow_helper));
+    assert!(should_include_unmatched_nis_item(true, false, false, &popblock_helper));
+    assert!(should_include_unmatched_nis_item(true, false, false, &clash_helper));
+    assert!(should_include_unmatched_nis_item(true, false, false, &soda_helper));
+    assert!(should_include_unmatched_nis_item(true, false, false, &antigravity_helper));
+    assert!(should_include_unmatched_nis_item(true, false, false, &rav_dedicated));
+    assert!(should_include_unmatched_nis_item(true, false, false, &lghub_dedicated));
+    assert!(should_include_unmatched_nis_item(true, false, false, &promoted_desktop));
+    // Once tap is authoritative (`tap_authoritative == true` after grace), unmatched registry
+    // rows lacking Explorer rect/UIA proof are rejected unless `reregister_useless == true`.
+    assert!(!should_include_unmatched_nis_item(true, true, false, &overflow_helper));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &popblock_helper));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &clash_helper));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &soda_helper));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &antigravity_helper));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &rav_dedicated));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &lghub_dedicated));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &promoted_desktop));
+    let mut process_live_ghost = make_meta("AMDInstallManager", 0x2008, false, None, false, false, false, false, true);
+    process_live_ghost.process_live_verified = true;
+    assert!(should_include_unmatched_nis_item(true, false, false, &process_live_ghost));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &process_live_ghost));
+    // Apps known to ignore `TaskbarCreated` (`reregister_useless == true`) keep heuristic fallback.
+    assert!(should_include_unmatched_nis_item(true, true, true, &lghub_dedicated));
+    assert!(should_include_unmatched_nis_item(true, true, true, &process_live_ghost));
+    assert!(!should_include_unmatched_nis_item(true, true, true, &ghost_arp));
     // Ghosts: OfficeClickToRun (even if promoted without live rect/UIA), ARPProtection
     // (HideTray + non-authoritative class), and unpromoted generic background helpers.
-    assert!(!should_include_unmatched_nis_item(true, true, &ghost_office));
-    assert!(!should_include_unmatched_nis_item(true, false, &ghost_office));
-    assert!(!should_include_unmatched_nis_item(true, true, &ghost_arp));
-    assert!(!should_include_unmatched_nis_item(true, false, &ghost_arp));
-    assert!(!should_include_unmatched_nis_item(true, true, &ghost_generic));
-    assert!(should_include_unmatched_nis_item(false, true, &ghost_generic));
+    assert!(!should_include_unmatched_nis_item(true, false, false, &ghost_office));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &ghost_office));
+    assert!(!should_include_unmatched_nis_item(true, false, false, &ghost_arp));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &ghost_arp));
+    assert!(!should_include_unmatched_nis_item(true, false, false, &ghost_generic));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &ghost_generic));
+    assert!(should_include_unmatched_nis_item(false, false, false, &ghost_generic));
 }
 
 #[test]
@@ -677,17 +696,23 @@ fn explorer_allowlist_bluetooth_vs_safely_remove_hardware_and_dedup_key() {
     let usb_ghost = make_explorer_meta(ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, false, false, false);
     let usb_live_rect = make_explorer_meta(ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, true, false, false);
     let usb_live_uia = make_explorer_meta(ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, false, true, false);
-    assert!(!should_include_unmatched_nis_item(true, true, &usb_ghost));
-    assert!(!should_include_unmatched_nis_item(false, true, &usb_ghost));
-    assert!(should_include_unmatched_nis_item(true, true, &usb_live_rect));
-    assert!(should_include_unmatched_nis_item(true, true, &usb_live_uia));
+    assert!(!should_include_unmatched_nis_item(true, false, false, &usb_ghost));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &usb_ghost));
+    assert!(!should_include_unmatched_nis_item(false, false, false, &usb_ghost));
+    assert!(should_include_unmatched_nis_item(true, false, false, &usb_live_rect));
+    assert!(should_include_unmatched_nis_item(true, true, false, &usb_live_rect));
+    assert!(should_include_unmatched_nis_item(true, false, false, &usb_live_uia));
+    assert!(should_include_unmatched_nis_item(true, true, false, &usb_live_uia));
 
     let bt_disabled = make_explorer_meta(ExplorerAllowlistedTrayGuid::Bluetooth, false, false, false);
     let bt_hwnd_live = make_explorer_meta(ExplorerAllowlistedTrayGuid::Bluetooth, false, false, true);
     let bt_rect_live = make_explorer_meta(ExplorerAllowlistedTrayGuid::Bluetooth, true, false, false);
-    assert!(!should_include_unmatched_nis_item(true, true, &bt_disabled));
-    assert!(should_include_unmatched_nis_item(true, true, &bt_hwnd_live));
-    assert!(should_include_unmatched_nis_item(true, true, &bt_rect_live));
+    assert!(!should_include_unmatched_nis_item(true, false, false, &bt_disabled));
+    assert!(!should_include_unmatched_nis_item(true, true, false, &bt_disabled));
+    assert!(should_include_unmatched_nis_item(true, false, false, &bt_hwnd_live));
+    assert!(should_include_unmatched_nis_item(true, true, false, &bt_hwnd_live));
+    assert!(should_include_unmatched_nis_item(true, false, false, &bt_rect_live));
+    assert!(should_include_unmatched_nis_item(true, true, false, &bt_rect_live));
 }
 
 #[test]
@@ -843,17 +868,21 @@ fn verifier_edge_cases_explorer_uia_stem_bluetooth_dblclk_and_arp_early_gate() {
         },
     };
     assert!(
-        !should_include_unmatched_nis_item(true, true, &arp_helper_ghost),
+        !should_include_unmatched_nis_item(true, false, false, &arp_helper_ghost),
         "ARPProtection.exe must be rejected even with helper_verified=true when HideTray (!rect && !uia)"
     );
     assert!(
-        !should_include_unmatched_nis_item(true, false, &arp_helper_ghost),
-        "ARPProtection.exe must stay rejected without rect/UIA proof even if explorer_reachable=false"
+        !should_include_unmatched_nis_item(true, true, false, &arp_helper_ghost),
+        "ARPProtection.exe must stay rejected without rect/UIA proof when tap is authoritative"
     );
     arp_helper_ghost.rect_verified = true;
     assert!(
-        should_include_unmatched_nis_item(true, true, &arp_helper_ghost),
+        should_include_unmatched_nis_item(true, false, false, &arp_helper_ghost),
         "ARPProtection.exe IS admitted once HideTray is turned off and Explorer rect_verified=true"
+    );
+    assert!(
+        should_include_unmatched_nis_item(true, true, false, &arp_helper_ghost),
+        "ARPProtection.exe IS admitted once HideTray is turned off even when tap is authoritative"
     );
 }
 
@@ -897,12 +926,12 @@ fn diag_dump_live_nis_rows() {
         }
     }
     for m in &scan.items {
-        let inc_reach = should_include_unmatched_nis_item(true, true, m);
-        let inc_unreach = should_include_unmatched_nis_item(true, false, m);
+        let inc_fallback = should_include_unmatched_nis_item(true, false, false, m);
+        let inc_tap = should_include_unmatched_nis_item(true, true, false, m);
         eprintln!(
-            "  SCAN_ITEM inc_r={} inc_u={} ord={:?} promo={} exp_p={:?} rect={} uia={} helper={} ded={} snap={} bt={} icon={} hwnd=0x{:x} uid={} id={} exe={}",
-            inc_reach,
-            inc_unreach,
+            "  SCAN_ITEM inc_fb={} inc_tap={} ord={:?} promo={} exp_p={:?} rect={} uia={} helper={} ded={} snap={} bt={} icon={} hwnd=0x{:x} uid={} id={} exe={}",
+            inc_fallback,
+            inc_tap,
             m.ui_order,
             m.is_promoted,
             m.explicit_reg_promoted,

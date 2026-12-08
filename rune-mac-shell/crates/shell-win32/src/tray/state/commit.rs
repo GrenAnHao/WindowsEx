@@ -11,6 +11,7 @@ use crate::window_tracker::normalize_path_key;
 
 use super::super::click::{
     is_hwnd_token_alive, prune_verified_tray_callbacks, record_verified_tray_callback,
+    tray_reregister_known_useless,
 };
 use super::super::core::TrayPollResult;
 use super::super::enumerate::{
@@ -22,7 +23,7 @@ use super::super::enumerate::{
 };
 use super::super::types::{
     EXPLORER_SYNC_PROBE_STRIDE, EXPLORER_UIA_ONLY_PROBE_STRIDE, TrayIconEntry, TrayRuntimeKey,
-    monotonic_ms_now, parse_guid_str, resolve_notify_icon_exe_path,
+    monotonic_ms_now, parse_guid_str, resolve_notify_icon_exe_path, within_taskbar_created_grace,
 };
 use super::super::uia::{match_explorer_uia_hint_status, uia_match_exe_stem};
 use super::model::{ProxyRectIdentity, TrayState, should_prune_proxy_record, update_proxy_explorer_sync_state};
@@ -485,6 +486,8 @@ impl TrayState {
         nis_metas: Vec<NisItemMeta>,
         merged_rows: &mut Vec<(TrayIconEntry, Option<usize>, bool)>,
     ) {
+        let tap_authoritative =
+            self.tap_active && !within_taskbar_created_grace(monotonic_ms_now());
         for meta in nis_metas {
             if self.is_entry_tombstoned(&meta.entry) {
                 continue;
@@ -516,25 +519,30 @@ impl TrayState {
                 if explicit_demoted {
                     *demoted = true;
                 }
-            } else if should_include_unmatched_nis_item(
-                self.strict_live_only,
-                self.nis_explorer_reachable,
-                &meta,
-            ) {
-                let ord = self
-                    .local_order_hints
-                    .get(&meta.entry.id)
-                    .copied()
-                    .or(meta.ui_order)
-                    .or_else(|| {
-                        lookup_cached_identity_value(
-                            &self.cached_ui_order_by_identity,
-                            meta.entry.guid.as_deref(),
-                            &meta.entry.exe_name,
-                            meta.entry.uid,
-                        )
-                    });
-                merged_rows.push((meta.entry, ord, explicit_demoted));
+            } else {
+                let reregister_useless =
+                    tap_authoritative && tray_reregister_known_useless(&meta.entry.exe_name);
+                if should_include_unmatched_nis_item(
+                    self.strict_live_only,
+                    tap_authoritative,
+                    reregister_useless,
+                    &meta,
+                ) {
+                    let ord = self
+                        .local_order_hints
+                        .get(&meta.entry.id)
+                        .copied()
+                        .or(meta.ui_order)
+                        .or_else(|| {
+                            lookup_cached_identity_value(
+                                &self.cached_ui_order_by_identity,
+                                meta.entry.guid.as_deref(),
+                                &meta.entry.exe_name,
+                                meta.entry.uid,
+                            )
+                        });
+                    merged_rows.push((meta.entry, ord, explicit_demoted));
+                }
             }
         }
     }

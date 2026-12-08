@@ -58,6 +58,7 @@ pub(in crate::state) struct RuntimeCoreCallbacks {
     pub(in crate::state) menubar_wake_cb: Mutex<Option<SurfaceWakeFn>>,
     pub(in crate::state) recycle_bin_change_cb: Mutex<Option<SurfaceWakeFn>>,
     pub(in crate::state) dock_autohide_cb: Mutex<Option<DockAutoHideSyncFn>>,
+    pub(in crate::state) dismiss_popovers_cb: Mutex<Option<SurfaceWakeFn>>,
 }
 
 pub(in crate::state) struct RuntimeCoreFlags {
@@ -70,7 +71,10 @@ pub(in crate::state) struct RuntimeCoreFlags {
     pub(in crate::state) window_event_dirty: AtomicBool,
     pub(in crate::state) display_dirty: AtomicBool,
     pub(in crate::state) tray_proxy_on_demand: AtomicBool,
+    pub(in crate::state) cc_floating_sheet_open: AtomicBool,
     pub(in crate::state) genie_client_slot: Mutex<Option<crate::genie_actor::GenieActorClient>>,
+    pub(in crate::state) stage_manager_slot:
+        Mutex<Option<crate::os_services::stage_manager::service::StageManagerHandle>>,
 }
 
 impl RuntimeCoreFlags {
@@ -88,7 +92,9 @@ impl RuntimeCoreFlags {
             window_event_dirty: AtomicBool::new(true),
             display_dirty: AtomicBool::new(false),
             tray_proxy_on_demand: AtomicBool::new(tray_proxy_on_demand),
+            cc_floating_sheet_open: AtomicBool::new(false),
             genie_client_slot: Mutex::new(None),
+            stage_manager_slot: Mutex::new(None),
         }
     }
 }

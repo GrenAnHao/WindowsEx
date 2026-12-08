@@ -2,8 +2,10 @@
 //! named-pipe sender thread.
 //!
 //! **Invariants:**
-//! - `tray_tap_subclass_proc` NEVER blocks, NEVER performs pipe/disk I/O, NEVER modifies or drops
-//!   any message, and ALWAYS returns `DefSubclassProc(hwnd, msg, wparam, lparam)`.
+//! - `tray_tap_subclass_proc` NEVER blocks, NEVER performs pipe/disk I/O, and delegates all messages
+//!   to `DefSubclassProc` — except `WM_COPYDATA (dwData == 3)` (`Shell_NotifyIconGetRect`) queries
+//!   that match the host's seqlock-protected `RTPR` shared-memory rect table while Explorer's taskbar
+//!   is hidden.
 //! - First line checks `SHUTTING_DOWN` / `WM_TRAY_TAP_DETACH` / `WM_DESTROY` / `WM_NCDESTROY` and
 //!   immediately calls `RemoveWindowSubclass` on `Shell_TrayWnd`'s own thread.
 
@@ -29,11 +31,12 @@ use windows::core::PCWSTR;
 
 use crate::icon::extract_hicon_rgba;
 use crate::protocol::{
-    ABI_FLAG_DUAL_BG_RGBA, ABI_FLAG_WATCHDOG_ACTIVE, DetachReason, NIF_ICON, NIF_INFO,
-    NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
+    ABI_FLAG_DUAL_BG_RGBA, ABI_FLAG_RECT_ANSWER, ABI_FLAG_WATCHDOG_ACTIVE, DetachReason, NIF_ICON,
+    NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
     SHELL_TRAY_MIN_LEN, TapFrame, TapHello, TapNotifyIcon, encode_frame, parse_shell_tray_data,
 };
 use crate::raii::OwnedHandle;
+use crate::rect_answer::try_answer_copydata_get_rect;
 
 /// Unique subclass ID registered via `comctl32::SetWindowSubclass` (`"RTAP"`).
 pub const SUBCLASS_ID: usize = 0x5254_4150;
@@ -46,6 +49,7 @@ const PIPE_CONNECT_TIMEOUT: Duration = Duration::from_millis(2000);
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static SUBCLASS_REMOVED: AtomicBool = AtomicBool::new(true);
+static HOST_PID: AtomicU32 = AtomicU32::new(0);
 static DETACH_MSG: AtomicU32 = AtomicU32::new(0);
 static DESTROY_EVENT_RAW: AtomicUsize = AtomicUsize::new(0);
 static SUBCLASS_REMOVED_EVENT_RAW: AtomicUsize = AtomicUsize::new(0);
@@ -90,6 +94,7 @@ pub fn begin_shutdown() {
 
 /// Installs global runtime state prior to calling `SetWindowSubclass`.
 pub fn install_runtime_state(
+    host_pid: u32,
     detach_msg: u32,
     destroy_event_raw: HANDLE,
     subclass_removed_event_raw: HANDLE,
@@ -97,6 +102,7 @@ pub fn install_runtime_state(
 ) {
     SHUTTING_DOWN.store(false, Ordering::Release);
     SUBCLASS_REMOVED.store(false, Ordering::Release);
+    HOST_PID.store(host_pid, Ordering::Release);
     DETACH_MSG.store(detach_msg, Ordering::Release);
     DESTROY_EVENT_RAW.store(destroy_event_raw.0 as usize, Ordering::Release);
     SUBCLASS_REMOVED_EVENT_RAW.store(subclass_removed_event_raw.0 as usize, Ordering::Release);
@@ -107,6 +113,7 @@ pub fn install_runtime_state(
 
 /// Clears global runtime pointers strictly AFTER `RemoveWindowSubclass` and callback quiescence.
 pub fn clear_runtime_state() {
+    HOST_PID.store(0, Ordering::Release);
     DESTROY_EVENT_RAW.store(0, Ordering::Release);
     SUBCLASS_REMOVED_EVENT_RAW.store(0, Ordering::Release);
     DETACH_MSG.store(0, Ordering::Release);
@@ -244,7 +251,7 @@ pub unsafe extern "system" fn tray_tap_subclass_proc(
 ) -> LRESULT {
     let _guard = InFlightGuard::enter();
 
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let custom_result = catch_unwind(AssertUnwindSafe(|| -> Option<LRESULT> {
         let detach_msg = DETACH_MSG.load(Ordering::Acquire);
         let is_destroy = msg == WM_DESTROY || msg == WM_NCDESTROY;
         let should_detach = SHUTTING_DOWN.load(Ordering::Acquire)
@@ -256,13 +263,26 @@ pub unsafe extern "system" fn tray_tap_subclass_proc(
                 signal_raw_event(&DESTROY_EVENT_RAW);
             }
             remove_self_subclass(hwnd, uid_subclass);
-            return;
+            return None;
         }
 
         if msg == WM_COPYDATA {
+            if let Some(lresult) = try_answer_copydata_get_rect(
+                lparam,
+                &HOST_PID,
+                &SHUTTING_DOWN,
+                MAX_COPYDATA_INSPECT_LEN,
+            ) {
+                return Some(lresult);
+            }
             observe_wm_copydata(lparam);
         }
+        None
     }));
+
+    if let Ok(Some(ans)) = custom_result {
+        return ans;
+    }
 
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
@@ -366,7 +386,7 @@ fn run_sender_loop(cfg: SenderConfig) {
         explorer_pid: cfg.explorer_pid,
         tray_tid: cfg.tray_tid,
         tray_hwnd: cfg.target_hwnd,
-        dll_abi_flags: ABI_FLAG_DUAL_BG_RGBA | ABI_FLAG_WATCHDOG_ACTIVE,
+        dll_abi_flags: ABI_FLAG_DUAL_BG_RGBA | ABI_FLAG_WATCHDOG_ACTIVE | ABI_FLAG_RECT_ANSWER,
     });
     if let Ok(bytes) = encode_frame(seq, &hello) {
         if !write_all_pipe(&pipe, &bytes) {

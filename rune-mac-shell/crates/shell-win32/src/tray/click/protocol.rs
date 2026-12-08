@@ -241,7 +241,7 @@ fn recent_click_anchor_rects() -> &'static RwLock<HashMap<String, ScreenRectPx>>
     TABLE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn synthesize_click_anchor_rect(
+pub(in crate::tray) fn synthesize_click_anchor_rect(
     anchor_pt_phys: (i32, i32),
     menubar_rect_px: Option<ScreenRectPx>,
     icon_rect_px: Option<ScreenRectPx>,

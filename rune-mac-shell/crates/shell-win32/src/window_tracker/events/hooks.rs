@@ -376,10 +376,13 @@ pub(super) unsafe extern "system" fn win_event_proc(
 
     // Zero-lock atomic fast check for real-time tray hover custom flyout / popup menu preemption.
     maybe_dispatch_tray_hover_win_event(event, pid, hwnd, raw);
-    // Click-triggered MenuBar alignment (armed for 350 ms after a tray click): a single atomic
-    // load while inactive; moves the owner's freshly shown `#32768` menu / popup below the
-    // MenuBar strictly once per HWND (zero-loop).
-    if event == EVENT_SYSTEM_MENUPOPUPSTART || event == EVENT_OBJECT_SHOW {
+    // Click-triggered MenuBar alignment (armed for 1000 ms after a tray click): a single atomic
+    // load while inactive; aligns the owner's freshly shown `#32768` menu / popup beneath the
+    // clicked icon on the clicked monitor (with bounded `LOCATIONCHANGE` re-correction).
+    if matches!(
+        event,
+        EVENT_SYSTEM_MENUPOPUPSTART | EVENT_OBJECT_SHOW | EVENT_OBJECT_LOCATIONCHANGE
+    ) {
         crate::tray::on_tray_menu_align_win_event(event, pid, hwnd);
     }
     if event == EVENT_SYSTEM_MENUPOPUPSTART {
@@ -403,7 +406,8 @@ pub(super) unsafe extern "system" fn win_event_proc(
     // only mark an `AtomicBool` dirty flag when the active foreground window itself changes rect
     // (e.g. `F11` fullscreen toggle), sampled on the main loop with `>= 120 ms` cooldown.
     if event == EVENT_OBJECT_LOCATIONCHANGE {
-        if hwnd == unsafe { GetForegroundWindow() } {
+        if !WINDOW_MOVESIZE_ACTIVE.load(Ordering::Acquire) && hwnd == unsafe { GetForegroundWindow() }
+        {
             FOREGROUND_LOCATION_DIRTY.store(true, Ordering::Release);
         }
         return;

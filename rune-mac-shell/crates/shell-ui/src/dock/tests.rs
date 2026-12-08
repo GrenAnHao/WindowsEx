@@ -364,3 +364,65 @@ fn dock_liquid_glass_spec_matches_symmetric_clear_coat_and_dcomp_frost() {
         assert!((bot.color[0] - expected_c).abs() < 1e-4);
     }
 }
+
+#[test]
+fn dock_tooltip_suppressed_for_multi_window_apps_and_open_dock_popovers() {
+    let mut apps = DockItemState::new_apps_launcher(crate::i18n::UiLocale::EnUs);
+    apps.window_count = 4; // Virtual `rune:apps` keeps its tooltip regardless of window_count.
+    let mut single = DockItemState::new("notes", "Notes");
+    single.is_running = true;
+    single.window_count = 1;
+    let mut multi = DockItemState::new("explorer", "File Explorer");
+    multi.is_running = true;
+    multi.window_count = 2;
+
+    let mut state = DockState::new(
+        vec![apps, single, multi],
+        crate::state::DockCallbacks::default(),
+        (900.0, DOCK_WINDOW_HEIGHT_DIP),
+    );
+    state.snap_fisheye_envelope(1.0);
+    let bounds = state.current_resting_bounds();
+
+    // Slot 0 (`rune:apps`): tooltip stays visible.
+    let cx_apps = bounds.x + dock_slot_center_x(0, 3);
+    state.set_hover_window_x(Some(cx_apps));
+    assert_eq!(state.hovered_index, Some(0));
+    assert!(state.is_tooltip_visible());
+
+    // Slot 1 (single window): tooltip visible; opening any Dock popover hides it cleanly.
+    let cx_single = bounds.x + dock_slot_center_x(1, 3);
+    state.set_hover_window_x(Some(cx_single));
+    assert_eq!(state.hovered_index, Some(1));
+    assert!(state.is_tooltip_visible());
+    assert_eq!(state.tooltip_label(), "Notes");
+
+    assert!(state.set_tooltip_suppressed_by_popover(true));
+    assert!(state.is_tooltip_suppressed_by_popover());
+    assert!(!state.is_tooltip_visible());
+    assert!(!state.set_tooltip_suppressed_by_popover(true));
+
+    assert!(state.set_tooltip_suppressed_by_popover(false));
+    assert!(!state.is_tooltip_suppressed_by_popover());
+    assert!(state.is_tooltip_visible());
+
+    // Slot 2 (multi-window `window_count >= 2`): fisheye stays hovered, tooltip strictly hidden.
+    let cx_multi = bounds.x + dock_slot_center_x(2, 3);
+    state.set_hover_window_x(Some(cx_multi));
+    assert_eq!(state.hovered_index, Some(2));
+    assert!(!state.is_tooltip_visible());
+    assert_eq!(state.tooltip_label(), "");
+
+    // Live window-count transition (single `1` -> multi `2` -> single `1`) updates tooltip in place.
+    state.set_hover_window_x(Some(cx_single));
+    assert!(state.is_tooltip_visible());
+    let mut updated = state.items.clone();
+    updated[1].window_count = 2;
+    state.set_items(updated);
+    assert!(!state.is_tooltip_visible(), "promoting hovered slot to >= 2 windows must hide tooltip");
+
+    let mut reverted = state.items.clone();
+    reverted[1].window_count = 1;
+    state.set_items(reverted);
+    assert!(state.is_tooltip_visible(), "closing down to 1 window restores tooltip");
+}

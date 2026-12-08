@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsWindow, PostMessageW, WM_MOUSEMOVE,
 };
 
+use crate::window_tracker::ScreenRectPx;
 use super::super::core::probe_toolbar_metadata;
 use super::super::enumerate::{
     classify_tray_helper_window_meta, collect_process_windows, probe_notify_icon_hwnd_rect,
@@ -218,6 +219,22 @@ pub fn resolve_tray_hover_owner_context(item: &TrayIconEntry) -> Option<TrayHove
     })
 }
 
+fn publish_hover_rect(hwnd: HWND, effective: &TrayIconEntry, icon_rect_px: Option<ScreenRectPx>) {
+    if let Some(rect) = icon_rect_px.filter(|r| !r.is_empty()) {
+        let rect_hwnd = if effective.hwnd != 0 {
+            effective.hwnd
+        } else {
+            hwnd.0 as isize
+        };
+        super::super::tap_rects::publish_tray_anchor_rect(
+            rect_hwnd,
+            effective.uid,
+            effective.guid.as_deref(),
+            rect,
+        );
+    }
+}
+
 /// Unthrottled `t = 0 ms` forwarding of initial `WM_MOUSEMOVE` to a system tray icon owner `HWND`
 /// upon entering the icon slot, guaranteeing the entry frame is never dropped by a previous icon's
 /// `35 ms` micro-move throttle and resetting stale `LAST_TRAY_POPUP_OPENED` state for the upcoming
@@ -225,10 +242,12 @@ pub fn resolve_tray_hover_owner_context(item: &TrayIconEntry) -> Option<TrayHove
 pub fn forward_tray_hover_move_immediate(
     item: &TrayIconEntry,
     screen_pt_phys: (i32, i32),
+    icon_rect_px: Option<ScreenRectPx>,
 ) -> bool {
     let Some((hwnd, effective, _)) = resolve_tray_hover_target_entry(item) else {
         return false;
     };
+    publish_hover_rect(hwnd, &effective, icon_rect_px);
 
     if let Ok(mut guard) = LAST_TRAY_HOVER.lock() {
         *guard = Some((effective.id.clone(), Instant::now()));
@@ -289,10 +308,12 @@ pub fn forward_tray_hover_open(
     item: &TrayIconEntry,
     cursor_pt_phys: (i32, i32),
     anchor_pt_phys: (i32, i32),
+    icon_rect_px: Option<ScreenRectPx>,
 ) -> bool {
     let Some((hwnd, effective, version_verified)) = resolve_tray_hover_target_entry(item) else {
         return false;
     };
+    publish_hover_rect(hwnd, &effective, icon_rect_px);
 
     if let Ok(mut guard) = LAST_TRAY_HOVER.lock() {
         *guard = Some((effective.id.clone(), Instant::now()));

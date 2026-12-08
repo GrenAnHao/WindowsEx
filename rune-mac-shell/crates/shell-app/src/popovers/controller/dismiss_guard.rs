@@ -231,9 +231,21 @@ impl PopoverController {
     /// Synchronizes `OutsideClickDismissGuard` pause state so MenuBar press/drag states pause
     /// outside-click dismissal while settled MenuBar popovers (`StickyOpen`), `AboutPc`, and Dock
     /// context menus allow immediate outside-click & Escape dismissal.
-    pub fn sync_dismiss_guard_paused(&self, runtime: &ShellRuntime) {
+    pub(crate) fn sync_dismiss_guard_paused(&self, runtime: &ShellRuntime) {
         if let Some(guard) = self.dismiss_guard.as_ref() {
             guard.set_paused(self.should_pause_dismiss_guard(runtime));
+        }
+    }
+
+    pub(crate) fn resume_dismiss_guard_after_sheet(
+        &mut self,
+        runtime: &Arc<ShellRuntime>,
+        self_arc: &Arc<Mutex<PopoverController>>,
+    ) {
+        self.sync_dismiss_guard_paused(runtime);
+        let needs_rearm = self.dismiss_guard.as_ref().is_none_or(|g| g.is_dismissed());
+        if needs_rearm && let Some(target) = self.active_dismiss_target.clone() {
+            self.rearm_dismiss_guard(runtime, self_arc, target);
         }
     }
 
@@ -258,7 +270,7 @@ impl PopoverController {
         }
     }
 
-    pub(super) fn rearm_dismiss_guard(
+    pub(crate) fn rearm_dismiss_guard(
         &mut self,
         runtime: &Arc<ShellRuntime>,
         self_arc: &Arc<Mutex<PopoverController>>,

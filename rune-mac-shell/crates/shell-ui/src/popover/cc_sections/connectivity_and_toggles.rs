@@ -1,4 +1,7 @@
-use rune::{Color, Drag, El, Icon, Spring, TextStyle, Transition, Tx, WheelEvent, col, el, icon, memo, row, text};
+use rune::{
+    Color, Drag, El, Icon, Spring, TextStyle, Transition, Tx, WheelEvent, col, el, icon, memo,
+    row, text,
+};
 
 use crate::colors::{
     popover_card_press_energize_border, popover_card_press_energize_fill,
@@ -16,9 +19,9 @@ use crate::tokens::{
 };
 
 use super::super::icons::{
-    BLUETOOTH_ICON, CC_CHEVRON_DOWN_ICON, CC_ENERGY_SAVER_ICON, CC_NIGHT_SHIFT_ICON,
-    DESKTOP_TOGGLE_ICON, DND_MOON_ICON, DOCK_TOGGLE_ICON, ETHERNET_RJ45_ICON, REDUCE_MOTION_ICON,
-    wifi_signal_icon_for_bars,
+    BLUETOOTH_ICON, CC_CHEVRON_DOWN_ICON, CC_CHEVRON_RIGHT_ICON, CC_ENERGY_SAVER_ICON,
+    CC_NIGHT_SHIFT_ICON, CC_STAGE_MANAGER_ICON, DESKTOP_TOGGLE_ICON, DND_MOON_ICON,
+    DOCK_TOGGLE_ICON, ETHERNET_RJ45_ICON, REDUCE_MOTION_ICON, wifi_signal_icon_for_bars,
 };
 use super::super::model::{
     ControlCenterHitZone, ControlCenterSheetKind, ControlCenterState, PopoverContent, PopoverState,
@@ -626,36 +629,188 @@ pub(super) fn build_bento_row2(cc: &ControlCenterState, ctx: &CcThemeContext) ->
         .child(energy_saver_btn)
 }
 
+fn build_stage_manager_bento_tile(
+    sm_on: bool,
+    width_dip: f32,
+    cc: &ControlCenterState,
+    ctx: &CcThemeContext,
+) -> El {
+    let strings = cc.locale.strings();
+    let toggle_spring = if ctx.reduce_motion {
+        Spring::NONE
+    } else {
+        SPRING_CC_TOGGLE_FILL
+    };
+    let active_border = if sm_on { Color::WHITE.alpha(0.18) } else { Color::WHITE.alpha(0.08) };
+    let medallion_fill = if sm_on { ctx.medallion_blue } else { ctx.medallion_off };
+    let medallion_hover = if ctx.lock_other_controls || ctx.sheet_open {
+        medallion_fill
+    } else if sm_on {
+        ctx.medallion_blue.mix(Color::WHITE, 0.16)
+    } else {
+        palette::circle_hover_inactive_fill(ctx.dark)
+    };
+    let expand_hover = if ctx.lock_other_controls || ctx.sheet_open {
+        Color::TRANSPARENT
+    } else {
+        ctx.hover_bg
+    };
+
+    let medallion_btn = el()
+        .key("cc-stage-circle-toggle")
+        .role("button")
+        .label(strings.cc_stage_manager)
+        .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
+        .radius(CC_MEDALLION_SIZE_DIP * 0.5)
+        .center()
+        .fill(medallion_fill)
+        .hover(medallion_hover)
+        .border(1.0, active_border)
+        .motion(toggle_spring)
+        .hit()
+        .on_press(|state: &mut PopoverState| {
+            if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                return;
+            }
+            if let PopoverContent::ControlCenter(inner) = &mut state.content
+                && let Some(ref mut sm) = inner.stage_manager
+            {
+                sm.enabled = !sm.enabled;
+            }
+            if let Some(cb) = &state.callbacks.on_toggle_stage_manager {
+                cb();
+            }
+        })
+        .child(icon(&CC_STAGE_MANAGER_ICON, 14.0).motion(Spring::NONE).color(
+            if sm_on || ctx.dark {
+                Color::WHITE.alpha(0.96)
+            } else {
+                ctx.primary
+            },
+        ));
+
+    let expand_zone = row()
+        .key("cc-stage-expand-zone")
+        .role("button")
+        .label(strings.cc_stage_manager_options)
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .center_y()
+        .gap(2.0)
+        .radius(8.0)
+        .hover(expand_hover)
+        .hit()
+        .on_press_tx(|state: &mut PopoverState, tx: &mut Tx| {
+            if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                return;
+            }
+            state.open_cc_floating_sheet(ControlCenterSheetKind::StageManager, Some(tx));
+        })
+        .child(
+            col()
+                .gap(1.5)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(strings.cc_stage_manager)
+                        .motion(Spring::NONE)
+                        .font(TextStyle::new(CC_TOGGLE_TITLE_FONT_SIZE_DIP, 620.0))
+                        .color(ctx.primary)
+                        .truncate(),
+                )
+                .child(
+                    text(if sm_on { strings.cc_on } else { strings.cc_off })
+                        .motion(Spring::NONE)
+                        .font(TextStyle::new(CC_TOGGLE_SUBTITLE_FONT_SIZE_DIP, 480.0))
+                        .color(if sm_on { ctx.secondary } else { ctx.muted })
+                        .truncate(),
+                ),
+        )
+        .child(icon(&CC_CHEVRON_RIGHT_ICON, 10.0).motion(Spring::NONE).color(ctx.muted));
+
+    bento_card_frame(
+        row()
+            .key("cc-toggle-stage-manager")
+            .w(width_dip)
+            .h(CC_TOGGLE_CARD_HEIGHT_DIP)
+            .px(CC_TOGGLE_PAD_X_DIP - 1.0)
+            .gap(CC_TOGGLE_GAP_DIP - 1.0)
+            .center_y()
+            .radius(CC_MODULE_RADIUS_DIP)
+            .continuous_corners()
+            .fill(if sm_on { ctx.card_active_bg } else { ctx.card_bg })
+            .motion(toggle_spring),
+        ctx.dark,
+        sm_on,
+        ctx.reduce_transparency,
+    )
+    .child(medallion_btn)
+    .child(expand_zone)
+}
+
+fn build_night_light_card(
+    nl_on: bool,
+    width_dip: f32,
+    cc: &ControlCenterState,
+    ctx: &CcThemeContext,
+) -> El {
+    let strings = cc.locale.strings();
+    render_bento_toggle_card(
+        "cc-toggle-night-light",
+        strings.cc_night_light,
+        if nl_on { strings.cc_on } else { strings.cc_off },
+        nl_on,
+        &CC_NIGHT_SHIFT_ICON,
+        ctx,
+    )
+    .w(width_dip)
+    .role("switch")
+    .label(strings.cc_night_light)
+    .on_press(|state: &mut PopoverState| {
+        if state.active_slider_drag || state.active_floating_sheet.is_some() {
+            return;
+        }
+        if let PopoverContent::ControlCenter(inner) = &mut state.content
+            && let Some(cur) = inner.night_light_enabled
+        {
+            inner.night_light_enabled = Some(!cur);
+        }
+        if let Some(cb) = &state.callbacks.on_toggle_night_light {
+            cb();
+        }
+    })
+}
+
 pub(super) fn build_night_light_row(
     cc: &ControlCenterState,
     ctx: &CcThemeContext,
 ) -> Option<El> {
-    let strings = cc.locale.strings();
-    cc.night_light_enabled.map(|nl_on| {
-        memo("cc-toggle-night-light", (ctx.tile_ver, nl_on), || {
-            let full_w = CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0;
-            render_bento_toggle_card(
-                "cc-toggle-night-light",
-                strings.cc_night_light,
-                if nl_on { strings.cc_on } else { strings.cc_off },
-                nl_on,
-                &CC_NIGHT_SHIFT_ICON,
-                ctx,
-            )
-            .w(full_w)
-            .on_press(|state: &mut PopoverState| {
-                if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                    return;
-                }
-                if let PopoverContent::ControlCenter(inner) = &mut state.content
-                    && let Some(cur) = inner.night_light_enabled
-                {
-                    inner.night_light_enabled = Some(!cur);
-                }
-                if let Some(cb) = &state.callbacks.on_toggle_night_light {
-                    cb();
-                }
-            })
-        })
-    })
+    let full_w = CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0;
+    let sm_on_opt = cc.stage_manager.as_ref().map(|s| s.enabled);
+
+    match (cc.night_light_enabled, sm_on_opt) {
+        (None, None) => None,
+        (Some(nl_on), None) => Some(memo("cc-toggle-night-light", (ctx.tile_ver, nl_on), || {
+            build_night_light_card(nl_on, full_w, cc, ctx)
+        })),
+        (None, Some(sm_on)) => Some(memo("cc-toggle-stage-manager-row", (ctx.tile_ver, sm_on), || {
+            build_stage_manager_bento_tile(sm_on, full_w, cc, ctx)
+        })),
+        (Some(nl_on), Some(sm_on)) => Some(memo(
+            "cc-bento-row-nl-stage",
+            (ctx.tile_ver, nl_on, sm_on),
+            || {
+                let nl_card = build_night_light_card(nl_on, CC_BENTO_COL_W_DIP, cc, ctx);
+                let sm_card = build_stage_manager_bento_tile(sm_on, CC_BENTO_COL_W_DIP, cc, ctx);
+                row()
+                    .key("cc-bento-row-nl-stage")
+                    .w_full()
+                    .h(CC_TOGGLE_CARD_HEIGHT_DIP)
+                    .gap(CC_GAP_DIP)
+                    .child(nl_card)
+                    .child(sm_card)
+            },
+        )),
+    }
 }

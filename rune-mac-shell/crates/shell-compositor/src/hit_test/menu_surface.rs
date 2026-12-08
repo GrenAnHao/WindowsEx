@@ -1,14 +1,9 @@
-use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, RwLock, TryLockError};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture,
-};
-use windows::Win32::UI::Input::{
-    RAWINPUTDEVICE,
-    RIDEV_INPUTSINK, RegisterRawInputDevices,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -423,9 +418,9 @@ impl MenuSurfaceSubclass {
         post_wm_app_state_updated(self.hwnd.0 as isize, &self.state.state_update_pending)
     }
 
-    /// Registers lightweight `WM_INPUT` (`RIDEV_INPUTSINK`) relative mouse motion tracking on
-    /// this HWND so the background Dock migration controller can observe downward push effort at
-    /// exposed bottom monitor edges. Safe no-op if OS registration declines.
+    /// Registers lightweight `WM_INPUT` (`RIDEV_INPUTSINK`) relative mouse motion tracking via
+    /// the process-wide singleton [`crate::raw_mouse_hub`] so multiple subsystems never compete
+    /// for `(0x01, 0x02)` registration. Safe no-op if OS registration declines.
     pub fn enable_raw_mouse_input(&self) -> bool {
         if self.state.raw_input_registered.load(Ordering::Acquire) {
             return true;
@@ -433,15 +428,7 @@ impl MenuSurfaceSubclass {
         if unsafe { !IsWindow(Some(self.hwnd)).as_bool() } {
             return false;
         }
-        let dev = RAWINPUTDEVICE {
-            usUsagePage: 0x01,
-            usUsage: 0x02,
-            dwFlags: RIDEV_INPUTSINK,
-            hwndTarget: self.hwnd,
-        };
-        let ok = unsafe {
-            RegisterRawInputDevices(&[dev], size_of::<RAWINPUTDEVICE>() as u32).is_ok()
-        };
+        let ok = crate::raw_mouse_hub::ensure_raw_mouse_hub_started();
         if ok {
             self.state
                 .raw_input_registered
@@ -453,13 +440,13 @@ impl MenuSurfaceSubclass {
     /// Returns a lock-free atomic handle accumulating positive downward relative mouse deltas
     /// (`lLastY > 0`) for cross-monitor Dock push acceleration.
     pub fn raw_mouse_dy_handle(&self) -> Arc<AtomicI32> {
-        Arc::clone(&self.state.raw_mouse_dy_px)
+        crate::raw_mouse_hub::raw_mouse_dy_handle()
     }
 
     /// Returns a lock-free atomic handle tracking whether the latest `WM_INPUT` pointer packet
     /// carried `MOUSE_MOVE_ABSOLUTE` (e.g. RDP, tablet, or touchscreen absolute pointing).
     pub fn raw_mouse_is_absolute_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.state.raw_mouse_is_absolute)
+        crate::raw_mouse_hub::raw_mouse_is_absolute_handle()
     }
 
     /// Explicitly acquires Win32 mouse capture (`SetCapture`) for the bound HWND during an active

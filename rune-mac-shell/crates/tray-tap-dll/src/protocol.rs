@@ -5,6 +5,8 @@
 pub const ACTIVE_SHM_NAME: &str = r"Local\RuneMacShellTrayTapActive";
 /// Named file mapping prefix for per-host configuration (`Local\RuneMacShellTrayTapCfg_<pid>`).
 pub const CONFIG_SHM_PREFIX: &str = r"Local\RuneMacShellTrayTapCfg_";
+/// Named file mapping prefix for per-host anchor rect table (`Local\RuneMacShellTrayTapRects_<pid>`).
+pub const RECTS_SHM_PREFIX: &str = r"Local\RuneMacShellTrayTapRects_";
 /// Registered window message used by Watchdog to detach the subclass on `Shell_TrayWnd`'s thread.
 pub const DETACH_WINDOW_MSG_NAME: &str = "RuneMacShell.TrayTap.Detach.v1";
 
@@ -12,6 +14,8 @@ pub const DETACH_WINDOW_MSG_NAME: &str = "RuneMacShell.TrayTap.Detach.v1";
 pub const ACTIVE_MAGIC: u32 = u32::from_le_bytes(*b"RTPA");
 /// Shared memory magic for `TrayTapSharedConfig` (`"RTPC"` LE = `0x4350_5452`).
 pub const CONFIG_MAGIC: u32 = u32::from_le_bytes(*b"RTPC");
+/// Shared memory magic for `TrayTapRectTable` (`"RTPR"` LE = `0x5250_5452`).
+pub const RECTS_MAGIC: u32 = u32::from_le_bytes(*b"RTPR");
 /// Shared memory schema version.
 pub const SHM_VERSION: u32 = 1;
 
@@ -19,6 +23,10 @@ pub const SHM_VERSION: u32 = 1;
 pub const TRAY_TAP_ACTIVE_SIZE: usize = 32;
 /// Exact size of [`TrayTapSharedConfig`] in bytes.
 pub const TRAY_TAP_CONFIG_SIZE: usize = 536;
+/// Maximum tray anchor rect entries cached in the `RTPR` table.
+pub const MAX_RECT_ENTRIES: usize = 32;
+/// Exact size of [`TrayTapRectTable`] in bytes (`16 + 32 * 48`).
+pub const TRAY_TAP_RECTS_SIZE: usize = 16 + MAX_RECT_ENTRIES * 48;
 
 /// `WM_COPYDATA (dwData == 1)` `SHELLTRAYDATA` magic value on Windows 11.
 pub const SHELL_TRAY_MAGIC: u32 = 0x3475_3423;
@@ -70,6 +78,8 @@ pub const MAX_ICON_RGBA_LEN: usize = (MAX_ICON_DIM as usize) * (MAX_ICON_DIM as 
 pub const ABI_FLAG_DUAL_BG_RGBA: u32 = 1 << 0;
 /// `Hello::dll_abi_flags` bit 1: deterministic Watchdog self-unload active.
 pub const ABI_FLAG_WATCHDOG_ACTIVE: u32 = 1 << 1;
+/// `Hello::dll_abi_flags` bit 2: subclass answers `WM_COPYDATA (dwData == 3)` rect queries.
+pub const ABI_FLAG_RECT_ANSWER: u32 = 1 << 2;
 
 /// Shared memory active pointer block (`Local\RuneMacShellTrayTapActive`, 32 bytes).
 #[repr(C)]
@@ -202,6 +212,11 @@ pub fn encode_wide_nul(s: &str) -> Vec<u16> {
 /// Formats `Local\RuneMacShellTrayTapCfg_<host_pid>` as a NUL-terminated UTF-16 vector.
 pub fn format_config_shm_name_wide_nul(host_pid: u32) -> Vec<u16> {
     encode_wide_nul(&format!("{CONFIG_SHM_PREFIX}{host_pid}"))
+}
+
+/// Formats `Local\RuneMacShellTrayTapRects_<host_pid>` as a NUL-terminated UTF-16 vector.
+pub fn format_rects_shm_name_wide_nul(host_pid: u32) -> Vec<u16> {
+    encode_wide_nul(&format!("{RECTS_SHM_PREFIX}{host_pid}"))
 }
 
 fn extract_wide_nul(buf: &[u16]) -> Vec<u16> {

@@ -260,3 +260,40 @@ fn ipc_decoder_rejects_malformed_oversized_and_trailing_frames() {
         })
     );
 }
+
+#[test]
+fn rtpr_rect_table_structs_match_byte_exact_layout_and_name() {
+    assert_eq!(std::mem::size_of::<TrayTapRectEntry>(), 48);
+    assert_eq!(std::mem::size_of::<TrayTapRectTable>(), 1552);
+    assert_eq!(TRAY_TAP_MAX_RECTS, 32);
+    assert_eq!(TRAY_TAP_RECTS_MAGIC, u32::from_le_bytes(*b"RTPR"));
+    assert_eq!(TAP_ABI_FLAG_RECT_ANSWER, 0x4);
+    assert_eq!(
+        std::mem::offset_of!(TrayTapRectEntry, hwnd),
+        0
+    );
+    assert_eq!(
+        std::mem::offset_of!(TrayTapRectEntry, uid),
+        8
+    );
+    assert_eq!(
+        std::mem::offset_of!(TrayTapRectEntry, has_guid),
+        12
+    );
+    assert_eq!(
+        std::mem::offset_of!(TrayTapRectEntry, guid),
+        16
+    );
+    assert_eq!(
+        std::mem::offset_of!(TrayTapRectEntry, left),
+        32
+    );
+    assert_eq!(
+        std::mem::offset_of!(TrayTapRectTable, entries),
+        16
+    );
+    assert_eq!(
+        tray_tap_rects_shm_name(12345),
+        r"Local\RuneMacShellTrayTapRects_12345"
+    );
+}

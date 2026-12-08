@@ -26,7 +26,7 @@ use super::client_types::{MAX_WAIT_HANDLES, TRAY_TAP_PIPE_INBOUND_BUFFER_BYTES};
 use super::shm_and_owners::OwnerProcessTracker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PipeWaitOutcome {
+pub(in crate::tray) enum PipeWaitOutcome {
     Ready,
     Stopped,
     TimedOut,
@@ -41,7 +41,7 @@ pub(super) enum PipeReadError {
     IoFailed,
 }
 
-pub(super) fn create_manual_reset_event(name: Option<&str>) -> Option<OwnedHandle> {
+pub(in crate::tray) fn create_manual_reset_event(name: Option<&str>) -> Option<OwnedHandle> {
     let raw = match name {
         Some(n) => {
             let wide = HSTRING::from(n);
@@ -94,7 +94,7 @@ pub(super) fn start_overlapped_connect(
     }
 }
 
-pub(super) fn cancel_and_drain_overlapped(pipe: HANDLE, ov: &OVERLAPPED) {
+pub(in crate::tray) fn cancel_and_drain_overlapped(pipe: HANDLE, ov: &OVERLAPPED) {
     unsafe {
         let _ = CancelIoEx(pipe, Some(ov));
         let mut transferred: u32 = 0;
@@ -102,7 +102,7 @@ pub(super) fn cancel_and_drain_overlapped(pipe: HANDLE, ov: &OVERLAPPED) {
     }
 }
 
-pub(super) fn wait_for_overlapped_connect(
+pub(in crate::tray) fn wait_for_overlapped_connect(
     pipe: HANDLE,
     io_event: HANDLE,
     stop_event: HANDLE,
@@ -121,6 +121,12 @@ pub(super) fn wait_for_overlapped_connect(
         if unsafe { GetOverlappedResult(pipe, ov, &mut transferred, false) }.is_ok() {
             PipeWaitOutcome::Ready
         } else {
+            let err = unsafe { GetLastError() };
+            crate::logger::log_warn(format!(
+                "tray-tap: GetOverlappedResult failed after io_event (win32_err={})",
+                err.0
+            ));
+            cancel_and_drain_overlapped(pipe, ov);
             PipeWaitOutcome::Failed
         }
     } else if wait == WAIT_TIMEOUT {

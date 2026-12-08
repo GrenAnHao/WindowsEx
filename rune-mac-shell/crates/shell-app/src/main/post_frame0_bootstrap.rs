@@ -267,6 +267,13 @@ fn start_cycle_and_winx_hotkeys(ctx: &BootstrapContext, services_arc: &Arc<Mutex
             }
         }
     }
+
+    super::stage_bootstrap::start_stage_manager_and_hotkey(
+        &ctx.stop_boot,
+        &ctx.rt_boot,
+        &ctx.pop_boot,
+        services_arc,
+    );
 }
 
 fn start_recycle_workarea_and_wallpaper(ctx: &BootstrapContext) {
@@ -867,10 +874,16 @@ fn start_genie_services(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
                 svc._genie_actor = Some(guard);
             }
             let rt_genie = Arc::clone(&ctx.rt_boot);
-            match GenieMinimizeHook::start_with_disabled_flag(
+            match GenieMinimizeHook::start_without_mouse_ll(
                 Arc::clone(&anim_disabled_flag),
                 move |trigger| {
                     if rt_genie.are_window_animations_disabled() {
+                        return;
+                    }
+                    if rt_genie
+                        .stage_manager_handle()
+                        .is_some_and(|sm| sm.is_enabled_and_manages(trigger.hwnd))
+                    {
                         return;
                     }
                     // An explicit Dock / menu Genie session already owns this window.
@@ -893,15 +906,27 @@ fn start_genie_services(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
                     );
                 },
             ) {
-                Ok(hook) => {
+                Ok((hook, feed)) => {
+                    let sub = shell_compositor::subscribe_raw_mouse_buttons(Arc::new(
+                        move |btn_flags, pt| {
+                            if (btn_flags & shell_compositor::RI_MOUSE_LEFT_BUTTON_DOWN_FLAG) != 0 {
+                                feed.notify_left_button(true, pt.0, pt.1);
+                            } else if (btn_flags & shell_compositor::RI_MOUSE_LEFT_BUTTON_UP_FLAG)
+                                != 0
+                            {
+                                feed.notify_left_button(false, pt.0, pt.1);
+                            }
+                        },
+                    ));
                     if !ctx.stop_boot.load(Ordering::Acquire)
                         && let Ok(mut svc) = services_arc.lock()
                     {
                         svc._genie_hook = Some(hook);
+                        svc._genie_raw_mouse_sub = Some(sub);
                     }
                 }
                 Err(err) => {
-                    eprintln!("[shell-app] GenieMinimizeHook::start failed: {err}");
+                    eprintln!("[shell-app] GenieMinimizeHook::start_without_mouse_ll failed: {err}");
                 }
             }
         }

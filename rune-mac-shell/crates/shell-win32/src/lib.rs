@@ -114,7 +114,7 @@ pub use explorer_guard::{
     is_workarea_update_in_progress, parse_hotkey_spec, query_all_monitor_workareas,
     query_monitor_workarea, query_primary_workarea, refresh_maximized_windows,
     refresh_maximized_windows_on_monitor, register_appbar_hwnd, register_escape_hotkey,
-    restore_desktop_environment_now, restore_original_tray_state, restore_original_workarea,
+    register_extra_emergency_restore_hook, restore_desktop_environment_now, restore_original_tray_state, restore_original_workarea,
     sanitize_captured_monitor_workarea, shell_owner_pid, signal_previous_shell_instance,
     trim_process_working_set, unregister_appbar_hwnd, unregister_escape_hotkey,
 };
@@ -145,11 +145,11 @@ pub use genie_fsm::{
     window_snapshot_dead_sample_counts,
 };
 pub use genie_hook::{
-    GenieMinimizeHook, GenieMinimizeTrigger, GenieSnapshotCache, WindowBgraSnapshot,
-    bgra_to_rgba_bytes, capture_window_bgra, capture_window_rgba_thumbnail,
-    downscale_bgra_to_rgba_thumbnail, is_live_window, query_resting_normal_rect_px,
-    query_window_normal_rect_px, query_window_restore_rect, restore_system_minimize_animation,
-    rgba_to_bgra_opaque, suppress_system_minimize_animation,
+    GenieMinimizeHook, GenieMinimizeTrigger, GenieRawMouseFeed, GenieSnapshotCache,
+    LowLevelMouseHook, WindowBgraSnapshot, bgra_to_rgba_bytes, capture_window_bgra,
+    capture_window_rgba_thumbnail, downscale_bgra_to_rgba_thumbnail, is_live_window,
+    query_resting_normal_rect_px, query_window_normal_rect_px, query_window_restore_rect,
+    restore_system_minimize_animation, rgba_to_bgra_opaque, suppress_system_minimize_animation,
 };
 pub use icon_cache::{
     AsyncDockIconLoader, DiskIconCache, DockIconLookup, DockIconReady, DockIconReadyKind,
@@ -212,9 +212,9 @@ pub use raii::{
     DirChangeWatcher, OwnedCoTaskMemPtr, OwnedCoTaskMemPwstr, OwnedCompatDc, OwnedHBitmap,
     OwnedHGlobal, OwnedHIcon, OwnedHandle, OwnedIconInfo, OwnedLibrary, OwnedLocalPwstr, OwnedPidl,
     OwnedScreenDc, OwnedStgMedium, OwnedWlanHandle, ProcessResourceSnapshot, RemoteAllocGuard,
-    SelectedGdiObject, WlanMemoryGuard, WtsProcessEntry, enumerate_wts_processes,
-    get_gui_resource_counts, get_process_handle_count, get_process_memory_bytes,
-    get_process_resource_snapshot, is_current_process_elevated,
+    SelectedGdiObject, WlanMemoryGuard, WtsProcessEntry, apply_window_rect_region,
+    enumerate_wts_processes, get_gui_resource_counts, get_process_handle_count,
+    get_process_memory_bytes, get_process_resource_snapshot, is_current_process_elevated,
 };
 pub use tray::{
     AWT_TRAY_CALLBACK_MSG, BLANK_FRAME_HASH, CHROMIUM_TRAY_CALLBACK_MSG, CLSID_TRAY_NOTIFY,
@@ -256,15 +256,17 @@ pub use tray_popup_detector::{
     DetectedExternalPopup, EXTERNAL_POPUP_MIN_EXTENT_PX,
     EXTERNAL_POPUP_REENTER_ABOVE_MENUBAR_TOL_DIP, EXTERNAL_POPUP_REENTER_BELOW_MENUBAR_MAX_DIP,
     EXTERNAL_POPUP_RELOCATED_MAX_DIST_DIP, ExternalPopupMatchKind, ExternalTrayPopupDetector,
-    HoverGeoContext, TRAY_HOVER_MOVE_THROTTLE_MS, TRAY_HOVER_NIN_POPUPOPEN_DELAY_MS,
-    TRAY_POPUP_WS_EX_APPWINDOW, TRAY_POPUP_WS_EX_NOACTIVATE, TRAY_POPUP_WS_EX_TOOLWINDOW,
-    TRAY_CLICK_MENU_ALIGN_GAP_PX, TRAY_CLICK_MENU_ALIGN_MAX_WIDTH_DIP,
-    TRAY_CLICK_MENU_ALIGN_WINDOW_MS, TRAY_POPUP_WS_POPUP, TRAY_TOOLTIP_COLD_DELAY_MS,
+    HoverGeoContext, TRAY_CLICK_MENU_ALIGN_GAP_PX, TRAY_CLICK_MENU_ALIGN_MAX_MOVES_PER_HWND,
+    TRAY_CLICK_MENU_ALIGN_MAX_WIDTH_DIP, TRAY_CLICK_MENU_ALIGN_RECORRECT_WINDOW_MS,
+    TRAY_CLICK_MENU_ALIGN_TOLERANCE_PX, TRAY_CLICK_MENU_ALIGN_WINDOW_MS,
+    TRAY_HOVER_MOVE_THROTTLE_MS, TRAY_HOVER_NIN_POPUPOPEN_DELAY_MS,
+    TRAY_POPUP_WS_CAPTION_OR_THICKFRAME, TRAY_POPUP_WS_EX_APPWINDOW, TRAY_POPUP_WS_EX_NOACTIVATE,
+    TRAY_POPUP_WS_EX_TOOLWINDOW, TRAY_POPUP_WS_POPUP, TRAY_TOOLTIP_COLD_DELAY_MS,
     TRAY_TOOLTIP_KNOWN_FLYOUT_DELAY_MS, TRAY_TOOLTIP_SWITCH_DELAY_MS, TopLevelWindowInfo,
     TrayHoverEnterInput, TrayHoverProtocolAction, TrayHoverProtocolFsm, TrayHoverTimingConfig,
     TrayMenuAlignEvent, TrayMenuAlignMove, TrayMenuMenubarAlignFsm, WINEVENT_OBJECT_LOCATIONCHANGE,
-    WINEVENT_OBJECT_SHOW, WINEVENT_SYSTEM_MENUPOPUPSTART, is_tray_menu_align_candidate,
-    snapshot_tray_top_level_windows,
+    WINEVENT_OBJECT_SHOW, WINEVENT_SYSTEM_MENUPOPUPSTART, compute_tray_popup_anchor_origin,
+    is_tray_menu_align_candidate, snapshot_tray_top_level_windows,
 };
 pub use window_tracker::{
     CoalescedWinEventBatch, CycleWindowCandidate, DEFAULT_WINDOW_RESIZE_MAX_MS,
