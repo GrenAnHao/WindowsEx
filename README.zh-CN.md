@@ -27,11 +27,11 @@
 - **100% 对标苹果官方设计规范**：严格依据 [APPLE_LIQUID_GLASS_SPEC.md](docs/APPLE_LIQUID_GLASS_SPEC.md) 与 [MACOS_DESIGN_BASELINE.md](docs/MACOS_DESIGN_BASELINE.md) 打造——区分 `Clear` / `Regular` / `Spotlight` 三级材质、`-135°` 顶光微边、同心圆角秩序、Frame-0 预合成与单采样域模糊（严禁双层模糊浑浊叠加）。
 - **纯粹 Rust 与 GPU 硬件加速极致性能**：视图层 `shell-ui` 全量启用 `#![forbid(unsafe_code)]` 且零 `windows*` 依赖；基于 DirectComposition `HostBackdrop` 合成器与 `wgpu`（DirectX 12）`WGSL` + 预编译 `DXBC` 光学着色器，配合可随时反向打断的临界阻尼物理弹簧，实现原生 60fps 丝滑响应。
 - **Liquid Glass MenuBar 与 Dock**：顶部 28 DIP 菜单栏（含 AppBar 工作区预留、实时系统托盘与窗口/工作区操作菜单）；底部悬浮 Dock 支持高斯放大动画、神奇灯最小化/恢复动效、多窗口缩略图预览条、智能自动隐藏、全屏窗口避让与图标拖拽固定/重排。
-- **控制中心与毛玻璃浮层**：Sequoia Bento 风格控制中心（音量、屏幕亮度、Wi-Fi、有线网卡与 `TUN` 代理状态抽屉、蓝牙、GSMTC 媒体播放控制、勿扰模式、CPU/内存实时监控与 `中文 | EN` 切换），以及下拉菜单、Window Fan、下载堆叠面板。
+- **控制中心与毛玻璃浮层**：Sequoia Bento 风格控制中心（音量、屏幕亮度、Wi-Fi、有线网卡与 `TUN` 代理状态抽屉、蓝牙、GSMTC 媒体播放控制、勿扰模式、台前调度、CPU/内存实时监控与 `简 | 台 | 港 | EN` 切换），以及下拉菜单、Window Fan、下载堆叠面板。
 - **Spotlight 搜索与启动台**：`Alt + Space` 全局呼出聚焦搜索（实时应用/窗口检索与内联表达式计算），支持全屏网格启动台（Launchpad / Apps Launcher）。
 - **WPN 系统通知接管与横幅**：低开销监听 Windows 推送通知（WPN）事件与 `wpndatabase.db` 增量读取，提供 Liquid Glass 悬浮通知横幅与分组通知中心。
 - **多显示器与混合 DPI 支持**：支持副屏独立菜单栏、Dock 跨屏动态迁移、负坐标显示器以及 Per-Monitor DPI v2。
-- **无障碍与双语本地化**：完整响应 Windows「降低透明度」与「减弱动态效果」系统设置、亮/暗主题自适应，以及中文（`zh-CN`）/ 英文（`en-US`）无缝切换。
+- **无障碍与多语言国际化**：完整响应 Windows「降低透明度」与「减弱动态效果」系统设置、亮/暗主题自适应、Windows MUI 首选语言协商，并支持简体中文（`zh-CN`）、台湾繁体（`zh-TW`）、香港繁体（`zh-HK`）与英文（`en-US`）即时切换。
 - **安全可逆的 `ExplorerGuard`**：不结束 `explorer.exe`、不篡改 `Winlogon` 注册表，随时可一键无残留还原系统原生状态。
 
 ## 实机演示

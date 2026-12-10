@@ -4,6 +4,28 @@ All notable changes to **WindowsEx (`rune-mac-shell`)** are documented in this f
 
 ---
 
+## [v0.1.4] - 2026-12-10
+
+### 3D 台前调度（Stage Manager）与控制中心交互升级
+- **Stage Manager 3D 系统**：
+  - 新增 3D 台前调度侧边栏与多种展开模式（默认横向平铺 / 原生微动 / 3D 扇形），提供 Apple / 灵动 / 柔顺三套物理弹簧预设；
+  - 实现 1:1 角标聚类分离、单窗抽出与原组回流、物理抬升与半透明轮廓高亮、DirectComposition 合成与 WGC 实时缩略图，以及基于 `WM_INPUT` 的低延迟拖拽协同；
+  - 控制中心新增「台前调度」双热区磁贴与二级配置浮窗，并统一为整条卡片悬停高亮（与顶部连接行体验一致）。
+
+### 多语言国际化与 BCP 47 / MUI 标准化
+- **繁体中文完整支持**：新增台湾繁体（`zh-TW`）与香港繁体（`zh-HK`）全量界面文案与日期时间格式，控制中心底部升级为 `简 | 台 | 港 | EN` 四段切换器。
+- **BCP 47 + RFC 4647 + Windows MUI**：规范 `UiLocale` / `SystemLocale` / `settings.json` / CLI 为标准 BCP 47 标签（`zh-CN`、`zh-TW`、`zh-HK`、`en-US`）并兼容历史短码与地区扩展标签；接入 `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)` 首选语言列表协商；并将分散文案与格式化统一收口至 `shell-ui::i18n`。
+
+### 浮窗预览、动画稳定与架构治理
+- **多窗口扇形预览与电池弹窗**：新增 Dock 多窗口扇形浮动预览卡（Window Fan）与菜单栏电池功耗详情弹窗。
+- **体验与稳定性修复**：消除 Genie 最小化/还原末端闪烁、优化 Close-to-Tray 应用唤醒与托盘位置同步，并修复副屏退出后残留空白与原生任务栏恢复问题。
+- **源码模块化与自动化 Lint**：完成全工作区源码结构拆分，完善 `architecture_lints` 大小预算与架构红线门禁。
+
+### 发版产物
+- GitHub Releases 提供 `WindowsEx-v0.1.4-win64.zip`、`WindowsEx-v0.1.4-win64.exe`、固定链接 `WindowsEx-win64.zip` / `WindowsEx-win64.exe` 及 `SHA256SUMS.txt`。
+
+---
+
 ## [v0.1.3] - 2026-12-07
 
 ### 动画曲线与观感优化（Genie Window Minimize / Restore）
