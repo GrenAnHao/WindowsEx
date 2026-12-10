@@ -294,6 +294,7 @@ pub fn format_bluetooth_subtitle(cc: &ControlCenterState) -> String {
             if let Some(raw) = cc.bluetooth_name.as_deref().map(str::trim)
                 && !raw.is_empty()
                 && raw != "蓝牙"
+                && raw != "藍牙"
                 && !raw.eq_ignore_ascii_case("bluetooth")
                 && !raw.to_ascii_lowercase().contains("generic bluetooth")
             {

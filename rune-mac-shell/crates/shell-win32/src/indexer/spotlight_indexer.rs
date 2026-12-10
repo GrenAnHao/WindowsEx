@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,12 +11,12 @@ use windows::Win32::UI::Shell::{
 
 use crate::is_process_shutting_down;
 use crate::window_tracker::{
-    DockAppEntry, RunningWindowInfo, detect_system_locale_is_zh, normalize_path_key,
+    DockAppEntry, RunningWindowInfo, SystemLocale, detect_system_locale, normalize_path_key,
 };
 
 use super::categories::{AppCategory, SpotlightEntry};
 use super::ranking::{
-    filter_and_rank_apps, rank_spotlight_results_localized, sort_apps_for_display,
+    filter_and_rank_apps, rank_spotlight_results_for_locale, sort_apps_for_display,
 };
 use super::roots::{AppScanRoot, DeferredScanSignal, resolve_known_folder_path};
 use super::scanner::run_background_shortcut_scan;
@@ -39,7 +39,7 @@ pub struct SpotlightIndexer {
     scan_scheduled: Arc<AtomicBool>,
     scan_started: Arc<AtomicBool>,
     deferred_signal: Arc<(Mutex<DeferredScanSignal>, Condvar)>,
-    locale_is_zh: Arc<AtomicBool>,
+    locale_code: Arc<AtomicU8>,
 }
 
 impl SpotlightIndexer {
@@ -138,7 +138,7 @@ impl SpotlightIndexer {
             scan_scheduled: Arc::new(AtomicBool::new(false)),
             scan_started: Arc::new(AtomicBool::new(false)),
             deferred_signal: Arc::new((Mutex::new(DeferredScanSignal::Waiting), Condvar::new())),
-            locale_is_zh: Arc::new(AtomicBool::new(detect_system_locale_is_zh())),
+            locale_code: Arc::new(AtomicU8::new(detect_system_locale() as u8)),
         }
     }
 
@@ -287,15 +287,30 @@ impl SpotlightIndexer {
         self.scan_started.load(Ordering::Acquire)
     }
 
-    /// Updates the display locale (`true` = Chinese, `false` = English) used for built-in
+    /// Updates the display [`SystemLocale`] used for built-in Spotlight command titles and subtitles.
+    pub fn set_locale(&self, locale: SystemLocale) {
+        self.locale_code.store(locale as u8, Ordering::Release);
+    }
+
+    /// Returns the currently configured Spotlight display [`SystemLocale`].
+    pub fn locale(&self) -> SystemLocale {
+        SystemLocale::from_u8(self.locale_code.load(Ordering::Acquire))
+    }
+
+    /// Updates the display locale (`true` = Simplified Chinese, `false` = English) used for built-in
     /// Spotlight command titles and subtitles.
     pub fn set_locale_is_zh(&self, is_zh: bool) {
-        self.locale_is_zh.store(is_zh, Ordering::Release);
+        let locale = if is_zh {
+            SystemLocale::ZhCn
+        } else {
+            SystemLocale::EnUs
+        };
+        self.set_locale(locale);
     }
 
     /// Returns the currently configured Spotlight display locale (`true` = Chinese).
     pub fn locale_is_zh(&self) -> bool {
-        self.locale_is_zh.load(Ordering::Acquire)
+        self.locale().is_chinese()
     }
 
     /// Triggers an immediate asynchronous low-priority background rescan of all configured
@@ -347,7 +362,7 @@ impl SpotlightIndexer {
             scan_scheduled: Arc::new(AtomicBool::new(true)),
             scan_started: Arc::new(AtomicBool::new(true)),
             deferred_signal: Arc::new((Mutex::new(DeferredScanSignal::Cancelled), Condvar::new())),
-            locale_is_zh: Arc::new(AtomicBool::new(detect_system_locale_is_zh())),
+            locale_code: Arc::new(AtomicU8::new(detect_system_locale() as u8)),
         }
     }
 
@@ -405,14 +420,29 @@ impl SpotlightIndexer {
     }
 
     /// Searches Calculator, live `open_windows`, indexed applications, and built-in commands,
-    /// returning at most `max_results` ranked [`SpotlightEntry`] items using [`Self::locale_is_zh`].
+    /// returning at most `max_results` ranked [`SpotlightEntry`] items using [`Self::locale`].
     pub fn search(
         &self,
         query: &str,
         open_windows: &[RunningWindowInfo],
         max_results: usize,
     ) -> Vec<SpotlightEntry> {
-        self.search_localized(query, open_windows, max_results, self.locale_is_zh())
+        self.search_for_locale(query, open_windows, max_results, self.locale())
+    }
+
+    /// Searches with an explicit display [`SystemLocale`] while matching multilingual aliases.
+    pub fn search_for_locale(
+        &self,
+        query: &str,
+        open_windows: &[RunningWindowInfo],
+        max_results: usize,
+        locale: SystemLocale,
+    ) -> Vec<SpotlightEntry> {
+        if max_results == 0 {
+            return Vec::new();
+        }
+        let indexed = self.apps.read().unwrap_or_else(|e| e.into_inner()).clone();
+        rank_spotlight_results_for_locale(query, &indexed, open_windows, max_results, locale)
     }
 
     /// Searches with an explicit `is_zh` display locale while matching bilingual aliases.
@@ -423,11 +453,12 @@ impl SpotlightIndexer {
         max_results: usize,
         is_zh: bool,
     ) -> Vec<SpotlightEntry> {
-        if max_results == 0 {
-            return Vec::new();
-        }
-        let indexed = self.apps.read().unwrap_or_else(|e| e.into_inner()).clone();
-        rank_spotlight_results_localized(query, &indexed, open_windows, max_results, is_zh)
+        let locale = if is_zh {
+            SystemLocale::ZhCn
+        } else {
+            SystemLocale::EnUs
+        };
+        self.search_for_locale(query, open_windows, max_results, locale)
     }
 
     /// Convenience search overload accepting `&[DockAppEntry]` directly from `DockSnapshot::apps`.
@@ -437,16 +468,16 @@ impl SpotlightIndexer {
         dock_apps: &[DockAppEntry],
         max_results: usize,
     ) -> Vec<SpotlightEntry> {
-        self.search_with_dock_apps_localized(query, dock_apps, max_results, self.locale_is_zh())
+        self.search_with_dock_apps_for_locale(query, dock_apps, max_results, self.locale())
     }
 
-    /// Localized convenience search overload accepting `&[DockAppEntry]`.
-    pub fn search_with_dock_apps_localized(
+    /// Localized convenience search overload accepting `&[DockAppEntry]` for `locale`.
+    pub fn search_with_dock_apps_for_locale(
         &self,
         query: &str,
         dock_apps: &[DockAppEntry],
         max_results: usize,
-        is_zh: bool,
+        locale: SystemLocale,
     ) -> Vec<SpotlightEntry> {
         let mut open_windows = Vec::new();
         for app in dock_apps {
@@ -487,6 +518,22 @@ impl SpotlightIndexer {
                 }
             }
         }
-        self.search_localized(query, &open_windows, max_results, is_zh)
+        self.search_for_locale(query, &open_windows, max_results, locale)
+    }
+
+    /// Localized convenience search overload accepting `&[DockAppEntry]`.
+    pub fn search_with_dock_apps_localized(
+        &self,
+        query: &str,
+        dock_apps: &[DockAppEntry],
+        max_results: usize,
+        is_zh: bool,
+    ) -> Vec<SpotlightEntry> {
+        let locale = if is_zh {
+            SystemLocale::ZhCn
+        } else {
+            SystemLocale::EnUs
+        };
+        self.search_with_dock_apps_for_locale(query, dock_apps, max_results, locale)
     }
 }

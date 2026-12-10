@@ -387,3 +387,46 @@ fn deferred_indexer_ensure_scan_started_wakes_delayed_timer_early() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn zh_tw_spotlight_commands_and_ranking() {
+    use crate::window_tracker::SystemLocale;
+
+    let cmds = builtin_commands_for_locale(SystemLocale::ZhTw);
+    assert!(
+        cmds.iter()
+            .any(|e| e.command_id.as_deref() == Some(CMD_EMPTY_RECYCLE_BIN) && e.title == "清空垃圾桶")
+    );
+    assert!(
+        cmds.iter()
+            .any(|e| e.command_id.as_deref() == Some(CMD_TASK_MANAGER) && e.title == "工作管理員")
+    );
+    assert!(
+        cmds.iter()
+            .any(|e| e.command_id.as_deref() == Some(CMD_SYSTEM_SETTINGS) && e.title == "系統設定")
+    );
+
+    let indexer = SpotlightIndexer::with_preloaded_apps(Vec::new());
+    indexer.set_locale(SystemLocale::ZhTw);
+    assert_eq!(indexer.locale(), SystemLocale::ZhTw);
+    assert!(indexer.locale_is_zh());
+
+    let calc = indexer.search("1 + 1", &[], 4);
+    assert!(calc[0].subtitle.starts_with("計算機"));
+
+    let hits = indexer.search("工作管理員", &[], 6);
+    assert!(hits.iter().any(|e| e.command_id.as_deref() == Some(CMD_TASK_MANAGER)));
+
+    let hk_cmds = builtin_commands_for_locale(SystemLocale::ZhHk);
+    assert!(
+        hk_cmds
+            .iter()
+            .any(|e| e.command_id.as_deref() == Some(CMD_EMPTY_RECYCLE_BIN) && e.title == "清空廢紙簍")
+    );
+    indexer.set_locale(SystemLocale::ZhHk);
+    assert_eq!(indexer.locale(), SystemLocale::ZhHk);
+    let hk_calc = indexer.search("1 + 1", &[], 4);
+    assert!(hk_calc[0].subtitle.starts_with("計數機"));
+    let hk_trash = indexer.search("廢紙簍", &[], 6);
+    assert!(hk_trash.iter().any(|e| e.command_id.as_deref() == Some(CMD_EMPTY_RECYCLE_BIN)));
+}

@@ -5,7 +5,7 @@ use crate::ComGuard;
 use crate::explorer_guard::find_explorer_primary_tray_hwnd;
 use crate::icons::IconRgba;
 use crate::raii::OwnedHandle;
-use crate::window_tracker::{ScreenRectPx, normalize_path_key};
+use crate::window_tracker::{ScreenRectPx, SystemLocale, normalize_path_key};
 use std::thread;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -29,7 +29,7 @@ use super::popup_guard::{ACTIVE_TRAY_POPUP_GUARD_GEN, ACTIVE_TRAY_POPUP_GUARD_TI
 use super::proxy::{ACTIVE_PROXY_TRAY_HWND, PendingProxyEvent, TrayProxyThread, TrayProxyWindowData, borrow_tray_proxy_data, destroy_tray_proxy_hwnd, drain_pending_proxy_events, explorer_copydata_timeout_ms, explorer_tray_notify_timeout_ms, is_excluded_proxy_exe, lookup_proxy_screen_rect, rehide_taskbars_after_proxy_broadcast_with, should_enable_tray_proxy, should_skip_taskbar_created_target, store_tray_proxy_data, tray_proxy_wnd_proc};
 use super::state::{LocalTrayLayoutEntry, ProxyRectIdentity, ProxyTrayRecord, ProxyVisualState, TrayState, format_guid, make_tray_id, should_prune_proxy_record, update_proxy_explorer_sync_state};
 use super::tracker::{NOTIFICATION_CB_VTBL, NotificationCbObject, TrayNotifyConnection, cb_release};
-use super::types::{COPYDATA_APPBAR, COPYDATA_TRAY_GET_RECT, COPYDATA_TRAY_NOTIFY, DEFAULT_TRAY_CALLBACK_MSG, EXPLORER_BLUETOOTH_TRAY_GUID, EXPLORER_SAFELY_REMOVE_HARDWARE_GUID, ExplorerAllowlistedTrayGuid, NIF_GUID_FLAG, NIF_ICON_FLAG, NIF_MESSAGE_FLAG, NIF_STATE_FLAG, NIF_TIP_FLAG, PNG_MAGIC, SELF_REGISTRY_WRITE_DEBOUNCE_MS, SHELL_TRAY_DATA_SIGNATURE, WM_TRAY_DRAIN_PROXY, default_tooltip_for_explorer_guid, explorer_allowlisted_fallback_target, is_bluetooth_notification_area_enabled_value, monotonic_ms_now, remaining_self_write_debounce_ms};
+use super::types::{COPYDATA_APPBAR, COPYDATA_TRAY_GET_RECT, COPYDATA_TRAY_NOTIFY, DEFAULT_TRAY_CALLBACK_MSG, EXPLORER_BLUETOOTH_TRAY_GUID, EXPLORER_SAFELY_REMOVE_HARDWARE_GUID, ExplorerAllowlistedTrayGuid, NIF_GUID_FLAG, NIF_ICON_FLAG, NIF_MESSAGE_FLAG, NIF_STATE_FLAG, NIF_TIP_FLAG, PNG_MAGIC, SELF_REGISTRY_WRITE_DEBOUNCE_MS, SHELL_TRAY_DATA_SIGNATURE, WM_TRAY_DRAIN_PROXY, default_tooltip_for_explorer_guid, default_tooltip_for_explorer_guid_locale, explorer_allowlisted_fallback_target, is_bluetooth_notification_area_enabled_value, monotonic_ms_now, remaining_self_write_debounce_ms};
 use super::uia::{ExplorerUiaMatch, ExplorerUiaTrayHint, TRAY_UIA_OVERFLOW_FAST_POLL_MS, TRAY_UIA_OVERFLOW_POLL_MS, TRAY_UIA_OVERFLOW_WAIT_MS, TRAY_UIA_XAML_READY_WAIT_MS, decode_explorer_rect_lresults, escape_tray_label, find_explorer_tray_content_bridge, is_uia_tray_icon_element, match_explorer_uia_hint_status, match_overflow_entry_by_anchors, matches_explorer_uia_hint, normalized_exe_label_key, query_explorer_live_uia_tray_hints_in_hosts, send_explorer_rect_probe, should_fallback_explorer_bluetooth_after_post, tray_uia_rect_matches, try_invoke_tray_icon_uia_in_hosts, uia_match_exe_stem, unescape_tray_label, with_thread_tray_uia};
 
 fn empty_tray_state_for_test() -> TrayState {

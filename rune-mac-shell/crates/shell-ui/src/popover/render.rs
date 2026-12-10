@@ -349,21 +349,21 @@ fn build_popover_body(
             folder_path,
             items,
             error_or_empty_hint,
-            is_zh,
+            locale,
         } => downloads_stack_body(
             folder_title,
             folder_path,
             items,
             error_or_empty_hint.as_deref(),
-            *is_zh,
+            *locale,
             dark,
         ),
         PopoverContent::WindowFan {
             app_id,
             app_name,
             windows,
-            is_zh,
-        } => window_fan_body(s, app_id, app_name, windows, *is_zh, dark),
+            locale,
+        } => window_fan_body(s, app_id, app_name, windows, *locale, dark),
     }
 }
 
@@ -467,12 +467,12 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
         app_id,
         app_name,
         windows,
-        is_zh,
+        locale,
     } = &s.content
     {
         // Arc-fanned floating cards render directly on a frameless transparent stage without any
         // outer rectangular glass box or card chrome.
-        let stage = window_fan_body(s, app_id, app_name, windows, *is_zh, dark);
+        let stage = window_fan_body(s, app_id, app_name, windows, *locale, dark);
         return wrap_popover_root_with_shadow_margin(root, stage, margin);
     }
 
@@ -743,10 +743,9 @@ fn downloads_stack_body(
     folder_path: &str,
     items: &[DownloadsStackItem],
     error_or_empty_hint: Option<&str>,
-    is_zh: bool,
+    locale: UiLocale,
     dark: bool,
 ) -> El {
-    let locale = if is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
     let strings = locale.strings();
     let p = DownloadsStackPalette {
         primary: fg_primary(dark),

@@ -761,71 +761,14 @@ pub fn format_menubar_network_tooltip(
         crate::os_services::NetworkLinkState::NoInternet(_)
     );
 
-    match locale {
-        UiLocale::ZhCn => match (net.wifi_connected, eth.any_connected) {
-            (true, true) => {
-                let ssid = wifi_ssid.unwrap_or("已连接");
-                if let Some(sp) = eth_speed {
-                    format!("无线：{ssid} · 有线 {sp}")
-                } else {
-                    format!("无线：{ssid} · 有线已连接")
-                }
-            }
-            (true, false) => {
-                let ssid = wifi_ssid.unwrap_or("已连接");
-                if no_internet {
-                    format!("无线网络：{ssid}（无互联网）")
-                } else {
-                    format!("无线网络：{ssid}")
-                }
-            }
-            (false, true) => {
-                if let Some(sp) = eth_speed {
-                    format!("有线网络：已连接 · {sp}")
-                } else {
-                    "有线网络：已连接".to_string()
-                }
-            }
-            (false, false) => {
-                if net.has_wifi_adapter && !net.wifi_radio_on {
-                    "网络：未连接（无线已关闭）".to_string()
-                } else {
-                    "网络：未连接".to_string()
-                }
-            }
-        },
-        UiLocale::EnUs => match (net.wifi_connected, eth.any_connected) {
-            (true, true) => {
-                let ssid = wifi_ssid.unwrap_or("Connected");
-                if let Some(sp) = eth_speed {
-                    format!("Wi-Fi: {ssid} · Wired {sp}")
-                } else {
-                    format!("Wi-Fi: {ssid} · Wired")
-                }
-            }
-            (true, false) => {
-                let ssid = wifi_ssid.unwrap_or("Connected");
-                if no_internet {
-                    format!("Wi-Fi: {ssid} (No Internet)")
-                } else {
-                    format!("Wi-Fi: {ssid}")
-                }
-            }
-            (false, true) => {
-                if let Some(sp) = eth_speed {
-                    format!("Wired: Connected · {sp}")
-                } else {
-                    "Wired: Connected".to_string()
-                }
-            }
-            (false, false) => {
-                if net.has_wifi_adapter && !net.wifi_radio_on {
-                    "Network: Not Connected (Wi-Fi Off)".to_string()
-                } else {
-                    "Network: Not Connected".to_string()
-                }
-            }
-        },
-    }
+    locale.format_menubar_network_tooltip(
+        net.wifi_connected,
+        wifi_ssid,
+        no_internet,
+        net.has_wifi_adapter,
+        net.wifi_radio_on,
+        eth.any_connected,
+        eth_speed.as_deref(),
+    )
 }
 

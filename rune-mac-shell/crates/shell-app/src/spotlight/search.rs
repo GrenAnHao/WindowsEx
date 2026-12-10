@@ -219,11 +219,11 @@ pub(super) fn compute_ranked_entries(
         // Exclude SpotlightItemKind::Calculator from the list rows because SpotlightView renders
         // its dedicated calculator result banner above the results list.
         indexer
-            .search_with_dock_apps_localized(
+            .search_with_dock_apps_for_locale(
                 query,
                 &dock_apps,
                 SPOTLIGHT_MAX_VISIBLE_RESULTS + 1,
-                is_zh,
+                runtime.system_locale(),
             )
             .into_iter()
             .filter(|e| e.kind != SpotlightItemKind::Calculator)
@@ -237,7 +237,7 @@ pub(super) fn compute_ranked_entries(
     // open-window matches) whenever the user types a query or room remains in top results.
     let uwp_apps = runtime.discovered_uwp_apps_snapshot();
     if !uwp_apps.is_empty() && !query.trim().is_empty() {
-        let uwp_entries = merge_shortcut_and_uwp_entries(Vec::new(), uwp_apps, is_zh);
+        let uwp_entries = merge_shortcut_and_uwp_entries(Vec::new(), uwp_apps, runtime.locale());
         let uwp_ranked = filter_and_rank_apps(&uwp_entries, query, AppCategory::All, is_zh);
         for candidate in uwp_ranked {
             if entries.len() >= SPOTLIGHT_MAX_VISIBLE_RESULTS {

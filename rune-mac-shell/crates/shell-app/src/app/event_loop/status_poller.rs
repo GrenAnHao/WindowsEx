@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use shell_ui::UiLocale;
 use shell_win32::{
-    ComGuard, format_macos_datetime_localized, get_system_status_localized,
+    ComGuard, format_macos_datetime_for_locale, get_system_status_for_locale,
     trim_process_working_set,
 };
 
 use crate::popovers::PopoverController;
-use crate::state::ShellRuntime;
+use crate::state::{ShellRuntime, ui_to_system_locale};
 use crate::watchdog::{UiStage, enter_ui_stage};
 
 use super::super::bootstrap::{apply_system_status, push_control_center_update_if_open};
@@ -102,7 +102,7 @@ fn sync_status_clock_tick(
 ) {
     // Lightweight local clock tick (`GetLocalTime`, < 0.05 ms; zero hardware audio,
     // battery, Wi-Fi, Bluetooth, or GSMTC polling — all driven by `OsServicesHub`).
-    let formatted_datetime = format_macos_datetime_localized(locale == UiLocale::ZhCn);
+    let formatted_datetime = format_macos_datetime_for_locale(ui_to_system_locale(locale));
     let next_clock_sig = (locale, formatted_datetime.clone());
     let clock_dirty = last_clock_sig.as_ref() != Some(&next_clock_sig);
     if !clock_dirty {
@@ -141,7 +141,7 @@ fn poll_control_center_telemetry(
     popovers: &Arc<Mutex<PopoverController>>,
     locale: UiLocale,
 ) {
-    let telemetry = get_system_status_localized(locale == UiLocale::ZhCn);
+    let telemetry = get_system_status_for_locale(ui_to_system_locale(locale));
     {
         let mut guard = runtime
             .last_system_status

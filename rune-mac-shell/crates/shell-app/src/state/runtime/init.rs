@@ -14,8 +14,8 @@ use shell_win32::tray::TrayLayoutStore;
 use shell_win32::{
     AppsRecentStore, BadgeSeenStore, DisplayDescriptor, DockAppEntry, IconOverrideStore,
     MediaStatus, MenuSessionFsm, MonitorMetrics, MonitorTopology, PinStore, RecentAppStore,
-    ShellSettingsStore, SpotlightIndexer, SystemStatus, TrayProxyMode, WifiStatus,
-    format_macos_datetime_localized, initial_recycle_bin_status, query_system_min_animate,
+    ShellSettingsStore, SpotlightIndexer, SystemLocale, SystemStatus, TrayProxyMode, WifiStatus,
+    format_macos_datetime_for_locale, initial_recycle_bin_status, query_system_min_animate,
     query_system_reduce_motion, query_system_reduce_transparency,
 };
 
@@ -27,6 +27,28 @@ use super::types::{
     HomeIndicatorRuntimeState, MonitorTrackingState, MotionRuntimeState, RuntimeCoreCallbacks,
     RuntimeCoreFlags, ShellRuntime, WindowFanRuntimeState, WorkareaRuntimeState,
 };
+
+/// Maps a [`UiLocale`] from `shell-ui` to its corresponding [`SystemLocale`] in `shell-win32`.
+#[inline]
+pub const fn ui_to_system_locale(locale: UiLocale) -> SystemLocale {
+    match locale {
+        UiLocale::ZhCn => SystemLocale::ZhCn,
+        UiLocale::ZhTw => SystemLocale::ZhTw,
+        UiLocale::ZhHk => SystemLocale::ZhHk,
+        UiLocale::EnUs => SystemLocale::EnUs,
+    }
+}
+
+/// Maps a [`SystemLocale`] from `shell-win32` to its corresponding [`UiLocale`] in `shell-ui`.
+#[inline]
+pub const fn system_to_ui_locale(locale: SystemLocale) -> UiLocale {
+    match locale {
+        SystemLocale::ZhCn => UiLocale::ZhCn,
+        SystemLocale::ZhTw => UiLocale::ZhTw,
+        SystemLocale::ZhHk => UiLocale::ZhHk,
+        SystemLocale::EnUs => UiLocale::EnUs,
+    }
+}
 use crate::layout::ShellWindowLayout;
 use crate::os_services::{
     BluetoothDevicesSnapshot, BluetoothStatusSnapshot, EthernetStatusSnapshot,
@@ -80,7 +102,7 @@ fn init_runtime_stores(is_headless: bool) -> RuntimeBootStores {
 fn init_motion_and_personalize(
     genie_enabled: bool,
     is_headless: bool,
-    is_zh: bool,
+    initial_locale: UiLocale,
     settings_store: &ShellSettingsStore,
     spotlight_indexer: &Option<SpotlightIndexer>,
 ) -> (MotionRuntimeState, PersonalizeSnapshot) {
@@ -114,7 +136,7 @@ fn init_motion_and_personalize(
         !initial_personalize.enable_transparency || query_system_reduce_transparency()
     };
     if let Some(ref idx) = *spotlight_indexer {
-        idx.set_locale_is_zh(is_zh);
+        idx.set_locale(ui_to_system_locale(initial_locale));
     }
     let motion_state = MotionRuntimeState {
         motion_config: RwLock::new(motion_cfg),
@@ -157,7 +179,7 @@ struct RuntimeBootContext {
 
 fn prepare_runtime_boot_context(
     is_headless: bool,
-    is_zh: bool,
+    initial_locale: UiLocale,
     genie_enabled: bool,
     settings_store: &ShellSettingsStore,
     spotlight_indexer: &Option<SpotlightIndexer>,
@@ -176,7 +198,7 @@ fn prepare_runtime_boot_context(
         memory_used_mb: 0,
         memory_total_mb: 0,
         cpu_usage_percent: None,
-        formatted_datetime: format_macos_datetime_localized(is_zh),
+        formatted_datetime: format_macos_datetime_for_locale(ui_to_system_locale(initial_locale)),
     };
     let stores = init_runtime_stores(is_headless);
     let initial_raw_apps: Vec<DockAppEntry> = initial_entries
@@ -192,7 +214,7 @@ fn prepare_runtime_boot_context(
     let (motion_state, initial_personalize) = init_motion_and_personalize(
         genie_enabled,
         is_headless,
-        is_zh,
+        initial_locale,
         settings_store,
         spotlight_indexer,
     );
@@ -223,11 +245,10 @@ impl ShellRuntime {
         initial_dock_auto_hide: bool,
         spotlight_indexer: Option<SpotlightIndexer>,
     ) -> Self {
-        let is_zh = initial_locale == UiLocale::ZhCn;
         let cfg = settings_store.settings().clone().normalized();
         let boot = prepare_runtime_boot_context(
             is_headless,
-            is_zh,
+            initial_locale,
             cfg.genie_enabled,
             &settings_store,
             &spotlight_indexer,
@@ -367,7 +388,7 @@ impl ShellRuntime {
             dock_badges_enabled: AtomicBool::new(cfg.dock_badges_enabled),
             genie_enabled: AtomicBool::new(cfg.genie_enabled),
             click_guards: DockClickGuardState::default(),
-            core_flags: RuntimeCoreFlags::new(is_zh, cfg.tray_proxy_on_demand),
+            core_flags: RuntimeCoreFlags::new(initial_locale, cfg.tray_proxy_on_demand),
             home_indicator: HomeIndicatorRuntimeState::default(),
         }
     }
@@ -503,24 +524,27 @@ impl ShellRuntime {
     /// Returns the active [`UiLocale`].
     #[inline]
     pub fn locale(&self) -> UiLocale {
-        if self.is_zh() {
-            UiLocale::ZhCn
-        } else {
-            UiLocale::EnUs
-        }
+        UiLocale::from_u8(self.core_flags.locale_code.load(Ordering::Acquire))
     }
 
-    /// Returns `true` when the active [`UiLocale`] is Simplified Chinese (`ZhCn`).
+    /// Returns the active [`SystemLocale`].
+    #[inline]
+    pub fn system_locale(&self) -> SystemLocale {
+        ui_to_system_locale(self.locale())
+    }
+
+    /// Returns `true` when the active [`UiLocale`] is Simplified or Traditional Chinese.
     #[inline]
     pub fn is_zh(&self) -> bool {
-        self.core_flags.locale_is_zh.load(Ordering::Acquire)
+        self.locale().is_chinese()
     }
 
     /// Atomically updates the active [`UiLocale`], persists to `settings.json` (in live mode),
     /// updates `SpotlightIndexer`, and pushes the new locale to `MenuBar`, `Dock`, and `Popover`.
     pub fn set_locale(&self, locale: UiLocale) {
-        let is_zh = locale == UiLocale::ZhCn;
-        self.core_flags.locale_is_zh.store(is_zh, Ordering::Release);
+        self.core_flags
+            .locale_code
+            .store(locale.to_u8(), Ordering::Release);
 
         if !self.is_headless
             && let Ok(mut store) = self.settings_store.lock()
@@ -529,11 +553,12 @@ impl ShellRuntime {
             eprintln!("[shell-app] ShellSettingsStore::set_language failed: {err}");
         }
 
+        let sys_locale = ui_to_system_locale(locale);
         if let Some(ref idx) = self.spotlight_indexer {
-            idx.set_locale_is_zh(is_zh);
+            idx.set_locale(sys_locale);
         }
 
-        let clock_text = format_macos_datetime_localized(is_zh);
+        let clock_text = format_macos_datetime_for_locale(sys_locale);
         {
             let mut sys = self
                 .last_system_status

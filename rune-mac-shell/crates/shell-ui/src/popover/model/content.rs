@@ -163,7 +163,7 @@ pub enum PopoverContent {
         folder_path: String,
         items: Vec<DownloadsStackItem>,
         error_or_empty_hint: Option<String>,
-        is_zh: bool,
+        locale: UiLocale,
     },
     /// Hover-dwell multi-window preview card flyout (`<= 8` horizontal cards) anchored above
     /// multi-window Dock icons without stealing foreground focus.
@@ -171,7 +171,7 @@ pub enum PopoverContent {
         app_id: String,
         app_name: String,
         windows: Vec<WindowFanCard>,
-        is_zh: bool,
+        locale: UiLocale,
     },
 }
 

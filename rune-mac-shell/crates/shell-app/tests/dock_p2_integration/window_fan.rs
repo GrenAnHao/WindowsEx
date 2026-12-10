@@ -23,16 +23,36 @@ fn window_fan_hover_dwell_seam_grace_suppression_cancellation_and_cards() {
         PopoverContent::WindowFan {
             app_id,
             windows,
-            is_zh,
+            locale,
             ..
         } => {
             assert_eq!(app_id, "app.code");
-            assert!(is_zh);
+            assert_eq!(locale, UiLocale::ZhCn);
             assert_eq!(windows.len(), WINDOW_FAN_MAX_CARDS);
             assert!(windows.iter().all(|w| w.thumbnail.is_none()));
         }
         other => panic!("expected PopoverContent::WindowFan, got {other:?}"),
     }
+
+    let (fan_tw, _) =
+        build_window_fan_content("app.code", UiLocale::ZhTw, &fx.runtime).expect("WindowFan zh-tw");
+    assert!(matches!(
+        fan_tw,
+        PopoverContent::WindowFan {
+            locale: UiLocale::ZhTw,
+            ..
+        }
+    ));
+
+    let (fan_hk, _) =
+        build_window_fan_content("app.code", UiLocale::ZhHk, &fx.runtime).expect("WindowFan zh-hk");
+    assert!(matches!(
+        fan_hk,
+        PopoverContent::WindowFan {
+            locale: UiLocale::ZhHk,
+            ..
+        }
+    ));
 
     // Parse fallback Window Fan selection action IDs cleanly.
     let parsed = parse_window_fan_action("window_fan:select:5001:1").expect("parsed");

@@ -66,15 +66,15 @@ pub(in crate::tray) use path_resolve::is_self_shell_exe;
 
 pub(in crate::tray) use explorer_allowlist::{
     ExplorerAllowlistedTrayGuid, classify_explorer_allowlisted_guid,
-    default_tooltip_for_explorer_guid, find_bluetooth_notification_area_hwnd,
-    is_bluetooth_notification_area_enabled, is_chinese_ui_language,
-    open_explorer_allowlisted_fallback,
+    default_tooltip_for_explorer_guid_locale, find_bluetooth_notification_area_hwnd,
+    is_bluetooth_notification_area_enabled, open_explorer_allowlisted_fallback,
 };
 // Consumed only by the tray test module via `super::types::…`.
 #[cfg(test)]
 pub(in crate::tray) use explorer_allowlist::{
     EXPLORER_BLUETOOTH_TRAY_GUID, EXPLORER_SAFELY_REMOVE_HARDWARE_GUID,
-    explorer_allowlisted_fallback_target, is_bluetooth_notification_area_enabled_value,
+    default_tooltip_for_explorer_guid, explorer_allowlisted_fallback_target,
+    is_bluetooth_notification_area_enabled_value,
 };
 
 pub use wic_codec::{decode_png_bytes_wic, encode_rgba_png_wic};

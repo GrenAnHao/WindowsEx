@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn p1_bilingual_strings_and_menus_cover_recents_stacks_icons_and_sizing() {
-    for locale in [UiLocale::ZhCn, UiLocale::EnUs] {
+    for locale in [UiLocale::ZhCn, UiLocale::ZhTw, UiLocale::ZhHk, UiLocale::EnUs] {
         let s = locale.strings();
         assert!(!s.dock_downloads_label.is_empty());
         assert!(!s.downloads_empty.is_empty());
@@ -32,16 +32,28 @@ fn p1_bilingual_strings_and_menus_cover_recents_stacks_icons_and_sizing() {
         ZH_CN_STRINGS.menu_open_in_explorer,
         EN_US_STRINGS.menu_open_in_explorer
     );
+    assert_ne!(
+        ZH_TW_STRINGS.menu_open_in_explorer,
+        ZH_CN_STRINGS.menu_open_in_explorer
+    );
+    assert_ne!(
+        ZH_TW_STRINGS.menu_open_in_explorer,
+        EN_US_STRINGS.menu_open_in_explorer
+    );
     assert_ne!(ZH_CN_STRINGS.menu_change_icon, EN_US_STRINGS.menu_change_icon);
+    assert_ne!(ZH_TW_STRINGS.menu_change_icon, ZH_CN_STRINGS.menu_change_icon);
     assert_ne!(
         ZH_CN_STRINGS.menu_remove_from_recents,
         EN_US_STRINGS.menu_remove_from_recents
     );
+    assert_ne!(ZH_HK_STRINGS.cc_network, ZH_TW_STRINGS.cc_network);
+    assert_ne!(ZH_HK_STRINGS.trash_empty, ZH_TW_STRINGS.trash_empty);
+    assert_eq!(ZH_HK_STRINGS.cc_wired_network, "有線網絡");
 }
 
 #[test]
 fn p2_bilingual_strings_and_menus_cover_window_fan_apps_launcher_and_secondary_docks() {
-    for locale in [UiLocale::ZhCn, UiLocale::EnUs] {
+    for locale in [UiLocale::ZhCn, UiLocale::ZhTw, UiLocale::ZhHk, UiLocale::EnUs] {
         let s = locale.strings();
         assert!(!s.window_fan_active.is_empty());
         assert!(!s.window_fan_minimized.is_empty());
@@ -84,6 +96,79 @@ fn p2_bilingual_strings_and_menus_cover_window_fan_apps_launcher_and_secondary_d
         );
     }
     assert_eq!(UiLocale::ZhCn.format_window_count(3), "3 个窗口");
+    assert_eq!(UiLocale::ZhTw.format_window_count(3), "3 個視窗");
     assert_eq!(UiLocale::EnUs.format_window_count(1), "1 Window");
     assert_eq!(UiLocale::EnUs.format_window_count(3), "3 Windows");
+    assert_eq!(UiLocale::ZhTw.trash_label(true, 0), "垃圾桶（空）");
+    assert_eq!(UiLocale::ZhTw.trash_label(false, 2), "垃圾桶（2 個項目）");
+    assert_eq!(UiLocale::ZhHk.trash_label(true, 0), "廢紙簍（空）");
+    assert_eq!(UiLocale::ZhHk.trash_label(false, 2), "廢紙簍（2 個項目）");
+    assert_eq!(UiLocale::ZhTw.format_more_notifications(4), "+4 則通知");
+    assert_eq!(UiLocale::ZhHk.format_more_notifications(4), "+4 個通知");
+    assert_eq!(UiLocale::ZhHk.format_bt_connected_count(2), "已連接 2 部");
+    assert_eq!(
+        UiLocale::ZhHk.format_wired_connected_speed("2.5 Gbps"),
+        "已連接 · 2.5 Gbps"
+    );
+    assert_eq!(
+        format_localized_clock(UiLocale::ZhTw, 11, 26, 4, 10, 31),
+        "11月26日 週四 10:31"
+    );
+    assert_eq!(
+        format_localized_clock(UiLocale::ZhHk, 11, 26, 4, 10, 31),
+        "11月26日 週四 10:31"
+    );
+    assert_eq!(UiLocale::from_code("zh-tw"), Some(UiLocale::ZhTw));
+    assert_eq!(UiLocale::from_code("zh-HK"), Some(UiLocale::ZhHk));
+    assert_eq!(UiLocale::from_code("zh-MO"), Some(UiLocale::ZhHk));
+    assert_eq!(UiLocale::from_code("zh-Hant-MO"), Some(UiLocale::ZhHk));
+    assert_eq!(UiLocale::from_code("香港繁體"), Some(UiLocale::ZhHk));
+    assert_eq!(UiLocale::from_code("zh-Hant"), Some(UiLocale::ZhTw));
+    assert_eq!(UiLocale::from_code("繁體中文"), Some(UiLocale::ZhTw));
+    assert_eq!(UiLocale::ZhCn.code(), "zh-CN");
+    assert_eq!(UiLocale::ZhTw.code(), "zh-TW");
+    assert_eq!(UiLocale::ZhHk.code(), "zh-HK");
+    assert_eq!(UiLocale::EnUs.code(), "en-US");
+}
+
+#[test]
+fn centralized_bcp47_negotiation_and_formatters() {
+    assert_eq!(
+        UiLocale::negotiate_bcp47_list(&["ja-JP", "zh-Hant-MO", "en-US"]),
+        Some(UiLocale::ZhHk)
+    );
+    assert_eq!(
+        UiLocale::negotiate_bcp47_list(&["fr-FR", "zh-Hant", "en-US"]),
+        Some(UiLocale::ZhTw)
+    );
+    assert_eq!(
+        UiLocale::negotiate_bcp47_list(&["fr-FR"]),
+        None
+    );
+
+    for &loc in UiLocale::ALL {
+        assert_eq!(UiLocale::from_u8(loc.to_u8()), loc);
+        assert_eq!(UiLocale::from_code(loc.code()), Some(loc));
+        assert!(!loc.native_name().is_empty());
+        assert!(!loc.short_label().is_empty());
+        assert!(!loc.strings().cc_wifi_password_too_short.is_empty());
+        assert!(!loc.strings().menu_language.is_empty());
+    }
+
+    assert_eq!(UiLocale::ZhCn.format_relative_file_time(950, 1000), "刚刚");
+    assert_eq!(UiLocale::ZhHk.format_relative_file_time(800, 1000), "3 分鐘前");
+    assert_eq!(UiLocale::EnUs.format_relative_file_time(2_800, 10_000), "2h ago");
+    assert_eq!(
+        UiLocale::ZhTw.format_wifi_join_error("Home", "bad", true),
+        "無法加入「Home」，密碼可能不正確"
+    );
+    assert_eq!(
+        UiLocale::ZhHk.format_wifi_join_error("Home", "err", false),
+        "無法連接到「Home」：err"
+    );
+    assert_eq!(
+        UiLocale::ZhHk.format_menubar_network_tooltip(false, None, false, true, false, false, None),
+        "網絡：未連接（無線已關閉）"
+    );
+    assert_eq!(UiLocale::ZhHk.format_duration(3_600), "1 小時");
 }

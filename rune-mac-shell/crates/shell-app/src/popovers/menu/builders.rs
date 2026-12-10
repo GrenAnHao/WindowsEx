@@ -15,11 +15,22 @@ use shell_win32::{
 
 use crate::state::ShellRuntime;
 
-fn language_switch_menu_label(locale: UiLocale) -> &'static str {
-    match locale {
-        UiLocale::ZhCn => "切换为 English",
-        UiLocale::EnUs => "Switch to 中文",
-    }
+fn build_language_submenu(prefix: &str, locale: UiLocale) -> PopoverMenuItem {
+    let items = UiLocale::ALL
+        .iter()
+        .map(|&item| {
+            PopoverMenuItem::action(
+                format!("{prefix}:lang:{}", item.menu_action_suffix()),
+                item.native_name(),
+            )
+            .checked(locale == item)
+        })
+        .collect();
+    PopoverMenuItem::submenu(
+        format!("{prefix}:sub:lang"),
+        locale.strings().menu_language,
+        items,
+    )
 }
 
 pub(crate) fn build_apple_popover_content(
@@ -29,16 +40,13 @@ pub(crate) fn build_apple_popover_content(
 ) -> PopoverContent {
     let auto_hide = runtime.dock_auto_hide_enabled.load(Ordering::Acquire);
     let mut items = build_apple_menu_items_with_search_hotkey(locale, auto_hide, search_hotkey);
-    // Insert one-click language switch right alongside shell preferences.
+    // Insert language submenu right alongside shell preferences.
     let insert_pos = items
         .iter()
         .position(|it| matches!(it, PopoverMenuItem::Action { id, .. } if id == "apple:autohide"))
         .map(|idx| idx + 1)
         .unwrap_or(items.len());
-    items.insert(
-        insert_pos,
-        PopoverMenuItem::action("apple:toggle_lang", language_switch_menu_label(locale)),
-    );
+    items.insert(insert_pos, build_language_submenu("apple", locale));
     PopoverContent::Menu { title: None, items }
 }
 
@@ -66,10 +74,7 @@ pub(crate) fn build_workspace_popover_content(
         .position(|it| matches!(it, PopoverMenuItem::Action { id, .. } if id == "ws:desktop_icons"))
         .map(|idx| idx + 1)
         .unwrap_or(items.len());
-    items.insert(
-        insert_pos,
-        PopoverMenuItem::action("ws:toggle_lang", language_switch_menu_label(locale)),
-    );
+    items.insert(insert_pos, build_language_submenu("ws", locale));
     PopoverContent::Menu { title: None, items }
 }
 
@@ -88,10 +93,7 @@ pub fn build_dock_app_menu_content(
         || entry.is_pinned;
 
     let s = locale.strings();
-    let open_windows_header = match locale {
-        UiLocale::ZhCn => "打开窗口",
-        UiLocale::EnUs => s.menu_open_windows_header,
-    };
+    let open_windows_header = s.menu_open_windows_header;
 
     let is_background_tray_resident = runtime.is_entry_background_tray_resident(&entry);
     let mut items = Vec::new();
@@ -201,45 +203,6 @@ pub fn build_dock_app_menu_content(
     })
 }
 
-fn format_relative_time_label(
-    timestamp_unix_secs: u64,
-    now_unix_secs: u64,
-    locale: UiLocale,
-) -> String {
-    if timestamp_unix_secs == 0 {
-        return String::new();
-    }
-    let delta = now_unix_secs.saturating_sub(timestamp_unix_secs);
-    match locale {
-        UiLocale::ZhCn => {
-            if delta < 60 {
-                "刚刚".to_string()
-            } else if delta < 3600 {
-                format!("{} 分钟前", delta / 60)
-            } else if delta < 86_400 {
-                format!("{} 小时前", delta / 3600)
-            } else if delta < 86_400 * 30 {
-                format!("{} 天前", delta / 86_400)
-            } else {
-                format!("{} 个月前", (delta / (86_400 * 30)).max(1))
-            }
-        }
-        UiLocale::EnUs => {
-            if delta < 60 {
-                "Just now".to_string()
-            } else if delta < 3600 {
-                format!("{}m ago", delta / 60)
-            } else if delta < 86_400 {
-                format!("{}h ago", delta / 3600)
-            } else if delta < 86_400 * 30 {
-                format!("{}d ago", delta / 86_400)
-            } else {
-                format!("{}mo ago", (delta / (86_400 * 30)).max(1))
-            }
-        }
-    }
-}
-
 /// Enumerates up to 15 newest visible files/folders inside the configured Downloads Stack folder
 /// and builds a [`PopoverContent::DownloadsStack`] payload (safe to call off the UI thread).
 pub fn build_downloads_stack_content(
@@ -247,7 +210,6 @@ pub fn build_downloads_stack_content(
     locale: UiLocale,
 ) -> PopoverContent {
     let s = locale.strings();
-    let is_zh = locale == UiLocale::ZhCn;
     let folder_opt = resolve_downloads_folder(folder_override);
     let Some(dir) = folder_opt else {
         return PopoverContent::DownloadsStack {
@@ -255,7 +217,7 @@ pub fn build_downloads_stack_content(
             folder_path: String::new(),
             items: Vec::new(),
             error_or_empty_hint: Some(s.downloads_unreachable.to_string()),
-            is_zh,
+            locale,
         };
     };
 
@@ -276,7 +238,7 @@ pub fn build_downloads_stack_content(
             folder_path,
             items: Vec::new(),
             error_or_empty_hint: Some(s.downloads_unreachable.to_string()),
-            is_zh,
+            locale,
         };
     }
 
@@ -288,7 +250,7 @@ pub fn build_downloads_stack_content(
     let items: Vec<DownloadsStackItem> = entries
         .into_iter()
         .map(|entry| {
-            let rel = format_relative_time_label(entry.timestamp_unix_secs, now_unix_secs, locale);
+            let rel = locale.format_relative_file_time(entry.timestamp_unix_secs, now_unix_secs);
             DownloadsStackItem::new(
                 entry.name,
                 entry.path.to_string_lossy().into_owned(),
@@ -304,7 +266,7 @@ pub fn build_downloads_stack_content(
         folder_path,
         items,
         error_or_empty_hint,
-        is_zh,
+        locale,
     }
 }
 
@@ -360,10 +322,7 @@ pub(crate) fn build_recycle_bin_menu_content(
 fn truncate_menu_label(text: &str, max_chars: usize, locale: UiLocale) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return match locale {
-            UiLocale::ZhCn => "未命名窗口".to_string(),
-            UiLocale::EnUs => "Untitled Window".to_string(),
-        };
+        return locale.strings().window_fan_untitled.to_string();
     }
     let count = trimmed.chars().count();
     if count <= max_chars {

@@ -17,7 +17,7 @@ mod window_fan_layout;
 
 pub use battery::{
     BatteryPopoverState, battery_wear_percent, compute_battery_popover_height_dip,
-    format_duration_localized, format_watts_mw,
+    format_duration_for_locale, format_duration_localized, format_watts_mw,
 };
 pub use crate::tokens::{
     ABOUT_PC_HEIGHT_DIP, ABOUT_PC_WIDTH_DIP, BATTERY_POPOVER_BAR_HEIGHT_DIP,

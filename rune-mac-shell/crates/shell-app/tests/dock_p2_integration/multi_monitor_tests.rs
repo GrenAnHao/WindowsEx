@@ -329,7 +329,7 @@ fn multi_monitor_singleton_dock_horizontal_mixed_dpi_migration() {
             WindowFanCard::new(1, "Win 1", true, false),
             WindowFanCard::new(2, "Win 2", false, true),
         ],
-        is_zh: false,
+        locale: UiLocale::EnUs,
     });
     let (card_b, outer_b, _) = compute_dock_popover_rects_px(
         PopoverAnchor::AboveDock {

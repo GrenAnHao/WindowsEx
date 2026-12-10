@@ -606,10 +606,10 @@ pub const CC_LANG_PAD_DIP: f32 = 3.0;
 pub const CC_LANG_SEGMENT_RADIUS_DIP: f32 = 8.0;
 /// Bottom footer telemetry + language row height (`42.0 DIP`, total height = `462.0 DIP`).
 pub const CC_FOOTER_HEIGHT_DIP: f32 = 42.0;
-/// Footer telemetry pill width (`196.0 DIP`, `196 + 8 + 96 = 300.0 DIP`).
-pub const CC_TELEMETRY_PILL_W_DIP: f32 = 196.0;
-/// Footer language pill width (`96.0 DIP`).
-pub const CC_LOCALE_PILL_W_DIP: f32 = 96.0;
+/// Footer telemetry pill width (`172.0 DIP`, `172 + 8 + 120 = 300.0 DIP`).
+pub const CC_TELEMETRY_PILL_W_DIP: f32 = 172.0;
+/// Footer language pill width (`120.0 DIP`).
+pub const CC_LOCALE_PILL_W_DIP: f32 = 120.0;
 /// Fixed Control Center baseline height in DIPs (`10 + 178 + 8 + 54 + 8 + 68 + 8 + 68 + 8 + 42 + 10 = 462.0`).
 pub const CONTROL_CENTER_TOTAL_HEIGHT_DIP: f32 = CC_PAD_DIP * 2.0
     + CC_BENTO_ROW1_HEIGHT_DIP

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::monitor_topology::DockEdge;
-use crate::window_tracker::detect_system_locale_is_zh;
+use crate::window_tracker::{SystemLocale, detect_system_locale};
 use crate::{Result, ShellWin32Error};
 
 use super::json::{JsonCursor, atomic_write_json_file, json_escape_str};
@@ -30,7 +30,8 @@ pub const MAX_DOCK_MAGNIFY_PERCENT: u32 = 200;
 pub struct ShellSettings {
     /// Settings schema version (`1` legacy -> `2` visible desktop Dock -> `3` Smart Dodge on -> `4` Batch 2/3 Dock prefs).
     pub schema_version: u32,
-    /// Active UI language code (`"zh"` or `"en"`).
+    /// Active UI language BCP 47 tag (`"zh-CN"`, `"zh-TW"`, `"zh-HK"`, or `"en-US"`;
+    /// backward-compatible with legacy `"zh"`, `"zh-tw"`, `"zh-hk"`, `"en"`).
     pub language: String,
     /// Whether Always Auto-Hide is enabled for the bottom Dock (`false` by default: Dock remains
     /// visible on an unobstructed desktop and automatically dodges maximized/overlapping windows).
@@ -72,11 +73,7 @@ impl Default for ShellSettings {
     fn default() -> Self {
         Self {
             schema_version: SHELL_SETTINGS_SCHEMA_VERSION,
-            language: if detect_system_locale_is_zh() {
-                "zh".to_string()
-            } else {
-                "en".to_string()
-            },
+            language: detect_system_locale().code().to_string(),
             dock_auto_hide: false,
             dodge_maximized: true,
             tray_proxy_on_demand: false,
@@ -97,16 +94,15 @@ impl Default for ShellSettings {
 }
 
 impl ShellSettings {
+    /// Resolves `language` (canonical BCP 47 or legacy short codes) into [`SystemLocale`], falling
+    /// back to the active Windows user UI language when empty or unrecognized.
+    pub fn locale(&self) -> SystemLocale {
+        SystemLocale::from_code(&self.language).unwrap_or_else(detect_system_locale)
+    }
+
     /// Returns `true` if `language` selects Simplified/Traditional Chinese (`"zh*"`).
     pub fn is_zh(&self) -> bool {
-        let lower = self.language.trim().to_ascii_lowercase();
-        if lower.starts_with("zh") {
-            true
-        } else if lower.starts_with("en") {
-            false
-        } else {
-            detect_system_locale_is_zh()
-        }
+        self.locale().is_chinese()
     }
 
     /// Returns a copy with `dock_icon_size_dip` (`32..=72`), `dock_magnify_percent` (`100..=200`),
@@ -221,7 +217,7 @@ pub fn decode_settings_json(input: &str) -> Result<ShellSettings> {
                 let lang = cur.parse_string()?;
                 let trimmed = lang.trim();
                 if !trimmed.is_empty() {
-                    out.language = trimmed.to_ascii_lowercase();
+                    out.language = trimmed.to_string();
                 }
             }
             "dock_auto_hide" => {
@@ -370,7 +366,7 @@ impl ShellSettingsStore {
         &mut self.settings
     }
 
-    /// Updates `language` (`"zh"` or `"en"`) and atomically saves to disk.
+    /// Updates `language` (`"zh-CN"`, `"zh-TW"`, `"zh-HK"`, or `"en-US"`) and atomically saves to disk.
     pub fn set_language(&mut self, language: impl Into<String>) -> Result<()> {
         self.settings.language = language.into();
         self.save()

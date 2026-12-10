@@ -129,7 +129,7 @@ pub(super) struct WindowFanRenderCtx<'a> {
     pub app_name: &'a str,
     pub thumbs: &'a HashMap<isize, Pixels>,
     pub icons: &'a HashMap<isize, Pixels>,
-    pub is_zh: bool,
+    pub locale: UiLocale,
     pub dark: bool,
     pub reduce_transparency: bool,
     pub open_t: f32,
@@ -194,8 +194,7 @@ fn card_inner_surface(
         );
     }
 
-    let locale = if ctx.is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
-    let strings = locale.strings();
+    let strings = ctx.locale.strings();
     let title_label = if card.title.trim().is_empty() {
         strings.window_fan_untitled
     } else {
@@ -243,7 +242,7 @@ fn card_inner_surface(
                 ),
         );
     } else if card.is_minimized {
-        let badge_w = if ctx.is_zh { 48.0 } else { 56.0 };
+        let badge_w = if ctx.locale.is_chinese() { 48.0 } else { 56.0 };
         inner = inner.child(
             row()
                 .key(format!("window-fan-badge-min-{idx}"))
@@ -279,8 +278,7 @@ fn render_arc_fan_card(
     let is_hovered = ctx.hovered_idx == Some(idx);
     let is_top = ctx.top_idx == Some(idx);
 
-    let locale = if ctx.is_zh { UiLocale::ZhCn } else { UiLocale::EnUs };
-    let strings = locale.strings();
+    let strings = ctx.locale.strings();
     let title_label = if card.title.trim().is_empty() {
         strings.window_fan_untitled
     } else {
@@ -358,7 +356,7 @@ pub(super) fn window_fan_body(
     app_id: &str,
     app_name: &str,
     windows: &[WindowFanCard],
-    is_zh: bool,
+    locale: UiLocale,
     dark: bool,
 ) -> El {
     let visible = &windows[..windows.len().min(WINDOW_FAN_MAX_CARDS)];
@@ -368,7 +366,7 @@ pub(super) fn window_fan_body(
         app_name,
         thumbs: &s.window_fan_thumbs,
         icons: &s.window_fan_icons,
-        is_zh,
+        locale,
         dark,
         reduce_transparency: s.reduce_transparency,
         open_t: if matches!(s.content, super::model::PopoverContent::WindowFan { .. }) {

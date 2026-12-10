@@ -307,7 +307,9 @@ fn shell_settings_store_atomic_roundtrip_and_defaults() {
     assert_eq!(defs.schema_version, SHELL_SETTINGS_SCHEMA_VERSION);
     assert!(!defs.dock_auto_hide);
     assert!(defs.dodge_maximized);
-    assert!(defs.language == "zh" || defs.language == "en");
+    assert!(
+        matches!(defs.language.as_str(), "zh-CN" | "zh-TW" | "zh-HK" | "en-US")
+    );
 
     let tmp_dir = std::env::temp_dir().join(format!(
         "rune-mac-shell-settings-test-{}",
@@ -320,6 +322,25 @@ fn shell_settings_store_atomic_roundtrip_and_defaults() {
     assert!(!store.settings().dock_auto_hide);
     assert!(store.settings().dodge_maximized);
     assert!(settings_path.exists());
+
+    // Canonical BCP 47 roundtrip (`zh-TW` / `zh-HK`) and legacy short code compatibility (`zh-tw`/`en`).
+    store
+        .set_language("zh-TW")
+        .expect("set_language zh-TW should save atomically");
+    assert!(store.settings().is_zh());
+    assert_eq!(store.settings().locale(), crate::window_tracker::SystemLocale::ZhTw);
+    let reloaded_tw = ShellSettingsStore::load_or_default_at(settings_path.clone());
+    assert_eq!(reloaded_tw.settings().language, "zh-TW");
+    assert_eq!(reloaded_tw.settings().locale(), crate::window_tracker::SystemLocale::ZhTw);
+
+    store
+        .set_language("zh-hk")
+        .expect("set_language legacy zh-hk should load cleanly");
+    assert!(store.settings().is_zh());
+    assert_eq!(store.settings().locale(), crate::window_tracker::SystemLocale::ZhHk);
+    let reloaded_hk = ShellSettingsStore::load_or_default_at(settings_path.clone());
+    assert_eq!(reloaded_hk.settings().language, "zh-hk");
+    assert_eq!(reloaded_hk.settings().locale(), crate::window_tracker::SystemLocale::ZhHk);
 
     store
         .set_language("en")

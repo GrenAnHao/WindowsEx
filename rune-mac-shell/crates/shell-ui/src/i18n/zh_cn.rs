@@ -277,5 +277,7 @@ pub static ZH_CN_STRINGS: I18nStrings = I18nStrings {
     cc_stage_show_sidebar: "显示最近使用的 App",
     cc_stage_click_wallpaper: "点击壁纸显示桌面",
     cc_stage_group_same_app: "同应用窗口自动归组",
+    cc_wifi_password_too_short: "无线密码长度至少为 8 位",
+    menu_language: "语言",
     cc_stage_force_left_all: "多屏强制统一左贴边",
 };

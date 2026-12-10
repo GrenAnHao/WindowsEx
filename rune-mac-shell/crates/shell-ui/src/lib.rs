@@ -66,10 +66,11 @@ pub use dock::{
     solve_dock_fisheye_frame,
 };
 pub use i18n::{
-    EN_US_STRINGS, I18nStrings, UiLocale, ZH_CN_STRINGS, build_apple_menu_items,
-    build_apple_menu_items_with_search_hotkey, build_apps_launcher_dock_menu,
-    build_dock_settings_menu, build_dock_settings_menu_full, build_downloads_stack_menu,
-    build_trash_menu, build_window_menu_items, build_workspace_menu_items, format_localized_clock,
+    EN_US_STRINGS, I18nStrings, UiLocale, ZH_CN_STRINGS, ZH_HK_STRINGS, ZH_TW_STRINGS,
+    build_apple_menu_items, build_apple_menu_items_with_search_hotkey,
+    build_apps_launcher_dock_menu, build_dock_settings_menu, build_dock_settings_menu_full,
+    build_downloads_stack_menu, build_trash_menu, build_window_menu_items,
+    build_workspace_menu_items, format_localized_clock,
 };
 pub use menubar::{
     MENUBAR_HEIGHT_DIP, MENUBAR_SAFE_MARGIN_X_DIP, MENUBAR_TRAY_COLLAPSED_MAX,
@@ -158,7 +159,8 @@ pub use popover::{
     compute_menu_submenu_layout_dip, compute_notification_center_list_height_dip,
     compute_popover_size_dip, compute_window_fan_arc_layout, compute_window_fan_card_width_dip,
     control_center_sound_outputs_extra_height_dip, fan_card_angle_deg, format_bluetooth_subtitle,
-    format_duration_localized, format_watts_mw, format_wifi_subtitle, format_wired_subtitle,
+    format_duration_for_locale, format_duration_localized, format_watts_mw, format_wifi_subtitle,
+    format_wired_subtitle,
     group_notification_items, hit_test_arc_card, hit_test_menu_item_at,
     hit_test_menu_with_submenu_at, hit_test_window_fan_card_at, hover_card_at,
     parse_downloads_stack_action, parse_window_fan_action, point_in_pose,

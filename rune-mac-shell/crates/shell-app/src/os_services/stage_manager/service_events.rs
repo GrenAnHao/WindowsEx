@@ -107,6 +107,12 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
         }
         BusEvent::WinMoveSizeStart(hwnd) => handle_move_size_start(st, hwnd),
         BusEvent::WinMoveSizeEnd(hwnd) => handle_move_size_end(st, hwnd),
+        other => handle_interaction_bus_event(st, other, now_ms),
+    }
+}
+
+fn handle_interaction_bus_event(st: &mut OrchestratorState, ev: BusEvent, now_ms: u64) {
+    match ev {
         BusEvent::SidebarWakeHoverEnter { monitor } => {
             prune_dead_windows(st);
             st.wake_expanded.insert(monitor.clone(), true);
@@ -213,6 +219,7 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
             apply_effects(st, eff);
             st.mark_monitor_dirty(&monitor);
         }
+        _ => {}
     }
 }
 

@@ -1,8 +1,8 @@
-use crate::window_tracker::RunningWindowInfo;
+use crate::window_tracker::{RunningWindowInfo, SystemLocale};
 
 use super::calculator::evaluate_calculator;
 use super::categories::{AppCategory, SpotlightEntry, SpotlightItemKind, classify_app_category};
-use super::commands::{builtin_commands_localized, score_builtin_command_query};
+use super::commands::{builtin_commands_for_locale, score_builtin_command_query};
 use super::fuzzy::{extract_pinyin_initials, fuzzy_score, is_cjk_ideograph};
 
 fn kind_priority(kind: SpotlightItemKind) -> u8 {
@@ -15,13 +15,35 @@ fn kind_priority(kind: SpotlightItemKind) -> u8 {
 }
 
 #[cfg(test)]
+pub(super) fn rank_spotlight_results_localized(
+    query: &str,
+    indexed_apps: &[SpotlightEntry],
+    open_windows: &[RunningWindowInfo],
+    max_results: usize,
+    is_zh: bool,
+) -> Vec<SpotlightEntry> {
+    let locale = if is_zh {
+        SystemLocale::ZhCn
+    } else {
+        SystemLocale::EnUs
+    };
+    rank_spotlight_results_for_locale(query, indexed_apps, open_windows, max_results, locale)
+}
+
+#[cfg(test)]
 pub(super) fn rank_spotlight_results(
     query: &str,
     indexed_apps: &[SpotlightEntry],
     open_windows: &[RunningWindowInfo],
     max_results: usize,
 ) -> Vec<SpotlightEntry> {
-    rank_spotlight_results_localized(query, indexed_apps, open_windows, max_results, false)
+    rank_spotlight_results_for_locale(
+        query,
+        indexed_apps,
+        open_windows,
+        max_results,
+        SystemLocale::EnUs,
+    )
 }
 
 pub(super) fn sort_apps_for_display(apps: &mut [SpotlightEntry]) {
@@ -82,17 +104,26 @@ pub fn filter_and_rank_apps(
     scored.into_iter().map(|(_, app)| app).collect()
 }
 
-pub(super) fn rank_spotlight_results_localized(
+pub(super) fn rank_spotlight_results_for_locale(
     query: &str,
     indexed_apps: &[SpotlightEntry],
     open_windows: &[RunningWindowInfo],
     max_results: usize,
-    is_zh: bool,
+    locale: SystemLocale,
 ) -> Vec<SpotlightEntry> {
     let trimmed = query.trim();
     let mut results: Vec<(i32, SpotlightEntry)> = Vec::new();
-    let open_win_prefix = if is_zh { "已打开窗口" } else { "Open Window" };
-    let calc_prefix = if is_zh { "计算器" } else { "Calculator" };
+    let open_win_prefix = match locale {
+        SystemLocale::ZhCn => "已打开窗口",
+        SystemLocale::ZhTw | SystemLocale::ZhHk => "已開啟視窗",
+        SystemLocale::EnUs => "Open Window",
+    };
+    let calc_prefix = match locale {
+        SystemLocale::ZhCn => "计算器",
+        SystemLocale::ZhTw => "計算機",
+        SystemLocale::ZhHk => "計數機",
+        SystemLocale::EnUs => "Calculator",
+    };
 
     if trimmed.is_empty() {
         // Empty query: show active/open windows first, followed by built-in commands.
@@ -118,7 +149,7 @@ pub(super) fn rank_spotlight_results_localized(
                 },
             ));
         }
-        for cmd in builtin_commands_localized(is_zh) {
+        for cmd in builtin_commands_for_locale(locale) {
             if results.len() >= max_results {
                 break;
             }
@@ -184,8 +215,8 @@ pub(super) fn rank_spotlight_results_localized(
         }
     }
 
-    // 4. Built-in Commands (bilingual Chinese + English alias matching)
-    for cmd in builtin_commands_localized(is_zh) {
+    // 4. Built-in Commands (multilingual Chinese + English alias matching)
+    for cmd in builtin_commands_for_locale(locale) {
         if let Some(best) = score_builtin_command_query(trimmed, &cmd) {
             results.push((best + 10, cmd));
         }

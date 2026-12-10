@@ -80,33 +80,14 @@ pub fn format_watts_mw(mw: u32) -> String {
     }
 }
 
-/// Formats a remaining/until-full duration in seconds.
+/// Formats a remaining/until-full duration in seconds for `locale`.
+pub fn format_duration_for_locale(secs: u32, locale: UiLocale) -> String {
+    locale.format_duration(secs)
+}
+
+/// Formats a remaining/until-full duration in seconds (`is_zh = true` uses Simplified Chinese).
 pub fn format_duration_localized(secs: u32, is_zh: bool) -> String {
-    let mins = (secs + 30) / 60;
-    if mins == 0 {
-        return if is_zh {
-            "不足 1 分钟".to_string()
-        } else {
-            "< 1m".to_string()
-        };
-    }
-    let h = mins / 60;
-    let m = mins % 60;
-    if is_zh {
-        if h > 0 && m > 0 {
-            format!("{h} 小时 {m} 分钟")
-        } else if h > 0 {
-            format!("{h} 小时")
-        } else {
-            format!("{m} 分钟")
-        }
-    } else if h > 0 && m > 0 {
-        format!("{h}h {m}m")
-    } else if h > 0 {
-        format!("{h}h")
-    } else {
-        format!("{m}m")
-    }
+    format_duration_for_locale(secs, if is_zh { UiLocale::ZhCn } else { UiLocale::EnUs })
 }
 
 /// Computes battery capacity wear percentage (`1..=99`) when `full_mwh < design_mwh`.
@@ -154,7 +135,7 @@ fn status_badge_spec(b: &BatteryPopoverState, s: &I18nStrings) -> (&'static str,
     }
 }
 
-fn subtitle_text(b: &BatteryPopoverState, s: &I18nStrings, is_zh: bool) -> String {
+fn subtitle_text(b: &BatteryPopoverState, s: &I18nStrings, locale: UiLocale) -> String {
     if !b.present && b.sample_ready {
         return s.battery_no_battery_detected.to_string();
     }
@@ -163,13 +144,13 @@ fn subtitle_text(b: &BatteryPopoverState, s: &I18nStrings, is_zh: bool) -> Strin
         && secs > 0
         && (b.charging || b.discharging)
     {
-        let dur = format_duration_localized(secs, is_zh);
+        let dur = format_duration_for_locale(secs, locale);
         let suffix = if b.charging {
             s.battery_time_until_full_suffix
         } else {
             s.battery_time_remaining_suffix
         };
-        return if is_zh {
+        return if locale.is_chinese() {
             format!("{dur}{suffix}")
         } else {
             format!("{dur} {suffix}")
@@ -301,13 +282,13 @@ fn render_hero_battery_glyph(b: &BatteryPopoverState, dark: bool) -> El {
         .child(el().size(2.5, 8.5).radius(1.25).fill(outline))
 }
 
-fn render_hero_row(b: &BatteryPopoverState, s: &I18nStrings, is_zh: bool, dark: bool) -> El {
+fn render_hero_row(b: &BatteryPopoverState, s: &I18nStrings, locale: UiLocale, dark: bool) -> El {
     let pct_text = if b.present {
         b.percent.map_or_else(|| "—".to_string(), |p| p.min(100).to_string())
     } else {
         "—".to_string()
     };
-    let sub = subtitle_text(b, s, is_zh);
+    let sub = subtitle_text(b, s, locale);
 
     let mut value_row = row().gap(2.0).items_end().child(
         text(pct_text)
@@ -620,7 +601,6 @@ pub(super) fn battery_popover_body(
     reduce_transparency: bool,
 ) -> El {
     let s = b.locale.strings();
-    let is_zh = b.locale == UiLocale::ZhCn;
 
     let mut root = col()
         .key("popover-battery")
@@ -629,7 +609,7 @@ pub(super) fn battery_popover_body(
         .padding(BATTERY_POPOVER_PAD_DIP)
         .gap(8.0)
         .child(render_header(b, s, dark, reduce_transparency))
-        .child(render_hero_row(b, s, is_zh, dark));
+        .child(render_hero_row(b, s, b.locale, dark));
 
     if !b.sample_ready {
         root = root.child(

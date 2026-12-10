@@ -4,7 +4,6 @@
 
 use std::mem::size_of;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::UI::Shell::{SEE_MASK_DEFAULT, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetWindowThreadProcessId, HWND_MESSAGE, IsWindow, SW_SHOWNORMAL,
@@ -12,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 use windows_registry::CURRENT_USER;
 
+use crate::window_tracker::SystemLocale;
 use crate::{ComGuard, Result, ShellWin32Error};
 
 use super::super::enumerate::reg_read_dword;
@@ -41,19 +41,30 @@ pub(in crate::tray) fn classify_explorer_allowlisted_guid(guid_opt: Option<&str>
 }
 
 #[inline]
-pub(in crate::tray) fn is_chinese_ui_language() -> bool {
-    let lang = unsafe { GetUserDefaultUILanguage() };
-    (lang & 0x03FF) == 0x04
+pub(in crate::tray) fn default_tooltip_for_explorer_guid_locale(
+    kind: ExplorerAllowlistedTrayGuid,
+    locale: SystemLocale,
+) -> &'static str {
+    match (kind, locale) {
+        (ExplorerAllowlistedTrayGuid::Bluetooth, SystemLocale::ZhCn) => "蓝牙",
+        (ExplorerAllowlistedTrayGuid::Bluetooth, SystemLocale::ZhTw | SystemLocale::ZhHk) => "藍牙",
+        (ExplorerAllowlistedTrayGuid::Bluetooth, SystemLocale::EnUs) => "Bluetooth",
+        (ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, SystemLocale::ZhCn) => "安全删除硬件",
+        (ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, SystemLocale::ZhTw) => "安全地移除硬體",
+        (ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, SystemLocale::ZhHk) => "安全地移除硬件",
+        (ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, SystemLocale::EnUs) => "Safely Remove Hardware",
+    }
 }
 
+#[cfg(test)]
 #[inline]
 pub(in crate::tray) fn default_tooltip_for_explorer_guid(kind: ExplorerAllowlistedTrayGuid, is_zh: bool) -> &'static str {
-    match (kind, is_zh) {
-        (ExplorerAllowlistedTrayGuid::Bluetooth, true) => "蓝牙",
-        (ExplorerAllowlistedTrayGuid::Bluetooth, false) => "Bluetooth",
-        (ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, true) => "安全删除硬件",
-        (ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, false) => "Safely Remove Hardware",
-    }
+    let locale = if is_zh {
+        SystemLocale::ZhCn
+    } else {
+        SystemLocale::EnUs
+    };
+    default_tooltip_for_explorer_guid_locale(kind, locale)
 }
 
 #[inline]

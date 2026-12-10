@@ -298,6 +298,87 @@ fn dispatch_dock_click_bypass(
     }
 }
 
+fn try_route_dock_click_to_stage_manager(
+    modifiers: DockModifiers,
+    input: &DockClickInput,
+    action: &DockClickAction,
+    rt_click: &Arc<ShellRuntime>,
+) -> bool {
+    let Some(sm) = (!modifiers.ctrl && !modifiers.win && !modifiers.shift)
+        .then(|| rt_click.stage_manager_handle())
+        .flatten()
+        .filter(|sm| sm.is_enabled())
+    else {
+        return false;
+    };
+    let Some(first_win) = input.windows.first() else {
+        return false;
+    };
+    let mut active_mon = None;
+    let mut bg_mon = None;
+    let mut fallback_mon = None;
+    let mut resolved_key = String::new();
+    for w in &input.windows {
+        let hwnd = windows::Win32::Foundation::HWND(w.hwnd as *mut std::ffi::c_void);
+        let mon = sm
+            .monitor_for_tracked_hwnd(w.hwnd)
+            .unwrap_or_else(|| crate::os_services::stage_manager::filter::query_monitor_device_name(hwnd));
+        let key = crate::os_services::stage_manager::filter::resolve_window_app_key(hwnd);
+        if resolved_key.is_empty() && !key.is_empty() {
+            resolved_key = key.clone();
+        }
+        if sm.is_app_in_active_stage(&mon, &key) {
+            active_mon = Some((mon, key));
+            break;
+        }
+        if bg_mon.is_none() && sm.is_app_in_background_sidebar(&mon, &key) {
+            bg_mon = Some((mon, key));
+        } else if fallback_mon.is_none() {
+            fallback_mon = Some((mon, key));
+        }
+    }
+    let (monitor, app_key) = active_mon
+        .or(bg_mon)
+        .or(fallback_mon)
+        .unwrap_or_else(|| {
+            let hwnd = windows::Win32::Foundation::HWND(first_win.hwnd as *mut std::ffi::c_void);
+            (
+                sm.monitor_for_tracked_hwnd(first_win.hwnd).unwrap_or_else(|| {
+                    crate::os_services::stage_manager::filter::query_monitor_device_name(hwnd)
+                }),
+                resolved_key,
+            )
+        });
+    let is_fg_min_intent = matches!(action, DockClickAction::MinimizeForegroundApp { .. });
+    let is_active = sm.is_app_in_active_stage(&monitor, &app_key)
+        || (is_fg_min_intent && input.windows.iter().any(|w| sm.is_enabled_and_manages(w.hwnd)));
+    let is_bg = sm.is_app_in_background_sidebar(&monitor, &app_key);
+    match crate::os_services::stage_manager::process_watch::decide_stage_dock_click_route(
+        true,
+        modifiers.alt,
+        is_active,
+        is_bg,
+        is_fg_min_intent,
+    ) {
+        crate::os_services::stage_manager::process_watch::StageDockRoute::StageStashActiveApp => {
+            rt_click.set_last_dock_activated_app(None);
+            rt_click.mark_dock_app_inactive(&input.app_id);
+            sm.eject_or_stash_active_app(&monitor, &app_key);
+            true
+        }
+        crate::os_services::stage_manager::process_watch::StageDockRoute::StageActivateOrPull {
+            alt_held,
+        } => {
+            rt_click.set_last_dock_activated_app(Some(&input.app_id));
+            sm.on_dock_app_click(&monitor, &app_key, alt_held);
+            true
+        }
+        crate::os_services::stage_manager::process_watch::StageDockRoute::PassThroughToDock => {
+            false
+        }
+    }
+}
+
 /// Shared macOS Dock app-icon click executor used by both the primary Dock and floating
 /// multi-monitor secondary Docks (routes virtual `rune:apps` to the monitor-aware Apps Launcher,
 /// dismisses any open Window Fan, and dispatches Genie minimize/restore or `decide_dock_click`).
@@ -360,72 +441,8 @@ pub(crate) fn execute_dock_app_click(
         return;
     };
     let action = decide_dock_click(&input);
-    if !modifiers.ctrl
-        && !modifiers.win
-        && !modifiers.shift
-        && let Some(sm) = rt_click.stage_manager_handle()
-        && sm.is_enabled()
-        && let Some(first_win) = input.windows.first()
-    {
-        let mut active_mon = None;
-        let mut bg_mon = None;
-        let mut fallback_mon = None;
-        let mut resolved_key = String::new();
-        for w in &input.windows {
-            let hwnd = windows::Win32::Foundation::HWND(w.hwnd as *mut std::ffi::c_void);
-            let mon = sm
-                .monitor_for_tracked_hwnd(w.hwnd)
-                .unwrap_or_else(|| crate::os_services::stage_manager::filter::query_monitor_device_name(hwnd));
-            let key = crate::os_services::stage_manager::filter::resolve_window_app_key(hwnd);
-            if resolved_key.is_empty() && !key.is_empty() {
-                resolved_key = key.clone();
-            }
-            if sm.is_app_in_active_stage(&mon, &key) {
-                active_mon = Some((mon, key));
-                break;
-            }
-            if bg_mon.is_none() && sm.is_app_in_background_sidebar(&mon, &key) {
-                bg_mon = Some((mon, key));
-            } else if fallback_mon.is_none() {
-                fallback_mon = Some((mon, key));
-            }
-        }
-        let (monitor, app_key) = active_mon
-            .or(bg_mon)
-            .or(fallback_mon)
-            .unwrap_or_else(|| {
-                let hwnd = windows::Win32::Foundation::HWND(first_win.hwnd as *mut std::ffi::c_void);
-                (
-                    sm.monitor_for_tracked_hwnd(first_win.hwnd).unwrap_or_else(|| {
-                        crate::os_services::stage_manager::filter::query_monitor_device_name(hwnd)
-                    }),
-                    resolved_key,
-                )
-            });
-        let is_fg_min_intent = matches!(action, DockClickAction::MinimizeForegroundApp { .. });
-        let is_active = sm.is_app_in_active_stage(&monitor, &app_key)
-            || (is_fg_min_intent && input.windows.iter().any(|w| sm.is_enabled_and_manages(w.hwnd)));
-        let is_bg = sm.is_app_in_background_sidebar(&monitor, &app_key);
-        match crate::os_services::stage_manager::process_watch::decide_stage_dock_click_route(
-            true,
-            modifiers.alt,
-            is_active,
-            is_bg,
-            is_fg_min_intent,
-        ) {
-            crate::os_services::stage_manager::process_watch::StageDockRoute::StageStashActiveApp => {
-                rt_click.set_last_dock_activated_app(None);
-                rt_click.mark_dock_app_inactive(&input.app_id);
-                sm.eject_or_stash_active_app(&monitor, &app_key);
-                return;
-            }
-            crate::os_services::stage_manager::process_watch::StageDockRoute::StageActivateOrPull { alt_held } => {
-                rt_click.set_last_dock_activated_app(Some(&input.app_id));
-                sm.on_dock_app_click(&monitor, &app_key, alt_held);
-                return;
-            }
-            crate::os_services::stage_manager::process_watch::StageDockRoute::PassThroughToDock => {}
-        }
+    if try_route_dock_click_to_stage_manager(modifiers, &input, &action, rt_click) {
+        return;
     }
     if matches!(
         action,

@@ -277,5 +277,7 @@ pub static EN_US_STRINGS: I18nStrings = I18nStrings {
     cc_stage_show_sidebar: "Recent Apps Sidebar",
     cc_stage_click_wallpaper: "Click Wallpaper to Show Desktop",
     cc_stage_group_same_app: "Group Same-App Windows",
+    cc_wifi_password_too_short: "Wi-Fi password must be at least 8 characters",
+    menu_language: "Language",
     cc_stage_force_left_all: "Force Left on All Displays",
 };

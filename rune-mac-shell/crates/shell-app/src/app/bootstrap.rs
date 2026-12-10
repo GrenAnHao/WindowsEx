@@ -15,15 +15,15 @@ use shell_ui::{
 };
 use shell_win32::{
     DockAppEntry, DockOrderTracker, PinStore, RecentAppStore, SystemStatus, TrayIconEntry,
-    enumerate_taskbar_windows, format_macos_datetime_localized, get_foreground_info,
-    get_system_status_localized, is_manageable_foreground_window,
+    enumerate_taskbar_windows, format_macos_datetime_for_locale, get_foreground_info,
+    get_system_status_for_locale, is_manageable_foreground_window,
 };
 
 use crate::layout::{ShellWindowLayout, compute_shell_layout};
 use crate::popovers::{
     PopoverController, VolumeHudController, build_control_center_state,
 };
-use crate::state::{ShellRuntime, UiIconStore};
+use crate::state::{ShellRuntime, UiIconStore, ui_to_system_locale};
 use crate::watchdog::{UiStage, enter_ui_stage, monotonic_now_ms};
 
 pub(crate) fn extract_win32_hwnd(handle: &WindowHandle) -> Option<isize> {
@@ -69,7 +69,7 @@ pub(crate) fn apply_system_status(state: &mut MenuBarState, status: &SystemStatu
 
 /// Zero-blocking Frame-0 [`MenuBarState`] builder used for live startup and secondary monitors.
 ///
-/// Calls ONLY local `GetLocalTime` (`format_macos_datetime_localized`, `< 0.05 ms`) and leaves
+/// Calls ONLY local `GetLocalTime` (`format_macos_datetime_for_locale`, `< 0.05 ms`) and leaves
 /// `active_app_name` empty (cleanly rendering localized `"桌面"` / `"Desktop"`) until `WindowTracker`
 /// and `spawn_status_and_media_poller` deliver live OS data asynchronously after Frame 0.
 pub(crate) fn build_fast_initial_menubar_state(
@@ -81,7 +81,7 @@ pub(crate) fn build_fast_initial_menubar_state(
     MenuBarState {
         callbacks,
         locale,
-        clock_text: format_macos_datetime_localized(locale == UiLocale::ZhCn),
+        clock_text: format_macos_datetime_for_locale(ui_to_system_locale(locale)),
         tray_items: icon_store.build_tray_items(seeded_tray),
         ..Default::default()
     }
@@ -99,7 +99,7 @@ pub(crate) fn build_initial_menubar_state(
         tray_items: icon_store.build_tray_items(seeded_tray),
         ..Default::default()
     };
-    let mut status = get_system_status_localized(locale == UiLocale::ZhCn);
+    let mut status = get_system_status_for_locale(ui_to_system_locale(locale));
     if status.volume_percent.is_none()
         && let Some(audio) = crate::os_services::read_current_audio()
     {
@@ -378,11 +378,27 @@ pub(crate) fn sample_cc_state_for_snap() -> ControlCenterState {
     }
 }
 
-pub(crate) fn popover_scene_cc_main(state: &mut PopoverState) {
-    state.dark = true;
+fn apply_cc_main_scene(state: &mut PopoverState, dark: bool, reduce_transparency: bool) {
+    let locale = state.locale;
+    state.dark = dark;
+    state.set_reduce_transparency(reduce_transparency);
     state.set_shadow_margin_dip(0.0);
-    state.open(PopoverContent::ControlCenter(sample_cc_state_for_snap()));
+    let mut cc = sample_cc_state_for_snap();
+    cc.locale = locale;
+    state.open(PopoverContent::ControlCenter(cc));
     state.snap_open_settled();
+}
+
+pub(crate) fn popover_scene_cc_main(state: &mut PopoverState) {
+    apply_cc_main_scene(state, true, false);
+}
+
+pub(crate) fn popover_scene_cc_main_light(state: &mut PopoverState) {
+    apply_cc_main_scene(state, false, false);
+}
+
+pub(crate) fn popover_scene_cc_main_rt(state: &mut PopoverState) {
+    apply_cc_main_scene(state, true, true);
 }
 
 pub(crate) fn popover_scene_cc_wired(state: &mut PopoverState) {
@@ -626,22 +642,30 @@ fn apply_window_fan_scene(state: &mut PopoverState, dark: bool, reduce_transpare
     state.set_reduce_transparency(reduce_transparency);
     state.set_locale(locale);
     state.set_shadow_margin_dip(0.0);
-    let is_zh = locale == UiLocale::ZhCn;
+    let minimized_label = match locale {
+        UiLocale::ZhCn | UiLocale::ZhTw | UiLocale::ZhHk => "README.md (已最小化)",
+        UiLocale::EnUs => "README.md (Minimized)",
+    };
+    let protected_label = match locale {
+        UiLocale::ZhCn => "受保护窗口",
+        UiLocale::ZhTw | UiLocale::ZhHk => "受保護視窗",
+        UiLocale::EnUs => "Protected Window",
+    };
     let content = PopoverContent::WindowFan {
         app_id: "app.code".to_string(),
         app_name: "Visual Studio Code".to_string(),
         windows: vec![
             WindowFanCard::new(101, "Terminal — cargo gc test", false, false)
                 .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [28, 34, 46], [16, 20, 28], [44, 52, 68]))),
-            WindowFanCard::new(102, if is_zh { "README.md (已最小化)" } else { "README.md (Minimized)" }, false, true)
+            WindowFanCard::new(102, minimized_label, false, true)
                 .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [36, 86, 94], [20, 44, 52], [48, 98, 108]))),
             WindowFanCard::new(103, "power_meter.rs — Visual Studio Code", false, false)
                 .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [38, 72, 134], [20, 32, 64], [52, 92, 162]))),
-            WindowFanCard::new(104, if is_zh { "受保护窗口" } else { "Protected Window" }, false, false),
+            WindowFanCard::new(104, protected_label, false, false),
             WindowFanCard::new(105, "MacDock — GitHub", true, false)
                 .with_thumbnail(Some(synthetic_fan_thumbnail(320, 200, [238, 242, 248], [212, 220, 232], [250, 251, 254]))),
         ],
-        is_zh,
+        locale,
     };
     state.open(content);
     state.snap_window_fan_hovered_for_scene(Some(2));

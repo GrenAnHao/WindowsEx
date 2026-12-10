@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use shell_ui::{SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP, SPOTLIGHT_WIDTH_DIP};
 use shell_win32::{
-    AppCategory, DisplayDescriptor, SpotlightEntry, SpotlightItemKind, builtin_commands_localized,
+    AppCategory, DisplayDescriptor, SpotlightEntry, SpotlightItemKind, builtin_commands_for_locale,
 };
 
 use crate::popovers::PopoverController;
@@ -665,7 +665,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
             }
         }
         if id.starts_with("cmd:")
-            && let Some(cmd) = builtin_commands_localized(runtime.is_zh())
+            && let Some(cmd) = builtin_commands_for_locale(runtime.system_locale())
                 .into_iter()
                 .find(|c| c.id == id)
         {

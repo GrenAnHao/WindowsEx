@@ -20,7 +20,7 @@ pub use clipboard::copy_text_to_clipboard;
 pub use commands::{
     CMD_EMPTY_RECYCLE_BIN, CMD_LOCK_SCREEN, CMD_QUIT_SHELL, CMD_SLEEP, CMD_SYSTEM_SETTINGS,
     CMD_TASK_MANAGER, CMD_TOGGLE_DOCK_AUTOHIDE, CMD_TOGGLE_LANGUAGE, builtin_commands,
-    builtin_commands_localized, score_builtin_command_query,
+    builtin_commands_for_locale, builtin_commands_localized, score_builtin_command_query,
 };
 pub use filter::{is_supported_launch_url, normalize_shortcut_arguments};
 pub use fuzzy::{extract_pinyin_initials, fuzzy_score};

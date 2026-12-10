@@ -2,12 +2,132 @@ use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::FILETIME;
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Globalization::{
+    GetUserDefaultUILanguage, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows::Win32::System::Threading::GetSystemTimes;
+use windows::core::PWSTR;
+
+/// Supported system display locales for Win32 telemetry, date/time formatting,
+/// Spotlight indexing, and tray tooltips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SystemLocale {
+    /// Simplified Chinese (`zh-CN` / `"zh"`).
+    ZhCn = 0,
+    /// Traditional Chinese (`zh-TW` / `"zh-tw"`).
+    ZhTw = 1,
+    /// Hong Kong Traditional Chinese (`zh-HK` / `"zh-hk"`).
+    ZhHk = 2,
+    /// US English (`en-US` / `"en"`).
+    EnUs = 3,
+}
+
+impl SystemLocale {
+    /// Canonical BCP 47 locale tag (`"zh-CN"`, `"zh-TW"`, `"zh-HK"`, or `"en-US"`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::ZhTw => "zh-TW",
+            Self::ZhHk => "zh-HK",
+            Self::EnUs => "en-US",
+        }
+    }
+
+    /// Parses a BCP 47 tag, legacy short code, or localized name into [`SystemLocale`].
+    pub fn from_code(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        match trimmed {
+            "香港" | "香港繁體" | "香港繁体" | "繁體中文（香港）" | "繁体中文（香港）" => {
+                return Some(Self::ZhHk);
+            }
+            "繁體" | "繁體中文" | "繁体" | "繁体中文" | "正體" | "正體中文" | "台灣" | "台湾"
+            | "繁體中文（台灣）" => return Some(Self::ZhTw),
+            "中文" | "简体" | "简体中文" => return Some(Self::ZhCn),
+            _ => {}
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        match lower.as_str() {
+            "hk" | "mo" | "zhhk" => return Some(Self::ZhHk),
+            "tw" | "hant" | "zhtw" | "traditional" | "traditional chinese" => {
+                return Some(Self::ZhTw);
+            }
+            "cn" | "sg" | "hans" | "simplified" | "chinese" => return Some(Self::ZhCn),
+            "english" => return Some(Self::EnUs),
+            _ => {}
+        }
+        let mut subtags = lower.split(['-', '_']).filter(|s| !s.is_empty());
+        let primary = subtags.next()?;
+        match primary {
+            "en" => Some(Self::EnUs),
+            "zh" => {
+                let mut saw_tw = false;
+                let mut saw_hant = false;
+                for sub in subtags {
+                    match sub {
+                        "hk" | "mo" => return Some(Self::ZhHk),
+                        "tw" => saw_tw = true,
+                        "hant" | "cht" => saw_hant = true,
+                        _ => {}
+                    }
+                }
+                if saw_tw || saw_hant {
+                    Some(Self::ZhTw)
+                } else {
+                    Some(Self::ZhCn)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Negotiates the highest-priority supported [`SystemLocale`] from an ordered BCP 47 list
+    /// following RFC 4647 preference-list lookup.
+    pub fn negotiate_bcp47_list<S: AsRef<str>>(preferred: &[S]) -> Option<Self> {
+        preferred.iter().find_map(|tag| Self::from_code(tag.as_ref()))
+    }
+
+    /// Returns `true` for Simplified (`ZhCn`), Taiwan Traditional (`ZhTw`), or Hong Kong Traditional (`ZhHk`).
+    pub const fn is_chinese(self) -> bool {
+        matches!(self, Self::ZhCn | Self::ZhTw | Self::ZhHk)
+    }
+
+    /// Maps a Win32 `LANGID` (`GetUserDefaultUILanguage()`) to [`SystemLocale`].
+    ///
+    /// Primary language `0x04` (`LANG_CHINESE`) maps sublanguages `0x03` (Hong Kong SAR) and `0x05`
+    /// (Macau SAR) to [`SystemLocale::ZhHk`], `0x01` (Taiwan) and `0x1F` (Traditional Chinese)
+    /// to [`SystemLocale::ZhTw`], and all other Chinese sublanguages to [`SystemLocale::ZhCn`].
+    pub const fn from_win32_lang_id(lang_id: u16) -> Self {
+        let primary = lang_id & 0x03FF;
+        if primary == 0x04 {
+            let sublang = (lang_id >> 10) & 0x3F;
+            match sublang {
+                0x03 | 0x05 => Self::ZhHk,
+                0x01 | 0x1F => Self::ZhTw,
+                _ => Self::ZhCn,
+            }
+        } else {
+            Self::EnUs
+        }
+    }
+
+    /// Decodes from compact `u8` discriminant (`0` = `ZhCn`, `1` = `ZhTw`, `2` = `ZhHk`, `3` = `EnUs`).
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ZhTw,
+            2 => Self::ZhHk,
+            3 => Self::EnUs,
+            _ => Self::ZhCn,
+        }
+    }
+}
 
 /// System status summary for the Top MenuBar right status area.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,13 +185,144 @@ fn sample_cpu_usage() -> Option<f32> {
     result
 }
 
-/// Returns `true` when the active Windows user default UI language is Chinese (`LANG_CHINESE == 0x04`).
-pub fn detect_system_locale_is_zh() -> bool {
-    let lang_id = unsafe { GetUserDefaultUILanguage() };
-    (lang_id & 0x03FF) == 0x04
+pub(crate) fn parse_multi_sz_utf16(buf: &[u16]) -> Vec<String> {
+    let mut out = Vec::new();
+    for slice in buf.split(|&ch| ch == 0) {
+        if slice.is_empty() {
+            break;
+        }
+        let tag = String::from_utf16_lossy(slice);
+        let trimmed = tag.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
 }
 
-/// Pure macOS-style date/time formatter supporting both Chinese (`"11月26日 周四 10:31"`) and
+/// Queries the ordered Windows user preferred UI language BCP 47 tags via
+/// `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)`.
+pub fn query_user_preferred_ui_languages() -> Vec<String> {
+    let mut count: u32 = 0;
+    let mut cch: u32 = 0;
+    let probe =
+        unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut cch) };
+    if probe.is_err() || cch == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; cch as usize];
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut cch,
+        )
+    };
+    if ok.is_err() {
+        return Vec::new();
+    }
+    let used = (cch as usize).min(buf.len());
+    parse_multi_sz_utf16(&buf[..used])
+}
+
+/// Returns the active Windows user default UI [`SystemLocale`], negotiating via
+/// `GetUserPreferredUILanguages(MUI_LANGUAGE_NAME)` and falling back to
+/// `GetUserDefaultUILanguage`.
+pub fn detect_system_locale() -> SystemLocale {
+    let preferred = query_user_preferred_ui_languages();
+    SystemLocale::negotiate_bcp47_list(&preferred)
+        .unwrap_or_else(|| SystemLocale::from_win32_lang_id(unsafe { GetUserDefaultUILanguage() }))
+}
+
+/// Returns `true` when the active Windows user default UI language is Chinese (`LANG_CHINESE == 0x04`).
+pub fn detect_system_locale_is_zh() -> bool {
+    detect_system_locale().is_chinese()
+}
+
+/// Pure macOS-style date/time formatter supporting Simplified Chinese (`"11月26日 周四 10:31"`),
+/// Traditional Chinese (`"11月26日 週四 10:31"`), and English (`"Thu Nov 26  10:31"`).
+///
+/// `day_of_week`: `0` = Sunday .. `6` = Saturday (matching Win32 `SYSTEMTIME::wDayOfWeek`).
+pub fn format_macos_datetime_parts_for_locale(
+    month: u16,
+    day: u16,
+    day_of_week: u16,
+    hour: u16,
+    minute: u16,
+    locale: SystemLocale,
+) -> String {
+    match locale {
+        SystemLocale::ZhCn => {
+            let weekday = match day_of_week {
+                0 => "周日",
+                1 => "周一",
+                2 => "周二",
+                3 => "周三",
+                4 => "周四",
+                5 => "周五",
+                6 => "周六",
+                _ => "",
+            };
+            if weekday.is_empty() {
+                format!("{month}月{day}日 {hour:02}:{minute:02}")
+            } else {
+                format!("{month}月{day}日 {weekday} {hour:02}:{minute:02}")
+            }
+        }
+        SystemLocale::ZhTw | SystemLocale::ZhHk => {
+            let weekday = match day_of_week {
+                0 => "週日",
+                1 => "週一",
+                2 => "週二",
+                3 => "週三",
+                4 => "週四",
+                5 => "週五",
+                6 => "週六",
+                _ => "",
+            };
+            if weekday.is_empty() {
+                format!("{month}月{day}日 {hour:02}:{minute:02}")
+            } else {
+                format!("{month}月{day}日 {weekday} {hour:02}:{minute:02}")
+            }
+        }
+        SystemLocale::EnUs => {
+            let weekday = match day_of_week {
+                0 => "Sun",
+                1 => "Mon",
+                2 => "Tue",
+                3 => "Wed",
+                4 => "Thu",
+                5 => "Fri",
+                6 => "Sat",
+                _ => "",
+            };
+            let month_name = match month {
+                1 => "Jan",
+                2 => "Feb",
+                3 => "Mar",
+                4 => "Apr",
+                5 => "May",
+                6 => "Jun",
+                7 => "Jul",
+                8 => "Aug",
+                9 => "Sep",
+                10 => "Oct",
+                11 => "Nov",
+                12 => "Dec",
+                _ => "",
+            };
+            match (weekday.is_empty(), month_name.is_empty()) {
+                (false, false) => format!("{weekday} {month_name} {day}  {hour:02}:{minute:02}"),
+                (true, false) => format!("{month_name} {day}  {hour:02}:{minute:02}"),
+                _ => format!("{month}/{day}  {hour:02}:{minute:02}"),
+            }
+        }
+    }
+}
+
+/// Pure macOS-style date/time formatter supporting Simplified Chinese (`"11月26日 周四 10:31"`) and
 /// English (`"Thu Nov 26  10:31"`).
 ///
 /// `day_of_week`: `0` = Sunday .. `6` = Saturday (matching Win32 `SYSTEMTIME::wDayOfWeek`).
@@ -83,68 +334,36 @@ pub fn format_macos_datetime_parts(
     minute: u16,
     is_zh: bool,
 ) -> String {
-    if is_zh {
-        let weekday = match day_of_week {
-            0 => "周日",
-            1 => "周一",
-            2 => "周二",
-            3 => "周三",
-            4 => "周四",
-            5 => "周五",
-            6 => "周六",
-            _ => "",
-        };
-        if weekday.is_empty() {
-            format!("{month}月{day}日 {hour:02}:{minute:02}")
-        } else {
-            format!("{month}月{day}日 {weekday} {hour:02}:{minute:02}")
-        }
+    let locale = if is_zh {
+        SystemLocale::ZhCn
     } else {
-        let weekday = match day_of_week {
-            0 => "Sun",
-            1 => "Mon",
-            2 => "Tue",
-            3 => "Wed",
-            4 => "Thu",
-            5 => "Fri",
-            6 => "Sat",
-            _ => "",
-        };
-        let month_name = match month {
-            1 => "Jan",
-            2 => "Feb",
-            3 => "Mar",
-            4 => "Apr",
-            5 => "May",
-            6 => "Jun",
-            7 => "Jul",
-            8 => "Aug",
-            9 => "Sep",
-            10 => "Oct",
-            11 => "Nov",
-            12 => "Dec",
-            _ => "",
-        };
-        match (weekday.is_empty(), month_name.is_empty()) {
-            (false, false) => format!("{weekday} {month_name} {day}  {hour:02}:{minute:02}"),
-            (true, false) => format!("{month_name} {day}  {hour:02}:{minute:02}"),
-            _ => format!("{month}/{day}  {hour:02}:{minute:02}"),
-        }
-    }
+        SystemLocale::EnUs
+    };
+    format_macos_datetime_parts_for_locale(month, day, day_of_week, hour, minute, locale)
 }
 
-/// Formats the live local system clock in macOS MenuBar style (`"11月26日 周四 10:31"` when
-/// `is_zh` is `true`, `"Thu Nov 26  10:31"` when `is_zh` is `false`).
-pub fn format_macos_datetime_localized(is_zh: bool) -> String {
+/// Formats the live local system clock in macOS MenuBar style for `locale`.
+pub fn format_macos_datetime_for_locale(locale: SystemLocale) -> String {
     let st = unsafe { GetLocalTime() };
-    format_macos_datetime_parts(
+    format_macos_datetime_parts_for_locale(
         st.wMonth,
         st.wDay,
         st.wDayOfWeek,
         st.wHour,
         st.wMinute,
-        is_zh,
+        locale,
     )
+}
+
+/// Formats the live local system clock in macOS MenuBar style (`"11月26日 周四 10:31"` when
+/// `is_zh` is `true`, `"Thu Nov 26  10:31"` when `is_zh` is `false`).
+pub fn format_macos_datetime_localized(is_zh: bool) -> String {
+    let locale = if is_zh {
+        SystemLocale::ZhCn
+    } else {
+        SystemLocale::EnUs
+    };
+    format_macos_datetime_for_locale(locale)
 }
 
 /// Formats a macOS-style Chinese localized date/time string, e.g. `11月25日 周三 09:10`.
@@ -160,8 +379,8 @@ pub fn format_macos_datetime(
     format_macos_datetime_parts(month, day, day_of_week, hour, minute, true)
 }
 
-/// Queries live system status with localized date/time formatting (`is_zh`).
-pub fn get_system_status_localized(is_zh: bool) -> SystemStatus {
+/// Queries live system status with localized date/time formatting for `locale`.
+pub fn get_system_status_for_locale(locale: SystemLocale) -> SystemStatus {
     let mut sps = SYSTEM_POWER_STATUS::default();
     let (has_battery, battery_percent, is_charging) =
         if unsafe { GetSystemPowerStatus(&mut sps) }.is_ok() {
@@ -194,7 +413,7 @@ pub fn get_system_status_localized(is_zh: bool) -> SystemStatus {
         };
 
     let cpu_usage_percent = sample_cpu_usage();
-    let formatted_datetime = format_macos_datetime_localized(is_zh);
+    let formatted_datetime = format_macos_datetime_for_locale(locale);
 
     SystemStatus {
         battery_percent,
@@ -208,6 +427,16 @@ pub fn get_system_status_localized(is_zh: bool) -> SystemStatus {
         cpu_usage_percent,
         formatted_datetime,
     }
+}
+
+/// Queries live system status with localized date/time formatting (`is_zh`).
+pub fn get_system_status_localized(is_zh: bool) -> SystemStatus {
+    let locale = if is_zh {
+        SystemLocale::ZhCn
+    } else {
+        SystemLocale::EnUs
+    };
+    get_system_status_for_locale(locale)
 }
 
 /// Queries live system status: battery, volume/mute, memory, CPU usage, and formatted local time.

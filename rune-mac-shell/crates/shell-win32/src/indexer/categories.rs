@@ -85,6 +85,7 @@ const DEVELOPER_KEYWORDS: &[&str] = &[
     "development",
     "sdk",
     "开发",
+    "開發",
 ];
 
 const GAMES_KEYWORDS: &[&str] = &[
@@ -110,6 +111,7 @@ const GAMES_KEYWORDS: &[&str] = &[
     "games",
     "game",
     "游戏",
+    "遊戲",
 ];
 
 const SOCIAL_KEYWORDS: &[&str] = &[
@@ -137,8 +139,14 @@ const SOCIAL_KEYWORDS: &[&str] = &[
     "outlook",
     "mail",
     "邮件",
+    "郵件",
+    "飞书",
+    "飛書",
+    "钉钉",
+    "釘釘",
     "社交",
     "聊天",
+    "通訊",
 ];
 
 const MEDIA_KEYWORDS: &[&str] = &[
@@ -152,12 +160,14 @@ const MEDIA_KEYWORDS: &[&str] = &[
     "netease",
     "cloudmusic",
     "网易云",
+    "網易雲",
     "qq音乐",
     "qqmusic",
     "sodamusic",
     "汽水音乐",
     "bilibili",
     "哔哩哔哩",
+    "嗶哩嗶哩",
     "obs",
     "premiere",
     "after effects",
@@ -182,8 +192,11 @@ const MEDIA_KEYWORDS: &[&str] = &[
     "capcut",
     "影音",
     "视频",
+    "影片",
     "音乐",
+    "音樂",
     "媒体",
+    "媒體",
 ];
 
 const PRODUCTIVITY_KEYWORDS: &[&str] = &[
@@ -214,10 +227,15 @@ const PRODUCTIVITY_KEYWORDS: &[&str] = &[
     "vivaldi",
     "browser",
     "浏览器",
+    "瀏覽器",
     "文档",
+    "文件",
     "办公",
+    "辦公",
     "笔记",
+    "筆記",
     "日历",
+    "行事曆",
 ];
 
 const SYSTEM_KEYWORDS: &[&str] = &[
@@ -239,10 +257,19 @@ const SYSTEM_KEYWORDS: &[&str] = &[
     "windows tools",
     "system tools",
     "系统",
+    "系統",
     "控制面板",
+    "控制台",
     "任务管理器",
+    "工作管理員",
     "设置",
+    "設定",
     "管理工具",
+    "系統管理工具",
+    "裝置管理員",
+    "磁碟管理",
+    "事件檢視器",
+    "windows 安全性",
 ];
 
 const CATEGORY_RULES: &[(AppCategory, &[&str])] = &[

@@ -103,15 +103,9 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => nc.locale,
             PopoverContent::Battery(bat) => bat.locale,
             PopoverContent::AboutPc(about) => about.locale,
-            PopoverContent::VolumeHud { locale, .. } => *locale,
-            PopoverContent::DownloadsStack { is_zh, .. }
-            | PopoverContent::WindowFan { is_zh, .. } => {
-                if *is_zh {
-                    UiLocale::ZhCn
-                } else {
-                    UiLocale::EnUs
-                }
-            }
+            PopoverContent::VolumeHud { locale, .. }
+            | PopoverContent::DownloadsStack { locale, .. }
+            | PopoverContent::WindowFan { locale, .. } => *locale,
             PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => UiLocale::default(),
         };
         let mut pw_edit = TextEdit::default();
@@ -547,15 +541,9 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
             PopoverContent::Battery(bat) => self.locale = bat.locale,
             PopoverContent::AboutPc(about) => self.locale = about.locale,
-            PopoverContent::VolumeHud { locale, .. } => self.locale = *locale,
-            PopoverContent::DownloadsStack { is_zh, .. }
-            | PopoverContent::WindowFan { is_zh, .. } => {
-                self.locale = if *is_zh {
-                    UiLocale::ZhCn
-                } else {
-                    UiLocale::EnUs
-                };
-            }
+            PopoverContent::VolumeHud { locale, .. }
+            | PopoverContent::DownloadsStack { locale, .. }
+            | PopoverContent::WindowFan { locale, .. } => self.locale = *locale,
             PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
         }
         self.hover_switch_instant = false;
@@ -604,15 +592,9 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
             PopoverContent::Battery(bat) => self.locale = bat.locale,
             PopoverContent::AboutPc(about) => self.locale = about.locale,
-            PopoverContent::VolumeHud { locale, .. } => self.locale = *locale,
-            PopoverContent::DownloadsStack { is_zh, .. }
-            | PopoverContent::WindowFan { is_zh, .. } => {
-                self.locale = if *is_zh {
-                    UiLocale::ZhCn
-                } else {
-                    UiLocale::EnUs
-                };
-            }
+            PopoverContent::VolumeHud { locale, .. }
+            | PopoverContent::DownloadsStack { locale, .. }
+            | PopoverContent::WindowFan { locale, .. } => self.locale = *locale,
             PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
         }
         self.hover_switch_instant = true;
@@ -772,11 +754,9 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => nc.locale = locale,
             PopoverContent::Battery(bat) => bat.locale = locale,
             PopoverContent::AboutPc(about) => about.locale = locale,
-            PopoverContent::VolumeHud { locale: loc, .. } => *loc = locale,
-            PopoverContent::DownloadsStack { is_zh, .. }
-            | PopoverContent::WindowFan { is_zh, .. } => {
-                *is_zh = matches!(locale, UiLocale::ZhCn);
-            }
+            PopoverContent::VolumeHud { locale: loc, .. }
+            | PopoverContent::DownloadsStack { locale: loc, .. }
+            | PopoverContent::WindowFan { locale: loc, .. } => *loc = locale,
             PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
         }
     }

@@ -197,6 +197,6 @@ impl ShellRuntime {
     /// deduplication (zero disk/WinRT I/O on the UI thread).
     pub fn merged_launcher_catalog(&self, shortcuts: Vec<SpotlightEntry>) -> Vec<SpotlightEntry> {
         let uwp = self.discovered_uwp_apps_snapshot();
-        merge_shortcut_and_uwp_entries(shortcuts, uwp, self.is_zh())
+        merge_shortcut_and_uwp_entries(shortcuts, uwp, self.locale())
     }
 }

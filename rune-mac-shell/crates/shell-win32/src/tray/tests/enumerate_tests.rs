@@ -650,8 +650,12 @@ fn explorer_allowlist_bluetooth_vs_safely_remove_hardware_and_dedup_key() {
     // Default localized tooltips & click fallback targets (never launching explorer.exe!).
     assert_eq!(default_tooltip_for_explorer_guid(ExplorerAllowlistedTrayGuid::Bluetooth, true), "蓝牙");
     assert_eq!(default_tooltip_for_explorer_guid(ExplorerAllowlistedTrayGuid::Bluetooth, false), "Bluetooth");
+    assert_eq!(default_tooltip_for_explorer_guid_locale(ExplorerAllowlistedTrayGuid::Bluetooth, SystemLocale::ZhTw), "藍牙");
+    assert_eq!(default_tooltip_for_explorer_guid_locale(ExplorerAllowlistedTrayGuid::Bluetooth, SystemLocale::ZhHk), "藍牙");
     assert_eq!(default_tooltip_for_explorer_guid(ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, true), "安全删除硬件");
     assert_eq!(default_tooltip_for_explorer_guid(ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, false), "Safely Remove Hardware");
+    assert_eq!(default_tooltip_for_explorer_guid_locale(ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, SystemLocale::ZhTw), "安全地移除硬體");
+    assert_eq!(default_tooltip_for_explorer_guid_locale(ExplorerAllowlistedTrayGuid::SafelyRemoveHardware, SystemLocale::ZhHk), "安全地移除硬件");
     assert_eq!(
         explorer_allowlisted_fallback_target(ExplorerAllowlistedTrayGuid::Bluetooth),
         ("ms-settings:bluetooth", None)

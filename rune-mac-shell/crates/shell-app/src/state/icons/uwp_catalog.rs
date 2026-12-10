@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use shell_ui::UiLocale;
 use shell_win32::{AppCategory, SpotlightEntry, SpotlightItemKind};
 
 fn infer_uwp_app_category(title: &str, subtitle: &str, aumid: Option<&str>) -> AppCategory {
@@ -87,7 +88,7 @@ fn infer_uwp_app_category(title: &str, subtitle: &str, aumid: Option<&str>) -> A
 pub fn merge_shortcut_and_uwp_entries(
     shortcuts: Vec<SpotlightEntry>,
     uwp_apps: Vec<crate::os_services::AppLaunchEntry>,
-    is_zh: bool,
+    locale: UiLocale,
 ) -> Vec<SpotlightEntry> {
     if uwp_apps.is_empty() {
         return shortcuts;
@@ -124,7 +125,7 @@ pub fn merge_shortcut_and_uwp_entries(
         orig_by_id.insert(entry.id.clone(), entry);
     }
 
-    let default_subtitle = if is_zh { "应用程序" } else { "Application" };
+    let default_subtitle = locale.strings().spotlight_kind_app;
     let merged = crate::os_services::deduplicate_app_catalog(candidates, uwp_apps);
     merged
         .into_iter()

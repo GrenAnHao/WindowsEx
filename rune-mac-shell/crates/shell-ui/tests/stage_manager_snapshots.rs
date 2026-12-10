@@ -201,8 +201,16 @@ fn control_center_stage_manager_tile_and_sheet_state_transitions() {
     let mut rt = Runtime::new(pop, popover_view, size, Env::new(true, 2.0));
     rt.frame(0.0);
 
-    // 1. Clicking the Stage Manager tile circle toggles enabled state + fires callback.
+    // 0. Hover transitions reach both interactive zones cleanly without breaking clicks.
     let (tx, ty) = rt.find("cc-stage-circle-toggle").expect("cc-stage-circle-toggle exists");
+    let (ox, oy) = rt.find("cc-stage-expand-zone").expect("cc-stage-expand-zone exists");
+    rt.pointer_move(ox, oy);
+    rt.frame(1.0 / 60.0);
+
+    rt.pointer_move(tx, ty);
+    rt.frame(1.0 / 60.0);
+
+    // 1. Clicking the Stage Manager tile circle toggles enabled state + fires callback.
     rt.pointer_down(tx, ty);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(tx, ty);
@@ -211,7 +219,8 @@ fn control_center_stage_manager_tile_and_sheet_state_transitions() {
 
     // 2. Clicking the tile expand zone opens the StageManager floating sheet;
     //    clicking the sidebar switch toggles show_recent_apps_sidebar.
-    let (ox, oy) = rt.find("cc-stage-expand-zone").expect("cc-stage-expand-zone exists");
+    rt.pointer_move(ox, oy);
+    rt.frame(1.0 / 60.0);
     rt.pointer_down(ox, oy);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(ox, oy);
@@ -287,6 +296,49 @@ fn render_control_center_stage_manager_tile_and_sheet_snapshots() {
         let mut rt = Runtime::new(pop, snap_cc_view, (w_dip, h_dip), Env::new(dark, scale));
         let target = Offscreen::new(&gpu.device, pw, ph);
         rt.frame(0.0);
+        macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
+        let rgba = target.read(&gpu.device);
+        let path = write_png(name, pw, ph, &rgba);
+        println!("CC_STAGE_SNAPSHOT {} => {}", name, path.display());
+    }
+
+    // Full-width Stage Manager row (matching Desktop/no-NightLight layout from screenshot)
+    // across Dark, Light, and Reduce Transparency with outer-card vs circle hover states.
+    enum HoverTarget {
+        Outer,
+        Circle,
+    }
+    let full_cases = [
+        ("cc_stage_full_hover_dark.png", true, false, false, HoverTarget::Outer),
+        ("cc_stage_full_hover_light.png", false, false, false, HoverTarget::Outer),
+        ("cc_stage_full_hover_dark_rt.png", true, true, false, HoverTarget::Outer),
+        ("cc_stage_full_hover_light_rt.png", false, true, true, HoverTarget::Outer),
+        ("cc_stage_full_circle_hover_dark.png", true, false, false, HoverTarget::Circle),
+    ];
+    for (name, dark, reduce_transparency, enabled, hover_target) in full_cases {
+        let mut cc = cc_demo_state(enabled);
+        cc.night_light_enabled = None;
+        let content = PopoverContent::ControlCenter(cc);
+        let (cw, ch) = compute_popover_size_dip(&content);
+        const PAD: f32 = 22.0;
+        let (w_dip, h_dip) = (cw + PAD * 2.0, ch + PAD * 2.0);
+        let (pw, ph) = ((w_dip * scale) as u32, (h_dip * scale) as u32);
+        let mut pop = PopoverState::new(content, PopoverCallbacks::default());
+        pop.dark = dark;
+        pop.reduce_transparency = reduce_transparency;
+        pop.snap_open_settled();
+        let mut rt = Runtime::new(pop, snap_cc_view, (w_dip, h_dip), Env::new(dark, scale));
+        rt.frame(0.0);
+        let key = match hover_target {
+            HoverTarget::Outer => "cc-stage-expand-zone",
+            HoverTarget::Circle => "cc-stage-circle-toggle",
+        };
+        let (hx, hy) = rt.find(key).expect("stage manager hover target exists");
+        rt.pointer_move(hx, hy);
+        for _ in 0..8 {
+            rt.frame(1.0 / 30.0);
+        }
+        let target = Offscreen::new(&gpu.device, pw, ph);
         macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
         let rgba = target.read(&gpu.device);
         let path = write_png(name, pw, ph, &rgba);

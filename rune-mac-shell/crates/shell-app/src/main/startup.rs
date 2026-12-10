@@ -8,7 +8,7 @@ use rune::GpuMemoryPolicy;
 use shell_compositor::register_tracked_dock_hwnd;
 use shell_ui::UiLocale;
 use shell_win32::{
-    HotkeySpec, ShellSettingsStore, capture_original_workarea_once, detect_system_locale_is_zh,
+    HotkeySpec, ShellSettingsStore, capture_original_workarea_once, detect_system_locale,
     emergency_restore_all, init_shell_logger_with_level, is_previous_shell_instance_active,
     log_info, log_warn, restore_desktop_environment_now, signal_previous_shell_instance,
 };
@@ -169,13 +169,8 @@ pub(super) fn load_initial_settings_and_locale(
             }
             loc
         }
-        None => UiLocale::from_code(&settings_store.settings().language).unwrap_or_else(|| {
-            if detect_system_locale_is_zh() {
-                UiLocale::ZhCn
-            } else {
-                UiLocale::EnUs
-            }
-        }),
+        None => UiLocale::from_code(&settings_store.settings().language)
+            .unwrap_or_else(|| crate::state::system_to_ui_locale(detect_system_locale())),
     };
     let initial_dock_auto_hide = if is_headless {
         false

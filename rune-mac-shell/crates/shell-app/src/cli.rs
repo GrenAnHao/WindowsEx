@@ -83,7 +83,8 @@ pub struct ShellCliArgs {
     pub no_tray_tap: bool,
     /// Global hotkey specification for Spotlight Search (default `"Alt+Space"`).
     pub launcher_hotkey: String,
-    /// Optional explicit UI language override (`--lang zh` or `--lang en`).
+    /// Optional explicit UI language override (`--lang zh-CN`, `--lang zh-TW`, `--lang zh-HK`,
+    /// `--lang en-US`, or legacy short codes `zh`/`zh-tw`/`zh-hk`/`en`).
     pub lang: Option<String>,
     /// Enable verbose `INFO` diagnostic file logging (`%TEMP%\rune-mac-shell.log`) in Release builds.
     pub debug_log: bool,
@@ -228,9 +229,11 @@ impl ShellCliArgs {
     pub fn parsed_locale(&self) -> Result<Option<UiLocale>, String> {
         match &self.lang {
             None => Ok(None),
-            Some(raw) => UiLocale::from_code(raw)
-                .map(Some)
-                .ok_or_else(|| format!("unsupported language '{raw}' (expected 'zh' or 'en')")),
+            Some(raw) => UiLocale::from_code(raw).map(Some).ok_or_else(|| {
+                format!(
+                    "unsupported language '{raw}' (expected BCP 47 tag e.g. 'zh-CN', 'zh-TW', 'zh-HK', 'en-US')"
+                )
+            }),
         }
     }
 
@@ -364,7 +367,7 @@ OPTIONS:
     --no-wpn-takeover            Disable WPN toast takeover (restores any stale suppression marker)
     --no-tray-tap                Disable read-only tray_tap.dll bypass (use injection-free tray pipeline)
     --launcher-hotkey <SPEC>     Global hotkey to toggle Spotlight Search (default: Alt+Space)
-    --lang <zh|en>               Set UI language (persisted to %APPDATA%\\rune-mac-shell\\settings.json)
+    --lang <BCP47>               Set UI language (e.g. zh-CN, zh-TW, zh-HK, en-US; legacy zh/en accepted)
     --debug-log                  Enable verbose INFO diagnostic file logging in Release mode
     --startup-metrics            Print structured millisecond cold-start metrics to stdout
     --benchmark-startup[=MS]     Run live cold-start benchmark, print metrics after MS settle, and exit

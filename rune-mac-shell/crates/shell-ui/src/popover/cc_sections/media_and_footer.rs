@@ -251,6 +251,7 @@ fn render_telemetry_metric(
 fn render_locale_segment(
     key: &'static str,
     label: &'static str,
+    a11y_label: &'static str,
     target: UiLocale,
     current_locale: UiLocale,
     ctx: &CcThemeContext,
@@ -261,7 +262,7 @@ fn render_locale_segment(
     let mut r = row()
         .key(key)
         .role("button")
-        .label(label)
+        .label(a11y_label)
         .grow(1.0)
         .h_full()
         .center()
@@ -299,7 +300,7 @@ fn render_locale_segment(
     })
     .child(
         text(label)
-            .font(TextStyle::new(11.5, if active { 650.0 } else { 520.0 }))
+            .font(TextStyle::new(11.0, if active { 650.0 } else { 520.0 }))
             .color(if active { ctx.primary } else { ctx.muted }),
     )
 }
@@ -310,14 +311,14 @@ pub(super) fn build_footer_row(cc: &ControlCenterState, ctx: &CcThemeContext) ->
         "cc-footer-row",
         (ctx.tile_ver, cc.cpu_percent, cc.memory_percent),
         || {
-            let mini_bar_w = (CC_TELEMETRY_PILL_W_DIP - 20.0 - 19.0) * 0.5;
+            let mini_bar_w = (CC_TELEMETRY_PILL_W_DIP - 18.0 - 17.0) * 0.5;
             let telemetry_pill = bento_card_frame(
                 row()
                     .key("cc-telemetry-row")
                     .w(CC_TELEMETRY_PILL_W_DIP)
                     .h(CC_FOOTER_HEIGHT_DIP)
-                    .px(10.0)
-                    .gap(9.0)
+                    .px(9.0)
+                    .gap(8.0)
                     .center_y()
                     .radius(CC_MODULE_RADIUS_DIP)
                     .continuous_corners()
@@ -347,7 +348,7 @@ pub(super) fn build_footer_row(cc: &ControlCenterState, ctx: &CcThemeContext) ->
                 ctx,
             ));
 
-            let language_pill = bento_card_frame(
+            let mut language_pill = bento_card_frame(
                 row()
                     .key("cc-locale-switch")
                     .w(CC_LOCALE_PILL_W_DIP)
@@ -361,21 +362,17 @@ pub(super) fn build_footer_row(cc: &ControlCenterState, ctx: &CcThemeContext) ->
                 ctx.dark,
                 false,
                 ctx.reduce_transparency,
-            )
-            .child(render_locale_segment(
-                "cc-lang-zh",
-                "中文",
-                UiLocale::ZhCn,
-                cc.locale,
-                ctx,
-            ))
-            .child(render_locale_segment(
-                "cc-lang-en",
-                "EN",
-                UiLocale::EnUs,
-                cc.locale,
-                ctx,
-            ));
+            );
+            for &loc in UiLocale::ALL {
+                language_pill = language_pill.child(render_locale_segment(
+                    loc.cc_segment_key(),
+                    loc.short_label(),
+                    loc.native_name(),
+                    loc,
+                    cc.locale,
+                    ctx,
+                ));
+            }
 
             row()
                 .key("cc-footer-row")

@@ -70,7 +70,7 @@ pub fn build_window_fan_content(
             app_id: entry.app_id,
             app_name: entry.title,
             windows: cards,
-            is_zh: locale == UiLocale::ZhCn,
+            locale,
         },
         targets,
     ))

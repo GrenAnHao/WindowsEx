@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use rune::{Drag, Phase, TextEdit, Tx, WheelEvent};
 
-use crate::i18n::UiLocale;
 use crate::tokens::{CC_GESTURE_CLICK_SLOP_DIP, CC_PULL_DOWN_OPEN_THRESHOLD_DIP};
 
 use super::super::layout::default_cc_sheet_origin_rect;
@@ -318,10 +317,8 @@ impl PopoverState {
             && !self.wifi_password_target_security.eq_ignore_ascii_case("open")
         {
             pw_bytes.fill(0);
-            self.wifi_password_error = Some(match self.locale {
-                UiLocale::ZhCn => "无线密码长度至少为 8 位".to_string(),
-                UiLocale::EnUs => "Wi-Fi password must be at least 8 characters".to_string(),
-            });
+            self.wifi_password_error =
+                Some(self.locale.strings().cc_wifi_password_too_short.to_string());
             return;
         }
         let security = self.wifi_password_target_security.clone();

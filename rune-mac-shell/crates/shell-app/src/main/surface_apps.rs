@@ -30,7 +30,7 @@ use crate::app::bootstrap::{
     popover_scene_apple_menu_light, popover_scene_apple_menu_power, popover_scene_apple_menu_rt,
     popover_scene_apple_menu_tools, popover_scene_battery_dark, popover_scene_battery_light,
     popover_scene_battery_rt, popover_scene_cc_bluetooth, popover_scene_cc_main,
-    popover_scene_cc_stage_manager_dark, popover_scene_cc_stage_manager_light,
+    popover_scene_cc_main_light, popover_scene_cc_main_rt, popover_scene_cc_stage_manager_dark, popover_scene_cc_stage_manager_light,
     popover_scene_cc_stage_manager_rt, popover_scene_cc_wifi, popover_scene_cc_wired, popover_scene_menubar_network_wifi,
     popover_scene_menubar_network_wired, popover_scene_window_fan_dark,
     popover_scene_window_fan_light, popover_scene_window_fan_rt, select_primary_display,
@@ -575,6 +575,8 @@ fn build_secondary_overlay_apps(
     let popover_spec = AppSpec {
         scenes: &[
             ("cc-main", popover_scene_cc_main),
+            ("cc-main-light", popover_scene_cc_main_light),
+            ("cc-main-rt", popover_scene_cc_main_rt),
             ("cc-wired", popover_scene_cc_wired),
             ("cc-wifi", popover_scene_cc_wifi),
             ("cc-bluetooth", popover_scene_cc_bluetooth),
@@ -794,7 +796,7 @@ fn create_and_bind_runtime(
     // Start Menu `.lnk` shortcuts starts `>= 350ms` AFTER Dock Frame 0 presents!
     let spotlight_indexer = if !is_headless {
         let idx = SpotlightIndexer::new_deferred();
-        idx.set_locale_is_zh(initial_locale == UiLocale::ZhCn);
+        idx.set_locale(crate::state::ui_to_system_locale(initial_locale));
         Some(idx)
     } else {
         None

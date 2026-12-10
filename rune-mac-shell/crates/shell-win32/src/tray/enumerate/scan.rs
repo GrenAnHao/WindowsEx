@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::explorer_guard::find_explorer_primary_tray_hwnd;
 use crate::icons::{IconRgba, extract_tray_stage_c_fallback_icon};
-use crate::window_tracker::normalize_path_key;
+use crate::window_tracker::{SystemLocale, detect_system_locale, normalize_path_key};
 
 use super::super::core::{
     compute_tray_frame_hash, downscale_icon_rgba, icon_opaque_ratio,
@@ -13,9 +13,9 @@ use super::super::core::{
 use super::super::types::{
     BLANK_FRAME_HASH, DEFAULT_TRAY_CALLBACK_MSG, ExplorerAllowlistedTrayGuid, PNG_MAGIC,
     TrayIconEntry, classify_explorer_allowlisted_guid, decode_png_bytes_wic,
-    default_tooltip_for_explorer_guid, explorer_tray_is_rendering,
+    default_tooltip_for_explorer_guid_locale, explorer_tray_is_rendering,
     find_bluetooth_notification_area_hwnd, fnv1a_hash_bytes,
-    is_bluetooth_notification_area_enabled, is_chinese_ui_language,
+    is_bluetooth_notification_area_enabled,
 };
 use super::super::uia::{
     ExplorerUiaTrayHint, match_explorer_uia_hint_status, query_explorer_live_uia_tray_hints,
@@ -240,7 +240,7 @@ fn evaluate_nis_candidate(
     cand: LiveNisCandidate,
     win_map: &HashMap<u32, Vec<CandidateWindow>>,
     uia_hints: &[ExplorerUiaTrayHint],
-    is_zh: bool,
+    locale: SystemLocale,
     known_exe_names: &mut HashSet<String>,
     live_guids: &mut HashSet<String>,
 ) -> Option<ScoredCandidate> {
@@ -297,7 +297,7 @@ fn evaluate_nis_candidate(
     let rect_primary = rect_probe.is_visible_on_primary_taskbar();
     let sanitized_tip = sanitize_tray_tooltip(&raw.initial_tooltip);
     let (uia_tip, uia_exe_stem): (&str, &str) = if let Some(kind) = explorer_allowlisted {
-        let fallback_tip = default_tooltip_for_explorer_guid(kind, is_zh);
+        let fallback_tip = default_tooltip_for_explorer_guid_locale(kind, locale);
         let tip = if sanitized_tip.is_empty() {
             fallback_tip
         } else {
@@ -392,7 +392,7 @@ fn score_and_dedupe_nis_candidates(
     live_candidates: Vec<LiveNisCandidate>,
     win_map: &HashMap<u32, Vec<CandidateWindow>>,
     uia_hints: &[ExplorerUiaTrayHint],
-    is_zh: bool,
+    locale: SystemLocale,
     known_exe_names: &mut HashSet<String>,
 ) -> (
     HashMap<String, ScoredCandidate>,
@@ -406,7 +406,7 @@ fn score_and_dedupe_nis_candidates(
 
     for cand in live_candidates {
         let Some(scored) =
-            evaluate_nis_candidate(cand, win_map, uia_hints, is_zh, known_exe_names, &mut live_guids)
+            evaluate_nis_candidate(cand, win_map, uia_hints, locale, known_exe_names, &mut live_guids)
         else {
             continue;
         };
@@ -478,7 +478,7 @@ fn build_nis_built_row(
     rect_probe: ExplorerRectProbeResult,
     sibling_promoted: bool,
     show_all_tray_icons: bool,
-    is_zh: bool,
+    locale: SystemLocale,
     icon: Option<IconRgba>,
 ) -> NisBuiltRow {
     let rect_verified = rect_probe.is_registered();
@@ -495,7 +495,7 @@ fn build_nis_built_row(
     let tooltip = if !sanitized_tip.is_empty() {
         sanitized_tip
     } else if let Some(kind) = cand.explorer_allowlisted_guid {
-        default_tooltip_for_explorer_guid(kind, is_zh).to_string()
+        default_tooltip_for_explorer_guid_locale(kind, locale).to_string()
     } else {
         cand.raw
             .resolved_exe
@@ -577,7 +577,7 @@ fn materialize_nis_rows(
     deduped_probes: Vec<ExplorerRectProbeResult>,
     sibling_promoted_by_dedup: &HashMap<String, bool>,
     show_all_tray_icons: bool,
-    is_zh: bool,
+    locale: SystemLocale,
     mut icon_ctx: NisIconCacheCtx<'_>,
 ) -> (Vec<NisItemMeta>, HashSet<String>, HashMap<String, Vec<u32>>) {
     let mut results: Vec<NisBuiltRow> = Vec::with_capacity(winners.len());
@@ -600,7 +600,7 @@ fn materialize_nis_rows(
             rect_probe,
             sibling_promoted,
             show_all_tray_icons,
-            is_zh,
+            locale,
             icon,
         ));
     }
@@ -705,13 +705,13 @@ pub(in crate::tray) fn enumerate_notify_icon_settings_cached(
 
     let win_map = collect_process_windows(&all_pids);
     let uia_hints = query_uia_hints_when_unborrowed(explorer_reachable);
-    let is_zh = is_chinese_ui_language();
+    let locale = detect_system_locale();
 
     let (best_by_exe, sibling_promoted_by_dedup, live_guids) = score_and_dedupe_nis_candidates(
         live_candidates,
         &win_map,
         &uia_hints,
-        is_zh,
+        locale,
         &mut known_exe_names,
     );
 
@@ -725,7 +725,7 @@ pub(in crate::tray) fn enumerate_notify_icon_settings_cached(
         deduped_probes,
         &sibling_promoted_by_dedup,
         show_all_tray_icons,
-        is_zh,
+        locale,
         NisIconCacheCtx {
             icon_target_px,
             png_cache,

@@ -155,6 +155,33 @@ fn lang_flag_parses_both_forms_and_validates() {
     let zh_cn = ShellCliArgs::parse(["--lang=zh-CN"]);
     assert_eq!(zh_cn.parsed_locale(), Ok(Some(UiLocale::ZhCn)));
 
+    let en_us = ShellCliArgs::parse(["--lang=en-US"]);
+    assert_eq!(en_us.parsed_locale(), Ok(Some(UiLocale::EnUs)));
+
+    let zh_tw_flag = ShellCliArgs::parse(["--lang", "zh-tw"]);
+    assert_eq!(zh_tw_flag.parsed_locale(), Ok(Some(UiLocale::ZhTw)));
+
+    let zh_tw = ShellCliArgs::parse(["--lang=zh-TW"]);
+    assert_eq!(zh_tw.parsed_locale(), Ok(Some(UiLocale::ZhTw)));
+
+    let zh_hk_flag = ShellCliArgs::parse(["--lang", "zh-hk"]);
+    assert_eq!(zh_hk_flag.parsed_locale(), Ok(Some(UiLocale::ZhHk)));
+
+    let zh_hk = ShellCliArgs::parse(["--lang=zh-HK"]);
+    assert_eq!(zh_hk.parsed_locale(), Ok(Some(UiLocale::ZhHk)));
+
+    let zh_mo = ShellCliArgs::parse(["--lang=zh-MO"]);
+    assert_eq!(zh_mo.parsed_locale(), Ok(Some(UiLocale::ZhHk)));
+
+    let zh_hant_mo = ShellCliArgs::parse(["--lang=zh-Hant-MO"]);
+    assert_eq!(zh_hant_mo.parsed_locale(), Ok(Some(UiLocale::ZhHk)));
+
+    let zh_hant_hk = ShellCliArgs::parse(["--lang=zh-Hant-HK"]);
+    assert_eq!(zh_hant_hk.parsed_locale(), Ok(Some(UiLocale::ZhHk)));
+
+    let zh_hant = ShellCliArgs::parse(["--lang=zh-Hant"]);
+    assert_eq!(zh_hant.parsed_locale(), Ok(Some(UiLocale::ZhTw)));
+
     let bad = ShellCliArgs::parse(["--lang=fr"]);
     assert!(bad.parsed_locale().is_err());
 }

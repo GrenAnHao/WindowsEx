@@ -48,7 +48,7 @@ pub use overlays::{
 pub use runtime::{
     DockAutoHideSyncFn, DockLayoutReconfigureFn, RefreshTrackerFn, ShellRuntime, SurfaceWakeFn,
     compute_window_animations_disabled, default_motion_config_path, load_or_init_motion_config_at,
-    persist_motion_config_at,
+    persist_motion_config_at, system_to_ui_locale, ui_to_system_locale,
 };
 #[allow(unused_imports)]
 pub use tray::{

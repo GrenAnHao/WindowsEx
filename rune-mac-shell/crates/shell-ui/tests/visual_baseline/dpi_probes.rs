@@ -960,7 +960,7 @@ fn run_dock_p1_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
             ),
         ],
         error_or_empty_hint: None,
-        is_zh: true,
+        locale: UiLocale::ZhCn,
     };
     let (sw, sh) = compute_popover_size_dip(&stack_content);
     let mut stack_st = PopoverState::new(stack_content, PopoverCallbacks::default());
@@ -1060,7 +1060,7 @@ fn run_dock_p2_visual_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
             WindowFanCard::new(203, "Protected Administrator Window", false, false)
                 .with_app_icon(Some(fallback_icon)),
         ],
-        is_zh: true,
+        locale: UiLocale::ZhCn,
     };
     let mut fan_st = PopoverState::new(fan_content, PopoverCallbacks::default());
     fan_st.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);

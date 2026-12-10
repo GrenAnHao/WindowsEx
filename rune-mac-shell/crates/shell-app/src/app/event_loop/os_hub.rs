@@ -3,8 +3,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use shell_ui::UiLocale;
-
 use crate::os_services::{
     AudioVolumeEvent, MediaPlaybackSnapshot, NetworkStatusSnapshot, OsServiceEvent, OsServicesHub,
     PowerStatusSnapshot, SystemNotificationsSnapshot, WifiAcmEvent,
@@ -283,22 +281,9 @@ fn handle_wifi_acm_notification(
             *rt.cc_wifi_connecting_ssid
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = None;
-            let err_msg = match rt.locale() {
-                UiLocale::ZhCn => {
-                    if deleted_new_profile {
-                        format!("无法加入“{profile_name}”，密码可能不正确")
-                    } else {
-                        format!("无法连接到“{profile_name}”：{message}")
-                    }
-                }
-                UiLocale::EnUs => {
-                    if deleted_new_profile {
-                        format!("Could not join \"{profile_name}\". Check the password and try again.")
-                    } else {
-                        format!("Could not join \"{profile_name}\": {message}")
-                    }
-                }
-            };
+            let err_msg = rt
+                .locale()
+                .format_wifi_join_error(&profile_name, &message, deleted_new_profile);
             *rt.cc_wifi_status_error
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = Some(err_msg);

@@ -214,7 +214,7 @@ fn headless_gpu_p2_secondary_mixed_dpi_window_fan_and_apps_launcher_snapshots() 
             WindowFanCard::new(103, "Terminal — cargo test", false, false)
                 .with_app_icon(app_icon_img),
         ],
-        is_zh: true,
+        locale: UiLocale::ZhCn,
     };
     let (fw, fh) = compute_popover_size_dip(&fan_content);
     let f_canvas_w = fw + POPOVER_SHADOW_MARGIN_DIP * 2.0;

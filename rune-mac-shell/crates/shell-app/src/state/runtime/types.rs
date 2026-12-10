@@ -9,7 +9,7 @@ use rune::AppHandle;
 use shell_compositor::{DockDragCaptureHandle, InteractiveHitRegions};
 use shell_ui::{
     AppsLauncherState, DockItemState, DockState, MenuBarState, MotionConfig, PopoverState,
-    SpotlightState, ToastBannerState,
+    SpotlightState, ToastBannerState, UiLocale,
 };
 use shell_win32::tray::TrayLayoutStore;
 use shell_win32::{
@@ -66,7 +66,7 @@ pub(in crate::state) struct RuntimeCoreFlags {
     pub(in crate::state) wpn_user_originally_disabled: AtomicBool,
     pub(in crate::state) uwp_discovery_started: AtomicBool,
     pub(in crate::state) own_hwnds: Mutex<HashSet<isize>>,
-    pub(in crate::state) locale_is_zh: AtomicBool,
+    pub(in crate::state) locale_code: AtomicU8,
     pub(in crate::state) about_pc_cache: OnceLock<AboutPcInfo>,
     pub(in crate::state) window_event_dirty: AtomicBool,
     pub(in crate::state) display_dirty: AtomicBool,
@@ -79,7 +79,7 @@ pub(in crate::state) struct RuntimeCoreFlags {
 
 impl RuntimeCoreFlags {
     pub(super) fn new(
-        is_zh: bool,
+        locale: UiLocale,
         tray_proxy_on_demand: bool,
     ) -> Self {
         Self {
@@ -87,7 +87,7 @@ impl RuntimeCoreFlags {
             wpn_user_originally_disabled: AtomicBool::new(false),
             uwp_discovery_started: AtomicBool::new(false),
             own_hwnds: Mutex::new(HashSet::new()),
-            locale_is_zh: AtomicBool::new(is_zh),
+            locale_code: AtomicU8::new(locale.to_u8()),
             about_pc_cache: OnceLock::new(),
             window_event_dirty: AtomicBool::new(true),
             display_dirty: AtomicBool::new(false),

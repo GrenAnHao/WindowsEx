@@ -629,67 +629,118 @@ pub(super) fn build_bento_row2(cc: &ControlCenterState, ctx: &CcThemeContext) ->
         .child(energy_saver_btn)
 }
 
-fn build_stage_manager_bento_tile(
+struct StageManagerTileInteraction {
+    circle_hovered: bool,
+    outer_hovered: bool,
+    circle_pressed: bool,
+    pull_dy: f32,
+}
+
+fn set_stage_manager_hover(
+    slot: &mut Option<ControlCenterSheetKind>,
+    hovered: bool,
+    tx: &mut Tx,
+) {
+    let kind = ControlCenterSheetKind::StageManager;
+    let next = if hovered {
+        Some(kind)
+    } else if *slot == Some(kind) {
+        None
+    } else {
+        return;
+    };
+    if *slot != next {
+        *slot = next;
+        tx.instant();
+    }
+}
+
+fn render_stage_manager_medallion(
     sm_on: bool,
-    width_dip: f32,
+    inter: &StageManagerTileInteraction,
+    title: &'static str,
+    ctx: &CcThemeContext,
+) -> El {
+    let circle_spring = if ctx.reduce_motion { Spring::NONE } else { SPRING_CC_CIRCLE_PRESS };
+    let medallion_fill = if sm_on {
+        if inter.circle_hovered {
+            ctx.medallion_blue.mix(Color::WHITE, 0.16)
+        } else {
+            ctx.medallion_blue
+        }
+    } else if inter.circle_hovered {
+        palette::circle_hover_inactive_fill(ctx.dark)
+    } else {
+        ctx.medallion_off
+    };
+    let medallion_border = if inter.circle_hovered {
+        palette::circle_hover_border(ctx.dark)
+    } else if sm_on {
+        Color::WHITE.alpha(0.16)
+    } else {
+        Color::WHITE.alpha(if ctx.dark { 0.08 } else { 0.12 })
+    };
+    let circle_scale = if inter.circle_pressed && !ctx.reduce_motion { CC_CIRCLE_PRESS_SCALE } else { 1.0 };
+
+    let circle_disc = el()
+        .key("cc-stage-circle-toggle")
+        .role("button")
+        .label(title)
+        .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
+        .radius(CC_MEDALLION_SIZE_DIP * 0.5)
+        .fill(medallion_fill)
+        .border(1.0, medallion_border)
+        .scale(circle_scale)
+        .motion(circle_spring)
+        .hit()
+        .on_hover_change(|state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
+            set_stage_manager_hover(&mut state.cc_hovered_circle, hovered, tx);
+        })
+        .on_drag(|state: &mut PopoverState, d: &mut Drag, tx: &mut Tx| {
+            state.handle_cc_row_drag(
+                ControlCenterSheetKind::StageManager,
+                ControlCenterHitZone::CircleToggleZone,
+                d,
+                tx,
+            );
+        });
+
+    el().key("cc-stage-circle-toggle-wrap")
+        .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
+        .child(circle_disc)
+        .child(
+            el().key("cc-stage-circle-toggle-icon")
+                .absolute(0.0, 0.0)
+                .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
+                .center()
+                .inert()
+                .child(icon(&CC_STAGE_MANAGER_ICON, 14.0).motion(Spring::NONE).color(
+                    if sm_on || ctx.dark {
+                        Color::WHITE.alpha(0.96)
+                    } else {
+                        ctx.primary
+                    },
+                )),
+        )
+}
+
+fn render_stage_manager_expand_content(
+    sm_on: bool,
+    is_full_width: bool,
+    outer_hovered: bool,
+    pull_frac: f32,
     cc: &ControlCenterState,
     ctx: &CcThemeContext,
 ) -> El {
     let strings = cc.locale.strings();
-    let toggle_spring = if ctx.reduce_motion {
-        Spring::NONE
-    } else {
-        SPRING_CC_TOGGLE_FILL
-    };
-    let active_border = if sm_on { Color::WHITE.alpha(0.18) } else { Color::WHITE.alpha(0.08) };
-    let medallion_fill = if sm_on { ctx.medallion_blue } else { ctx.medallion_off };
-    let medallion_hover = if ctx.lock_other_controls || ctx.sheet_open {
-        medallion_fill
-    } else if sm_on {
-        ctx.medallion_blue.mix(Color::WHITE, 0.16)
-    } else {
-        palette::circle_hover_inactive_fill(ctx.dark)
-    };
-    let expand_hover = if ctx.lock_other_controls || ctx.sheet_open {
-        Color::TRANSPARENT
-    } else {
-        ctx.hover_bg
-    };
-
-    let medallion_btn = el()
-        .key("cc-stage-circle-toggle")
-        .role("button")
-        .label(strings.cc_stage_manager)
-        .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
-        .radius(CC_MEDALLION_SIZE_DIP * 0.5)
+    let chevron_color = if outer_hovered || pull_frac > 0.05 { ctx.primary } else { ctx.secondary };
+    let (slot_w, icon_sz) = if is_full_width { (24.0, 13.5) } else { (16.0, 12.0) };
+    let chevron_slot = el()
+        .size(slot_w, 24.0)
         .center()
-        .fill(medallion_fill)
-        .hover(medallion_hover)
-        .border(1.0, active_border)
-        .motion(toggle_spring)
-        .hit()
-        .on_press(|state: &mut PopoverState| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            if let PopoverContent::ControlCenter(inner) = &mut state.content
-                && let Some(ref mut sm) = inner.stage_manager
-            {
-                sm.enabled = !sm.enabled;
-            }
-            if let Some(cb) = &state.callbacks.on_toggle_stage_manager {
-                cb();
-            }
-        })
-        .child(icon(&CC_STAGE_MANAGER_ICON, 14.0).motion(Spring::NONE).color(
-            if sm_on || ctx.dark {
-                Color::WHITE.alpha(0.96)
-            } else {
-                ctx.primary
-            },
-        ));
+        .child(icon(&CC_CHEVRON_RIGHT_ICON, icon_sz).motion(Spring::NONE).color(chevron_color));
 
-    let expand_zone = row()
+    let mut expand_zone = row()
         .key("cc-stage-expand-zone")
         .role("button")
         .label(strings.cc_stage_manager_options)
@@ -697,16 +748,11 @@ fn build_stage_manager_bento_tile(
         .h_full()
         .min_w(0.0)
         .center_y()
-        .gap(2.0)
-        .radius(8.0)
-        .hover(expand_hover)
-        .hit()
-        .on_press_tx(|state: &mut PopoverState, tx: &mut Tx| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            state.open_cc_floating_sheet(ControlCenterSheetKind::StageManager, Some(tx));
-        })
+        .gap(4.0);
+    if is_full_width {
+        expand_zone = expand_zone.pr(4.0);
+    }
+    expand_zone
         .child(
             col()
                 .gap(1.5)
@@ -727,25 +773,112 @@ fn build_stage_manager_bento_tile(
                         .truncate(),
                 ),
         )
-        .child(icon(&CC_CHEVRON_RIGHT_ICON, 10.0).motion(Spring::NONE).color(ctx.muted));
+        .child(chevron_slot)
+}
+
+fn stage_manager_card_fill(
+    sm_on: bool,
+    outer_hovered: bool,
+    pull_frac: f32,
+    ctx: &CcThemeContext,
+) -> Color {
+    let base_fill = if sm_on { ctx.card_active_bg } else { ctx.card_bg };
+    let mix_rt = |dark_amt: f32, light_amt: f32| {
+        if ctx.dark { base_fill.mix(Color::WHITE, dark_amt) } else { base_fill.mix(Color::BLACK, light_amt) }
+    };
+    if pull_frac > 0.02 {
+        if ctx.reduce_transparency {
+            mix_rt(0.08 + 0.06 * pull_frac, 0.05 + 0.04 * pull_frac)
+        } else {
+            palette::connectivity_pull_bg(ctx.dark, pull_frac)
+        }
+    } else if outer_hovered {
+        if ctx.reduce_transparency {
+            mix_rt(0.09, 0.06)
+        } else if sm_on {
+            palette::bento_toggle_active_hover(ctx.dark)
+        } else {
+            ctx.hover_bg
+        }
+    } else {
+        base_fill
+    }
+}
+
+fn build_stage_manager_bento_tile(
+    sm_on: bool,
+    width_dip: f32,
+    inter: StageManagerTileInteraction,
+    cc: &ControlCenterState,
+    ctx: &CcThemeContext,
+) -> El {
+    let strings = cc.locale.strings();
+    let is_full_width = width_dip > CC_BENTO_COL_W_DIP + 1.0;
+    let pull_frac = (inter.pull_dy / CC_PULL_DOWN_OPEN_THRESHOLD_DIP).clamp(0.0, 1.0);
+    let toggle_spring = if ctx.reduce_motion { Spring::NONE } else { SPRING_CC_TOGGLE_FILL };
+    let medallion_wrap =
+        render_stage_manager_medallion(sm_on, &inter, strings.cc_stage_manager, ctx);
+    let expand_zone = render_stage_manager_expand_content(
+        sm_on,
+        is_full_width,
+        inter.outer_hovered,
+        pull_frac,
+        cc,
+        ctx,
+    );
+
+    let card_fill = stage_manager_card_fill(sm_on, inter.outer_hovered, pull_frac, ctx);
+    let pull_scale = if ctx.reduce_motion { 1.0 } else { 1.0 + 0.025 * pull_frac };
+    let pull_offset_y = if ctx.reduce_motion { 0.0 } else { inter.pull_dy * 0.25 };
+    let card_motion =
+        if pull_frac > 0.0 || inter.outer_hovered { cc_pull_motion(ctx.reduce_motion) } else { toggle_spring };
 
     bento_card_frame(
         row()
             .key("cc-toggle-stage-manager")
+            .role("group")
+            .label(strings.cc_stage_manager)
             .w(width_dip)
             .h(CC_TOGGLE_CARD_HEIGHT_DIP)
-            .px(CC_TOGGLE_PAD_X_DIP - 1.0)
-            .gap(CC_TOGGLE_GAP_DIP - 1.0)
+            .px(CC_TOGGLE_PAD_X_DIP)
+            .gap(CC_TOGGLE_GAP_DIP)
             .center_y()
             .radius(CC_MODULE_RADIUS_DIP)
             .continuous_corners()
-            .fill(if sm_on { ctx.card_active_bg } else { ctx.card_bg })
-            .motion(toggle_spring),
+            .fill(card_fill)
+            .scale(pull_scale)
+            .offset(0.0, pull_offset_y)
+            .motion(card_motion),
         ctx.dark,
         sm_on,
         ctx.reduce_transparency,
     )
-    .child(medallion_btn)
+    .on_layout_tx(|state: &mut PopoverState, rect: [f32; 4], tx: &mut Tx| {
+        if rect[2] > 0.5 && rect[3] > 0.5 {
+            let m = state.shadow_margin_dip.max(0.0);
+            state.cc_row_rects_dip.insert(
+                ControlCenterSheetKind::StageManager,
+                [rect[0] - m, rect[1] - m, rect[2], rect[3]],
+            );
+        }
+        tx.live_only();
+    })
+    .hit()
+    .on_hover_change(|state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
+        set_stage_manager_hover(&mut state.cc_hovered_outer, hovered, tx);
+    })
+    .on_drag(|state: &mut PopoverState, d: &mut Drag, tx: &mut Tx| {
+        state.handle_cc_row_drag(
+            ControlCenterSheetKind::StageManager,
+            ControlCenterHitZone::OuterExpandZone,
+            d,
+            tx,
+        );
+    })
+    .on_wheel(|state: &mut PopoverState, ev: WheelEvent, tx: &mut Tx| {
+        state.handle_cc_row_wheel(ControlCenterSheetKind::StageManager, ev, tx)
+    })
+    .child(medallion_wrap)
     .child(expand_zone)
 }
 
@@ -783,26 +916,55 @@ fn build_night_light_card(
 }
 
 pub(super) fn build_night_light_row(
+    s: &PopoverState,
     cc: &ControlCenterState,
     ctx: &CcThemeContext,
 ) -> Option<El> {
     let full_w = CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0;
-    let sm_on_opt = cc.stage_manager.as_ref().map(|s| s.enabled);
+    let sm_on_opt = cc.stage_manager.as_ref().map(|sm| sm.enabled);
+    let sm_kind = ControlCenterSheetKind::StageManager;
+    let sm_circle_hovered =
+        s.cc_hovered_circle == Some(sm_kind) && !ctx.sheet_open && !ctx.lock_other_controls;
+    let sm_outer_hovered = s.cc_hovered_outer == Some(sm_kind)
+        && s.cc_hovered_circle != Some(sm_kind)
+        && !ctx.sheet_open
+        && !ctx.lock_other_controls;
+    let sm_circle_pressed = s.cc_pressed_circle == Some(sm_kind) && !ctx.sheet_open;
+    let sm_pull_dy = s
+        .cc_pull_preview
+        .filter(|(k, _)| *k == sm_kind)
+        .map(|(_, dy)| dy)
+        .unwrap_or(0.0);
+    let sm_inter = StageManagerTileInteraction {
+        circle_hovered: sm_circle_hovered,
+        outer_hovered: sm_outer_hovered,
+        circle_pressed: sm_circle_pressed,
+        pull_dy: sm_pull_dy,
+    };
+    let sm_memo_key = (
+        sm_circle_hovered,
+        sm_outer_hovered,
+        sm_circle_pressed,
+        f32_bits(sm_pull_dy),
+    );
 
     match (cc.night_light_enabled, sm_on_opt) {
         (None, None) => None,
         (Some(nl_on), None) => Some(memo("cc-toggle-night-light", (ctx.tile_ver, nl_on), || {
             build_night_light_card(nl_on, full_w, cc, ctx)
         })),
-        (None, Some(sm_on)) => Some(memo("cc-toggle-stage-manager-row", (ctx.tile_ver, sm_on), || {
-            build_stage_manager_bento_tile(sm_on, full_w, cc, ctx)
-        })),
+        (None, Some(sm_on)) => Some(memo(
+            "cc-toggle-stage-manager",
+            (ctx.tile_ver, sm_on, sm_memo_key),
+            || build_stage_manager_bento_tile(sm_on, full_w, sm_inter, cc, ctx),
+        )),
         (Some(nl_on), Some(sm_on)) => Some(memo(
             "cc-bento-row-nl-stage",
-            (ctx.tile_ver, nl_on, sm_on),
+            (ctx.tile_ver, nl_on, sm_on, sm_memo_key),
             || {
                 let nl_card = build_night_light_card(nl_on, CC_BENTO_COL_W_DIP, cc, ctx);
-                let sm_card = build_stage_manager_bento_tile(sm_on, CC_BENTO_COL_W_DIP, cc, ctx);
+                let sm_card =
+                    build_stage_manager_bento_tile(sm_on, CC_BENTO_COL_W_DIP, sm_inter, cc, ctx);
                 row()
                     .key("cc-bento-row-nl-stage")
                     .w_full()

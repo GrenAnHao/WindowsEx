@@ -33,7 +33,7 @@ fn downloads_stack_popover_caps_15_items_handles_empty_and_dispatches_clicks() {
         folder_path: r"C:\Users\Demo\Downloads".to_string(),
         items: many_items,
         error_or_empty_hint: None,
-        is_zh: true,
+        locale: UiLocale::ZhCn,
     };
     assert_eq!(
         popover_corner_radius_dip(&full_content),
@@ -110,7 +110,7 @@ fn downloads_stack_popover_caps_15_items_handles_empty_and_dispatches_clicks() {
         folder_path: r"Z:\Missing".to_string(),
         items: Vec::new(),
         error_or_empty_hint: Some("Folder is unavailable".to_string()),
-        is_zh: false,
+        locale: UiLocale::EnUs,
     };
     let empty_actions = Arc::new(Mutex::new(Vec::<String>::new()));
     let empty_actions_cb = Arc::clone(&empty_actions);
@@ -174,7 +174,7 @@ fn window_fan_popover_caps_8_cards_hit_tests_hydrates_thumbnails_and_dispatches_
         app_id: "code".to_string(),
         app_name: "VS Code".to_string(),
         windows: cards_11,
-        is_zh: false,
+        locale: UiLocale::EnUs,
     };
     let (w11, h11) = compute_popover_size_dip(&fan_11);
     assert!(w11 <= WINDOW_FAN_MAX_WIDTH_DIP + 1e-3);
@@ -201,7 +201,7 @@ fn window_fan_popover_caps_8_cards_hit_tests_hydrates_thumbnails_and_dispatches_
         app_id: "edge".to_string(),
         app_name: "Microsoft Edge".to_string(),
         windows: cards_3,
-        is_zh: true,
+        locale: UiLocale::ZhCn,
     };
 
     let selected = Arc::new(Mutex::new(Vec::<(isize, bool)>::new()));
@@ -295,6 +295,16 @@ fn battery_popover_formats_power_flow_renders_all_modes_and_updates_in_place() {
     assert_eq!(format_watts_mw(16_700), "17 W");
     assert_eq!(format_duration_localized(5_400, false), "1h 30m");
     assert_eq!(format_duration_localized(5_400, true), "1 小时 30 分钟");
+    assert_eq!(
+        format_duration_for_locale(5_400, UiLocale::ZhTw),
+        "1 小時 30 分鐘"
+    );
+    assert_eq!(
+        format_duration_for_locale(5_400, UiLocale::ZhHk),
+        "1 小時 30 分鐘"
+    );
+    assert_eq!(format_duration_for_locale(20, UiLocale::ZhTw), "不足 1 分鐘");
+    assert_eq!(format_duration_for_locale(20, UiLocale::ZhHk), "不足 1 分鐘");
     assert_eq!(battery_wear_percent(68_000, 80_000), Some(15));
     assert_eq!(battery_wear_percent(80_000, 80_000), None);
 

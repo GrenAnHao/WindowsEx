@@ -27,20 +27,34 @@ use crate::helpers::*;
 #[test]
 fn i18n_locale_toggle_codes_menus_trash_and_clock_formatting() {
     assert_eq!(UiLocale::default(), UiLocale::ZhCn);
-    assert_eq!(UiLocale::ZhCn.toggle(), UiLocale::EnUs);
+    assert_eq!(UiLocale::ZhCn.toggle(), UiLocale::ZhTw);
+    assert_eq!(UiLocale::ZhTw.toggle(), UiLocale::ZhHk);
+    assert_eq!(UiLocale::ZhHk.toggle(), UiLocale::EnUs);
     assert_eq!(UiLocale::EnUs.toggle(), UiLocale::ZhCn);
-    assert_eq!(UiLocale::ZhCn.code(), "zh");
-    assert_eq!(UiLocale::EnUs.code(), "en");
+    assert_eq!(UiLocale::ZhCn.code(), "zh-CN");
+    assert_eq!(UiLocale::ZhTw.code(), "zh-TW");
+    assert_eq!(UiLocale::ZhHk.code(), "zh-HK");
+    assert_eq!(UiLocale::EnUs.code(), "en-US");
 
     assert_eq!(UiLocale::from_code("zh"), Some(UiLocale::ZhCn));
     assert_eq!(UiLocale::from_code("ZH-CN"), Some(UiLocale::ZhCn));
     assert_eq!(UiLocale::from_code("中文"), Some(UiLocale::ZhCn));
+    assert_eq!(UiLocale::from_code("zh-tw"), Some(UiLocale::ZhTw));
+    assert_eq!(UiLocale::from_code("ZH-Hant"), Some(UiLocale::ZhTw));
+    assert_eq!(UiLocale::from_code("繁體中文"), Some(UiLocale::ZhTw));
+    assert_eq!(UiLocale::from_code("zh-hk"), Some(UiLocale::ZhHk));
+    assert_eq!(UiLocale::from_code("zh-MO"), Some(UiLocale::ZhHk));
+    assert_eq!(UiLocale::from_code("香港繁體"), Some(UiLocale::ZhHk));
     assert_eq!(UiLocale::from_code("en"), Some(UiLocale::EnUs));
     assert_eq!(UiLocale::from_code("en-US"), Some(UiLocale::EnUs));
     assert_eq!(UiLocale::from_code("fr"), None);
 
     assert_eq!(UiLocale::ZhCn.trash_label(true, 0), "废纸篓（空）");
     assert_eq!(UiLocale::ZhCn.trash_label(false, 5), "废纸篓（5 项）");
+    assert_eq!(UiLocale::ZhTw.trash_label(true, 0), "垃圾桶（空）");
+    assert_eq!(UiLocale::ZhTw.trash_label(false, 5), "垃圾桶（5 個項目）");
+    assert_eq!(UiLocale::ZhHk.trash_label(true, 0), "廢紙簍（空）");
+    assert_eq!(UiLocale::ZhHk.trash_label(false, 5), "廢紙簍（5 個項目）");
     assert_eq!(UiLocale::EnUs.trash_label(true, 0), "Trash (Empty)");
     assert_eq!(UiLocale::EnUs.trash_label(false, 1), "Trash (1 item)");
     assert_eq!(UiLocale::EnUs.trash_label(false, 5), "Trash (5 items)");
@@ -50,25 +64,38 @@ fn i18n_locale_toggle_codes_menus_trash_and_clock_formatting() {
         "11月26日 周四 10:31"
     );
     assert_eq!(
+        format_localized_clock(UiLocale::ZhTw, 11, 26, 4, 10, 31),
+        "11月26日 週四 10:31"
+    );
+    assert_eq!(
         format_localized_clock(UiLocale::EnUs, 11, 26, 4, 10, 31),
         "Thu Nov 26  10:31"
     );
 
     let apple_zh = build_apple_menu_items(UiLocale::ZhCn, true);
+    let apple_tw = build_apple_menu_items(UiLocale::ZhTw, true);
     let apple_en = build_apple_menu_items(UiLocale::EnUs, true);
     assert_eq!(apple_zh.len(), apple_en.len());
+    assert_eq!(apple_tw.len(), apple_en.len());
 
     let win_zh = build_window_menu_items(UiLocale::ZhCn, true, true);
+    let win_tw = build_window_menu_items(UiLocale::ZhTw, true, true);
     let win_en = build_window_menu_items(UiLocale::EnUs, true, true);
     assert_eq!(win_zh.len(), win_en.len());
+    assert_eq!(win_tw.len(), win_en.len());
 
     let ws_zh = build_workspace_menu_items(UiLocale::ZhCn, "Alt+Space", true, false);
+    let ws_tw = build_workspace_menu_items(UiLocale::ZhTw, "Alt+Space", true, false);
     let ws_en = build_workspace_menu_items(UiLocale::EnUs, "Alt+Space", true, false);
     assert_eq!(ws_zh.len(), ws_en.len());
+    assert_eq!(ws_tw.len(), ws_en.len());
 
     let (trash_title_zh, trash_items_zh) = build_trash_menu(UiLocale::ZhCn, false, 3);
     assert_eq!(trash_title_zh, "废纸篓（3 项）");
     assert_eq!(trash_items_zh.len(), 3);
+    let (trash_title_tw, trash_items_tw) = build_trash_menu(UiLocale::ZhTw, false, 3);
+    assert_eq!(trash_title_tw, "垃圾桶（3 個項目）");
+    assert_eq!(trash_items_tw.len(), 3);
 }
 
 #[test]
@@ -804,10 +831,19 @@ fn popover_bento_control_center_exact_geometry_slider_and_locale_switch() {
     rt.pointer_down(zx, zy);
     rt.pointer_up(zx, zy);
     rt.frame(1.0 / 60.0);
+    let (tx, ty) = rt.find("cc-lang-zh-tw").expect("find ZH-TW segment");
+    rt.pointer_down(tx, ty);
+    rt.pointer_up(tx, ty);
+    rt.frame(1.0 / 60.0);
+    let (hx, hy) = rt.find("cc-lang-zh-hk").expect("find ZH-HK segment");
+    rt.pointer_down(hx, hy);
+    rt.pointer_up(hx, hy);
+    rt.frame(1.0 / 60.0);
     assert_eq!(
         locales.lock().unwrap().as_slice(),
-        &[UiLocale::EnUs, UiLocale::ZhCn]
+        &[UiLocale::EnUs, UiLocale::ZhCn, UiLocale::ZhTw, UiLocale::ZhHk]
     );
+    assert_eq!(rt.state.locale, UiLocale::ZhHk);
 
     // 5. Dropdown menu corner radius = 11.0 & confirmation flash + click dispatch.
     let menu_content = PopoverContent::Menu {

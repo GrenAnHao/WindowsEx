@@ -258,6 +258,8 @@ fn is_likely_bt_audio(name: &str) -> bool {
         || lower.contains("marshall")
         || name.contains("耳机")
         || name.contains("音箱")
+        || name.contains("耳機")
+        || name.contains("喇叭")
 }
 
 fn map_bt_device_item(

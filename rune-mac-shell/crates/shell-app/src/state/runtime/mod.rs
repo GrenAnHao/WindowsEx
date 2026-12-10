@@ -9,6 +9,7 @@ mod os_sync;
 mod types;
 mod workers;
 
+pub use init::{system_to_ui_locale, ui_to_system_locale};
 pub use motion::{
     compute_window_animations_disabled, default_motion_config_path, load_or_init_motion_config_at,
     persist_motion_config_at,

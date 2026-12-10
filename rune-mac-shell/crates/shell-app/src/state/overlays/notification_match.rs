@@ -9,7 +9,19 @@ use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 
 fn strip_attribution_prefix(attribution: &str) -> &str {
     let trimmed = attribution.trim();
-    for prefix in ["通过 ", "通过", "来自 ", "来自", "via ", "from ", "by "] {
+    for prefix in [
+        "通过 ",
+        "通过",
+        "来自 ",
+        "来自",
+        "透過 ",
+        "透過",
+        "來自 ",
+        "來自",
+        "via ",
+        "from ",
+        "by ",
+    ] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return rest.trim();
         }

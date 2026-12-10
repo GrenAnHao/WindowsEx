@@ -779,3 +779,63 @@ fn control_center_dual_network_coexistence_and_bluetooth_subtitle_and_bento_symm
     );
 }
 
+#[test]
+fn stage_manager_bento_tile_registers_anchor_and_separates_circle_outer_hover() {
+    let mut cc = ControlCenterState {
+        locale: UiLocale::ZhCn,
+        stage_manager: Some(StageManagerCcState::default()),
+        night_light_enabled: None,
+        ..Default::default()
+    };
+    cc.stage_manager.as_mut().unwrap().enabled = false;
+    let mut st = PopoverState::new(
+        PopoverContent::ControlCenter(cc),
+        PopoverCallbacks::default(),
+    );
+    st.dark = true;
+    st.snap_open_settled();
+    let sz = st.size_dip();
+    let mut rt = Runtime::new(st, popover_view, sz, Env::new(true, 1.0));
+    rt.frame(0.0);
+    // Advance one tick so queued `on_layout_tx` notifications flush into `PopoverState`.
+    rt.frame(1.0 / 60.0);
+
+    let full_w = CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0;
+    let anchored = rt
+        .state
+        .cc_row_rects_dip
+        .get(&ControlCenterSheetKind::StageManager)
+        .copied()
+        .expect("StageManager tile registers cc_row_rects_dip");
+    assert!(
+        (anchored[2] - full_w).abs() < 0.5 && (anchored[3] - CC_TOGGLE_CARD_HEIGHT_DIP).abs() < 0.5,
+        "full-width StageManager anchor must match card bounds {full_w}x{CC_TOGGLE_CARD_HEIGHT_DIP}: {anchored:?}"
+    );
+
+    let elems = rt.elements();
+    let rect_of = |key: &str| {
+        elems
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    };
+    let rm_card = rect_of("cc-toggle-reduce-motion");
+    let sm_circle = rect_of("cc-stage-circle-toggle");
+    assert!(
+        ((sm_circle[0] - rm_card[0]) - CC_TOGGLE_PAD_X_DIP).abs() < 0.5,
+        "StageManager medallion must align horizontally with Reduce Motion (pad={CC_TOGGLE_PAD_X_DIP}): sm_circle={sm_circle:?}, rm_card={rm_card:?}"
+    );
+
+    let (tx, ty) = rt.find("cc-stage-circle-toggle").expect("circle toggle");
+    let (ox, oy) = rt.find("cc-stage-expand-zone").expect("expand zone");
+    rt.pointer_move(ox, oy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.cc_hovered_outer, Some(ControlCenterSheetKind::StageManager));
+    assert_eq!(rt.state.cc_hovered_circle, None);
+
+    rt.pointer_move(tx, ty);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.cc_hovered_circle, Some(ControlCenterSheetKind::StageManager));
+}
+

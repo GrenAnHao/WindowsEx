@@ -162,29 +162,20 @@ fn has_unins_digits_token(lower: &str) -> bool {
     false
 }
 
-pub(super) fn is_blacklisted_title_or_target(
-    title: &str,
-    target_path: Option<&Path>,
+fn is_blacklisted_title_or_doc_keyword(
+    title_lower: &str,
+    target_name_lower: &str,
     args_lower: &str,
 ) -> bool {
-    let title_lower = title.trim().to_lowercase();
-    if title_lower.is_empty() || title_lower.starts_with("~$") {
-        return true;
-    }
-
-    // 1. Uninstallers in title or target filename.
-    let target_name_lower = target_path
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_lowercase())
-        .unwrap_or_default();
-
-    for text in [&title_lower, &target_name_lower] {
+    for text in [title_lower, target_name_lower] {
         if text.contains("uninstall")
             || text.contains("uninst")
             || text.contains("卸载")
             || text.contains("移除程序")
             || text.contains("删除程序")
+            || text.contains("解除安裝")
+            || text.contains("移除程式")
+            || text.contains("刪除程式")
             || has_unins_digits_token(text)
         {
             return true;
@@ -196,7 +187,6 @@ pub(super) fn is_blacklisted_title_or_target(
         return true;
     }
 
-    // 2. Help documents, manuals, readmes, licenses, and plain text files.
     for kw in [
         "readme",
         "license",
@@ -207,15 +197,49 @@ pub(super) fn is_blacklisted_title_or_target(
         "user manual",
         "online docs",
     ] {
-        if contains_ascii_word(&title_lower, kw) {
+        if contains_ascii_word(title_lower, kw) {
             return true;
         }
     }
-    for zh_kw in ["帮助文档", "使用说明", "自述文件", "许可协议", "更新日志", "用户手册"]
-    {
+    for zh_kw in [
+        "帮助文档",
+        "使用说明",
+        "自述文件",
+        "许可协议",
+        "更新日志",
+        "用户手册",
+        "說明文件",
+        "使用說明",
+        "讀我檔案",
+        "授權條款",
+        "更新日誌",
+        "使用者手冊",
+    ] {
         if title_lower.contains(zh_kw) {
             return true;
         }
+    }
+    false
+}
+
+pub(super) fn is_blacklisted_title_or_target(
+    title: &str,
+    target_path: Option<&Path>,
+    args_lower: &str,
+) -> bool {
+    let title_lower = title.trim().to_lowercase();
+    if title_lower.is_empty() || title_lower.starts_with("~$") {
+        return true;
+    }
+
+    let target_name_lower = target_path
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+
+    if is_blacklisted_title_or_doc_keyword(&title_lower, &target_name_lower, args_lower) {
+        return true;
     }
 
     if let Some(tp) = target_path {

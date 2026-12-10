@@ -354,7 +354,7 @@ pub(super) fn control_center_body(
         .child(connectivity_card)
         .child(right_toggles_col);
     let bento_row2 = connectivity_and_toggles::build_bento_row2(cc, &ctx);
-    let night_light_row = connectivity_and_toggles::build_night_light_row(cc, &ctx);
+    let night_light_row = connectivity_and_toggles::build_night_light_row(s, cc, &ctx);
     let sound_card = sliders::build_sound_card(s, cc, &ctx);
     let display_card = sliders::build_display_card(cc, &ctx);
     let media_card = media_and_footer::build_media_card(cc, &ctx);

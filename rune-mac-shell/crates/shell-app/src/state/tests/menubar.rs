@@ -48,6 +48,14 @@ fn format_menubar_network_tooltip_covers_dual_stack_zh_and_en_states() {
         "无线：Studio-5G · 有线 2.5 Gbps"
     );
     assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhTw, &net, &eth),
+        "無線：Studio-5G · 有線 2.5 Gbps"
+    );
+    assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhHk, &net, &eth),
+        "無線：Studio-5G · 有線 2.5 Gbps"
+    );
+    assert_eq!(
         format_menubar_network_tooltip(UiLocale::EnUs, &net, &eth),
         "Wi-Fi: Studio-5G · Wired 2.5 Gbps"
     );
@@ -57,6 +65,14 @@ fn format_menubar_network_tooltip_covers_dual_stack_zh_and_en_states() {
     assert_eq!(
         format_menubar_network_tooltip(UiLocale::ZhCn, &net, &eth),
         "有线网络：已连接 · 2.5 Gbps"
+    );
+    assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhTw, &net, &eth),
+        "有線網路：已連線 · 2.5 Gbps"
+    );
+    assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhHk, &net, &eth),
+        "有線網絡：已連接 · 2.5 Gbps"
     );
     assert_eq!(
         format_menubar_network_tooltip(UiLocale::EnUs, &net, &eth),
@@ -72,6 +88,14 @@ fn format_menubar_network_tooltip_covers_dual_stack_zh_and_en_states() {
         "无线网络：Studio-5G（无互联网）"
     );
     assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhTw, &net, &eth),
+        "無線網路：Studio-5G（無網際網路）"
+    );
+    assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhHk, &net, &eth),
+        "無線網絡：Studio-5G（無互聯網）"
+    );
+    assert_eq!(
         format_menubar_network_tooltip(UiLocale::EnUs, &net, &eth),
         "Wi-Fi: Studio-5G (No Internet)"
     );
@@ -82,6 +106,14 @@ fn format_menubar_network_tooltip_covers_dual_stack_zh_and_en_states() {
     assert_eq!(
         format_menubar_network_tooltip(UiLocale::ZhCn, &net, &eth),
         "网络：未连接（无线已关闭）"
+    );
+    assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhTw, &net, &eth),
+        "網路：未連線（無線已關閉）"
+    );
+    assert_eq!(
+        format_menubar_network_tooltip(UiLocale::ZhHk, &net, &eth),
+        "網絡：未連接（無線已關閉）"
     );
     assert_eq!(
         format_menubar_network_tooltip(UiLocale::EnUs, &net, &eth),

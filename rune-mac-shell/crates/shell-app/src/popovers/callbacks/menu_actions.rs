@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use shell_ui::{
-    DownloadsStackAction, ShellAction, parse_downloads_stack_action, parse_window_fan_action,
+    DownloadsStackAction, ShellAction, UiLocale, parse_downloads_stack_action,
+    parse_window_fan_action,
 };
 use shell_win32::{
     DesktopWindowPlacement, DockModifiers, MinAnimateSuppressor, MonitorMetrics,
@@ -351,7 +352,17 @@ fn dispatch_apple_power_and_workspace_action(
                 Err(err) => eprintln!("[shell-app] set_desktop_icons_visible failed: {err}"),
             });
         }
-        _ => return false,
+        _ => {
+            if let Some(raw_lang) = action_id
+                .strip_prefix("apple:lang:")
+                .or_else(|| action_id.strip_prefix("ws:lang:"))
+                && let Some(target_locale) = UiLocale::from_code(raw_lang)
+            {
+                apply_locale_everywhere(target_locale, runtime, popovers, spotlight);
+                return true;
+            }
+            return false;
+        }
     }
     true
 }

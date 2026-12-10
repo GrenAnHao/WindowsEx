@@ -1,11 +1,14 @@
-//! Full bilingual localization (`zh-CN` <-> `en-US`) for all `shell-ui` surfaces and
-//! helper menu/clock/Spotlight strings for `shell-app`.
+//! Full 4-locale localization (`zh-CN` / `zh-TW` / `zh-HK` / `en-US`) for all `shell-ui`
+//! surfaces and helper menu/clock/Spotlight strings for `shell-app`.
 
 mod en_us;
+mod format;
 mod locale;
 mod menus;
 mod strings;
 mod zh_cn;
+mod zh_hk;
+mod zh_tw;
 
 pub use en_us::EN_US_STRINGS;
 pub use locale::{UiLocale, format_localized_clock};
@@ -17,6 +20,8 @@ pub use menus::{
 };
 pub use strings::I18nStrings;
 pub use zh_cn::ZH_CN_STRINGS;
+pub use zh_hk::ZH_HK_STRINGS;
+pub use zh_tw::ZH_TW_STRINGS;
 
 #[cfg(test)]
 mod tests;
