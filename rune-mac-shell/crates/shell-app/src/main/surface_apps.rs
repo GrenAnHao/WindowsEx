@@ -5,15 +5,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use rune::{App, AppHandle, AppSpec, Display};
 use shell_ui::{
-    APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCallbacks, AppsLauncherState,
-    CONTROL_CENTER_TOTAL_HEIGHT_DIP, CONTROL_CENTER_WIDTH_DIP, DockBoundsDip, DockCallbacks,
-    DockLayoutConfig, DockState, MENUBAR_HEIGHT_DIP, MenuBarCallbacks, MenuBarState,
-    POPOVER_SHADOW_MARGIN_DIP, PopoverCallbacks, PopoverContent, PopoverState,
-    SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP, SPOTLIGHT_WIDTH_DIP, SpotlightCallbacks, SpotlightState,
-    TOAST_BANNER_DEFAULT_HEIGHT_DIP, TOAST_BANNER_WIDTH_DIP, ToastBannerCallbacks,
-    ToastBannerState, UiLocale, VOLUME_HUD_HEIGHT_DIP, VOLUME_HUD_WIDTH_DIP, apps_launcher_view,
-    menubar_poll, menubar_view, popover_poll, popover_view, spotlight_view, toast_banner_poll,
-    toast_banner_view,
+    AppsLauncherState, DockBoundsDip, DockCallbacks, DockLayoutConfig, DockState,
+    MENUBAR_HEIGHT_DIP, MenuBarCallbacks, MenuBarState, PopoverState,
+    SpotlightState, ToastBannerState, UiLocale, menubar_poll, menubar_view,
 };
 use shell_win32::{
     AsyncDockIconLoader, DockAppEntry, ExplorerGuard, IconOverrideStore, PinStore, RecentAppStore,
@@ -26,14 +20,7 @@ use crate::app::bootstrap::{
     build_fast_initial_menubar_state, build_initial_dock_entries_with_recents,
     build_initial_menubar_state, dock_scene_hover, dock_scene_hover_multi_dark,
     dock_scene_hover_multi_light, dock_scene_hover_multi_rt, menubar_scene_battery_80_on_battery,
-    menubar_scene_battery_full_charging, popover_scene_apple_menu,
-    popover_scene_apple_menu_light, popover_scene_apple_menu_power, popover_scene_apple_menu_rt,
-    popover_scene_apple_menu_tools, popover_scene_battery_dark, popover_scene_battery_light,
-    popover_scene_battery_rt, popover_scene_cc_bluetooth, popover_scene_cc_main,
-    popover_scene_cc_main_light, popover_scene_cc_main_rt, popover_scene_cc_stage_manager_dark, popover_scene_cc_stage_manager_light,
-    popover_scene_cc_stage_manager_rt, popover_scene_cc_wifi, popover_scene_cc_wired, popover_scene_menubar_network_wifi,
-    popover_scene_menubar_network_wired, popover_scene_window_fan_dark,
-    popover_scene_window_fan_light, popover_scene_window_fan_rt, select_primary_display,
+    menubar_scene_battery_full_charging, select_primary_display,
 };
 use crate::app::dock_compositor::{
     DOCK_COMPOSITOR_SLOT, DOCK_LIVE_MONITOR_WIDTH_DIP_BITS, PendingDockReposition,
@@ -48,12 +35,8 @@ use crate::startup_metrics;
 use crate::state::{ShellRuntime, UiIconStore, sync_apps_launcher_pin};
 use crate::watchdog::{UiStage, enter_ui_stage, record_ui_heartbeat};
 
-use crate::widgets::{
-    popover_scene_nc_widgets_dark, popover_scene_nc_widgets_light, popover_scene_nc_widgets_rt,
-    popover_scene_widget_settings_dark, popover_scene_widget_settings_light,
-    popover_scene_widget_settings_rt,
-};
 use super::host_bundle::ShellHostBundle;
+use super::overlay_apps::{OverlayAppsBundle, build_secondary_overlay_apps};
 use super::startup::StartupLaunchConfig;
 
 /// Constructed Rune window apps, handles, secondary controllers, and `ShellRuntime` ready
@@ -90,22 +73,6 @@ struct InitialDockPrep {
     settings_store: ShellSettingsStore,
     initial_dock_size_dip: (f32, f32),
     initial_dock_state: DockState,
-}
-
-struct OverlayAppsBundle {
-    popover_app: App<PopoverState>,
-    popover_handle: AppHandle<PopoverState>,
-    spotlight_app: App<SpotlightState>,
-    spotlight_handle: AppHandle<SpotlightState>,
-    apps_launcher_app: App<AppsLauncherState>,
-    apps_launcher_handle: AppHandle<AppsLauncherState>,
-    volume_hud_app: App<PopoverState>,
-    volume_hud_controller: Arc<Mutex<VolumeHudController>>,
-    volume_hud_visible: Arc<AtomicBool>,
-    toast_banner_app: Option<App<ToastBannerState>>,
-    toast_banner_handle: Option<AppHandle<ToastBannerState>>,
-    toast_banner_controller: Option<Arc<Mutex<ToastBannerController>>>,
-    toast_banner_callbacks_slot: Option<Arc<Mutex<Option<ToastBannerCallbacks>>>>,
 }
 
 /// Restores Explorer, AppBar, tray tap, and `NOC_GLOBAL_SETTING_TOASTS_ENABLED` synchronously
@@ -582,231 +549,6 @@ fn build_menubar_app(
     }
     let menubar_handle = menubar_app.handle();
     (menubar_app, menubar_handle, seeded_tray)
-}
-
-fn build_secondary_overlay_apps(
-    is_headless: bool,
-    launch_cfg: &StartupLaunchConfig,
-    initial_locale: UiLocale,
-    hosts: &ShellHostBundle,
-) -> OverlayAppsBundle {
-    // Popover window (lazily created & GPU-released on close in live mode, WS_EX_NOACTIVATE).
-    let popover_spec = AppSpec {
-        scenes: &[
-            ("cc-main", popover_scene_cc_main),
-            ("cc-main-light", popover_scene_cc_main_light),
-            ("cc-main-rt", popover_scene_cc_main_rt),
-            ("cc-wired", popover_scene_cc_wired),
-            ("cc-wifi", popover_scene_cc_wifi),
-            ("cc-bluetooth", popover_scene_cc_bluetooth),
-            ("cc-stage-manager-dark", popover_scene_cc_stage_manager_dark),
-            ("cc-stage-manager-light", popover_scene_cc_stage_manager_light),
-            ("cc-stage-manager-rt", popover_scene_cc_stage_manager_rt),
-            ("menubar-network-wifi", popover_scene_menubar_network_wifi),
-            ("menubar-network-wired", popover_scene_menubar_network_wired),
-            ("apple-menu", popover_scene_apple_menu),
-            ("apple-menu-tools", popover_scene_apple_menu_tools),
-            ("apple-menu-power", popover_scene_apple_menu_power),
-            ("apple-menu-light", popover_scene_apple_menu_light),
-            ("apple-menu-rt", popover_scene_apple_menu_rt),
-            ("window-fan-dark", popover_scene_window_fan_dark),
-            ("window-fan-light", popover_scene_window_fan_light),
-            ("window-fan-rt", popover_scene_window_fan_rt),
-            ("battery-dark", popover_scene_battery_dark),
-            ("battery-light", popover_scene_battery_light),
-            ("battery-rt", popover_scene_battery_rt),
-            ("nc-widgets-dark", popover_scene_nc_widgets_dark),
-            ("nc-widgets-light", popover_scene_nc_widgets_light),
-            ("nc-widgets-rt", popover_scene_nc_widgets_rt),
-            ("widget-settings-dark", popover_scene_widget_settings_dark),
-            ("widget-settings-light", popover_scene_widget_settings_light),
-            ("widget-settings-rt", popover_scene_widget_settings_rt),
-            ("widget-settings-en", crate::widgets::popover_scene_widget_settings_en),
-            ("stack-editor-dark", crate::widgets::popover_scene_stack_editor_dark),
-            ("stack-editor-light", crate::widgets::popover_scene_stack_editor_light),
-            ("stack-editor-rt", crate::widgets::popover_scene_stack_editor_rt),
-            ("widget-gallery-dark", crate::widgets::popover_scene_widget_gallery_dark),
-            ("widget-gallery-light", crate::widgets::popover_scene_widget_gallery_light),
-            ("widget-gallery-rt", crate::widgets::popover_scene_widget_gallery_rt),
-            ("widget-gallery-en", crate::widgets::popover_scene_widget_gallery_en),
-            ("widget-gallery-drag-dark", crate::widgets::popover_scene_widget_gallery_drag_dark),
-            ("widget-gallery-drag-light", crate::widgets::popover_scene_widget_gallery_drag_light),
-            ("widget-gallery-drag-rt", crate::widgets::popover_scene_widget_gallery_drag_rt),
-        ],
-        poll: Some(popover_poll),
-        ..AppSpec::new(
-            "Rune Popover",
-            (CONTROL_CENTER_WIDTH_DIP, CONTROL_CENTER_TOTAL_HEIGHT_DIP),
-            PopoverState::default,
-            popover_view,
-        )
-    };
-    let popover_app = App::new(popover_spec)
-        .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
-        .init(move || {
-            let mut st = PopoverState::new(PopoverContent::default(), PopoverCallbacks::default());
-            st.set_locale(initial_locale);
-            if !is_headless {
-                st.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
-            }
-            st
-        });
-    let popover_handle = popover_app.handle();
-
-    // Spotlight window (lazily created & GPU-released on close in live mode, focusable).
-    let spotlight_spec = AppSpec::new(
-        "Rune Spotlight",
-        (SPOTLIGHT_WIDTH_DIP, SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP + 2.0),
-        SpotlightState::default,
-        spotlight_view,
-    );
-    let spotlight_app = App::new(spotlight_spec)
-        .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
-        .init(move || {
-            let mut st = SpotlightState::new(SpotlightCallbacks::default());
-            st.set_locale(initial_locale);
-            if !is_headless {
-                st.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
-            }
-            st
-        });
-    let spotlight_handle = spotlight_app.handle();
-
-    // Dock Apps Launcher window (lazily created & GPU-released on close in live mode, focusable).
-    let apps_launcher_spec = AppSpec::new(
-        "Rune Apps Launcher",
-        (APPS_LAUNCHER_WIDTH_DIP, APPS_LAUNCHER_HEIGHT_DIP),
-        AppsLauncherState::default,
-        apps_launcher_view,
-    );
-    let apps_launcher_app = App::new(apps_launcher_spec)
-        .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
-        .init(move || {
-            let mut st = AppsLauncherState::new(AppsLauncherCallbacks::default());
-            st.set_locale(initial_locale);
-            if !is_headless {
-                st.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
-            }
-            st
-        });
-    let apps_launcher_handle = apps_launcher_app.handle();
-
-    // Tahoe Mini Volume HUD window (lazily created, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).
-    let volume_hud_spec = AppSpec {
-        poll: Some(popover_poll),
-        ..AppSpec::new(
-            "Rune Volume HUD",
-            (VOLUME_HUD_WIDTH_DIP, VOLUME_HUD_HEIGHT_DIP),
-            PopoverState::default,
-            popover_view,
-        )
-    };
-    let volume_hud_app = App::new(volume_hud_spec)
-        .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
-        .init(move || {
-            let mut st = PopoverState::new(
-                PopoverContent::VolumeHud {
-                    level: 0,
-                    muted: false,
-                    locale: initial_locale,
-                },
-                PopoverCallbacks::default(),
-            );
-            st.set_locale(initial_locale);
-            if !is_headless {
-                st.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
-            }
-            st
-        });
-    let volume_hud_handle = volume_hud_app.handle();
-    let volume_hud_init = VolumeHudController::new(volume_hud_handle, !is_headless);
-    let volume_hud_visible = volume_hud_init.visible_flag();
-    let volume_hud_controller = Arc::new(Mutex::new(volume_hud_init));
-    if let Ok(mut pop) = hosts.popover_controller.lock() {
-        pop.set_volume_hud(Arc::downgrade(&volume_hud_controller));
-    }
-
-    let (
-        toast_banner_app,
-        toast_banner_handle,
-        toast_banner_controller,
-        toast_banner_callbacks_slot,
-    ) = build_toast_banner_app_and_controller(is_headless, launch_cfg, initial_locale);
-
-    OverlayAppsBundle {
-        popover_app,
-        popover_handle,
-        spotlight_app,
-        spotlight_handle,
-        apps_launcher_app,
-        apps_launcher_handle,
-        volume_hud_app,
-        volume_hud_controller,
-        volume_hud_visible,
-        toast_banner_app,
-        toast_banner_handle,
-        toast_banner_controller,
-        toast_banner_callbacks_slot,
-    }
-}
-
-#[allow(clippy::type_complexity)]
-fn build_toast_banner_app_and_controller(
-    is_headless: bool,
-    launch_cfg: &StartupLaunchConfig,
-    initial_locale: UiLocale,
-) -> (
-    Option<App<ToastBannerState>>,
-    Option<AppHandle<ToastBannerState>>,
-    Option<Arc<Mutex<ToastBannerController>>>,
-    Option<Arc<Mutex<Option<ToastBannerCallbacks>>>>,
-) {
-    // Floating top-right desktop Toast Notification Banner window (strictly omitted in
-    // headless modes and when both `--no-wpn-takeover` and `--no-tray-tap` are active;
-    // 0 cards => 0 fps & GPU released).
-    if !is_headless && (launch_cfg.wpn_takeover_enabled || launch_cfg.tray_tap_enabled) {
-        let toast_banner_spec = AppSpec {
-            poll: Some(toast_banner_poll),
-            ..AppSpec::new(
-                "Rune Toast Banner",
-                (
-                    TOAST_BANNER_WIDTH_DIP + POPOVER_SHADOW_MARGIN_DIP * 2.0,
-                    TOAST_BANNER_DEFAULT_HEIGHT_DIP + POPOVER_SHADOW_MARGIN_DIP * 2.0,
-                ),
-                ToastBannerState::default,
-                toast_banner_view,
-            )
-        };
-        // Populate real `ToastBannerCallbacks` once `runtime` is built (before factory
-        // returns), so `ToastBannerState::new(...)` receives live callbacks on Frame 0
-        // without relying on deferred `update()` drains while windowless.
-        let tb_callbacks_slot: Arc<Mutex<Option<ToastBannerCallbacks>>> =
-            Arc::new(Mutex::new(None));
-        let tb_callbacks_init = Arc::clone(&tb_callbacks_slot);
-        let app = App::new(toast_banner_spec)
-            .compositor(macos_optical::OpticalCompositor::new())
-            .frame_latency(1)
-            .init(move || {
-                let callbacks = tb_callbacks_init
-                    .lock()
-                    .ok()
-                    .and_then(|mut slot| slot.take())
-                    .unwrap_or_default();
-                let mut st = ToastBannerState::new(callbacks);
-                st.set_locale(initial_locale);
-                st.shadow_margin_dip = POPOVER_SHADOW_MARGIN_DIP;
-                st
-            });
-        let handle = app.handle();
-        let ctrl = Arc::new(Mutex::new(ToastBannerController::new(handle.clone(), true)));
-        (Some(app), Some(handle), Some(ctrl), Some(tb_callbacks_slot))
-    } else {
-        (None, None, None, None)
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

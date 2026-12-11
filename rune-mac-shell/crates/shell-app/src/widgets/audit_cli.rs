@@ -14,12 +14,12 @@ use shell_ui::widget_renderer::{
     resolve_non_overlapping_position, resolve_widget_palette,
 };
 use shell_widget_ir::{
-    TrapKind, WidgetAppearancePolicy, WidgetAuditReport, WidgetHealthState, WidgetRenderMode,
-    WidgetSize,
+    TrapKind, WidgetAppearancePolicy, WidgetAuditReport, WidgetCompileError, WidgetHealthState,
+    WidgetRenderMode, WidgetRuntimeTrap, WidgetSize, WidgetTree,
 };
 use shell_widgets::{
-    HostLogBuffer, SandboxEvalRequest, SwrNetService, WidgetKvStore, builtin_widgets,
-    compile_widget_source, eval_widget_sandboxed, find_builtin_source,
+    CompiledWidget, HostLogBuffer, SandboxEvalRequest, SwrNetService, WidgetKvStore,
+    builtin_widgets, compile_widget_source, eval_widget_sandboxed, find_builtin_source,
 };
 
 use super::controller::localized_widget_display_name;
@@ -299,74 +299,65 @@ struct AuditEvalSpec<'a> {
     png_out: Option<&'a Path>,
 }
 
+fn failed_audit_report(
+    spec: &AuditEvalSpec<'_>,
+    render_us: u64,
+    compile_errors: Vec<WidgetCompileError>,
+    runtime_trap: Option<WidgetRuntimeTrap>,
+) -> WidgetAuditReport {
+    WidgetAuditReport {
+        script: spec.script_arg.to_string(),
+        size: spec.size,
+        mode: spec.mode,
+        dark: spec.dark,
+        reduce_transparency: spec.reduce_transparency,
+        render_us,
+        compile_errors,
+        runtime_trap,
+        ui_issues: Vec::new(),
+        element_count: 0,
+        png_path: None,
+        passed: false,
+    }
+}
+
 fn evaluate_single_widget_audit(
     spec: AuditEvalSpec<'_>,
     gpu_ctx: Option<&mut OffscreenGpuCtx>,
 ) -> WidgetAuditReport {
-    let AuditEvalSpec {
-        script_arg,
-        size,
-        mode,
-        dark,
-        reduce_transparency,
-        locale,
-        png_out,
-    } = spec;
-    let source = match load_widget_source_for_cli(script_arg) {
+    let source = match load_widget_source_for_cli(spec.script_arg) {
         Ok(s) => s,
         Err(msg) => {
-            return WidgetAuditReport {
-                script: script_arg.to_string(),
-                size,
-                mode,
-                dark,
-                reduce_transparency,
-                render_us: 0,
-                compile_errors: vec![shell_widget_ir::WidgetCompileError {
-                    file: script_arg.to_string(),
+            return failed_audit_report(
+                &spec,
+                0,
+                vec![WidgetCompileError {
+                    file: spec.script_arg.to_string(),
                     line: 1,
                     col: 1,
                     message: msg,
                     snippet_lines: Vec::new(),
                 }],
-                runtime_trap: None,
-                ui_issues: Vec::new(),
-                element_count: 0,
-                png_path: None,
-                passed: false,
-            };
+                None,
+            );
         }
     };
 
     let log_buf = HostLogBuffer::new(true);
-    let compiled = match compile_widget_source(script_arg, script_arg, &source, true, Some(&log_buf)) {
-        Ok(c) => c,
-        Err(errs) => {
-            return WidgetAuditReport {
-                script: script_arg.to_string(),
-                size,
-                mode,
-                dark,
-                reduce_transparency,
-                render_us: 0,
-                compile_errors: errs,
-                runtime_trap: None,
-                ui_issues: Vec::new(),
-                element_count: 0,
-                png_path: None,
-                passed: false,
-            };
-        }
-    };
+    let compiled =
+        match compile_widget_source(spec.script_arg, spec.script_arg, &source, true, Some(&log_buf)) {
+            Ok(c) => c,
+            Err(errs) => return failed_audit_report(&spec, 0, errs, None),
+        };
 
     let kv = Arc::new(WidgetKvStore::in_memory());
     let net = Arc::new(SwrNetService::new_headless());
-    let tel = Arc::new(sample_scene_telemetry_for_locale(locale));
+    let tel = Arc::new(sample_scene_telemetry_for_locale(spec.locale));
     let res = eval_widget_sandboxed(SandboxEvalRequest {
         compiled: &compiled,
         instance_id: 1,
         generation: 1,
-        size,
+        size: spec.size,
         dev_mode: true,
         stress_once: None,
         telemetry: tel,
@@ -378,38 +369,32 @@ fn evaluate_single_widget_audit(
     });
 
     if let Some(trap) = res.trap {
-        return WidgetAuditReport {
-            script: script_arg.to_string(),
-            size,
-            mode,
-            dark,
-            reduce_transparency,
-            render_us: res.render_us,
-            compile_errors: Vec::new(),
-            runtime_trap: Some(trap),
-            ui_issues: Vec::new(),
-            element_count: 0,
-            png_path: None,
-            passed: false,
-        };
+        return failed_audit_report(&spec, res.render_us, Vec::new(), Some(trap));
     }
 
     let Some(tree) = res.tree else {
-        return WidgetAuditReport {
-            script: script_arg.to_string(),
-            size,
-            mode,
-            dark,
-            reduce_transparency,
-            render_us: res.render_us,
-            compile_errors: Vec::new(),
-            runtime_trap: None,
-            ui_issues: Vec::new(),
-            element_count: 0,
-            png_path: None,
-            passed: false,
-        };
+        return failed_audit_report(&spec, res.render_us, Vec::new(), None);
     };
+
+    render_and_audit_widget_tree(&spec, &compiled, res.render_us, tree, gpu_ctx)
+}
+
+fn render_and_audit_widget_tree(
+    spec: &AuditEvalSpec<'_>,
+    compiled: &CompiledWidget,
+    render_us: u64,
+    tree: WidgetTree,
+    gpu_ctx: Option<&mut OffscreenGpuCtx>,
+) -> WidgetAuditReport {
+    let AuditEvalSpec {
+        script_arg,
+        size,
+        mode,
+        dark,
+        reduce_transparency,
+        locale,
+        png_out,
+    } = *spec;
 
     let (cw, ch) = size.dimensions_dip();
     let pad = 16.0;
@@ -437,9 +422,7 @@ fn evaluate_single_widget_audit(
             ),
             enabled: true,
             tree: Some(tree.clone()),
-            health: WidgetHealthState::Ok {
-                render_us: res.render_us,
-            },
+            health: WidgetHealthState::Ok { render_us },
             ui_issues: Vec::new(),
         }],
     });
@@ -463,7 +446,8 @@ fn evaluate_single_widget_audit(
         false,
         false,
     );
-    let ui_issues = audit_widget_elements([pad, pad, cw, ch], size, palette.effective_bg_rgb, &tree, &els);
+    let ui_issues =
+        audit_widget_elements([pad, pad, cw, ch], size, palette.effective_bg_rgb, &tree, &els);
     let element_count = els.len();
 
     let mut png_path = None;
@@ -478,7 +462,7 @@ fn evaluate_single_widget_audit(
         mode,
         dark,
         reduce_transparency,
-        render_us: res.render_us,
+        render_us,
         compile_errors: Vec::new(),
         runtime_trap: None,
         ui_issues,

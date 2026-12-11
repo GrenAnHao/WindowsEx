@@ -92,6 +92,15 @@ fn wire_widget_popover_callbacks(
     runtime: &Arc<ShellRuntime>,
     popovers: &Arc<Mutex<PopoverController>>,
 ) {
+    wire_widget_gallery_callbacks(callbacks, runtime, popovers);
+    wire_widget_stack_and_settings_callbacks(callbacks, runtime, popovers);
+}
+
+fn wire_widget_gallery_callbacks(
+    callbacks: &mut PopoverCallbacks,
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+) {
     let rt_add = Arc::clone(runtime);
     let pop_add = Arc::clone(popovers);
     callbacks.on_widget_gallery_add = Some(Arc::new(move |widget_id, size| {
@@ -187,7 +196,13 @@ fn wire_widget_popover_callbacks(
     callbacks.on_widget_drag_event = Some(Arc::new(move |ev| {
         crate::widgets::drag_handoff::handle_popover_widget_drag_event(ev, &rt_drag, &pop_drag);
     }));
+}
 
+fn wire_widget_stack_and_settings_callbacks(
+    callbacks: &mut PopoverCallbacks,
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+) {
     let rt_stack = Arc::clone(runtime);
     let pop_stack = Arc::clone(popovers);
     callbacks.on_stack_editor_action = Some(Arc::new(move |action| {

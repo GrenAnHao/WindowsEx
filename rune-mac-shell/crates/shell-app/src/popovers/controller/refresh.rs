@@ -101,35 +101,7 @@ impl PopoverController {
             }
             ActivePopoverSource::DockAppsLauncherMenu => build_apps_launcher_menu_content(locale),
             ActivePopoverSource::DockDownloadsStack => {
-                let folder_override = runtime.downloads_folder_override();
-                let rt_bg = Arc::clone(runtime);
-                let pop_bg = Arc::clone(self_arc);
-                crate::os_services::thread_pool::submit_mta(move || {
-                    let content =
-                        build_downloads_stack_content(folder_override.as_deref(), locale);
-                    let rt_ui = Arc::clone(&rt_bg);
-                    let pop_ui = Arc::clone(&pop_bg);
-                    rt_bg.menubar_handle.update(move |_, _| {
-                        if let Ok(mut ctrl) = pop_ui.lock()
-                            && ctrl.active_source
-                                == Some(ActivePopoverSource::DockDownloadsStack)
-                            && let Some(cur_anchor) = ctrl.last_anchor
-                        {
-                            let cur_mon = ctrl.last_monitor_ctx;
-                            ctrl.show_content_on_monitor(
-                                ActivePopoverSource::DockDownloadsStack,
-                                cur_anchor,
-                                cur_mon,
-                                content,
-                                false,
-                                true,
-                                &rt_ui,
-                                &pop_ui,
-                            );
-                        }
-                    });
-                    rt_bg.wake_menubar_surface();
-                });
+                Self::refresh_downloads_stack_for_locale(locale, runtime, self_arc);
                 return;
             }
             ActivePopoverSource::DockDownloadsStackMenu => {
@@ -137,64 +109,17 @@ impl PopoverController {
             }
             ActivePopoverSource::DockRecycleBin => build_recycle_bin_menu_content(locale, runtime),
             ActivePopoverSource::DockSettings => build_dock_settings_menu_content(locale, runtime),
-            ActivePopoverSource::WidgetGallery => {
-                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
-                    return;
-                };
-                let Ok(ctrl) = ctrl_arc.lock() else {
-                    return;
-                };
-                PopoverContent::WidgetGallery(ctrl.build_gallery_state(locale))
-            }
-            ActivePopoverSource::WidgetStackEditor(card_id) => {
-                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
-                    return;
-                };
-                let Ok(ctrl) = ctrl_arc.lock() else {
-                    return;
-                };
-                let Some(ed) = ctrl.build_stack_editor_state(*card_id, locale) else {
-                    return;
-                };
-                PopoverContent::StackEditor(ed)
-            }
-            ActivePopoverSource::WidgetInspector(inst_id) => {
-                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
-                    return;
-                };
-                let Ok(ctrl) = ctrl_arc.lock() else {
-                    return;
-                };
-                let Some(snap) = ctrl.dev_snapshot_for(*inst_id) else {
-                    return;
-                };
-                crate::widgets::build_widget_inspector_content(snap, ctrl.wireframe_on, locale)
-            }
-            ActivePopoverSource::WidgetCardMenu(card_id) => {
-                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
-                    return;
-                };
-                let Ok(ctrl) = ctrl_arc.lock() else {
-                    return;
-                };
-                let Some(menu) = ctrl.build_context_menu_for_card(*card_id, locale) else {
-                    return;
-                };
-                menu
-            }
-            ActivePopoverSource::WidgetSettings(instance_id) => {
-                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
-                    return;
-                };
-                let Ok(ctrl) = ctrl_arc.lock() else {
-                    return;
-                };
-                let Some(settings_state) =
-                    ctrl.build_settings_state_for_instance(*instance_id, locale)
+            ActivePopoverSource::WidgetGallery
+            | ActivePopoverSource::WidgetStackEditor(_)
+            | ActivePopoverSource::WidgetInspector(_)
+            | ActivePopoverSource::WidgetCardMenu(_)
+            | ActivePopoverSource::WidgetSettings(_) => {
+                let Some(content) =
+                    Self::build_widget_popover_content_for_locale(&source, locale, runtime)
                 else {
                     return;
                 };
-                PopoverContent::WidgetSettings(settings_state)
+                content
             }
             ActivePopoverSource::TrayTooltip(_) => {
                 return;
@@ -211,6 +136,67 @@ impl PopoverController {
             runtime,
             self_arc,
         );
+    }
+
+    fn refresh_downloads_stack_for_locale(
+        locale: UiLocale,
+        runtime: &Arc<ShellRuntime>,
+        self_arc: &Arc<Mutex<Self>>,
+    ) {
+        let folder_override = runtime.downloads_folder_override();
+        let rt_bg = Arc::clone(runtime);
+        let pop_bg = Arc::clone(self_arc);
+        crate::os_services::thread_pool::submit_mta(move || {
+            let content = build_downloads_stack_content(folder_override.as_deref(), locale);
+            let rt_ui = Arc::clone(&rt_bg);
+            let pop_ui = Arc::clone(&pop_bg);
+            rt_bg.menubar_handle.update(move |_, _| {
+                if let Ok(mut ctrl) = pop_ui.lock()
+                    && ctrl.active_source == Some(ActivePopoverSource::DockDownloadsStack)
+                    && let Some(cur_anchor) = ctrl.last_anchor
+                {
+                    let cur_mon = ctrl.last_monitor_ctx;
+                    ctrl.show_content_on_monitor(
+                        ActivePopoverSource::DockDownloadsStack,
+                        cur_anchor,
+                        cur_mon,
+                        content,
+                        false,
+                        true,
+                        &rt_ui,
+                        &pop_ui,
+                    );
+                }
+            });
+            rt_bg.wake_menubar_surface();
+        });
+    }
+
+    fn build_widget_popover_content_for_locale(
+        source: &ActivePopoverSource,
+        locale: UiLocale,
+        runtime: &Arc<ShellRuntime>,
+    ) -> Option<PopoverContent> {
+        let ctrl_arc = crate::widgets::resolve_widgets_controller(runtime)?;
+        let ctrl = ctrl_arc.lock().ok()?;
+        match source {
+            ActivePopoverSource::WidgetGallery => {
+                Some(PopoverContent::WidgetGallery(ctrl.build_gallery_state(locale)))
+            }
+            ActivePopoverSource::WidgetStackEditor(card_id) => ctrl
+                .build_stack_editor_state(*card_id, locale)
+                .map(PopoverContent::StackEditor),
+            ActivePopoverSource::WidgetInspector(inst_id) => ctrl
+                .dev_snapshot_for(*inst_id)
+                .map(|snap| crate::widgets::build_widget_inspector_content(snap, ctrl.wireframe_on, locale)),
+            ActivePopoverSource::WidgetCardMenu(card_id) => {
+                ctrl.build_context_menu_for_card(*card_id, locale)
+            }
+            ActivePopoverSource::WidgetSettings(instance_id) => ctrl
+                .build_settings_state_for_instance(*instance_id, locale)
+                .map(PopoverContent::WidgetSettings),
+            _ => None,
+        }
     }
 
     /// Rebuilds the Recycle Bin context menu in place if it is currently open so item counts and

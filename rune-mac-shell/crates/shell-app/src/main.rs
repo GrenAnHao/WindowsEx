@@ -25,6 +25,8 @@ mod layout;
 mod embedded_tray_tap;
 #[path = "main/host_bundle.rs"]
 mod host_bundle;
+#[path = "main/overlay_apps.rs"]
+mod overlay_apps;
 #[path = "main/post_frame0_bootstrap.rs"]
 mod post_frame0_bootstrap;
 #[path = "main/stage_bootstrap.rs"]
