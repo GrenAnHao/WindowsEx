@@ -184,6 +184,14 @@ pub fn solve_stage_fan_group(
     let group_tx = sign * (6.0 * ht + 5.0 * mag_t);
     let group_scale = 1.0 + 0.045 * ht * (1.0 - fan_t) + 0.075 * mag_t;
 
+    let front_card = visible.last().expect("visible non-empty");
+    let (front_fit_w, front_fit_h) = fit_aspect_into_box(
+        front_card.desktop_rect_dip.width().max(120.0),
+        front_card.desktop_rect_dip.height().max(90.0),
+        STAGE_FAN_CARD_BASE_W_DIP * group_scale.max(0.55),
+        STAGE_FAN_CARD_BASE_H_DIP * group_scale.max(0.55),
+    );
+
     let mut solved_cards = Vec::with_capacity(win_count);
     let mut min_y = hit_box.top - 16.0;
     let mut max_y = hit_box.bottom + 26.0;
@@ -205,6 +213,8 @@ pub fn solve_stage_fan_group(
                 group_rot_rad,
                 group_tx,
                 group_scale,
+                front_fit_w,
+                front_fit_h,
                 anim_mode: params.anim_mode,
                 is_hovered: params.is_hovered,
                 hovered_hwnd: params.hovered_hwnd,
@@ -260,6 +270,8 @@ struct FanGroupConstants {
     group_rot_rad: f32,
     group_tx: f32,
     group_scale: f32,
+    front_fit_w: f32,
+    front_fit_h: f32,
     anim_mode: StageAnimMode,
     is_hovered: bool,
     hovered_hwnd: Option<isize>,
@@ -410,10 +422,10 @@ fn solve_card_badge_icon(
         .any(|upper| !card.app_key.is_empty() && upper.app_key == card.app_key);
 
     let ci_f = cluster_idx as f32;
-    let cluster_x = c.base_center_x + c.group_tx - c.sign * (STAGE_FAN_CARD_BASE_W_DIP * 0.49)
+    let cluster_x = c.base_center_x + c.group_tx - c.sign * (c.front_fit_w * 0.46)
         + c.sign * (ci_f * 15.0)
         - c.sign * 2.5 * c.ht;
-    let cluster_y = c.slot_cy + STAGE_FAN_CARD_BASE_H_DIP * 0.43 + ci_f * 3.2 + 2.0 * c.ht;
+    let cluster_y = c.slot_cy + c.front_fit_h * 0.42 + ci_f * 3.2 + 2.0 * c.ht;
     let cluster_size = (32.0 - ci_f * 2.6) * (1.0 + 0.04 * c.ht + 0.06 * c.mag_t);
 
     let indiv_x = final_cx - c.sign * (final_w * 0.46);

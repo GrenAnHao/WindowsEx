@@ -1,43 +1,39 @@
 //! Zero-flicker dual-path window cloaking (`LWA_ALPHA` + `UpdateLayeredWindow`/UIPI fallback),
-//! atomic `BeginDeferWindowPos` handoff, `force_activate_stage_leader`, iconic pre-warming +
-//! `180ms` `HandoffHold` fallback, and interruptible 3D flight transitions.
+//! atomic `BeginDeferWindowPos` handoff, `force_activate_stage_leader`, and iconic pre-warming.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::time::{Duration, Instant};
 
-use shell_ui::{
-    GroupPose3D, Rect2D, SidebarEdge, Spring1D, StageBadgeInput, StageBadgeLayout,
-    StageCardInput, StageCardLayout, StageSpringPreset, WindowFlightEndpoints, WindowFlightSample,
-    compute_group_badges_layout_with_card, compute_group_cards_layout, compute_group_pose,
-    evaluate_flight_frame_with_arc_amp,
-};
 use shell_win32::{
     CLOAK_LAYERED_ALPHA, LWA_ALPHA_FLAG, LayeredWindowOps, MinAnimateSuppressor,
     SavedLayeredAttributes, WS_EX_LAYERED_BIT, Win32LayeredWindowOps,
-    allow_set_foreground_window_any,
+    allow_set_foreground_window_any, is_window_uipi_elevated, restore_minimized_window_atomic,
 };
-use windows::Win32::Foundation::{COLORREF, HWND};
-use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, BringWindowToTop, DeferWindowPos, EndDeferWindowPos, GetForegroundWindow,
-    GetWindowPlacement, GetWindowThreadProcessId, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, IsIconic, IsWindow, LWA_ALPHA, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    ShowWindowAsync, WINDOWPLACEMENT, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    BeginDeferWindowPos, BringWindowToTop, DeferWindowPos, EndDeferWindowPos, FindWindowExW,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowThreadProcessId,
+    GWL_STYLE, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindow, LWA_ALPHA,
+    PostMessageW, SC_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindowAsync,
+    WINDOWPLACEMENT, WM_SYSCOMMAND, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_SYSMENU,
 };
+use windows::core::{PCWSTR, w};
+
+pub(super) use super::flight_ctrl::{ActiveFlightController, FlightLaunchStyle};
 
 use super::shm_watchdog::{
     CLOAK_FLAG_ADDED_LAYERED, CLOAK_FLAG_DWM_CLOAK, CLOAK_FLAG_HAD_LAYERED, CLOAK_FLAG_MINIMIZED,
     CLOAK_FLAG_TRANSITIONS_DISABLED, WatchdogShmGuard,
 };
-use super::wgc_capture::WgcCapturePool;
 
 /// Explicit cloaking strategy decision testable in unit tests without live Win32 processes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +50,49 @@ pub enum FlightHandoffPolicy {
     NonPrewarmableHold180ms,
 }
 
+/// Identifies Electron / Chromium / Gecko / DComp-child hosts whose GPU child visuals can remain
+/// visible on desktop when cloaked solely via top-level `LWA_ALPHA` without minimization.
+#[inline]
+pub fn is_dcomp_layered_unreliable_window(class_name: &str, has_dcomp_child: bool) -> bool {
+    has_dcomp_child
+        || class_name.eq_ignore_ascii_case("Chrome_WidgetWin_1")
+        || class_name.eq_ignore_ascii_case("Chrome_WidgetWin_0")
+        || class_name.eq_ignore_ascii_case("MozillaWindowClass")
+}
+
+fn window_has_unreliable_layered_dcomp(hwnd: HWND) -> bool {
+    let class_name = super::icon_extractor::window_class_name(hwnd);
+    let has_dcomp_child = unsafe {
+        FindWindowExW(
+            Some(hwnd),
+            None,
+            w!("Intermediate D3D Window"),
+            PCWSTR::null(),
+        )
+    }
+    .is_ok_and(|h| !h.0.is_null())
+        || unsafe { FindWindowExW(Some(hwnd), None, w!("D3DProxyWindow"), PCWSTR::null()) }
+            .is_ok_and(|h| !h.0.is_null());
+    is_dcomp_layered_unreliable_window(&class_name, has_dcomp_child)
+}
+
 /// Selects the safe cloak mechanism: windows using `UpdateLayeredWindow` (`WS_EX_LAYERED` without
-/// readable `GetLayeredWindowAttributes`, e.g. WeChat/QQ) or elevated UIPI windows must NEVER
-/// have `SetLayeredWindowAttributes` overwritten on them.
+/// readable `GetLayeredWindowAttributes`, e.g. WeChat/QQ), DirectComposition windows with
+/// `WS_EX_NOREDIRECTIONBITMAP` (which ignore `LWA_ALPHA`), DComp child hosts (`Chrome_WidgetWin_1` /
+/// `Intermediate D3D Window`), or elevated UIPI windows must NEVER rely on `SetLayeredWindowAttributes`.
+#[inline]
+pub fn select_cloak_strategy_for_surface(
+    orig_ex_style: isize,
+    lwa_readable: bool,
+    is_elevated_uipi: bool,
+    dcomp_layered_unreliable: bool,
+) -> CloakStrategy {
+    if dcomp_layered_unreliable {
+        return CloakStrategy::MinimizedWithSavedRect;
+    }
+    select_cloak_strategy(orig_ex_style, lwa_readable, is_elevated_uipi)
+}
+
 #[inline]
 pub fn select_cloak_strategy(
     orig_ex_style: isize,
@@ -64,10 +100,53 @@ pub fn select_cloak_strategy(
     is_elevated_uipi: bool,
 ) -> CloakStrategy {
     let had_layered = (orig_ex_style & WS_EX_LAYERED_BIT) != 0;
-    if (had_layered && !lwa_readable) || is_elevated_uipi {
+    let has_no_redirection = (orig_ex_style & (WS_EX_NOREDIRECTIONBITMAP.0 as isize)) != 0;
+    if (had_layered && !lwa_readable) || has_no_redirection || is_elevated_uipi {
         CloakStrategy::MinimizedWithSavedRect
     } else {
         CloakStrategy::LayeredAlpha
+    }
+}
+
+/// Pure policy deciding between invisible pre-warming and `180 ms` flight canvas landing hold
+/// while accounting for Chromium/Electron DComp child visuals.
+#[inline]
+pub fn choose_flight_handoff_policy_for_surface(
+    orig_ex_style: isize,
+    lwa_readable: bool,
+    is_elevated_uipi: bool,
+    dcomp_layered_unreliable: bool,
+    _is_iconic: bool,
+) -> FlightHandoffPolicy {
+    match select_cloak_strategy_for_surface(
+        orig_ex_style,
+        lwa_readable,
+        is_elevated_uipi,
+        dcomp_layered_unreliable,
+    ) {
+        CloakStrategy::LayeredAlpha => FlightHandoffPolicy::PreWarmedStandard,
+        CloakStrategy::MinimizedWithSavedRect => FlightHandoffPolicy::NonPrewarmableHold180ms,
+    }
+}
+
+/// Strategy ordering for minimize-based cloaking (`ShowWindowAsync` vs UIPI-safe `SC_MINIMIZE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimizeCloakPath {
+    /// Post `WM_SYSCOMMAND(SC_MINIMIZE)` first (works across UIPI for elevated apps like Argus),
+    /// only falling back to `ShowWindowAsync(SW_SHOWMINNOACTIVE)` if posting fails.
+    PostSysCommandFirst,
+    /// Call non-activating `ShowWindowAsync(SW_SHOWMINNOACTIVE)` first, falling back to
+    /// `PostMessageW(WM_SYSCOMMAND, SC_MINIMIZE, 0)` if `ShowWindowAsync` returns `false`.
+    ShowWindowAsyncFirst,
+}
+
+/// Pure decision helper selecting the minimize dispatch path for cloak fallback.
+#[inline]
+pub const fn choose_minimize_cloak_path(is_elevated_uipi: bool) -> MinimizeCloakPath {
+    if is_elevated_uipi {
+        MinimizeCloakPath::PostSysCommandFirst
+    } else {
+        MinimizeCloakPath::ShowWindowAsyncFirst
     }
 }
 
@@ -179,6 +258,14 @@ impl WindowCloakTable {
     #[inline]
     pub fn is_our_dwm_cloak(&self, hwnd: isize) -> bool {
         matches!(self.entries.get(&hwnd).map(|e| e.method), Some(CloakMethod::DwmCloak))
+    }
+
+    #[inline]
+    pub fn is_minimized_fallback(&self, hwnd: isize) -> bool {
+        matches!(
+            self.entries.get(&hwnd).map(|e| e.method),
+            Some(CloakMethod::MinimizedFallback { .. })
+        )
     }
 
     /// Captures `orig_ex_style` strictly while `hwnd` is healthy, non-iconic, and free of our
@@ -300,6 +387,10 @@ pub fn pre_warm_incoming_iconic_window(
     if raw_hwnd == 0 {
         return FlightHandoffPolicy::PreWarmedStandard;
     }
+    let is_elevated_uipi = is_window_uipi_elevated(raw_hwnd);
+    if is_elevated_uipi {
+        return FlightHandoffPolicy::NonPrewarmableHold180ms;
+    }
     let hwnd = HWND(raw_hwnd as *mut c_void);
     let ops = Win32LayeredWindowOps;
     let Some(orig_ex_style) = ops.get_ex_style(raw_hwnd) else {
@@ -310,9 +401,18 @@ pub fn pre_warm_incoming_iconic_window(
         .then(|| ops.get_layered_attributes(raw_hwnd))
         .flatten();
     let is_iconic = unsafe { IsIconic(hwnd).as_bool() };
-    let policy = choose_flight_handoff_policy(orig_ex_style, saved_lwa.is_some(), false, is_iconic);
+    let dcomp_unreliable = window_has_unreliable_layered_dcomp(hwnd);
+    let policy = choose_flight_handoff_policy_for_surface(
+        orig_ex_style,
+        saved_lwa.is_some(),
+        false,
+        dcomp_unreliable,
+        is_iconic,
+    );
     if policy == FlightHandoffPolicy::PreWarmedStandard && is_iconic {
-        let _ = cloak_prewarm_layered(raw_hwnd, hwnd, orig_ex_style, had_layered, saved_lwa, table, wal);
+        if !cloak_prewarm_layered(raw_hwnd, hwnd, orig_ex_style, had_layered, saved_lwa, table, wal) {
+            return FlightHandoffPolicy::NonPrewarmableHold180ms;
+        }
         let _min_sup = MinAnimateSuppressor::acquire();
         unsafe {
             let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
@@ -407,31 +507,53 @@ pub fn cloak_window_zero_flicker(
         return false;
     }
     let hwnd = HWND(raw_hwnd as *mut c_void);
-    let one: u32 = 1;
-    let trans_ok = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_TRANSITIONS_FORCEDISABLED,
-            (&one as *const u32).cast(),
-            size_of::<u32>() as u32,
-        )
-    }
-    .is_ok();
-    let trans_flag = if trans_ok { CLOAK_FLAG_TRANSITIONS_DISABLED } else { 0 };
+    let is_elevated_uipi = is_window_uipi_elevated(raw_hwnd);
+    let trans_flag = if !is_elevated_uipi {
+        let one: u32 = 1;
+        let trans_ok = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&one as *const u32).cast(),
+                size_of::<u32>() as u32,
+            )
+        }
+        .is_ok();
+        if trans_ok {
+            CLOAK_FLAG_TRANSITIONS_DISABLED
+        } else {
+            0
+        }
+    } else {
+        0
+    };
 
-    if try_cloak_layered_alpha(raw_hwnd, hwnd, trans_flag, table, wal) {
-        return true;
+    let dcomp_unreliable = window_has_unreliable_layered_dcomp(hwnd);
+    if !is_elevated_uipi && !dcomp_unreliable {
+        if try_cloak_layered_alpha(
+            raw_hwnd,
+            hwnd,
+            trans_flag,
+            is_elevated_uipi,
+            dcomp_unreliable,
+            table,
+            wal,
+        ) {
+            return true;
+        }
+        if try_cloak_dwm_fallback(raw_hwnd, hwnd, trans_flag, table, wal) {
+            return true;
+        }
     }
-    if try_cloak_dwm_fallback(raw_hwnd, hwnd, trans_flag, table, wal) {
-        return true;
-    }
-    try_cloak_minimize_fallback(raw_hwnd, hwnd, trans_flag, table, wal)
+    try_cloak_minimize_fallback(raw_hwnd, hwnd, trans_flag, is_elevated_uipi, table, wal)
 }
 
 fn try_cloak_layered_alpha(
     raw_hwnd: isize,
     hwnd: HWND,
     trans_flag: u32,
+    is_elevated_uipi: bool,
+    dcomp_unreliable: bool,
     table: &mut WindowCloakTable,
     wal: Option<&WatchdogShmGuard>,
 ) -> bool {
@@ -450,7 +572,12 @@ fn try_cloak_layered_alpha(
         (sanitize_captured_orig_ex_style(raw_ex_style), lwa)
     };
     let had_layered = (orig_ex_style & WS_EX_LAYERED_BIT) != 0;
-    if select_cloak_strategy(orig_ex_style, saved_lwa.is_some(), false) != CloakStrategy::LayeredAlpha
+    if select_cloak_strategy_for_surface(
+        orig_ex_style,
+        saved_lwa.is_some(),
+        is_elevated_uipi,
+        dcomp_unreliable,
+    ) != CloakStrategy::LayeredAlpha
     {
         return false;
     }
@@ -466,8 +593,8 @@ fn try_cloak_layered_alpha(
     if let Some(shm) = wal {
         shm.table().wal_arm_slot(raw_hwnd, orig_ex_style as i32, wal_flags, packed_lwa);
     }
-    let style_ok = had_layered || ops.set_ex_style(raw_hwnd, orig_ex_style | WS_EX_LAYERED_BIT);
-    if style_ok {
+    let cloaked_ex = orig_ex_style | WS_EX_LAYERED_BIT | (WS_EX_TRANSPARENT.0 as isize);
+    if ops.set_ex_style(raw_hwnd, cloaked_ex) {
         let lwa_ok = unsafe {
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA).is_ok()
                 || SetLayeredWindowAttributes(hwnd, COLORREF(0), CLOAK_LAYERED_ALPHA, LWA_ALPHA)
@@ -482,7 +609,13 @@ fn try_cloak_layered_alpha(
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                let _ = RedrawWindow(
+                    Some(hwnd),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
                 );
             }
             table.entries.insert(
@@ -497,9 +630,7 @@ fn try_cloak_layered_alpha(
             );
             return true;
         }
-        if !had_layered {
-            let _ = ops.set_ex_style(raw_hwnd, orig_ex_style);
-        }
+        let _ = ops.set_ex_style(raw_hwnd, orig_ex_style);
     }
     if let Some(shm) = wal {
         shm.table().wal_release_slot(raw_hwnd);
@@ -547,6 +678,7 @@ fn try_cloak_minimize_fallback(
     raw_hwnd: isize,
     hwnd: HWND,
     trans_flag: u32,
+    is_elevated_uipi: bool,
     table: &mut WindowCloakTable,
     wal: Option<&WatchdogShmGuard>,
 ) -> bool {
@@ -567,8 +699,53 @@ fn try_cloak_minimize_fallback(
     if let Some(shm) = wal {
         shm.table().wal_arm_slot(raw_hwnd, 0, CLOAK_FLAG_MINIMIZED | trans_flag, 255);
     }
-    let _min_sup = MinAnimateSuppressor::acquire();
-    let ok = unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE).as_bool() };
+
+    let ok = if unsafe { IsIconic(hwnd).as_bool() } {
+        true
+    } else {
+        let _min_sup = MinAnimateSuppressor::acquire();
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        let has_sysmenu = (style & WS_SYSMENU.0) != 0;
+        match choose_minimize_cloak_path(is_elevated_uipi) {
+            MinimizeCloakPath::PostSysCommandFirst => {
+                // UIPI permits `PostMessageW(WM_SYSCOMMAND, SC_MINIMIZE)` across integrity levels
+                // for elevated apps like `argus-admin.exe` where `ShowWindowAsync` fails.
+                let posted = unsafe {
+                    PostMessageW(
+                        Some(hwnd),
+                        WM_SYSCOMMAND,
+                        WPARAM(SC_MINIMIZE as usize),
+                        LPARAM(0),
+                    )
+                }
+                .is_ok();
+                if posted && !has_sysmenu {
+                    // Frameless elevated tools without `WS_SYSMENU` may ignore `SC_MINIMIZE`;
+                    // keep `ShowWindowAsync` as best-effort secondary nudge.
+                    unsafe {
+                        let _ = ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE);
+                    }
+                }
+                posted || unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE).as_bool() }
+            }
+            MinimizeCloakPath::ShowWindowAsyncFirst => {
+                let sw_ok = unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE).as_bool() };
+                if sw_ok {
+                    true
+                } else {
+                    unsafe {
+                        PostMessageW(
+                            Some(hwnd),
+                            WM_SYSCOMMAND,
+                            WPARAM(SC_MINIMIZE as usize),
+                            LPARAM(0),
+                        )
+                    }
+                    .is_ok()
+                }
+            }
+        }
+    };
     if ok {
         table.entries.insert(
             raw_hwnd,
@@ -596,13 +773,22 @@ pub fn reveal_incoming_group_atomically(
     table: &mut WindowCloakTable,
     wal: Option<&WatchdogShmGuard>,
 ) {
-    let live: Vec<isize> = hwnds
+    let mut live: Vec<isize> = hwnds
         .iter()
         .copied()
         .filter(|&h| h != 0 && unsafe { IsWindow(Some(HWND(h as *mut c_void))).as_bool() })
         .collect();
     if live.is_empty() {
         return;
+    }
+
+    // Restore companion windows before the focused stage leader so `SC_RESTORE` order
+    // does not leave a background companion on top of `focus_hwnd`.
+    if let Some(fh) = focus_hwnd
+        && let Some(pos) = live.iter().position(|&h| h == fh)
+    {
+        live.remove(pos);
+        live.push(fh);
     }
 
     restore_cloaked_or_iconic_states(&live, table);
@@ -632,17 +818,20 @@ fn restore_cloaked_or_iconic_states(live: &[isize], table: &WindowCloakTable) {
             Some(CloakMethod::MinimizedFallback { was_maximized, .. }) => {
                 if unsafe { IsIconic(hwnd).as_bool() } {
                     let _min_sup = MinAnimateSuppressor::acquire();
-                    let cmd = if was_maximized { SW_SHOWMAXIMIZED } else { SW_RESTORE };
-                    unsafe {
-                        let _ = ShowWindow(hwnd, cmd);
+                    if !is_window_uipi_elevated(raw) && was_maximized {
+                        let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED) };
+                    } else {
+                        let _ = restore_minimized_window_atomic(raw);
                     }
                 }
             }
             Some(CloakMethod::LayeredAlpha { .. }) | None => {
                 if unsafe { IsIconic(hwnd).as_bool() } {
                     let _min_sup = MinAnimateSuppressor::acquire();
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    if !is_window_uipi_elevated(raw) {
+                        let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+                    } else {
+                        let _ = restore_minimized_window_atomic(raw);
                     }
                 }
             }
@@ -726,273 +915,5 @@ fn restore_styles_and_wal(
         if let Some(shm) = wal {
             shm.table().unregister_after_reveal(raw);
         }
-    }
-}
-
-/// Preset/physics parameters governing one group flight launch.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct FlightLaunchStyle {
-    pub(super) spring_preset: StageSpringPreset,
-    pub(super) arc_amp: f32,
-    pub(super) is_single_extract: bool,
-}
-
-/// Active proxy window entry in a bidirectional 3D flight transition.
-pub(super) struct ActiveFlightWindow {
-    pub(super) hwnd: isize,
-    /// Overflow/popup HWNDs synchronized at arrival & exit alongside this visual card.
-    pub(super) companion_hwnds: Vec<isize>,
-    pub(super) monitor: String,
-    pub(super) is_incoming: bool,
-    pub(super) policy: FlightHandoffPolicy,
-    pub(super) arc_amp: f32,
-    pub(super) spring: Spring1D,
-    pub(super) endpoints: WindowFlightEndpoints,
-    pub(super) srv: ID3D11ShaderResourceView,
-    pub(super) has_thumbnail: bool,
-    pub(super) badges: Vec<StageBadgeLayout>,
-    pub(super) finished_committed: bool,
-    pub(super) landed_at: Option<Instant>,
-    pub(super) hold_until: Option<Instant>,
-}
-
-/// Evaluates all in-flight 3D proxy transitions on `T4` (velocity-preserving reversal + 180ms hold).
-#[derive(Default)]
-pub(super) struct ActiveFlightController {
-    pub(super) flights: Vec<ActiveFlightWindow>,
-    hold_frames_after_commit: HashMap<isize, u8>,
-}
-
-impl ActiveFlightController {
-    #[inline]
-    pub(super) fn is_animating(&self) -> bool {
-        !self.flights.is_empty() || !self.hold_frames_after_commit.is_empty()
-    }
-
-    #[inline]
-    pub(super) fn is_animating_monitor(&self, monitor: &str) -> bool {
-        self.flights.iter().any(|f| f.monitor == monitor)
-    }
-
-    pub(super) fn flying_hwnds(&self) -> HashSet<isize> {
-        self.flights.iter().map(|f| f.hwnd).collect()
-    }
-
-    /// Immediately removes a closed/purged window from active flight animations & landing holds.
-    pub(super) fn remove_hwnd(&mut self, hwnd: isize) {
-        self.flights.retain(|f| f.hwnd != hwnd);
-        for f in &mut self.flights {
-            f.companion_hwnds.retain(|&h| h != hwnd);
-        }
-        self.hold_frames_after_commit.remove(&hwnd);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn launch_group_flight(
-        &mut self,
-        monitor: &str,
-        slot_rect_dip: Rect2D,
-        edge: SidebarEdge,
-        hover_t: f32,
-        is_incoming: bool,
-        cards: &[StageCardInput],
-        all_group_hwnds: &[isize],
-        badges_in: &[StageBadgeInput],
-        srvs: &HashMap<isize, ID3D11ShaderResourceView>,
-        policies: &HashMap<isize, FlightHandoffPolicy>,
-        fallback_srv: &ID3D11ShaderResourceView,
-        style: FlightLaunchStyle,
-        reduce_motion: bool,
-        custom_start: Option<(GroupPose3D, StageCardLayout, Vec<StageBadgeLayout>)>,
-    ) {
-        let (pose, solved_cards, solved_badges) = if let Some((cp, cc, cb)) = custom_start {
-            (cp, vec![cc], cb)
-        } else {
-            let p = compute_group_pose(slot_rect_dip, edge, hover_t);
-            let (_, sc) = compute_group_cards_layout(cards, slot_rect_dip, edge, hover_t);
-            let sb = compute_group_badges_layout_with_card(
-                badges_in,
-                slot_rect_dip,
-                edge,
-                hover_t,
-                sc.last(),
-            );
-            (p, sc, sb)
-        };
-        let solved_set: HashSet<isize> = solved_cards.iter().map(|c| c.hwnd).collect();
-        let extra_companions: Vec<isize> = all_group_hwnds
-            .iter()
-            .copied()
-            .filter(|h| !solved_set.contains(h))
-            .collect();
-        let start_tc = if is_incoming { 0.0 } else { 1.0 };
-        let target_tc = if is_incoming { 1.0 } else { 0.0 };
-
-        for card in solved_cards {
-            let policy = policies
-                .get(&card.hwnd)
-                .copied()
-                .unwrap_or(FlightHandoffPolicy::PreWarmedStandard);
-            let endpoints = WindowFlightEndpoints {
-                hwnd: card.hwnd,
-                card_index: card.card_index,
-                edge,
-                side_pose: pose,
-                side_card: card,
-                desk_rect_dip: cards
-                    .iter()
-                    .find(|c| c.hwnd == card.hwnd)
-                    .map(|c| c.desktop_rect_dip)
-                    .unwrap_or(slot_rect_dip),
-            };
-            let (card_badges, companions) = if card.card_index == 0 {
-                (solved_badges.clone(), extra_companions.clone())
-            } else {
-                (Vec::new(), Vec::new())
-            };
-
-            if let Some(existing) = self.flights.iter_mut().find(|f| f.hwnd == card.hwnd) {
-                existing.is_incoming = is_incoming;
-                existing.companion_hwnds = companions;
-                existing.policy = policy;
-                existing.arc_amp = style.arc_amp;
-                existing.endpoints = endpoints;
-                existing.finished_committed = false;
-                existing.landed_at = None;
-                existing.hold_until = None;
-                let sp = Spring1D::flight_for_preset(
-                    existing.spring.value,
-                    card.card_index,
-                    is_incoming,
-                    style.is_single_extract,
-                    style.spring_preset,
-                );
-                existing.spring.stiffness = sp.stiffness;
-                existing.spring.damping = sp.damping;
-                existing.spring.set_target(target_tc);
-                if reduce_motion {
-                    existing.spring.snap(target_tc);
-                }
-                continue;
-            }
-
-            let mut spring = Spring1D::flight_for_preset(
-                start_tc,
-                card.card_index,
-                is_incoming,
-                style.is_single_extract,
-                style.spring_preset,
-            );
-            spring.set_target(target_tc);
-            if reduce_motion {
-                spring.snap(target_tc);
-            }
-            let (srv, has_thumbnail) = match srvs.get(&card.hwnd) {
-                Some(s) => (s.clone(), true),
-                None => (fallback_srv.clone(), false),
-            };
-            self.flights.push(ActiveFlightWindow {
-                hwnd: card.hwnd,
-                companion_hwnds: companions,
-                monitor: monitor.to_string(),
-                is_incoming,
-                policy,
-                arc_amp: style.arc_amp,
-                spring,
-                endpoints,
-                srv,
-                has_thumbnail,
-                badges: card_badges,
-                finished_committed: false,
-                landed_at: None,
-                hold_until: None,
-            });
-        }
-    }
-
-    pub(super) fn tick(
-        &mut self,
-        dt: f32,
-        reduce_motion: bool,
-        wgc: &WgcCapturePool,
-        now: Instant,
-    ) -> (Vec<(String, Vec<isize>)>, Vec<isize>) {
-        let mut arrived_in_by_mon: HashMap<String, Vec<isize>> = HashMap::new();
-        let mut arrived_out = Vec::new();
-
-        for f in &self.flights {
-            if f.finished_committed && f.is_incoming {
-                let release_early = f.hold_until.is_some_and(|dl| now >= dl)
-                    || f.landed_at
-                        .is_some_and(|t| wgc.has_fresh_frame_since(f.hwnd, t));
-                if release_early
-                    && let Some(rem) = self.hold_frames_after_commit.get_mut(&f.hwnd)
-                {
-                    *rem = (*rem).min(2);
-                }
-            }
-        }
-
-        self.hold_frames_after_commit.retain(|_, frames| {
-            *frames = frames.saturating_sub(1);
-            *frames > 0
-        });
-
-        for f in &mut self.flights {
-            let moving = f.spring.tick(dt, reduce_motion);
-            if !moving && !f.finished_committed {
-                f.finished_committed = true;
-                if f.is_incoming {
-                    let list = arrived_in_by_mon.entry(f.monitor.clone()).or_default();
-                    list.push(f.hwnd);
-                    list.extend_from_slice(&f.companion_hwnds);
-                    f.landed_at = Some(now);
-                    if f.policy == FlightHandoffPolicy::NonPrewarmableHold180ms && !reduce_motion {
-                        f.hold_until = Some(now + Duration::from_millis(180));
-                        self.hold_frames_after_commit.insert(f.hwnd, 18);
-                    } else {
-                        self.hold_frames_after_commit.insert(f.hwnd, 2);
-                    }
-                } else {
-                    arrived_out.push(f.hwnd);
-                    arrived_out.extend_from_slice(&f.companion_hwnds);
-                }
-            }
-        }
-
-        self.flights.retain(|f| {
-            if !f.finished_committed {
-                return true;
-            }
-            f.is_incoming && self.hold_frames_after_commit.contains_key(&f.hwnd)
-        });
-        (arrived_in_by_mon.into_iter().collect(), arrived_out)
-    }
-
-    pub(super) fn evaluate_for_monitor(
-        &self,
-        monitor: &str,
-    ) -> Vec<(&ActiveFlightWindow, WindowFlightSample, f32)> {
-        self.flights
-            .iter()
-            .filter(|f| f.monitor == monitor)
-            .map(|f| {
-                let sample = evaluate_flight_frame_with_arc_amp(
-                    &f.endpoints,
-                    f.spring.value,
-                    f.is_incoming,
-                    f.arc_amp,
-                );
-                let opacity = if f.finished_committed && f.is_incoming {
-                    match self.hold_frames_after_commit.get(&f.hwnd).copied() {
-                        Some(0 | 1) => 0.45,
-                        _ => 1.0,
-                    }
-                } else {
-                    1.0
-                };
-                (f, sample, opacity)
-            })
-            .collect()
     }
 }

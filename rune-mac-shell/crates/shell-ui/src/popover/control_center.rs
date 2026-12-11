@@ -403,7 +403,7 @@ pub(super) fn control_center_body(
             .motion(Spring::NONE)
             .transition(Transition::none())
             .hit()
-            .on_background_press_tx(|state: &mut PopoverState, tx: &mut Tx| {
+            .on_background_press(|state: &mut PopoverState, tx: &mut Tx| {
                 state.close_cc_floating_sheet(Some(tx));
             });
 

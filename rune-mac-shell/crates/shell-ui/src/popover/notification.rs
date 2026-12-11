@@ -60,11 +60,13 @@ pub struct NotificationItemView {
 
 /// Live state for the MenuBar Clock Notification Center popover (`320 DIP` Liquid Glass panel)
 /// with per-application grouped aggregation, inline icons, and click-to-activate support.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct NotificationCenterState {
     pub items: Vec<NotificationItemView>,
     pub expanded_groups: Vec<String>,
     pub do_not_disturb: bool,
+    pub accessory_widgets: Vec<crate::widget_renderer::DesktopWidgetItemView>,
+    pub aod_mode: bool,
     pub locale: UiLocale,
 }
 
@@ -837,6 +839,7 @@ pub(super) fn notification_center_body(
     dark: bool,
     reduce_transparency: bool,
     motion_profile: ShellMotionProfile,
+    on_widget_node_action: Option<crate::widget_renderer::WidgetNodeActionCallback>,
 ) -> El {
     let strings = nc.locale.strings();
     let reduce_motion = motion_profile.reduce_motion;
@@ -871,15 +874,25 @@ pub(super) fn notification_center_body(
     let list_section = render_notification_list_section(nc, notification_icons, strings, &p);
     let footer = render_notification_footer(strings, &p);
 
-    col()
+    let mut root = col()
         .key("popover-notification-center")
         .w_full()
         .h_full()
         .padding(CC_PAD_DIP)
         .gap(0.0)
         .child(header)
-        .child(el().h(CC_GAP_DIP))
-        .child(list_section)
+        .child(el().h(CC_GAP_DIP));
+    if !nc.accessory_widgets.is_empty() {
+        root = root
+            .child(super::notification_widgets::render_nc_accessory_strip(
+                nc,
+                dark,
+                reduce_transparency,
+                on_widget_node_action,
+            ))
+            .child(el().h(CC_GAP_DIP));
+    }
+    root.child(list_section)
         .child(el().h(CC_GAP_DIP))
         .child(el().w_full().h(1.0).fill(sep))
         .child(el().h(6.0))

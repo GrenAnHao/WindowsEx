@@ -5,12 +5,13 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Globalization::{
     GetUserDefaultUILanguage, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
 };
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{
-    GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    GetLocalTime, GetSystemTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows::Win32::System::Threading::GetSystemTimes;
-use windows::core::PWSTR;
+use windows::core::{PWSTR, w};
 
 /// Supported system display locales for Win32 telemetry, date/time formatting,
 /// Spotlight indexing, and tray tooltips.
@@ -379,8 +380,22 @@ pub fn format_macos_datetime(
     format_macos_datetime_parts(month, day, day_of_week, hour, minute, true)
 }
 
-/// Queries live system status with localized date/time formatting for `locale`.
-pub fn get_system_status_for_locale(locale: SystemLocale) -> SystemStatus {
+/// Lightweight, zero-COM OS CPU, memory, disk C:, and battery telemetry snapshot (`< 0.05 ms`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FastTelemetrySample {
+    pub cpu_usage_percent: Option<f32>,
+    pub memory_load_percent: u32,
+    pub memory_used_mb: u64,
+    pub memory_total_mb: u64,
+    pub disk_c_percent: u8,
+    pub disk_c_used_gb: f32,
+    pub disk_c_total_gb: f32,
+    pub has_battery: bool,
+    pub battery_percent: Option<u8>,
+    pub is_charging: bool,
+}
+
+fn sample_power_and_memory() -> (bool, Option<u8>, bool, u32, u64, u64) {
     let mut sps = SYSTEM_POWER_STATUS::default();
     let (has_battery, battery_percent, is_charging) =
         if unsafe { GetSystemPowerStatus(&mut sps) }.is_ok() {
@@ -396,9 +411,6 @@ pub fn get_system_status_for_locale(locale: SystemLocale) -> SystemStatus {
             (false, None, false)
         };
 
-    // CoreAudio volume/mute telemetry is owned exclusively by `shell-app/os_services/audio_endpoint`.
-    let (volume_percent, is_muted) = (None, false);
-
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
@@ -412,6 +424,99 @@ pub fn get_system_status_for_locale(locale: SystemLocale) -> SystemStatus {
             (0, 0, 0)
         };
 
+    (
+        has_battery,
+        battery_percent,
+        is_charging,
+        memory_load_percent,
+        memory_used_mb,
+        memory_total_mb,
+    )
+}
+
+fn sample_disk_c_usage() -> (u8, f32, f32) {
+    let mut total_bytes: u64 = 0;
+    let mut free_bytes: u64 = 0;
+    if unsafe { GetDiskFreeSpaceExW(w!("C:\\"), None, Some(&mut total_bytes), Some(&mut free_bytes)) }
+        .is_ok()
+        && total_bytes > 0
+    {
+        let used_bytes = total_bytes.saturating_sub(free_bytes);
+        let pct = ((used_bytes as f64 / total_bytes as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8;
+        let bytes_per_gib = 1024.0_f64 * 1024.0 * 1024.0;
+        let used_gb = (used_bytes as f64 / bytes_per_gib) as f32;
+        let total_gb = (total_bytes as f64 / bytes_per_gib) as f32;
+        (pct, used_gb, total_gb)
+    } else {
+        (0, 0.0, 0.0)
+    }
+}
+
+/// Samples lightweight OS CPU%, RAM%, memory MB, Disk C:, and battery state via kernel32 (`< 0.05 ms`).
+pub fn sample_fast_cpu_memory_battery() -> FastTelemetrySample {
+    let (has_battery, battery_percent, is_charging, memory_load_percent, memory_used_mb, memory_total_mb) =
+        sample_power_and_memory();
+    let (disk_c_percent, disk_c_used_gb, disk_c_total_gb) = sample_disk_c_usage();
+    FastTelemetrySample {
+        cpu_usage_percent: sample_cpu_usage(),
+        memory_load_percent,
+        memory_used_mb,
+        memory_total_mb,
+        disk_c_percent,
+        disk_c_used_gb,
+        disk_c_total_gb,
+        has_battery,
+        battery_percent,
+        is_charging,
+    }
+}
+
+/// Returns local UTC timezone offset in seconds (e.g. UTC+8 -> `28800`).
+pub fn local_utc_offset_secs() -> i32 {
+    let local = unsafe { GetLocalTime() };
+    let utc = unsafe { GetSystemTime() };
+    let local_mins = i32::from(local.wHour) * 60 + i32::from(local.wMinute);
+    let utc_mins = i32::from(utc.wHour) * 60 + i32::from(utc.wMinute);
+    let mut diff_mins = local_mins - utc_mins;
+    if diff_mins < -720 {
+        diff_mins += 1440;
+    } else if diff_mins > 840 {
+        diff_mins -= 1440;
+    }
+    diff_mins * 60
+}
+
+/// Maps local UTC offset (`GetLocalTime` - `GetSystemTime`) to a clean regional city label.
+pub fn local_timezone_city_label() -> &'static str {
+    let diff_mins = local_utc_offset_secs() / 60;
+    let rounded_30 = ((diff_mins + if diff_mins >= 0 { 15 } else { -15 }) / 30) * 30;
+    match rounded_30 {
+        480 => "上海",
+        540 => "东京",
+        -480 | -420 => "库比蒂诺",
+        -300 | -240 => "纽约",
+        0 | 60 => "伦敦",
+        600 => "悉尼",
+        120 => "柏林",
+        _ => "本地",
+    }
+}
+
+/// Queries live system status with localized date/time formatting for `locale`.
+pub fn get_system_status_for_locale(locale: SystemLocale) -> SystemStatus {
+    let (
+        has_battery,
+        battery_percent,
+        is_charging,
+        memory_load_percent,
+        memory_used_mb,
+        memory_total_mb,
+    ) = sample_power_and_memory();
+
+    // CoreAudio volume/mute telemetry is owned exclusively by `shell-app/os_services/audio_endpoint`.
+    let (volume_percent, is_muted) = (None, false);
     let cpu_usage_percent = sample_cpu_usage();
     let formatted_datetime = format_macos_datetime_for_locale(locale);
 

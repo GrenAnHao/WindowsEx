@@ -440,6 +440,7 @@ impl PopoverController {
         self.last_hover_switch_at = None;
         self.dismiss_generation = self.dismiss_generation.wrapping_add(1);
         self.tooltip_generation = self.tooltip_generation.wrapping_add(1);
+        self.pause_dismiss_guard_override = false;
         self.dismiss_guard = None;
         runtime.set_popover_open(false, false);
         runtime.set_menubar_popover_open(false);
@@ -602,6 +603,7 @@ impl PopoverController {
         self.pending_show = None;
         self.last_hover_switch_at = None;
         self.dismiss_generation = self.dismiss_generation.wrapping_add(1);
+        self.pause_dismiss_guard_override = false;
         self.dismiss_guard = None;
         runtime.set_popover_open(false, false);
         runtime.set_menubar_popover_open(false);

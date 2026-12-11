@@ -235,6 +235,7 @@ impl SpotlightController {
         self.window_handle = Some(handle.clone());
         self.hwnd = hwnd;
         runtime.register_own_hwnd(hwnd);
+        runtime.set_spotlight_hwnd(hwnd);
 
         if let Err(err) = configure_spotlight_window(hwnd) {
             eprintln!("[shell-app] Spotlight configure_spotlight_window failed: {err}");
@@ -471,6 +472,7 @@ impl SpotlightController {
             self.last_placement = None;
         }
         if old_hwnd != 0 {
+            runtime.set_spotlight_hwnd(0);
             runtime.unregister_own_hwnd(old_hwnd);
         }
     }

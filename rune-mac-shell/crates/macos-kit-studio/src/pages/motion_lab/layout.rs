@@ -209,7 +209,7 @@ fn build_specimen_pills(state: &StudioState) -> El {
                 .fill(bg)
                 .border(hairline, bdr)
                 .hit()
-                .on_press_tx(move |s: &mut StudioState, tx: &mut Tx| {
+                .on_press(move |s: &mut StudioState, tx: &mut Tx| {
                     s.select_lab_specimen(kind);
                     tx.instant();
                 })

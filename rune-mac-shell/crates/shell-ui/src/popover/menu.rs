@@ -210,9 +210,16 @@ fn attach_menu_action_handlers(
     idx: usize,
     is_submenu_card: bool,
     action_id: String,
+    label: &str,
 ) -> El {
     item_row
+        .role("menuitem")
+        .label(label)
         .hit()
+        .on_press(move |state: &mut PopoverState, tx: &mut Tx| {
+            state.begin_menu_confirm_flash(action_id.clone());
+            tx.wake_after(Duration::ZERO);
+        })
         .on_hover_change(move |state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
             if is_submenu_card {
                 if hovered {
@@ -244,10 +251,6 @@ fn attach_menu_action_handlers(
                 state.hovered_menu_index = None;
                 tx.instant();
             }
-        })
-        .on_press_tx(move |state: &mut PopoverState, tx: &mut Tx| {
-            state.begin_menu_confirm_flash(action_id.clone());
-            tx.wake_after(Duration::ZERO);
         })
 }
 
@@ -341,6 +344,7 @@ fn render_menu_action_row(
             idx,
             ctx.is_submenu_card,
             effective_id.to_string(),
+            effective_label,
         );
     }
 
@@ -427,7 +431,14 @@ fn render_menu_submenu_row(
 
     if enabled && flash.is_none() && !ctx.is_submenu_card {
         item_row = item_row
+            .role("menuitem")
+            .label(label.to_string())
             .hit()
+            .on_press(move |state: &mut PopoverState, tx: &mut Tx| {
+                state.hovered_menu_index = Some(idx);
+                state.open_submenu(idx);
+                tx.instant();
+            })
             .on_hover_change(move |state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
                 if hovered {
                     let need_open = state.open_submenu_index != Some(idx);
@@ -446,11 +457,6 @@ fn render_menu_submenu_row(
                     state.hovered_menu_index = None;
                     tx.instant();
                 }
-            })
-            .on_press_tx(move |state: &mut PopoverState, tx: &mut Tx| {
-                state.hovered_menu_index = Some(idx);
-                state.open_submenu(idx);
-                tx.instant();
             });
     }
 

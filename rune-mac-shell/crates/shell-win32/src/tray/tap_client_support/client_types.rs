@@ -91,12 +91,18 @@ pub fn emergency_stop_tray_tap() {
     }
 }
 
-/// Strictly resolves `tray_tap.dll` next to the running executable (anti-DLL-hijacking).
-///
-/// Never searches the current working directory or `PATH`.
+/// Strictly resolves `tray_tap.dll` next to the running executable first, falling back to
+/// materializing a registered embedded DLL into `%LOCALAPPDATA%\rune-mac-shell\bin\` when no
+/// sibling DLL is present (anti-DLL-hijacking; never searches CWD, `%TEMP%`, or `PATH`).
 pub fn resolve_tray_tap_dll_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    resolve_tray_tap_dll_path_from_exe(&exe, cfg!(debug_assertions))
+    let cache_dir = super::embedded_dll::default_embedded_tray_tap_cache_dir();
+    super::embedded_dll::resolve_tray_tap_dll_path_with_embedded(
+        &exe,
+        cfg!(debug_assertions),
+        super::embedded_dll::registered_embedded_tray_tap_dll(),
+        cache_dir.as_deref(),
+    )
 }
 
 /// Pure testable implementation of [`resolve_tray_tap_dll_path`].

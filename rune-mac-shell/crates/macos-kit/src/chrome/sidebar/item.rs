@@ -118,13 +118,13 @@ impl MacSidebarItem {
     }
 
     pub fn on_select_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.actions.push(Box::new(move |e: El| e.on_press_tx(f)));
+        self.actions.push(Box::new(move |e: El| e.on_press(f)));
         self
     }
 
     pub fn on_toggle_expand<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         self.expand_actions
-            .push(Box::new(move |e: El| e.on_press_tx(f)));
+            .push(Box::new(move |e: El| e.on_press(f)));
         self
     }
 

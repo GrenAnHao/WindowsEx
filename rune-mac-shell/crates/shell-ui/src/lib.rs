@@ -21,6 +21,7 @@ pub mod state;
 pub mod toast_banner;
 pub mod tokens;
 pub mod tray_strip;
+pub mod widget_renderer;
 
 pub use macos_optical::{MipmapIconHandle, MipmapIconPayload};
 pub use apps_launcher::{
@@ -94,7 +95,9 @@ pub use motion::{
     SPRING_GLASS_PRESS_DOWN, SPRING_GLASS_PRESS_RELEASE, SPRING_MENUBAR_FOCUS,
     SPRING_MENUBAR_POLARITY, SPRING_PANEL_POP, SPRING_POPOVER_CONTENT_FADE_IN,
     SPRING_TOAST_ENTER, SPRING_TOAST_EXIT, SPRING_TOAST_REFLOW, SPRING_TRAY_EXPAND,
-    SPRING_TRAY_REORDER, SPRING_WINDOW_FAN_LIFT, SPRING_WINDOW_FAN_OPEN, ShellMotionProfile,
+    SPRING_TRAY_REORDER, SPRING_WIDGET_DOTS_REVEAL, SPRING_WIDGET_GRID_SNAP,
+    SPRING_WIDGET_HOVER_SCALE, SPRING_WIDGET_MERGE_HALO, SPRING_WIDGET_STACK_FLIP,
+    SPRING_WIDGET_VALUE_SMOOTH, SPRING_WINDOW_FAN_LIFT, SPRING_WINDOW_FAN_OPEN, ShellMotionProfile,
     TRANSITION_MENU_HOVER_SWITCH, TRANSITION_MENU_OPEN,
     glass_press_motion_pair, popover_content_open_anim, set_live_with_motion,
     set_live2_with_motion, spring_for_motion,
@@ -148,12 +151,22 @@ pub use popover::{
     POPOVER_SUBMENU_GAP_DIP, PopoverBoolCallback, PopoverBtToggleDeviceCallback, PopoverCallbacks,
     PopoverContent, PopoverLocaleCallback, PopoverMenuActionCallback, PopoverMenuItem,
     PopoverNotificationIdCallback, PopoverSheetChangedCallback, PopoverSimpleCallback,
-    PopoverStageAnimModeCallback, PopoverStageSpringPresetCallback,
+    PopoverStageAnimModeCallback, PopoverStageSpringPresetCallback, PopoverStackEditorCallback,
     PopoverState, PopoverSubmenuChangedCallback, PopoverVolumeCallback,
-    PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback, PopoverWiredToggleCallback,
-    RgbaImage, StageManagerCcState, WIFI_BARS_1_ICON, WIFI_BARS_2_ICON, WIFI_BARS_3_ICON,
-    WIFI_OFF_SLASH_ICON,
-    WifiNetworkViewItem, WindowFanArcLayout, WindowFanCard, WindowFanCardHit,
+    PopoverWidgetAddCallback, PopoverWidgetCategoryCallback, PopoverWidgetDevCallback,
+    PopoverWidgetDragCallback, PopoverWidgetDragEvent, PopoverWidgetDragSource,
+    PopoverWidgetNodeCallback, PopoverWidgetPreviewRequestCallback, PopoverWidgetSettingsCallback,
+    PopoverWifiConnectPasswordCallback,
+    PopoverWifiConnectSavedCallback, PopoverWiredToggleCallback, RgbaImage,
+    STACK_EDITOR_HEIGHT_DIP, STACK_EDITOR_WIDTH_DIP, StackEditorAction, StackEditorEntryView,
+    StackEditorState, StageManagerCcState, NC_ACCESSORY_STRIP_HEIGHT_DIP,
+    WIDGET_GALLERY_HEIGHT_DIP, WIDGET_GALLERY_WIDTH_DIP, WIDGET_INSPECTOR_HEIGHT_DIP,
+    WIDGET_INSPECTOR_WIDTH_DIP, WIDGET_SETTINGS_HEIGHT_DIP, WIDGET_SETTINGS_WIDTH_DIP,
+    WIFI_BARS_1_ICON, WIFI_BARS_2_ICON, WIFI_BARS_3_ICON, WIFI_OFF_SLASH_ICON,
+    WidgetDevInspectorState, WidgetGalleryActiveDrag, WidgetGalleryMode, WidgetGallerySizeFilter,
+    WidgetGalleryState,
+    WidgetInspectorTab, WidgetSettingsAction,
+    WidgetSettingsCityItem, WidgetSettingsState, WifiNetworkViewItem, WindowFanArcLayout, WindowFanCard, WindowFanCardHit,
     WindowFanSelectAction, WindowFanSelectCallback, battery_wear_percent, build_volume_hud_tree,
     compute_battery_popover_height_dip, compute_max_submenu_width_dip,
     compute_menu_submenu_layout_dip, compute_notification_center_list_height_dip,
@@ -164,7 +177,8 @@ pub use popover::{
     group_notification_items, hit_test_arc_card, hit_test_menu_item_at,
     hit_test_menu_with_submenu_at, hit_test_window_fan_card_at, hover_card_at,
     parse_downloads_stack_action, parse_window_fan_action, point_in_pose,
-    popover_corner_radius_dip, popover_poll, popover_view, pose_on_arc, wifi_signal_icon_for_bars,
+    popover_corner_radius_dip, popover_poll, popover_view, pose_on_arc, stack_editor_size_dip,
+    wifi_signal_icon_for_bars,
 };
 pub use spotlight::{
     SPOTLIGHT_CALC_ROW_HEIGHT_DIP, SPOTLIGHT_CORNER_RADIUS_DIP, SPOTLIGHT_LIST_PADDING_DIP,
@@ -256,7 +270,8 @@ pub use stage_manager::{
     STAGE_CARD_SHADOW_MARGIN_DIP, STAGE_DESKTOP_REVEAL_MAX_MOVE_PX, STAGE_DOCK_SNAP_BAND_DIP,
     STAGE_DRAG_OUT_MERGE_DIP, STAGE_FAN_BASE_CENTER_INSET_DIP, STAGE_FAN_CARD_BASE_H_DIP,
     STAGE_FAN_CARD_BASE_W_DIP, STAGE_FAN_EDGE_PIVOT_INSET_DIP, STAGE_FLIGHT_LANDING_GUARD_MS,
-    STAGE_FLIGHT_PIXEL_SNAP_TC, STAGE_FLIGHT_START_GUARD_MS, STAGE_GROUP_MAX_VISIBLE_BADGES,
+    STAGE_FLIGHT_PIXEL_SNAP_TC, STAGE_FLIGHT_PIXEL_SNAP_VEL_EPS, STAGE_FLIGHT_START_GUARD_MS,
+    STAGE_GROUP_MAX_VISIBLE_BADGES,
     STAGE_GROUP_MAX_VISIBLE_CARDS, STAGE_HOVER_HYSTERESIS_PAD_DIP, STAGE_MODE_B_MIN_CARD_H_DIP,
     STAGE_MODE_B_MIN_CARD_W_DIP, STAGE_MODE_B_THRESHOLD_DIP, STAGE_PERSPECTIVE_D_DIP,
     STAGE_PIVOT_INSET_DIP, STAGE_SELF_MUTATION_GUARD_MS, STAGE_SIDEBAR_DRAG_MAGNET_Y_DIP,
@@ -278,7 +293,8 @@ pub use stage_manager::{
     compute_group_pose, compute_physical_swapchain_size, compute_sidebar_local_slot_rects,
     compute_sidebar_slot_rects, compute_sidebar_window_bounds_dip, evaluate_flight_frame,
     evaluate_flight_frame_physical, evaluate_flight_frame_physical_with_arc_amp,
-    evaluate_flight_frame_with_arc_amp, hit_test_sidebar_fan_px, hit_test_sidebar_slot,
+    evaluate_flight_frame_physical_with_motion, evaluate_flight_frame_with_arc_amp,
+    hit_test_sidebar_fan_px, hit_test_sidebar_slot,
     hit_test_sidebar_slot_px, mul_mat4_col_major, project_explicit_3d_vertex,
     project_local_vertex_to_clip, render_stage_manager_5groups_preview_rgba,
     render_stage_manager_fan_preview_rgba, render_stage_manager_flight_sharpness_rgba,

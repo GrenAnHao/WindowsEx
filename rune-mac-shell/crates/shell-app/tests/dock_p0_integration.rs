@@ -25,6 +25,9 @@ mod popovers;
 #[path = "../src/spotlight.rs"]
 mod spotlight;
 #[allow(dead_code)]
+#[path = "../src/widgets/mod.rs"]
+mod widgets;
+#[allow(dead_code)]
 #[path = "../src/state/mod.rs"]
 mod state;
 #[allow(dead_code)]

@@ -21,11 +21,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-    GetWindowLongPtrW, HMENU, HTCLIENT, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassExW,
-    SW_HIDE, SetWindowLongPtrW, ShowWindow, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowLongPtrW, HMENU, HTCLIENT, HTTRANSPARENT, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
+    RegisterClassExW, SW_HIDE, SetWindowLongPtrW, ShowWindow, WM_CAPTURECHANGED, WM_CONTEXTMENU,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows_core::w;
 
@@ -33,7 +33,8 @@ use super::bus::{BusEvent, LockFreeShellBus};
 use super::flight_wnd::StageFlightCanvasWindow;
 use super::overlay_scene::{
     StageGpuShared, StageSidebarRenderInput, clear_swap_transparent, create_dcomp_swap_chain,
-    draw_stage_scene, ensure_swap_geometry, recreate_swap_rtv,
+    draw_stage_scene, ensure_swap_geometry, position_stage_window_below_shell_overlays,
+    recreate_swap_rtv,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -172,6 +173,29 @@ impl StageSidebarWindow {
             self.visible = false;
         }
         self.last_mode = SidebarWindowMode::Hidden;
+    }
+
+    pub(super) fn demote_below_screenshot(&self, non_topmost_target: Option<isize>) {
+        if self.visible {
+            let _ = shell_compositor::yield_shell_overlay_below_screenshot(
+                self.hwnd.0 as isize,
+                non_topmost_target,
+            );
+        }
+    }
+
+    pub(super) fn restore_zorder_below_shell(&self, anchors: [isize; 3]) {
+        if self.visible {
+            position_stage_window_below_shell_overlays(
+                self.hwnd,
+                anchors,
+                self.origin_phys.0,
+                self.origin_phys.1,
+                self.size_phys.0 as i32,
+                self.size_phys.1 as i32,
+                false,
+            );
+        }
     }
 
     pub(super) fn render_frame(
@@ -354,6 +378,24 @@ impl OverlayHostSet {
         dcomp_changed
     }
 
+    pub(super) fn demote_all_below_screenshot(&self, non_topmost_target: Option<isize>) {
+        for s in self.sidebars.values() {
+            s.demote_below_screenshot(non_topmost_target);
+        }
+        for f in self.flights.values() {
+            f.demote_below_screenshot(non_topmost_target);
+        }
+    }
+
+    pub(super) fn restore_all_zorder_below_shell(&self, anchors: [isize; 3]) {
+        for s in self.sidebars.values() {
+            s.restore_zorder_below_shell(anchors);
+        }
+        for f in self.flights.values() {
+            f.restore_zorder_below_shell(anchors);
+        }
+    }
+
     pub(super) fn collect_own_hwnds(&self, out: &mut std::collections::HashSet<isize>) {
         for s in self.sidebars.values() {
             out.insert(s.hwnd.0 as isize);
@@ -401,6 +443,15 @@ unsafe extern "system" fn stage_sidebar_wnd_proc(
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     let ctx = unsafe { &*ptr };
+
+    if ctx.bus.is_screenshot_yielded() {
+        match msg {
+            WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN
+            | WM_RBUTTONUP | WM_MOUSEWHEEL => return LRESULT(0),
+            _ => {}
+        }
+    }
 
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),

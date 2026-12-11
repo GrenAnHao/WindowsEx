@@ -1,0 +1,104 @@
+pub fn manifest() {
+    #{
+        id: "shortcuts_quick",
+        name: "快捷指令",
+        description: "系统常用偏好与开发调试面板一键直达",
+        category: "utilities",
+        icon: "bolt.fill",
+        accent_rgb: [94, 92, 230],
+        sizes: ["small", "medium"],
+        permissions: ["deep_link"],
+        allow_domains: [],
+        default_refresh_secs: 300,
+    }
+}
+
+pub fn on_action(_ctx, slot_id) {
+    if slot_id == "open_wifi" {
+        ::host::actions::open_uri("ms-settings:network-wifi");
+    } else if slot_id == "open_sound" {
+        ::host::actions::open_uri("ms-settings:sound");
+    } else if slot_id == "open_bt" {
+        ::host::actions::open_uri("ms-settings:bluetooth");
+    } else if slot_id == "open_display" {
+        ::host::actions::open_uri("ms-settings:display");
+    } else if slot_id == "open_dev" {
+        ::host::actions::open_uri("ms-settings:developers");
+    } else if slot_id == "open_update" {
+        ::host::actions::open_uri("ms-settings:windowsupdate");
+    } else if slot_id == "open_apps" {
+        ::host::actions::open_uri("ms-settings:appsfeatures");
+    } else if slot_id == "open_proxy" {
+        ::host::actions::open_uri("ms-settings:network-proxy");
+    }
+}
+
+pub fn render(ctx) {
+    let preset = ::host::config::get("preset", "system");
+    let is_dev = preset == "dev";
+
+    if ctx.size == "small" {
+        let b1 = if is_dev {
+            ui::button("b1", ::host::i18n::tr("开发者项", "開發者項", "Developer"), "open_dev", "accent", #{ symbol: "bolt.fill", min_h: 40.0, pill: false })
+        } else {
+            ui::button("b1", ::host::i18n::tr("网络设置", "網路設定", "Network"), "open_wifi", "accent", #{ symbol: "network", min_h: 40.0, pill: false })
+        };
+        let b2 = if is_dev {
+            ui::button("b2", ::host::i18n::tr("系统更新", "系統更新", "Updates"), "open_update", "secondary", #{ symbol: "gearshape", min_h: 40.0, pill: false })
+        } else {
+            ui::button("b2", ::host::i18n::tr("声音偏好", "聲音偏好", "Sound"), "open_sound", "secondary", #{ symbol: "speaker.wave.2", min_h: 40.0, pill: false })
+        };
+        return ui::tree(
+            ui::glass_bg(),
+            300,
+            0.70,
+            ui::col("sm", 8.0, 14.0, "stretch", [
+                ui::row("hdr", 6.0, 0.0, "center", [
+                    ui::icon("ico", "bolt.fill", 15.0, "accent"),
+                    ui::text("ttl", if is_dev { ::host::i18n::tr("开发快捷", "開發捷徑", "Dev Tools") } else { ::host::i18n::tr("快捷指令", "捷徑指令", "Shortcuts") }, "headline", 13.5, #{ role: "primary", bold: true }),
+                ]),
+                ui::spacer("sp_s", 0.0),
+                b1,
+                b2,
+            ]),
+        );
+    }
+
+    let r1 = if is_dev {
+        [
+            ui::button("b1", ::host::i18n::tr("开发者选项", "開發者選項", "Developer"), "open_dev", "accent", #{ symbol: "bolt.fill", min_h: 44.0, pill: false }),
+            ui::button("b2", ::host::i18n::tr("系统更新", "系統更新", "Updates"), "open_update", "accent", #{ symbol: "gearshape", min_h: 44.0, pill: false }),
+        ]
+    } else {
+        [
+            ui::button("b1", ::host::i18n::tr("Wi-Fi 网络", "Wi-Fi 網路", "Wi-Fi"), "open_wifi", "accent", #{ symbol: "network", min_h: 44.0, pill: false }),
+            ui::button("b2", ::host::i18n::tr("蓝牙设备", "藍牙裝置", "Bluetooth"), "open_bt", "accent", #{ symbol: "airpods", min_h: 44.0, pill: false }),
+        ]
+    };
+    let r2 = if is_dev {
+        [
+            ui::button("b3", ::host::i18n::tr("应用与功能", "應用程式與功能", "Apps"), "open_apps", "secondary", #{ symbol: "cpu", min_h: 44.0, pill: false }),
+            ui::button("b4", ::host::i18n::tr("网络代理", "網路代理", "Proxy"), "open_proxy", "secondary", #{ symbol: "network", min_h: 44.0, pill: false }),
+        ]
+    } else {
+        [
+            ui::button("b3", ::host::i18n::tr("声音输出", "聲音輸出", "Sound"), "open_sound", "secondary", #{ symbol: "speaker.wave.2", min_h: 44.0, pill: false }),
+            ui::button("b4", ::host::i18n::tr("显示调节", "顯示調節", "Display"), "open_display", "secondary", #{ symbol: "sun.max", min_h: 44.0, pill: false }),
+        ]
+    };
+
+    ui::tree(
+        ui::glass_bg(),
+        300,
+        0.74,
+        ui::col("med", 8.0, 14.0, "stretch", [
+            ui::row("hdr", 6.0, 0.0, "center", [
+                ui::icon("ico", "bolt.fill", 16.0, "accent"),
+                ui::text("ttl", if is_dev { ::host::i18n::tr("效率开发快捷组", "效率開發捷徑組", "Dev Shortcuts") } else { ::host::i18n::tr("系统快捷指令", "系統捷徑指令", "Shortcuts") }, "headline", 14.0, #{ role: "primary", bold: true }),
+            ]),
+            ui::spacer("sp_m", 0.0),
+            ui::row("r1", 8.0, 0.0, "center", r1),
+            ui::row("r2", 8.0, 0.0, "center", r2),
+        ]),
+    )
+}

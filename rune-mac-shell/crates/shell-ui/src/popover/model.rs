@@ -10,10 +10,14 @@ pub use content::{
     DownloadsStackAction, DownloadsStackItem, PopoverBoolCallback, PopoverBtToggleDeviceCallback,
     PopoverCallbacks, PopoverContent, PopoverLocaleCallback, PopoverMenuActionCallback,
     PopoverNotificationIdCallback, PopoverSheetChangedCallback, PopoverSimpleCallback,
-    PopoverStageAnimModeCallback, PopoverStageSpringPresetCallback,
-    PopoverVolumeCallback, PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback,
-    PopoverWiredToggleCallback, RgbaImage, parse_downloads_stack_action,
-    popover_corner_radius_dip,
+    PopoverStageAnimModeCallback, PopoverStageSpringPresetCallback, PopoverStackEditorCallback,
+    PopoverVolumeCallback, PopoverWidgetAddCallback, PopoverWidgetCategoryCallback,
+    PopoverWidgetDevCallback, PopoverWidgetDragCallback, PopoverWidgetDragEvent,
+    PopoverWidgetDragSource, PopoverWidgetNodeCallback, PopoverWidgetPreviewRequestCallback,
+    PopoverWidgetSettingsCallback,
+    PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback,
+    PopoverWiredToggleCallback, RgbaImage,
+    parse_downloads_stack_action, popover_corner_radius_dip,
 };
 pub(crate) use control_center::ControlCenterSliderKind;
 #[allow(unused_imports)]

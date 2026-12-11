@@ -39,13 +39,16 @@ use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW, WTSEnumerateProcessesW, WTSFreeMemory,
 };
 use windows::Win32::System::Threading::{
-    GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount,
-    GetProcessIdOfThread, OpenProcess, OpenProcessToken, OpenThread, PROCESS_ACCESS_RIGHTS,
-    THREAD_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetCurrentProcessId, GetGuiResources,
+    GetProcessHandleCount, GetProcessIdOfThread, OpenProcess, OpenProcessToken, OpenThread,
+    PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::ILFree;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO,
+};
 use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, w};
 
 use crate::{Result, ShellWin32Error};
@@ -862,6 +865,49 @@ pub fn is_current_process_elevated() -> bool {
     }
     .is_ok();
     ok && elevation.TokenIsElevated != 0
+}
+
+/// Returns `true` when `hwnd_raw` belongs to another process running at higher privilege/UIPI
+/// boundary than the current process (where cross-process `ShowWindow` / `SetWindowLongPtrW` /
+/// `DwmSetWindowAttribute` calls fail with `ERROR_ACCESS_DENIED`).
+pub fn is_window_uipi_elevated(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 || is_current_process_elevated() {
+        return false;
+    }
+    let mut pid: u32 = 0;
+    // SAFETY: `GetWindowThreadProcessId` writes the owning PID to a stack `u32`.
+    unsafe {
+        let _ = GetWindowThreadProcessId(HWND(hwnd_raw as *mut c_void), Some(&mut pid));
+    }
+    if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return false;
+    }
+    let Ok(proc_handle) = OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+    else {
+        // `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` fails with `ERROR_ACCESS_DENIED` when
+        // the target process runs under a higher/protected security context.
+        return true;
+    };
+    let mut raw_token = HANDLE::default();
+    if unsafe { OpenProcessToken(proc_handle.0, TOKEN_QUERY, &mut raw_token) }.is_err() {
+        return true;
+    }
+    let Some(token) = OwnedHandle::from_raw(raw_token) else {
+        return true;
+    };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut return_len: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut return_len,
+        )
+    }
+    .is_ok();
+    !ok || elevation.TokenIsElevated != 0
 }
 
 /// Enables `SE_SHUTDOWN_NAME` on the current process's primary access token under an RAII

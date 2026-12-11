@@ -1,3 +1,5 @@
+use shell_widget_ir::{WidgetAppearancePolicy, WidgetRenderMode, WidgetSize};
+
 use crate::popover::PopoverMenuItem;
 
 use super::UiLocale;
@@ -264,4 +266,131 @@ pub fn build_dock_settings_menu_full(
         PopoverMenuItem::action("dock_cfg:magnify:180", s.menu_dock_magnify_strong)
             .checked(magnify_percent >= 165),
     ]
+}
+
+/// Builds localized MenuBar `"Widgets"` dropdown items covering Widget Gallery, appearance mode
+/// presets, Show Desktop Widgets toggle, Dev Mode toggle (`Ctrl+Shift+D`), reload, and scripts folder.
+pub fn build_widgets_menu_items(
+    locale: UiLocale,
+    policy: WidgetAppearancePolicy,
+    show_desktop_widgets: bool,
+    dev_mode: bool,
+) -> Vec<PopoverMenuItem> {
+    let s = locale.strings();
+    vec![
+        PopoverMenuItem::action("widgets:gallery", s.menu_widgets_add),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("widgets:toggle_desktop", s.menu_widgets_show_desktop)
+            .checked(show_desktop_widgets),
+        PopoverMenuItem::Header(s.menu_widgets_mode_header.to_string()),
+        PopoverMenuItem::action("widgets:mode:auto", s.menu_widgets_mode_auto)
+            .checked(policy == WidgetAppearancePolicy::Auto),
+        PopoverMenuItem::action("widgets:mode:full", s.menu_widgets_mode_full)
+            .checked(policy == WidgetAppearancePolicy::AlwaysFullColor),
+        PopoverMenuItem::action("widgets:mode:vibrant", s.menu_widgets_mode_vibrant)
+            .checked(policy == WidgetAppearancePolicy::AlwaysVibrant),
+        PopoverMenuItem::action("widgets:mode:clear", s.menu_widgets_mode_clear)
+            .checked(policy == WidgetAppearancePolicy::AlwaysClear),
+        PopoverMenuItem::action("widgets:mode:tinted", s.menu_widgets_mode_tinted)
+            .checked(policy == WidgetAppearancePolicy::AlwaysTinted),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("widgets:dev_mode", s.menu_widgets_dev_mode)
+            .checked(dev_mode)
+            .shortcut("Ctrl+Shift+D"),
+        PopoverMenuItem::action("widgets:reload_all", s.menu_widgets_reload_all),
+        PopoverMenuItem::action("widgets:open_folder", s.menu_widgets_open_folder),
+    ]
+}
+
+/// Builds localized right-click context menu for one desktop widget card or Smart Stack.
+pub fn build_widget_card_context_menu(
+    locale: UiLocale,
+    card_id: u64,
+    size: WidgetSize,
+    supported_sizes: &[WidgetSize],
+    is_stack: bool,
+    mode_override: Option<WidgetRenderMode>,
+    dev_mode: bool,
+) -> Vec<PopoverMenuItem> {
+    let s = locale.strings();
+    let desktop_sizes = [
+        (WidgetSize::Small, "small", s.menu_widgets_size_s),
+        (WidgetSize::Medium, "medium", s.menu_widgets_size_m),
+        (WidgetSize::Large, "large", s.menu_widgets_size_l),
+        (WidgetSize::XLarge, "xlarge", s.menu_widgets_size_xl),
+    ];
+    let mut size_items: Vec<PopoverMenuItem> = desktop_sizes
+        .iter()
+        .filter(|(sz, _, _)| supported_sizes.contains(sz))
+        .map(|(sz, id, lbl)| {
+            PopoverMenuItem::action(format!("wcard:{card_id}:size:{id}"), *lbl)
+                .checked(size == *sz)
+        })
+        .collect();
+    if size_items.is_empty()
+        && let Some((_, id, lbl)) = desktop_sizes.iter().find(|(sz, _, _)| *sz == size)
+    {
+        size_items.push(
+            PopoverMenuItem::action(format!("wcard:{card_id}:size:{id}"), *lbl).checked(true),
+        );
+    }
+    let mode_items = vec![
+        PopoverMenuItem::action(
+            format!("wcard:{card_id}:mode:auto"),
+            s.menu_widgets_mode_follow_global,
+        )
+        .checked(mode_override.is_none()),
+        PopoverMenuItem::action(format!("wcard:{card_id}:mode:full"), s.menu_widgets_mode_full)
+            .checked(mode_override == Some(WidgetRenderMode::FullColor)),
+        PopoverMenuItem::action(
+            format!("wcard:{card_id}:mode:vibrant"),
+            s.menu_widgets_mode_vibrant,
+        )
+        .checked(mode_override == Some(WidgetRenderMode::Vibrant)),
+        PopoverMenuItem::action(format!("wcard:{card_id}:mode:clear"), s.menu_widgets_mode_clear)
+            .checked(mode_override == Some(WidgetRenderMode::Clear)),
+        PopoverMenuItem::action(format!("wcard:{card_id}:mode:tinted"), s.menu_widgets_mode_tinted)
+            .checked(mode_override == Some(WidgetRenderMode::Tinted)),
+    ];
+
+    let mut items = Vec::new();
+    items.push(PopoverMenuItem::action(
+        format!("wcard:{card_id}:edit_settings"),
+        s.menu_widgets_edit_settings,
+    ));
+    if is_stack || !size.is_accessory() {
+        items.push(PopoverMenuItem::action(
+            format!("wcard:{card_id}:edit_stack"),
+            s.menu_widgets_edit_stack,
+        ));
+    }
+    items.push(PopoverMenuItem::Separator);
+    items.push(PopoverMenuItem::submenu(
+        format!("wcard:{card_id}:sub_size"),
+        s.menu_widgets_size_submenu,
+        size_items,
+    ));
+    items.push(PopoverMenuItem::submenu(
+        format!("wcard:{card_id}:sub_mode"),
+        s.menu_widgets_mode_header,
+        mode_items,
+    ));
+    if dev_mode {
+        items.push(PopoverMenuItem::action(
+            format!("wcard:{card_id}:inspect"),
+            s.menu_widgets_inspect,
+        ));
+        items.push(PopoverMenuItem::action(
+            format!("wcard:{card_id}:reload"),
+            s.widget_dev_reload,
+        ));
+    }
+    items.push(PopoverMenuItem::Separator);
+    items.push(PopoverMenuItem::action("widgets:gallery", s.menu_widgets_add));
+    items.push(PopoverMenuItem::Separator);
+    items.push(
+        PopoverMenuItem::action(format!("wcard:{card_id}:remove"), s.menu_widgets_remove)
+            .destructive(true),
+    );
+    items
 }

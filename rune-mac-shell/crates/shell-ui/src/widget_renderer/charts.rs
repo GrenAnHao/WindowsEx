@@ -1,0 +1,531 @@
+//! GPU vector chart & clock primitives (`ProgressRing`, `LinearGauge`, `Sparkline`, `BarChart`,
+//! and `AnalogClock`) for `shell-ui` desktop widgets.
+
+use std::f32::consts::FRAC_PI_2;
+
+use rune::{Color, El, LineCap, Shape, TextStyle, canvas, col, el, icon, row, text};
+use shell_widget_ir::{SemanticRole, SfSymbol, WidgetRenderMode};
+
+use crate::colors::widget_clock_dial_styled_colors;
+
+use super::mode_color::{ResolvedWidgetPalette, resolve_role_color};
+use super::symbols::icon_for_sf_symbol;
+
+pub(super) struct ProgressRingSpec<'a> {
+    pub value_01: f32,
+    pub diameter_dip: f32,
+    pub stroke_dip: f32,
+    pub role: SemanticRole,
+    pub center_label: Option<&'a str>,
+    pub center_icon: Option<SfSymbol>,
+}
+
+pub(super) fn render_progress_ring(
+    key: &str,
+    spec: ProgressRingSpec<'_>,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+) -> El {
+    let d = spec.diameter_dip.max(20.0);
+    let sw = spec.stroke_dip.clamp(2.0, d * 0.28);
+    let c = d * 0.5;
+    let r = (c - sw * 0.5).max(2.0);
+    let clamped = if spec.value_01.is_finite() {
+        spec.value_01.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let track_col = resolve_role_color(palette, SemanticRole::PlatterFill, dark);
+    let fg_col = resolve_role_color(palette, spec.role, dark);
+    let track_alpha = if palette.mode == WidgetRenderMode::Vibrant {
+        0.85
+    } else {
+        0.65
+    };
+
+    let track_pts = circle_arc_points(c, c, r, 1.0, 64);
+    let mut shape = Shape::new().stroke_with(
+        track_pts,
+        true,
+        sw,
+        LineCap::Round,
+        scale_alpha(track_col, track_alpha),
+    );
+    if clamped > 0.01 {
+        let arc_pts = circle_arc_points(c, c, r, clamped, 64);
+        shape = shape.stroke_with(arc_pts, clamped >= 0.999, sw, LineCap::Round, fg_col);
+    }
+
+    let mut root = el()
+        .key(key)
+        .role("progressbar")
+        .a11y_value(format!("{}%", (clamped * 100.0).round()))
+        .size(d, d)
+        .child(
+            canvas(shape)
+                .key(format!("{key}-cv"))
+                .size(d, d)
+                .absolute(0.0, 0.0)
+                .a11y_hidden(),
+        );
+
+    if spec.center_icon.is_some() || spec.center_label.is_some() {
+        let ink = resolve_role_color(palette, SemanticRole::Primary, dark);
+        let mut center = col().key(format!("{key}-ctr")).size(d, d).center().gap(1.0);
+        if let Some(sym) = spec.center_icon {
+            let ico_sz = (d * 0.28).clamp(11.0, 20.0);
+            center = center.child(icon(icon_for_sf_symbol(sym), ico_sz).color(fg_col));
+        }
+        if let Some(lbl) = spec.center_label
+            && !lbl.is_empty()
+        {
+            let (font_sz, weight) = if d >= 72.0 && spec.center_icon.is_none() {
+                ((d * 0.25).clamp(16.0, 22.0), 700.0)
+            } else {
+                ((d * 0.20).clamp(11.0, 14.0), 600.0)
+            };
+            center = center.child(
+                text(lbl.to_string())
+                    .key(format!("{key}-lbl"))
+                    .font(TextStyle::new(font_sz, weight).features("'tnum' 1"))
+                    .color(ink),
+            );
+        }
+        root = root.child(center);
+    }
+    root
+}
+
+pub(super) fn render_linear_gauge(
+    key: &str,
+    value_01: f32,
+    height_dip: f32,
+    role: SemanticRole,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+) -> El {
+    let h = height_dip.clamp(4.0, 14.0);
+    let rad = h * 0.5;
+    let clamped = if value_01.is_finite() {
+        value_01.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let track_col = resolve_role_color(palette, SemanticRole::PlatterFill, dark);
+    let fill_col = resolve_role_color(palette, role, dark);
+    let track_bg = if palette.mode == WidgetRenderMode::Vibrant {
+        track_col
+    } else {
+        scale_alpha(track_col, 0.72)
+    };
+
+    let base = row()
+        .key(key)
+        .w_full()
+        .h(h)
+        .radius(rad)
+        .continuous_corners()
+        .fill(track_bg)
+        .clip_rounded(rad);
+
+    if clamped <= 0.005 {
+        return base;
+    }
+    let fill_grow = clamped.clamp(0.04, 1.0);
+    base.child(
+        el().h(h)
+            .grow(fill_grow)
+            .radius(rad)
+            .continuous_corners()
+            .fill(fill_col),
+    )
+    .child(el().h(h).grow((1.0 - fill_grow).max(0.001)))
+}
+
+pub(super) fn render_sparkline(
+    key: &str,
+    points: &[f32],
+    height_dip: f32,
+    role: SemanticRole,
+    show_area: bool,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+) -> El {
+    let h = height_dip.clamp(16.0, 88.0);
+    let line_col = resolve_role_color(palette, role, dark);
+    if points.len() < 2 {
+        return el().key(key).w_full().h(h);
+    }
+
+    let min_v = points.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_v = points.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let span = (max_v - min_v).max(4.0);
+    let pad_y = 4.0_f32;
+    let vb_w = 160.0_f32;
+    let vb_h = h.max(20.0);
+    let denom = (points.len() - 1) as f32;
+
+    let anchors: Vec<[f32; 2]> = points
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let x = (i as f32 / denom) * (vb_w - 3.0) + 1.5;
+            let norm = ((v - min_v) / span).clamp(0.0, 1.0);
+            let y = vb_h - pad_y - norm * (vb_h - pad_y * 2.0);
+            [x, y]
+        })
+        .collect();
+
+    let smooth = catmull_rom_subdivide(&anchors, pad_y, vb_h - pad_y);
+    let guide_col = scale_alpha(
+        resolve_role_color(palette, SemanticRole::Tertiary, dark),
+        0.16,
+    );
+    let mid_y = vb_h * 0.5;
+    let mut shape = Shape::new()
+        .view_box(vb_w, vb_h)
+        .line([1.5, mid_y], [vb_w - 1.5, mid_y], 0.75, LineCap::Round, guide_col);
+
+    if show_area {
+        let mut poly = smooth.clone();
+        poly.push([vb_w - 1.5, vb_h]);
+        poly.push([1.5, vb_h]);
+        shape = shape.fill(poly, scale_alpha(line_col, 0.16));
+    }
+
+    shape = shape.stroke_with(smooth, false, 2.1, LineCap::Round, line_col);
+
+    canvas(shape).key(key).w_full().h(h).a11y_hidden()
+}
+
+pub(super) fn render_bar_chart(
+    key: &str,
+    values: &[f32],
+    labels: &[String],
+    height_dip: f32,
+    role: SemanticRole,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+) -> El {
+    let h = height_dip.clamp(20.0, 96.0);
+    let bar_col = resolve_role_color(palette, role, dark);
+    let track_col = resolve_role_color(palette, SemanticRole::PlatterFill, dark);
+    let label_role = if role == SemanticRole::OnColor {
+        SemanticRole::OnColor
+    } else {
+        SemanticRole::Secondary
+    };
+    let label_col = resolve_role_color(palette, label_role, dark);
+
+    let min_v = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_v = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let span = (max_v - min_v).max(0.001);
+    let baseline = (min_v - span * 0.30).max(0.0);
+    let range = (max_v - baseline).max(0.001);
+
+    let mut bars = row().key(key).w_full().gap(4.0).items_end();
+    for (idx, val) in values.iter().enumerate() {
+        let norm = ((val - baseline) / range).clamp(0.18, 1.0);
+        let fill_h = (h * norm).max(6.0);
+        let bar_w = 10.0_f32;
+        let bar_r = bar_w * 0.5;
+        let mut item = col().grow(1.0).gap(3.0).items_center();
+        item = item.child(
+            col()
+                .w(bar_w)
+                .h(h)
+                .radius(bar_r)
+                .continuous_corners()
+                .fill(scale_alpha(track_col, 0.32))
+                .items_stretch()
+                .child(el().grow(1.0))
+                .child(
+                    el().w(bar_w)
+                        .h(fill_h)
+                        .radius(bar_r)
+                        .continuous_corners()
+                        .fill(bar_col),
+                ),
+        );
+        if let Some(lbl) = labels.get(idx)
+            && !lbl.is_empty()
+        {
+            item = item.child(
+                text(lbl.clone())
+                    .key(format!("{key}-b{idx}"))
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(label_col)
+                    .truncate(),
+            );
+        }
+        bars = bars.child(item);
+    }
+    bars
+}
+
+pub(super) struct AnalogClockSpec<'a> {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub diameter_dip: f32,
+    pub show_seconds: bool,
+    pub dial_style: &'a str,
+    pub sweep_seconds: bool,
+    pub live: bool,
+    pub live_secs_of_day: Option<f64>,
+}
+
+pub(super) fn render_analog_clock(
+    key: &str,
+    spec: AnalogClockSpec<'_>,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+) -> El {
+    let d = spec.diameter_dip.max(36.0);
+    let c = d * 0.5;
+    let r = (c - 2.0).max(8.0);
+    let is_vibrant = palette.mode == WidgetRenderMode::Vibrant;
+    let (dial_fill, dial_rim, num_col, tick_major, tick_minor, hand_col, second_col, pivot_col) =
+        widget_clock_dial_styled_colors(spec.dial_style, dark, is_vibrant);
+
+    let (hr_f, min_f, sec_f) = resolve_clock_angles(&spec);
+    let shape = build_clock_face_shape(
+        d,
+        c,
+        r,
+        spec.show_seconds,
+        hr_f,
+        min_f,
+        sec_f,
+        (dial_fill, dial_rim, tick_major, tick_minor, hand_col, second_col, pivot_col),
+    );
+
+    let mut container = el()
+        .key(key)
+        .size(d, d)
+        .role("img")
+        .label(format!("Analog clock {:02}:{:02}", spec.hour, spec.minute))
+        .child(
+            canvas(shape)
+                .key(format!("{key}-cv"))
+                .size(d, d)
+                .absolute(0.0, 0.0)
+                .a11y_hidden(),
+        );
+
+    if d >= 74.0 {
+        let num_r = r * 0.72;
+        let num_font = (d * 0.125).clamp(11.0, 14.5);
+        let box_sz = (num_font * 1.55).ceil();
+        for num in 1u8..=12 {
+            let ang = (f32::from(num) / 12.0) * std::f32::consts::TAU - FRAC_PI_2;
+            let nx = c + num_r * ang.cos() - box_sz * 0.5;
+            let ny = c + num_r * ang.sin() - box_sz * 0.5;
+            container = container.child(
+                col()
+                    .key(format!("{key}-chrome-num-{num}"))
+                    .absolute(nx, ny)
+                    .size(box_sz, box_sz)
+                    .center()
+                    .a11y_hidden()
+                    .child(
+                        text(num.to_string())
+                            .font(TextStyle::new(num_font, 650.0).features("'tnum' 1"))
+                            .color(num_col),
+                    ),
+            );
+        }
+    }
+    container
+}
+
+fn resolve_clock_angles(spec: &AnalogClockSpec<'_>) -> (f32, f32, f32) {
+    if spec.live
+        && let Some(sod) = spec.live_secs_of_day
+    {
+        let raw_sec = sod.rem_euclid(60.0) as f32;
+        let sec_f = if spec.sweep_seconds {
+            raw_sec
+        } else {
+            raw_sec.floor()
+        };
+        let min_f = (sod / 60.0).rem_euclid(60.0) as f32;
+        let hr_f = (sod.rem_euclid(43200.0) / 3600.0) as f32;
+        return (hr_f, min_f, sec_f);
+    }
+    let sec_f = f32::from(spec.second % 60);
+    let min_f = f32::from(spec.minute % 60) + sec_f / 60.0;
+    let hr_f = f32::from(spec.hour % 12) + min_f / 60.0;
+    (hr_f, min_f, sec_f)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_clock_face_shape(
+    d: f32,
+    c: f32,
+    r: f32,
+    show_seconds: bool,
+    hr_f: f32,
+    min_f: f32,
+    sec_f: f32,
+    cols: (Color, Color, Color, Color, Color, Color, Color),
+) -> Shape {
+    let (dial_fill, dial_rim, tick_major, tick_minor, hand_col, second_col, pivot_col) = cols;
+    let fill_pts = circle_fill_points(c, c, r, 64);
+    let rim_pts = circle_arc_points(c, c, r, 1.0, 64);
+    let mut shape = Shape::new()
+        .fill(fill_pts, dial_fill)
+        .stroke_with(rim_pts, true, 1.1, LineCap::Round, dial_rim);
+
+    // 60 crisp minute/hour tick marks around perimeter (Apple Watch / macOS Clock craft).
+    for tick in 0..60 {
+        let ang = (tick as f32) * (std::f32::consts::TAU / 60.0) - FRAC_PI_2;
+        let major = tick % 5 == 0;
+        let cardinal = tick % 15 == 0;
+        let inner = if cardinal {
+            r * 0.84
+        } else if major {
+            r * 0.86
+        } else {
+            r * 0.90
+        };
+        let outer = r * 0.945;
+        let tick_w = if cardinal {
+            (d * 0.022).clamp(1.3, 2.2)
+        } else if major {
+            (d * 0.016).clamp(1.0, 1.6)
+        } else {
+            (d * 0.008).clamp(0.7, 1.0)
+        };
+        shape = shape.line(
+            [c + inner * ang.cos(), c + inner * ang.sin()],
+            [c + outer * ang.cos(), c + outer * ang.sin()],
+            tick_w,
+            LineCap::Round,
+            if major { tick_major } else { tick_minor },
+        );
+    }
+
+    let hr_ang = (hr_f / 12.0) * std::f32::consts::TAU - FRAC_PI_2;
+    let min_ang = (min_f / 60.0) * std::f32::consts::TAU - FRAC_PI_2;
+    let tail = r * 0.12;
+
+    let has_numerals = d >= 74.0;
+    let hr_tip = if has_numerals { 0.41 } else { 0.52 };
+    let min_tip = if has_numerals { 0.54 } else { 0.78 };
+
+    // Apple Clock tapered hand silhouette (slim neck + bold capsule blade).
+    shape = shape
+        .line(
+            [c - tail * hr_ang.cos(), c - tail * hr_ang.sin()],
+            [c + r * 0.22 * hr_ang.cos(), c + r * 0.22 * hr_ang.sin()],
+            (d * 0.024).clamp(1.4, 2.2),
+            LineCap::Round,
+            hand_col,
+        )
+        .line(
+            [c + r * 0.14 * hr_ang.cos(), c + r * 0.14 * hr_ang.sin()],
+            [c + r * hr_tip * hr_ang.cos(), c + r * hr_tip * hr_ang.sin()],
+            (d * 0.048).clamp(2.4, 4.2),
+            LineCap::Round,
+            hand_col,
+        )
+        .line(
+            [c - tail * min_ang.cos(), c - tail * min_ang.sin()],
+            [c + r * 0.24 * min_ang.cos(), c + r * 0.24 * min_ang.sin()],
+            (d * 0.020).clamp(1.2, 1.8),
+            LineCap::Round,
+            hand_col,
+        )
+        .line(
+            [c + r * 0.16 * min_ang.cos(), c + r * 0.16 * min_ang.sin()],
+            [c + r * min_tip * min_ang.cos(), c + r * min_tip * min_ang.sin()],
+            (d * 0.032).clamp(1.8, 3.0),
+            LineCap::Round,
+            hand_col,
+        );
+
+    if show_seconds {
+        let sec_ang = (sec_f / 60.0) * std::f32::consts::TAU - FRAC_PI_2;
+        let sec_tail = r * 0.20;
+        shape = shape.line(
+            [c - sec_tail * sec_ang.cos(), c - sec_tail * sec_ang.sin()],
+            [c + r * 0.85 * sec_ang.cos(), c + r * 0.85 * sec_ang.sin()],
+            (d * 0.013).clamp(1.0, 1.5),
+            LineCap::Round,
+            second_col,
+        );
+    }
+
+    let pivot_outer = circle_fill_points(c, c, (d * 0.046).clamp(2.2, 3.6), 16);
+    shape = shape.fill(pivot_outer, pivot_col);
+    if show_seconds {
+        let pivot_inner = circle_fill_points(c, c, (d * 0.024).clamp(1.2, 2.0), 12);
+        shape = shape.fill(pivot_inner, second_col);
+    }
+    shape
+}
+
+fn catmull_rom_subdivide(pts: &[[f32; 2]], min_y: f32, max_y: f32) -> Vec<[f32; 2]> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let steps = 4usize;
+    let n = pts.len();
+    let mut out = Vec::with_capacity((n - 1) * steps + 1);
+    for i in 0..(n - 1) {
+        let p0 = pts[i.saturating_sub(1)];
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = pts[(i + 2).min(n - 1)];
+        for s in 0..steps {
+            let t = s as f32 / steps as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let x = 0.5
+                * ((2.0 * p1[0])
+                    + (-p0[0] + p2[0]) * t
+                    + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                    + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3);
+            let y = 0.5
+                * ((2.0 * p1[1])
+                    + (-p0[1] + p2[1]) * t
+                    + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                    + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3);
+            out.push([x, y.clamp(min_y, max_y)]);
+        }
+    }
+    if let Some(&last) = pts.last() {
+        out.push(last);
+    }
+    out
+}
+
+fn circle_arc_points(cx: f32, cy: f32, r: f32, fraction: f32, base_steps: usize) -> Vec<[f32; 2]> {
+    let clamped = fraction.clamp(0.0, 1.0);
+    let steps = ((clamped * (base_steps as f32)).ceil() as usize).max(4);
+    let sweep = clamped * std::f32::consts::TAU;
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let a = -FRAC_PI_2 + sweep * t;
+            [cx + r * a.cos(), cy + r * a.sin()]
+        })
+        .collect()
+}
+
+fn circle_fill_points(cx: f32, cy: f32, r: f32, steps: usize) -> Vec<[f32; 2]> {
+    let n = steps.max(8);
+    (0..n)
+        .map(|i| {
+            let a = (i as f32 / n as f32) * std::f32::consts::TAU - FRAC_PI_2;
+            [cx + r * a.cos(), cy + r * a.sin()]
+        })
+        .collect()
+}
+
+#[inline]
+fn scale_alpha(c: Color, factor: f32) -> Color {
+    c.alpha((c.a * factor).clamp(0.0, 1.0))
+}

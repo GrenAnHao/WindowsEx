@@ -15,6 +15,8 @@ pub const STAGE_GROUP_MAX_VISIBLE_CARDS: usize = 5;
 pub const STAGE_GROUP_MAX_VISIBLE_BADGES: usize = 4;
 /// Normalized flight progress threshold (`>= 0.985`) snapping landing geometry to integer pixels.
 pub const STAGE_FLIGHT_PIXEL_SNAP_TC: f32 = 0.985;
+/// Maximum spring velocity magnitude eligible to snap to exact integer desktop pixels before commit.
+pub const STAGE_FLIGHT_PIXEL_SNAP_VEL_EPS: f32 = 0.12;
 /// Inner usable card area width inside a compact sidebar slot (`142.0 DIP`).
 pub const STAGE_SLOT_INNER_W_DIP: f32 = 142.0;
 /// Inner usable card area height inside a compact sidebar slot (`94.0 DIP`).
@@ -381,20 +383,36 @@ pub fn evaluate_flight_frame(
     evaluate_flight_frame_with_arc_amp(endpoints, tc_raw, is_incoming, 1.0)
 }
 
-/// Evaluates asymmetric 3D flight parameters with configurable Z-arc amplitude (`1.35` in `Arc` mode).
+/// Evaluates asymmetric 3D flight parameters with configurable Z-arc amplitude (`1.35` in `Arc` mode),
+/// preserving bounded spring overshoot in position and size when `tc_raw > 1.0` or `< 0.0`.
 pub fn evaluate_flight_frame_with_arc_amp(
     endpoints: &WindowFlightEndpoints,
     tc_raw: f32,
     is_incoming: bool,
     arc_amp: f32,
 ) -> WindowFlightSample {
-    let tc = tc_raw.clamp(0.0, 1.0);
-    let rot_factor = if is_incoming {
-        (1.0 - tc).powf(1.6)
+    let tc_clamped = tc_raw.clamp(0.0, 1.0);
+    let overshoot = if tc_raw > 1.0 {
+        (tc_raw - 1.0).min(0.18)
+    } else if tc_raw < 0.0 {
+        tc_raw.max(-0.08)
     } else {
-        (1.0 - tc).powf(1.5)
+        0.0
     };
-    let arc = (tc * PI).sin();
+    let tc_pos = tc_clamped + overshoot * 0.65;
+    let tc_size = tc_clamped + overshoot * 0.85;
+
+    let rot_factor = if is_incoming {
+        (1.0 - tc_clamped).powf(1.6)
+    } else {
+        (1.0 - tc_clamped).powf(1.5)
+    };
+    let rot_overshoot = if is_incoming && overshoot > 0.0 {
+        -overshoot * 0.40
+    } else {
+        0.0
+    };
+    let arc = (tc_clamped * PI).sin();
     let mid_z_bias = if is_incoming {
         30.0 * arc * arc_amp
     } else {
@@ -407,44 +425,44 @@ pub fn evaluate_flight_frame_with_arc_amp(
     let desk_h = endpoints.desk_rect_dip.height().max(1.0);
 
     let pivot = [
-        lerp(endpoints.side_pose.pivot[0], desk_cx, tc),
-        lerp(endpoints.side_pose.pivot[1], desk_cy, tc),
+        lerp(endpoints.side_pose.pivot[0], desk_cx, tc_pos),
+        lerp(endpoints.side_pose.pivot[1], desk_cy, tc_pos),
         0.0,
     ];
     let pose = GroupPose3D {
         pivot,
-        theta_y_rad: endpoints.side_pose.theta_y_rad * rot_factor,
-        group_scale: lerp(endpoints.side_pose.group_scale, 1.0, tc),
-        group_tx: endpoints.side_pose.group_tx * (1.0 - tc),
+        theta_y_rad: endpoints.side_pose.theta_y_rad * (rot_factor + rot_overshoot),
+        group_scale: lerp(endpoints.side_pose.group_scale, 1.0, tc_clamped).clamp(0.75, 1.15),
+        group_tx: endpoints.side_pose.group_tx * (1.0 - tc_clamped),
     };
 
     let side_c = endpoints.side_card.center_rel_pivot;
     let center_rel_pivot = [
-        side_c[0] * (1.0 - tc),
-        side_c[1] * (1.0 - tc),
-        side_c[2] * (1.0 - tc) + mid_z_bias,
+        side_c[0] * (1.0 - tc_clamped),
+        side_c[1] * (1.0 - tc_clamped),
+        side_c[2] * (1.0 - tc_clamped) + mid_z_bias,
     ];
 
-    let badge_t = (1.0 - (tc / 0.35).clamp(0.0, 1.0)).max(0.0);
+    let badge_t = (1.0 - (tc_clamped / 0.35).clamp(0.0, 1.0)).max(0.0);
     WindowFlightSample {
         pose,
         center_rel_pivot,
-        width_dip: lerp(endpoints.side_card.width_dip, desk_w, tc),
-        height_dip: lerp(endpoints.side_card.height_dip, desk_h, tc),
+        width_dip: lerp(endpoints.side_card.width_dip, desk_w, tc_size).max(1.0),
+        height_dip: lerp(endpoints.side_card.height_dip, desk_h, tc_size).max(1.0),
         corner_radius_dip: lerp(
             STAGE_CARD_CORNER_RADIUS_SIDE_DIP,
             STAGE_CARD_CORNER_RADIUS_DESK_DIP,
-            tc,
+            tc_clamped,
         ),
-        dim_alpha: endpoints.side_card.dim_alpha * (1.0 - tc),
-        border_alpha: 0.32 * (1.0 - tc * tc),
-        shadow_alpha: lerp(0.32, 0.24, tc),
+        dim_alpha: endpoints.side_card.dim_alpha * (1.0 - tc_clamped),
+        border_alpha: 0.32 * (1.0 - tc_clamped * tc_clamped),
+        shadow_alpha: lerp(0.32, 0.24, tc_clamped),
         badge_scale: badge_t,
         badge_opacity: badge_t,
     }
 }
 
-/// Physical-pixel flight sample with integer pixel snapping for `tc >= 0.985` landing holds.
+/// Physical-pixel flight sample with integer pixel snapping for settled landing holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhysicalFlightFrame {
     pub tc: f32,
@@ -465,8 +483,7 @@ pub struct PhysicalFlightFrame {
 }
 
 /// Evaluates `evaluate_flight_frame` in physical device pixels (`150%` DPI -> true physical coords),
-/// snapping `card_center_px` / `width_px` / `height_px` to exact integers and zeroing `rot_y` once
-/// `tc >= 0.985` during desktop landing & `HandoffHold` to avoid subpixel blur.
+/// snapping `card_center_px` / `width_px` / `height_px` to exact integers once settled near `1.0`.
 pub fn evaluate_flight_frame_physical(
     endpoints: &WindowFlightEndpoints,
     tc_raw: f32,
@@ -484,16 +501,35 @@ pub fn evaluate_flight_frame_physical_with_arc_amp(
     dpi_scale: f32,
     arc_amp: f32,
 ) -> PhysicalFlightFrame {
+    evaluate_flight_frame_physical_with_motion(
+        endpoints, tc_raw, 0.0, is_incoming, dpi_scale, arc_amp, false,
+    )
+}
+
+/// Motion-aware physical flight evaluator preserving spring overshoot until velocity settles near `1.0`.
+pub fn evaluate_flight_frame_physical_with_motion(
+    endpoints: &WindowFlightEndpoints,
+    tc_raw: f32,
+    velocity: f32,
+    is_incoming: bool,
+    dpi_scale: f32,
+    arc_amp: f32,
+    force_pixel_snap: bool,
+) -> PhysicalFlightFrame {
     let scale = dpi_scale.max(0.5);
-    let tc = tc_raw.clamp(0.0, 1.0);
-    let sample = evaluate_flight_frame_with_arc_amp(endpoints, tc, is_incoming, arc_amp);
-    if is_incoming && tc >= STAGE_FLIGHT_PIXEL_SNAP_TC {
+    let sample = evaluate_flight_frame_with_arc_amp(endpoints, tc_raw, is_incoming, arc_amp);
+    let snap_window = 1.0 - STAGE_FLIGHT_PIXEL_SNAP_TC;
+    let should_snap = is_incoming
+        && (force_pixel_snap
+            || ((tc_raw - 1.0).abs() <= snap_window
+                && velocity.abs() <= STAGE_FLIGHT_PIXEL_SNAP_VEL_EPS));
+    if should_snap {
         let cx_px = (endpoints.desk_rect_dip.center_x() * scale).round();
         let cy_px = (endpoints.desk_rect_dip.center_y() * scale).round();
         let w_px = (endpoints.desk_rect_dip.width().max(1.0) * scale).round().max(1.0);
         let h_px = (endpoints.desk_rect_dip.height().max(1.0) * scale).round().max(1.0);
         return PhysicalFlightFrame {
-            tc,
+            tc: tc_raw.clamp(0.0, 1.0),
             pose: GroupPose3D {
                 pivot: [cx_px, cy_px, 0.0],
                 theta_y_rad: 0.0,
@@ -519,7 +555,7 @@ pub fn evaluate_flight_frame_physical_with_arc_amp(
     let cx_px = (sample.pose.pivot[0] + sample.center_rel_pivot[0]) * scale;
     let cy_px = (sample.pose.pivot[1] + sample.center_rel_pivot[1]) * scale;
     PhysicalFlightFrame {
-        tc,
+        tc: tc_raw,
         pose: GroupPose3D {
             pivot: [
                 sample.pose.pivot[0] * scale,

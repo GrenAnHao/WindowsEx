@@ -69,7 +69,9 @@ jobs:
         env:
           CARGO_INCREMENTAL: "0"
         run: |
-          cargo build --release -p shell-app -p tray-tap-dll
+          cargo build --release -p tray-tap-dll
+          $env:RUNE_EMBED_TRAY_TAP_DLL_PATH = (Resolve-Path "target/release/tray_tap.dll").Path
+          cargo build --release -p shell-app
           foreach ($bin in @("target/release/shell-app.exe", "target/release/tray_tap.dll")) {
             if (-not (Test-Path $bin)) {
               throw "Expected release binary not found: $bin"

@@ -170,6 +170,7 @@ impl ToastBannerController {
     ) {
         self.window_handle = Some(handle.clone());
         runtime.register_own_hwnd(hwnd);
+        runtime.set_toast_banner_hwnd(hwnd);
 
         let banner_for_leave = self.banner_handle.clone();
         let event_hook: shell_compositor::DockSurfaceEventHook = Arc::new(move |ev| {
@@ -249,6 +250,7 @@ impl ToastBannerController {
             let old_hwnd = surface.hwnd();
             drop(surface);
             if old_hwnd != 0 {
+                runtime.set_toast_banner_hwnd(0);
                 runtime.unregister_own_hwnd(old_hwnd);
             }
         }

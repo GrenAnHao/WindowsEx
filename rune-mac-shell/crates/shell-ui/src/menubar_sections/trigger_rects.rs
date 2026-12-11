@@ -4,7 +4,7 @@ use std::sync::{OnceLock, RwLock};
 
 use rune::El;
 
-use crate::state::{MenuBarPopoverTrigger, MenuBarTriggerKind};
+use crate::state::{MenuBarPopoverTrigger, MenuBarState, MenuBarTriggerKind};
 use crate::tokens::MENUBAR_HEIGHT_DIP;
 
 /// Tracks whether the current MenuBar primary press cycle already consumed a Toggle-Off on
@@ -30,6 +30,7 @@ pub struct MenuBarTriggerLayoutRects {
     pub apple: [f32; 4],
     pub window: [f32; 4],
     pub workspace: [f32; 4],
+    pub widgets: [f32; 4],
     pub network: [f32; 4],
     pub battery: [f32; 4],
     pub control_center: [f32; 4],
@@ -129,6 +130,11 @@ pub fn menubar_trigger_rects_dip_for_monitor(
                 out.push(snap.workspace);
             }
         }
+        MenuBarTriggerKind::Widgets => {
+            if is_valid_rect(snap.widgets) {
+                out.push(snap.widgets);
+            }
+        }
         MenuBarTriggerKind::Network => {
             if is_valid_rect(snap.network) {
                 out.push(snap.network);
@@ -153,7 +159,9 @@ pub fn menubar_trigger_rects_dip_for_monitor(
     if out.is_empty() && anchor_x_dip.is_finite() {
         let fallback_w = match kind {
             MenuBarTriggerKind::AppleMenu => 28.0,
-            MenuBarTriggerKind::WindowMenu | MenuBarTriggerKind::WorkspaceMenu => 56.0,
+            MenuBarTriggerKind::WindowMenu
+            | MenuBarTriggerKind::WorkspaceMenu
+            | MenuBarTriggerKind::Widgets => 56.0,
             MenuBarTriggerKind::Network => 26.0,
             MenuBarTriggerKind::Battery => 64.0,
             MenuBarTriggerKind::ControlCenter => 36.0,
@@ -221,6 +229,10 @@ pub fn hit_test_menubar_trigger_dip_for_monitor(
         Some(MenuBarPopoverTrigger::WorkspaceMenu {
             anchor_x_dip: anchor(snap.workspace),
         })
+    } else if rect_contains(snap.widgets) {
+        Some(MenuBarPopoverTrigger::Widgets {
+            anchor_x_dip: anchor(snap.widgets),
+        })
     } else if rect_contains(snap.network) {
         Some(MenuBarPopoverTrigger::Network {
             anchor_x_dip: anchor(snap.network),
@@ -255,4 +267,47 @@ pub fn hit_test_menubar_trigger_dip(x_dip: f32, y_dip: f32) -> Option<MenuBarPop
 #[inline]
 pub(super) fn bind_menubar_popover_trigger(el: El) -> El {
     el
+}
+
+/// Attaches direct Rune `.on_press` popover dispatch when `enabled` (`--desktop` headless runs
+/// where Win32 `MenuBarCompositor` subclasses do not exist), leaving live mode single-channel.
+pub(super) fn bind_headless_menubar_trigger(
+    el: El,
+    enabled: bool,
+    kind: MenuBarTriggerKind,
+) -> El {
+    if !enabled {
+        return el;
+    }
+    el.on_press(move |state: &mut MenuBarState| {
+        let trigger = match kind {
+            MenuBarTriggerKind::AppleMenu => MenuBarPopoverTrigger::AppleMenu {
+                anchor_x_dip: state.anchors.apple_x,
+            },
+            MenuBarTriggerKind::WindowMenu => MenuBarPopoverTrigger::WindowMenu {
+                anchor_x_dip: state.anchors.window_x,
+            },
+            MenuBarTriggerKind::WorkspaceMenu => MenuBarPopoverTrigger::WorkspaceMenu {
+                anchor_x_dip: state.anchors.workspace_x,
+            },
+            MenuBarTriggerKind::Widgets => MenuBarPopoverTrigger::Widgets {
+                anchor_x_dip: state.anchors.widgets_x,
+            },
+            MenuBarTriggerKind::Network => MenuBarPopoverTrigger::Network {
+                anchor_x_dip: state.anchors.network_x,
+            },
+            MenuBarTriggerKind::Battery => MenuBarPopoverTrigger::Battery {
+                anchor_x_dip: state.anchors.battery_x,
+            },
+            MenuBarTriggerKind::ControlCenter => MenuBarPopoverTrigger::ControlCenter {
+                anchor_x_dip: state.anchors.control_center_x,
+            },
+            MenuBarTriggerKind::Clock => MenuBarPopoverTrigger::Clock {
+                anchor_x_dip: state.anchors.clock_x,
+            },
+        };
+        if let Some(ref cb) = state.callbacks.on_popover_trigger {
+            cb(trigger);
+        }
+    })
 }

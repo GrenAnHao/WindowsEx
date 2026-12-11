@@ -54,6 +54,8 @@ use super::tap_protocol::{
 
 #[path = "tap_client_support/client_types.rs"]
 mod client_types;
+#[path = "tap_client_support/embedded_dll.rs"]
+mod embedded_dll;
 #[path = "tap_client_support/pipe_io.rs"]
 mod pipe_io;
 #[path = "tap_client_support/shm_and_owners.rs"]
@@ -64,6 +66,10 @@ pub use client_types::{
     TRAY_TAP_REATTACH_BACKOFF_MS, TapClientEvent, TapClientStatus, TapEventCallback, TrayTapClient,
     emergency_stop_tray_tap, reattach_backoff_ms, resolve_tray_tap_dll_path,
     resolve_tray_tap_dll_path_from_exe, verify_pipe_client_pid,
+};
+pub use embedded_dll::{
+    default_embedded_tray_tap_cache_dir, materialize_embedded_tray_tap_dll_in,
+    register_embedded_tray_tap_dll, resolve_tray_tap_dll_path_with_embedded,
 };
 use client_types::{
     TAP_ATTACH_SEQ, TAP_EMERGENCY_STOP_LATCH, TRAY_TAP_MAX_REATTACH_ATTEMPTS,
@@ -118,11 +124,12 @@ fn run_tap_client_loop(
 ) {
     let Some(dll_path) = resolve_tray_tap_dll_path() else {
         crate::logger::log_warn(
-            "tray-tap: tray_tap.dll not found next to executable; silently degrading to injection-free tray pipeline",
+            "tray-tap: tray_tap.dll not found next to executable and no embedded DLL could be materialized; silently degrading to injection-free tray pipeline",
         );
         set_status(&status, &on_event, TapClientStatus::Degraded);
         return;
     };
+    crate::logger::log_info(format!("tray-tap: resolved DLL at {}", dll_path.display()));
 
     let host_pid = unsafe { GetCurrentProcessId() };
     let stop_event_name = tray_tap_stop_event_name(host_pid);

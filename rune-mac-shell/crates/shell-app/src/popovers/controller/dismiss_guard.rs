@@ -250,7 +250,10 @@ impl PopoverController {
     }
 
     pub(super) fn should_pause_dismiss_guard(&self, runtime: &ShellRuntime) -> bool {
-        if runtime.menu_session_active_drag().is_some() {
+        if self.pause_dismiss_guard_override
+            || runtime.is_screenshot_yield_active()
+            || runtime.menu_session_active_drag().is_some()
+        {
             return true;
         }
         match self.active_source {
@@ -264,7 +267,12 @@ impl PopoverController {
                 | ActivePopoverSource::DockRecycleBin
                 | ActivePopoverSource::DockSettings
                 | ActivePopoverSource::AboutPc
-                | ActivePopoverSource::TrayTooltip(_),
+                | ActivePopoverSource::TrayTooltip(_)
+                | ActivePopoverSource::WidgetGallery
+                | ActivePopoverSource::WidgetStackEditor(_)
+                | ActivePopoverSource::WidgetInspector(_)
+                | ActivePopoverSource::WidgetCardMenu(_)
+                | ActivePopoverSource::WidgetSettings(_),
             )
             | None => false,
         }

@@ -8,6 +8,7 @@ use shell_ui::{
     build_dock_settings_menu_full, build_downloads_stack_menu, build_trash_menu,
     build_window_menu_items, build_workspace_menu_items,
 };
+use shell_ui::i18n::build_widgets_menu_items;
 use shell_win32::{
     DEFAULT_FOLDER_STACK_LIMIT, hidden_app_hwnds, is_hwnd_app_hidden, is_window_topmost,
     list_recent_folder_items, resolve_downloads_folder,
@@ -317,6 +318,20 @@ pub(crate) fn build_recycle_bin_menu_content(
         title: Some(title),
         items,
     }
+}
+
+pub(crate) fn build_widgets_popover_content(
+    locale: UiLocale,
+    runtime: &ShellRuntime,
+) -> PopoverContent {
+    let ws = runtime.widget_summary_snapshot();
+    let items = build_widgets_menu_items(
+        locale,
+        ws.appearance_policy,
+        ws.show_desktop_widgets,
+        ws.dev_mode,
+    );
+    PopoverContent::Menu { title: None, items }
 }
 
 fn truncate_menu_label(text: &str, max_chars: usize, locale: UiLocale) -> String {

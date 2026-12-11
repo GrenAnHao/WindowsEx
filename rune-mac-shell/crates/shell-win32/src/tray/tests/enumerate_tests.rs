@@ -86,6 +86,10 @@ fn tray_helper_window_classifier_maps_tao_and_native_classes() {
         Some((95, DEFAULT_TRAY_CALLBACK_MSG))
     );
     assert_eq!(
+        classify_tray_helper_window("WUIconClass", false, false, 0, 0),
+        Some((97, WU_TRAY_CALLBACK_MSG))
+    );
+    assert_eq!(
         classify_tray_helper_window("MSCTFIME UI", true, false, 0, 0),
         None
     );
@@ -335,6 +339,68 @@ fn electron_sciter_huorong_and_winforms_classes_resolve_accurate_protocols() {
         !winforms.3,
         "WinForms 0x0 ParkingWindow must not be marked authoritative without rect/UIA proof"
     );
+
+    let wu = classify_tray_helper_window_meta("WUIconClass", false, false, 0, 0)
+        .expect("Windows Update WUIconClass");
+    assert_eq!(wu, (97, WU_TRAY_CALLBACK_MSG, NOTIFYICON_VERSION_4, true));
+    assert_eq!(wu.1, WM_USER + 3);
+}
+
+#[test]
+fn wu_icon_class_selected_over_plumbing_and_generic_windows() {
+    let mut win_map = HashMap::new();
+    win_map.insert(
+        25328u32,
+        vec![
+            CandidateWindow {
+                hwnd: 0x1001,
+                class_name: "Default IME".into(),
+                is_message_only: false,
+                is_visible: false,
+                is_iconic: false,
+                has_owner: false,
+                has_title: false,
+                ex_style: 0,
+                width: 0,
+                height: 0,
+            },
+            CandidateWindow {
+                hwnd: 0x1002,
+                class_name: "SomeGenericHiddenWindow".into(),
+                is_message_only: false,
+                is_visible: false,
+                is_iconic: false,
+                has_owner: false,
+                has_title: false,
+                ex_style: 0,
+                width: 0,
+                height: 0,
+            },
+            CandidateWindow {
+                hwnd: 0x1003,
+                class_name: "WUIconClass".into(),
+                is_message_only: false,
+                is_visible: false,
+                is_iconic: false,
+                has_owner: false,
+                has_title: false,
+                ex_style: 0,
+                width: 0,
+                height: 0,
+            },
+        ],
+    );
+    let owner = select_best_tray_helper_candidate(
+        &[25328],
+        0,
+        ExplorerRectProbeResult::RegisteredInOverflow,
+        &win_map,
+    )
+    .expect("WUIconClass owner must be selected");
+    assert_eq!(owner.hwnd, 0x1003);
+    assert_eq!(owner.callback_message, WU_TRAY_CALLBACK_MSG);
+    assert_eq!(owner.version, NOTIFYICON_VERSION_4);
+    assert!(owner.authoritative_class);
 }
 
 #[test]

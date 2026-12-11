@@ -325,8 +325,9 @@ impl StageManagerEngine {
     }
 
     /// Handles external foreground activation (`Alt+Tab`, taskbar/launcher wake, etc.) with
-    /// `self_mutation`, `450 ms` transition timeout self-healing, and multi-window active stage
-    /// focus cohesion (clicking between sibling active-stage windows never kicks any companion out).
+    /// `self_mutation`, `STAGE_FLIGHT_START_GUARD_MS` transition timeout self-healing, and
+    /// multi-window active stage focus cohesion (clicking between sibling active-stage windows never
+    /// kicks any companion out).
     pub fn on_external_foreground(&mut self, hwnd: isize, now_ms: u64) -> Vec<StageEffect> {
         if !self.config.enabled || self.is_self_mutated(hwnd, now_ms) {
             return Vec::new();
@@ -342,7 +343,7 @@ impl StageManagerEngine {
         }
         if ws.transition_in_progress
             && ws.transition_started_ms != 0
-            && now_ms.saturating_sub(ws.transition_started_ms) >= 450
+            && now_ms.saturating_sub(ws.transition_started_ms) >= STAGE_FLIGHT_START_GUARD_MS
         {
             ws.transition_in_progress = false;
             ws.transition_started_ms = 0;

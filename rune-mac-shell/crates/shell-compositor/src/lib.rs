@@ -21,6 +21,7 @@
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
 pub mod backdrop;
+pub mod desktop_widgets;
 pub mod genie;
 pub mod hit_test;
 pub mod home_indicator;
@@ -37,6 +38,13 @@ pub use backdrop::{
     BackdropRegion, BackdropStyle, HostBackdropController, PhysicalBackdropRegion,
     generate_apple_continuous_contour, generate_squircle_contour, release_thread_backdrop_state,
     saturation_color_matrix,
+};
+pub use desktop_widgets::{
+    DesktopWidgetsSurfaceController, DesktopWidgetsSurfaceTarget, DesktopWidgetsSurfaceWakeHandle,
+    DesktopWidgetsZOrderPlan, TopLevelZEntry, WM_APP_DESKTOP_WIDGETS_SYNC,
+    compute_desktop_widgets_zorder_plan, configure_desktop_widgets_window,
+    is_desktop_widgets_buried_or_hidden, post_desktop_widgets_zorder_sync,
+    widget_backdrop_specs_to_regions, widget_hit_rects_dip_to_px,
 };
 pub use genie::{
     GENIE_MESH_ROWS, GENIE_OVERLAY_EX_STYLE_BITS, GenieAnimationCallbacks, GenieHandoffCallback,
@@ -109,14 +117,17 @@ pub use window_style::{
     ensure_menubar_overlay_topmost_interactive, ensure_shell_overlay_topmost,
     ensure_shell_overlay_topmost_with, get_hwnd_dpi_scale, has_window_no_activate_ex_style,
     has_window_transparent_ex_style, hide_home_indicator_window, is_os_version_win11_22h2_or_newer,
-    is_os_version_win11_or_newer, is_shell_overlay_topmost_drag_paused, is_win11_22h2_or_newer,
+    is_os_version_win11_or_newer, is_shell_overlay_screenshot_yielded,
+    is_shell_overlay_topmost_drag_paused, is_win11_22h2_or_newer,
     is_win11_or_newer, is_window_topmost, needs_topmost_raise, needs_topmost_raise_with,
     notify_window_geometry_sync, notify_window_geometry_sync_at, position_window_px,
     position_window_px_no_zorder, register_tracked_dock_hwnd, reposition_window_px_atomic,
     reset_dock_set_window_pos_count, set_menubar_fullscreen_hidden,
-    set_shell_overlay_fullscreen_hidden, set_shell_overlay_topmost_drag_paused,
-    should_reconcile_post_dpi_rect, show_home_indicator_window, strip_window_transparent_ex_style,
+    set_shell_overlay_fullscreen_hidden, set_shell_overlay_screenshot_yielded,
+    set_shell_overlay_topmost_drag_paused, should_reconcile_post_dpi_rect,
+    show_home_indicator_window, strip_window_transparent_ex_style,
     sync_window_click_through_ex_style, sync_window_dpi_scale, total_set_window_pos_count,
+    yield_shell_overlay_below_screenshot,
 };
 pub use windows_version::OsVersion;
 

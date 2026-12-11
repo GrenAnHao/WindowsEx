@@ -23,8 +23,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
-    SetWindowPos, ShowWindow,
+    GetCursorPos, HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
 };
 
 use crate::backdrop::{
@@ -35,7 +35,9 @@ use crate::hit_test::{
     PendingGeometryChange, RectPx,
 };
 use crate::popover::{MonitorBoundsPx, expand_card_rect_with_shadow_margin_px};
-use crate::window_style::{get_hwnd_dpi_scale, validate_hwnd};
+use crate::window_style::{
+    get_hwnd_dpi_scale, is_shell_overlay_screenshot_yielded, validate_hwnd,
+};
 use crate::{CompositorError, Result};
 
 pub use crate::window_style::configure_toast_banner_window;
@@ -287,11 +289,16 @@ pub fn show_toast_banner_window(hwnd: isize, outer_window_rect_px: RectPx) -> Re
         return Ok(());
     }
     crate::window_style::record_set_window_pos(hwnd);
+    let z_insert = if is_shell_overlay_screenshot_yielded() {
+        HWND_NOTOPMOST
+    } else {
+        HWND_TOPMOST
+    };
     // SAFETY: `hwnd_win` passed `IsWindow`; `SWP_NOACTIVATE` guarantees zero focus stealing.
     unsafe {
         SetWindowPos(
             hwnd_win,
-            Some(HWND_TOPMOST),
+            Some(z_insert),
             outer_window_rect_px.left,
             outer_window_rect_px.top,
             w_px,

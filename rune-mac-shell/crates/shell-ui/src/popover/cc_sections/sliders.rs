@@ -222,7 +222,17 @@ fn render_sound_outputs_button(strings: &I18nStrings, ctx: &CcThemeContext) -> E
         .label(strings.cc_output_devices)
         .size(SOUND_CHEVRON_W, 24.0)
         .radius(12.0)
-        .fill(Color::TRANSPARENT);
+        .fill(Color::TRANSPARENT)
+        .hit()
+        .on_press(|state: &mut PopoverState, tx: &mut Tx| {
+            if state.active_slider_drag || state.active_floating_sheet.is_some() {
+                return;
+            }
+            state.open_cc_floating_sheet(ControlCenterSheetKind::Sound, Some(tx));
+            if let Some(cb) = &state.callbacks.on_toggle_sound_outputs {
+                cb();
+            }
+        });
     if !ctx.lock_other_controls && !ctx.sheet_open {
         sound_outputs_disc = sound_outputs_disc
             .hover(ctx.hover_bg)
@@ -234,18 +244,6 @@ fn render_sound_outputs_button(strings: &I18nStrings, ctx: &CcThemeContext) -> E
             })
             .press_motion(ctx.press_down_anim, ctx.press_up_anim);
     }
-    let sound_outputs_disc =
-        sound_outputs_disc
-            .hit()
-            .on_press_tx(|state: &mut PopoverState, tx: &mut Tx| {
-                if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                    return;
-                }
-                state.open_cc_floating_sheet(ControlCenterSheetKind::Sound, Some(tx));
-                if let Some(cb) = &state.callbacks.on_toggle_sound_outputs {
-                    cb();
-                }
-            });
     el().key("cc-sound-outputs-toggle-wrap")
         .size(SOUND_CHEVRON_W, 24.0)
         .child(sound_outputs_disc)

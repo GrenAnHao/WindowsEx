@@ -69,7 +69,8 @@ pub(crate) fn is_wallpaper_engine_or_lively_exe(exe_name: &str) -> bool {
     )
 }
 
-pub(crate) fn is_screenshot_or_overlay_exe(exe_name: &str) -> bool {
+/// Returns `true` when `exe_name` matches a known interactive screenshot tool executable.
+pub fn is_known_screenshot_tool_exe(exe_name: &str) -> bool {
     let file_lower = Path::new(exe_name)
         .file_name()
         .and_then(|n| n.to_str())
@@ -87,8 +88,41 @@ pub(crate) fn is_screenshot_or_overlay_exe(exe_name: &str) -> bool {
             | "greenshot.exe"
             | "snow_shot.exe"
             | "snowshot.exe"
-            | "everythingtoolbar.exe"
-    ) || file_lower.starts_with("powertoys.")
+            | "snow-shot.exe"
+            | "fscapture.exe"
+            | "flameshot.exe"
+            | "picpick.exe"
+            | "snip.exe"
+            | "screentogif.exe"
+            | "qqscreenshot.exe"
+            | "txscreenshot.exe"
+            | "wechatscreenshot.exe"
+    )
+}
+
+/// Returns `true` when `exe_name` matches a screenshot, screen-recording, or floating overlay
+/// utility whose control bars must stay visible and uncloaked.
+pub fn is_screenshot_or_overlay_exe(exe_name: &str) -> bool {
+    let file_lower = Path::new(exe_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(exe_name)
+        .trim()
+        .to_ascii_lowercase();
+    is_known_screenshot_tool_exe(&file_lower)
+        || matches!(
+            file_lower.as_str(),
+            "everythingtoolbar.exe"
+                | "obs64.exe"
+                | "obs32.exe"
+                | "bandicam.exe"
+                | "evcapture.exe"
+                | "captura.exe"
+                | "licecap.exe"
+                | "ocam.exe"
+                | "camtasia.exe"
+        )
+        || file_lower.starts_with("powertoys.")
 }
 
 /// Transient startup-frame-0 guard: returns `true` ONLY when a monitor's `rcWork` has NOT

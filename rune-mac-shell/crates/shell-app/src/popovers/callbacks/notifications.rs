@@ -79,4 +79,17 @@ pub(super) fn wire_notification_callbacks(
             }
         });
     }));
+
+    let rt_nc_aod = Arc::clone(runtime);
+    let pop_nc_aod = Arc::clone(popovers);
+    callbacks.on_toggle_nc_aod = Some(Arc::new(move |aod: bool| {
+        if let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(&rt_nc_aod)
+            && let Ok(mut ctrl) = ctrl_arc.lock()
+        {
+            ctrl.set_aod_mode(aod, &rt_nc_aod);
+        }
+        if let Ok(mut ctrl) = pop_nc_aod.lock() {
+            ctrl.refresh_open_notification_center_in_place(&rt_nc_aod, &pop_nc_aod);
+        }
+    }));
 }

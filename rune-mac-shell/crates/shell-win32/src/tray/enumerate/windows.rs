@@ -13,7 +13,7 @@ use crate::utf16_slice_to_string;
 use super::super::types::{
     AWT_TRAY_CALLBACK_MSG, CHROMIUM_TRAY_CALLBACK_MSG, DEFAULT_TRAY_CALLBACK_MSG,
     ELECTRON_TRAY_CALLBACK_MSG, QT_TRAY_CALLBACK_MSG, SCITER_TRAY_CALLBACK_MSG,
-    TAO_TRAY_CALLBACK_MSG, WINFORMS_TRAY_CALLBACK_MSG,
+    TAO_TRAY_CALLBACK_MSG, WINFORMS_TRAY_CALLBACK_MSG, WU_TRAY_CALLBACK_MSG,
 };
 
 #[derive(Debug, Clone)]
@@ -292,6 +292,11 @@ pub(in crate::tray) fn classify_tray_helper_window_meta(
     }
     if lower == "hrpopblock" || lower == "hrpopblockwnd" {
         return Some((97, huorong_popblock_tray_callback_msg(), 0, true));
+    }
+    // - Windows Update (`MoNotificationUx.exe` / `MusNotifyIconHandler.dll`, `WUIconClass`):
+    //   hardcoded `WM_USER + 3` (`0x0403`), `NOTIFYICON_VERSION_4`; ignores `TaskbarCreated`.
+    if lower == "wuiconclass" {
+        return Some((97, WU_TRAY_CALLBACK_MSG, NOTIFYICON_VERSION_4, true));
     }
     // - Windows Bluetooth (`bthprops.cpl` hosted inside `explorer.exe`): non-authoritative so
     //   click forwarding tries UIA first and falls back cleanly to `ms-settings:bluetooth`.

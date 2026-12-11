@@ -20,8 +20,8 @@ use super::super::enumerate::{
 };
 use super::super::popup_guard::collect_tray_entry_tree_pids;
 use super::super::types::{
-    NIN_POPUPCLOSE, NIN_POPUPOPEN, TRAY_HOVER_THROTTLE_MS, TrayIconEntry, parse_guid_str,
-    resolve_notify_icon_exe_path,
+    DEFAULT_TRAY_CALLBACK_MSG, NIN_POPUPCLOSE, NIN_POPUPOPEN, TRAY_HOVER_THROTTLE_MS, TrayIconEntry,
+    parse_guid_str, resolve_notify_icon_exe_path,
 };
 use super::callbacks::{
     is_pid_uipi_restricted, lookup_learned_rect_query_owner, lookup_verified_tray_callback,
@@ -73,12 +73,14 @@ fn resolve_tray_hover_target_entry(item: &TrayIconEntry) -> Option<(HWND, TrayIc
                 {
                     effective.hwnd = found.hwnd;
                     effective.uid = found.uid;
-                    if effective.callback_message == 0 {
-                        effective.callback_message = found.callback_message;
-                    }
-                    if effective.version == 0 && found.version != 0 {
-                        effective.version = found.version;
-                    }
+                    super::resolve::apply_helper_class_meta(
+                        &mut effective,
+                        callback_verified,
+                        &mut version_verified,
+                        found.callback_message,
+                        found.version,
+                        found.authoritative_class,
+                    );
                 }
             }
         }
@@ -116,17 +118,22 @@ fn resolve_tray_hover_target_entry(item: &TrayIconEntry) -> Option<(HWND, TrayIc
             }
         }
     }
-    if effective.callback_message == 0 || effective.version == 0 {
+    if effective.callback_message == 0
+        || (!callback_verified && effective.callback_message == DEFAULT_TRAY_CALLBACK_MSG)
+        || effective.version == 0
+    {
         let cls = read_hwnd_class(hwnd);
-        if let Some((_, cb_msg, def_ver, _)) =
+        if let Some((_, cb_msg, def_ver, is_auth)) =
             classify_tray_helper_window_meta(&cls, false, false, 0, 0)
         {
-            if effective.callback_message == 0 {
-                effective.callback_message = cb_msg;
-            }
-            if effective.version == 0 && def_ver != 0 {
-                effective.version = def_ver;
-            }
+            super::resolve::apply_helper_class_meta(
+                &mut effective,
+                callback_verified,
+                &mut version_verified,
+                cb_msg,
+                def_ver,
+                is_auth,
+            );
         }
     }
     let mut target_pid: u32 = 0;

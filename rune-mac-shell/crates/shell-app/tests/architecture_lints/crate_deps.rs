@@ -9,6 +9,8 @@ fn redline_pure_ui_crates_have_zero_windows_dependencies() {
         ("shell-ui", "src/lib.rs"),
         ("macos-kit", "src/lib.rs"),
         ("macos-kit-studio", "src/main.rs"),
+        ("shell-widget-ir", "src/lib.rs"),
+        ("shell-widgets", "src/lib.rs"),
     ];
 
     let mut violations = Vec::new();
@@ -272,4 +274,70 @@ fn redline_peripheral_os_services_owned_by_shell_app() {
         "peripheral OS service ownership redline violated: {violations:?}"
     );
 }
+
+/// Gate 27: Enforce physical dual-`rune` isolation across `shell-widget-ir`, `shell-widgets`,
+/// and `shell-ui`, and forbid OS-escaping modules in `rune-modules`.
+#[test]
+fn redline_widget_dual_rune_and_sandbox_isolation() {
+    let crates_dir = workspace_crates_dir();
+    let mut violations = Vec::new();
+
+    let ir_toml = strip_toml_comments(
+        &fs::read_to_string(crates_dir.join("shell-widget-ir").join("Cargo.toml"))
+            .expect("shell-widget-ir Cargo.toml"),
+    );
+    for forbidden in ["rune", "rune-script", "tokio", "ureq", "windows"] {
+        if ir_toml.contains(forbidden) {
+            violations.push(format!(
+                "crates/shell-widget-ir/Cargo.toml must stay pure IR without `{forbidden}`"
+            ));
+        }
+    }
+
+    let widgets_toml = strip_toml_comments(
+        &fs::read_to_string(crates_dir.join("shell-widgets").join("Cargo.toml"))
+            .expect("shell-widgets Cargo.toml"),
+    );
+    for forbidden in ["tokio", "wgpu", "rquickjs", "openssl-sys", "vendor/rune"] {
+        if widgets_toml.contains(forbidden) {
+            violations.push(format!(
+                "crates/shell-widgets/Cargo.toml must stay isolated from `{forbidden}`"
+            ));
+        }
+    }
+
+    let root_toml = strip_toml_comments(
+        &fs::read_to_string(crates_dir.parent().unwrap().join("Cargo.toml"))
+            .expect("root Cargo.toml"),
+    );
+    for line in root_toml.lines() {
+        if line.contains("rune-script-modules") {
+            for dangerous in ["\"fs\"", "\"process\"", "\"signal\"", "\"tokio\"", "\"http\""] {
+                if line.contains(dangerous) {
+                    violations.push(format!(
+                        "Cargo.toml rune-script-modules must never enable `{dangerous}`"
+                    ));
+                }
+            }
+        }
+    }
+
+    let ui_toml = strip_toml_comments(
+        &fs::read_to_string(crates_dir.join("shell-ui").join("Cargo.toml"))
+            .expect("shell-ui Cargo.toml"),
+    );
+    for forbidden in ["shell-widgets", "rune-script"] {
+        if ui_toml.contains(forbidden) {
+            violations.push(format!(
+                "crates/shell-ui/Cargo.toml must not depend on `{forbidden}`"
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "widget dual-rune / sandbox isolation violated: {violations:?}"
+    );
+}
+
 

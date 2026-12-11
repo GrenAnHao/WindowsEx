@@ -51,7 +51,10 @@ jobs:
         working-directory: rune-mac-shell
         env:
           CARGO_INCREMENTAL: "0"
-        run: cargo build --release -p shell-app -p tray-tap-dll
+        run: |
+          cargo build --release -p tray-tap-dll
+          $env:RUNE_EMBED_TRAY_TAP_DLL_PATH = (Resolve-Path "target/release/tray_tap.dll").Path
+          cargo build --release -p shell-app
 
       - name: Package release archive and SHA256 checksums
         id: package
@@ -120,8 +123,50 @@ jobs:
             $name = [System.IO.Path]::GetFileName($_)
             "$hash  $name"
           }
+
+          $demoMp4Src = "docs/assets/live/windowsex-$safeVersion-desktop-demo.mp4"
+          if (-not (Test-Path $demoMp4Src)) {
+            $demoMp4Src = Get-ChildItem -Path "docs/assets/live" -Filter "windowsex-*-desktop-demo.mp4" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if ($demoMp4Src -and (Test-Path $demoMp4Src)) {
+            $demoMp4Name = [System.IO.Path]::GetFileName($demoMp4Src)
+            $demoMp4Dst = Join-Path $distRoot $demoMp4Name
+            Copy-Item -Path $demoMp4Src -Destination $demoMp4Dst
+            $demoHash = (Get-FileHash -Path $demoMp4Dst -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines += "$demoHash  $demoMp4Name"
+          }
+
           Set-Content -Path $sumsPath -Value $sumLines -Encoding ascii
-          Write-Output "Packaged $pkgName.zip, WindowsEx-win64.zip, $pkgName.exe, and WindowsEx-win64.exe"
+
+          $notesPath = Join-Path $distRoot "RELEASE_NOTES.md"
+          $notesBody = $null
+          if (Test-Path "CHANGELOG.md") {
+            $clLines = Get-Content -Path "CHANGELOG.md" -Encoding utf8
+            $escapedVer = [regex]::Escape($rawVersion)
+            $startIdx = -1
+            for ($idx = 0; $idx -lt $clLines.Count; $idx++) {
+              if ($clLines[$idx] -match "^## \[$escapedVer\]") {
+                $startIdx = $idx
+                break
+              }
+            }
+            if ($startIdx -ge 0) {
+              $section = [System.Collections.Generic.List[string]]::new()
+              for ($idx = $startIdx + 1; $idx -lt $clLines.Count; $idx++) {
+                if ($clLines[$idx] -match '^## \[') { break }
+                $section.Add($clLines[$idx])
+              }
+              while ($section.Count -gt 0 -and ([string]::IsNullOrWhiteSpace($section[$section.Count - 1]) -or $section[$section.Count - 1].Trim() -eq '---')) {
+                $section.RemoveAt($section.Count - 1)
+              }
+              $notesBody = ($section -join "`n").Trim()
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($notesBody)) {
+            $notesBody = "WindowsEx $rawVersion ($safeVersion) release build for Windows 11 x64.`n`nSee [CHANGELOG.md](CHANGELOG.md) for detailed release notes."
+          }
+          Set-Content -Path $notesPath -Value $notesBody -Encoding utf8
+          Write-Output "Packaged $pkgName.zip, WindowsEx-win64.zip, $pkgName.exe, WindowsEx-win64.exe, and RELEASE_NOTES.md"
 
       - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
@@ -131,14 +176,18 @@ jobs:
             dist/WindowsEx-*.exe
             dist/WindowsEx-*.zip
             dist/SHA256SUMS.txt
-          if-no-files-found: error
+            dist/RELEASE_NOTES.md
+            dist/windowsex-*.mp4
+          if-no-files-found: warn
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: dist/RELEASE_NOTES.md
           generate_release_notes: true
           files: |
             dist/WindowsEx-*.exe
             dist/WindowsEx-*.zip
             dist/SHA256SUMS.txt
+            dist/windowsex-*.mp4

@@ -268,17 +268,17 @@ impl MacTrafficLights {
     }
 
     pub fn on_close<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.on_close = Some(Box::new(move |e: El| e.on_press_tx(f)));
+        self.on_close = Some(Box::new(move |e: El| e.on_press(f)));
         self
     }
 
     pub fn on_minimize<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.on_minimize = Some(Box::new(move |e: El| e.on_press_tx(f)));
+        self.on_minimize = Some(Box::new(move |e: El| e.on_press(f)));
         self
     }
 
     pub fn on_zoom<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.on_zoom = Some(Box::new(move |e: El| e.on_press_tx(f)));
+        self.on_zoom = Some(Box::new(move |e: El| e.on_press(f)));
         self
     }
 

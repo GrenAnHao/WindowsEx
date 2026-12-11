@@ -40,7 +40,7 @@ impl TxActionChain {
 
     pub(super) fn push_press<S: 'static>(&mut self, front: bool, f: impl Fn(&mut S, &mut Tx) + 'static) {
         fn attach_press<S: 'static>(el: El, cbs: Vec<AnyTxCb>) -> El {
-            el.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            el.on_press(move |s: &mut S, tx: &mut Tx| {
                 let any: &mut dyn Any = s;
                 for cb in &cbs {
                     cb(any, tx);

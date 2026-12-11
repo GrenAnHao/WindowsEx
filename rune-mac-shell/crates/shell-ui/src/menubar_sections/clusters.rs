@@ -14,7 +14,8 @@ use crate::tray_strip::{TrayDragPreviewLayout, TrayDragSession, TrayStripGeometr
 
 use super::tray::system_tray_strip;
 use super::trigger_rects::{
-    bind_menubar_popover_trigger, clear_battery_trigger_rect_for, record_trigger_rect_for,
+    bind_headless_menubar_trigger, bind_menubar_popover_trigger, clear_battery_trigger_rect_for,
+    record_trigger_rect_for,
 };
 use super::{palette, scale_color_alpha, split_clock_date_time};
 use super::MENUBAR_CLOCK_DATE_TIME_GAP_DIP;
@@ -117,45 +118,49 @@ fn menubar_label(
 fn build_shell_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
     let shell_active = s.active_trigger == Some(MenuBarTriggerKind::AppleMenu);
     apply_menubar_active_capsule_blur(
-        bind_menubar_popover_trigger(
-            row()
-                .key("menubar-shell-btn")
-                .role("button")
-                .label(theme.strings.menubar_shell_menu)
-                .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-                .px(10.0)
-                .center()
-                .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-                .continuous_corners()
-                .fill(if shell_active {
-                    theme.active_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if shell_active {
-                        theme.active_border
+        bind_headless_menubar_trigger(
+            bind_menubar_popover_trigger(
+                row()
+                    .key("menubar-shell-btn")
+                    .role("button")
+                    .label(theme.strings.menubar_shell_menu)
+                    .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                    .px(10.0)
+                    .center()
+                    .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(if shell_active {
+                        theme.active_bg
                     } else {
                         Color::TRANSPARENT
-                    },
-                )
-                .hover(if shell_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.hover_bg
-                })
-                .press(if shell_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.press_bg
-                })
-                .press_motion(theme.press_motion.0, theme.press_motion.1)
-                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
-                    state.anchors.apple_x = rect[0] + rect[2] * 0.5;
-                    record_trigger_rect_for(state.monitor_id, |r| r.apple = rect);
-                    tx.live_only();
-                }),
+                    })
+                    .border(
+                        1.0,
+                        if shell_active {
+                            theme.active_border
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover(if shell_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.hover_bg
+                    })
+                    .press(if shell_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.press_bg
+                    })
+                    .press_motion(theme.press_motion.0, theme.press_motion.1)
+                    .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
+                        state.anchors.apple_x = rect[0] + rect[2] * 0.5;
+                        record_trigger_rect_for(state.monitor_id, |r| r.apple = rect);
+                        tx.live_only();
+                    }),
+            ),
+            s.headless_direct_triggers,
+            MenuBarTriggerKind::AppleMenu,
         ),
         shell_active,
         theme.reduce_transparency,
@@ -172,55 +177,67 @@ fn build_menubar_text_trigger(
     key: &'static str,
     label: &'static str,
     active: bool,
-    is_workspace: bool,
+    kind: MenuBarTriggerKind,
+    headless_direct: bool,
     theme: &MenuBarClusterTheme,
 ) -> El {
     apply_menubar_active_capsule_blur(
-        bind_menubar_popover_trigger(
-            row()
-                .key(key)
-                .role("button")
-                .label(label)
-                .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-                .px(10.0)
-                .center()
-                .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-                .continuous_corners()
-                .fill(if active {
-                    theme.active_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if active {
-                        theme.active_border
+        bind_headless_menubar_trigger(
+            bind_menubar_popover_trigger(
+                row()
+                    .key(key)
+                    .role("button")
+                    .label(label)
+                    .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                    .px(10.0)
+                    .center()
+                    .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(if active {
+                        theme.active_bg
                     } else {
                         Color::TRANSPARENT
-                    },
-                )
-                .hover(if active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.hover_bg
-                })
-                .press(if active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.press_bg
-                })
-                .press_motion(theme.press_motion.0, theme.press_motion.1)
-                .on_layout_tx(move |state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
-                    let cx = rect[0] + rect[2] * 0.5;
-                    if is_workspace {
-                        state.anchors.workspace_x = cx;
-                        record_trigger_rect_for(state.monitor_id, |r| r.workspace = rect);
+                    })
+                    .border(
+                        1.0,
+                        if active {
+                            theme.active_border
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover(if active {
+                        Color::TRANSPARENT
                     } else {
-                        state.anchors.window_x = cx;
-                        record_trigger_rect_for(state.monitor_id, |r| r.window = rect);
-                    }
-                    tx.live_only();
-                }),
+                        theme.hover_bg
+                    })
+                    .press(if active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.press_bg
+                    })
+                    .press_motion(theme.press_motion.0, theme.press_motion.1)
+                    .on_layout_tx(move |state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
+                        let cx = rect[0] + rect[2] * 0.5;
+                        match kind {
+                            MenuBarTriggerKind::WorkspaceMenu => {
+                                state.anchors.workspace_x = cx;
+                                record_trigger_rect_for(state.monitor_id, |r| r.workspace = rect);
+                            }
+                            MenuBarTriggerKind::Widgets => {
+                                state.anchors.widgets_x = cx;
+                                record_trigger_rect_for(state.monitor_id, |r| r.widgets = rect);
+                            }
+                            _ => {
+                                state.anchors.window_x = cx;
+                                record_trigger_rect_for(state.monitor_id, |r| r.window = rect);
+                            }
+                        }
+                        tx.live_only();
+                    }),
+            ),
+            headless_direct,
+            kind,
         ),
         active,
         theme.reduce_transparency,
@@ -262,14 +279,24 @@ pub(super) fn build_left_cluster(
         "menubar-item-Window",
         theme.strings.menubar_window,
         s.active_trigger == Some(MenuBarTriggerKind::WindowMenu),
-        false,
+        MenuBarTriggerKind::WindowMenu,
+        s.headless_direct_triggers,
         theme,
     );
     let workspace_btn = build_menubar_text_trigger(
         "menubar-item-Workspace",
         theme.strings.menubar_workspace,
         s.active_trigger == Some(MenuBarTriggerKind::WorkspaceMenu),
-        true,
+        MenuBarTriggerKind::WorkspaceMenu,
+        s.headless_direct_triggers,
+        theme,
+    );
+    let widgets_btn = build_menubar_text_trigger(
+        "menubar-item-Widgets",
+        theme.strings.menubar_widgets,
+        s.active_trigger == Some(MenuBarTriggerKind::Widgets),
+        MenuBarTriggerKind::Widgets,
+        s.headless_direct_triggers,
         theme,
     );
 
@@ -295,7 +322,7 @@ pub(super) fn build_left_cluster(
                 .child(app_name),
         );
     }
-    left = left.child(window_btn).child(workspace_btn);
+    left = left.child(window_btn).child(workspace_btn).child(widgets_btn);
 
     let show_title = title_budget >= 48.0
         && !s.active_window_title.trim().is_empty()
@@ -349,62 +376,66 @@ fn build_network_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
         ),
     };
     apply_menubar_active_capsule_blur(
-        bind_menubar_popover_trigger(
-            row()
-                .key("menubar-network")
-                .role("button")
-                .label(theme.strings.menubar_network)
-                .size(26.0, MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-                .center()
-                .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-                .continuous_corners()
-                .fill(if net_active {
-                    theme.active_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if net_active {
-                        theme.active_border
+        bind_headless_menubar_trigger(
+            bind_menubar_popover_trigger(
+                row()
+                    .key("menubar-network")
+                    .role("button")
+                    .label(theme.strings.menubar_network)
+                    .size(26.0, MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                    .center()
+                    .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(if net_active {
+                        theme.active_bg
                     } else {
                         Color::TRANSPARENT
-                    },
-                )
-                .hover(if net_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.hover_bg
-                })
-                .press(if net_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.press_bg
-                })
-                .motion(Spring::NONE)
-                .press_motion(theme.press_motion.0, theme.press_motion.1)
-                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
-                    state.anchors.network_x = rect[0] + rect[2] * 0.5;
-                    record_trigger_rect_for(state.monitor_id, |r| r.network = rect);
-                    tx.live_only();
-                })
-                .on_hover_change(|state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
-                    tx.live_only();
-                    if let Some(ref cb) = state.callbacks.on_network_hover {
-                        if !hovered {
-                            cb(None);
-                        } else if state.active_trigger.is_none() && !state.is_tray_dragging() {
-                            let label = if !state.network_tooltip.trim().is_empty() {
-                                state.network_tooltip.as_str()
-                            } else {
-                                state.locale.strings().menubar_network
-                            };
-                            cb(Some((label, state.anchors.network_x)));
+                    })
+                    .border(
+                        1.0,
+                        if net_active {
+                            theme.active_border
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover(if net_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.hover_bg
+                    })
+                    .press(if net_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.press_bg
+                    })
+                    .motion(Spring::NONE)
+                    .press_motion(theme.press_motion.0, theme.press_motion.1)
+                    .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
+                        state.anchors.network_x = rect[0] + rect[2] * 0.5;
+                        record_trigger_rect_for(state.monitor_id, |r| r.network = rect);
+                        tx.live_only();
+                    })
+                    .on_hover_change(|state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
+                        tx.live_only();
+                        if let Some(ref cb) = state.callbacks.on_network_hover {
+                            if !hovered {
+                                cb(None);
+                            } else if state.active_trigger.is_none() && !state.is_tray_dragging() {
+                                let label = if !state.network_tooltip.trim().is_empty() {
+                                    state.network_tooltip.as_str()
+                                } else {
+                                    state.locale.strings().menubar_network
+                                };
+                                cb(Some((label, state.anchors.network_x)));
+                            }
+                            // Hovering while a MenuBar popover is active (or during a tray drag)
+                            // stays completely silent: no duplicate tooltip AND no spurious hide.
                         }
-                        // Hovering while a MenuBar popover is active (or during a tray drag)
-                        // stays completely silent: no duplicate tooltip AND no spurious hide.
-                    }
-                }),
+                    }),
+            ),
+            s.headless_direct_triggers,
+            MenuBarTriggerKind::Network,
         ),
         net_active,
         theme.reduce_transparency,
@@ -421,45 +452,49 @@ fn build_network_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
 fn build_control_center_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
     let cc_active = s.active_trigger == Some(MenuBarTriggerKind::ControlCenter);
     apply_menubar_active_capsule_blur(
-        bind_menubar_popover_trigger(
-            row()
-                .key("menubar-control-center")
-                .role("button")
-                .label(theme.strings.menubar_control_center)
-                .size(28.0, MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-                .center()
-                .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-                .continuous_corners()
-                .fill(if cc_active {
-                    theme.active_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if cc_active {
-                        theme.active_border
+        bind_headless_menubar_trigger(
+            bind_menubar_popover_trigger(
+                row()
+                    .key("menubar-control-center")
+                    .role("button")
+                    .label(theme.strings.menubar_control_center)
+                    .size(28.0, MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                    .center()
+                    .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(if cc_active {
+                        theme.active_bg
                     } else {
                         Color::TRANSPARENT
-                    },
-                )
-                .hover(if cc_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.hover_bg
-                })
-                .press(if cc_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.press_bg
-                })
-                .motion(Spring::NONE)
-                .press_motion(theme.press_motion.0, theme.press_motion.1)
-                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
-                    state.anchors.control_center_x = rect[0] + rect[2] * 0.5;
-                    record_trigger_rect_for(state.monitor_id, |r| r.control_center = rect);
-                    tx.live_only();
-                }),
+                    })
+                    .border(
+                        1.0,
+                        if cc_active {
+                            theme.active_border
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover(if cc_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.hover_bg
+                    })
+                    .press(if cc_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.press_bg
+                    })
+                    .motion(Spring::NONE)
+                    .press_motion(theme.press_motion.0, theme.press_motion.1)
+                    .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
+                        state.anchors.control_center_x = rect[0] + rect[2] * 0.5;
+                        record_trigger_rect_for(state.monitor_id, |r| r.control_center = rect);
+                        tx.live_only();
+                    }),
+            ),
+            s.headless_direct_triggers,
+            MenuBarTriggerKind::ControlCenter,
         ),
         cc_active,
         theme.reduce_transparency,
@@ -476,6 +511,7 @@ fn battery_indicator(
     percent: u8,
     charging: bool,
     battery_active: bool,
+    headless_direct: bool,
     theme: &MenuBarClusterTheme,
 ) -> El {
     let fill_color = if charging {
@@ -530,47 +566,51 @@ fn battery_indicator(
         .fill(outline_color);
 
     apply_menubar_active_capsule_blur(
-        bind_menubar_popover_trigger(
-            row()
-                .key("menubar-battery")
-                .role("button")
-                .label(theme.strings.menubar_battery)
-                .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-                .px(6.0)
-                .gap(4.0)
-                .center_y()
-                .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-                .continuous_corners()
-                .fill(if battery_active {
-                    theme.active_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if battery_active {
-                        theme.active_border
+        bind_headless_menubar_trigger(
+            bind_menubar_popover_trigger(
+                row()
+                    .key("menubar-battery")
+                    .role("button")
+                    .label(theme.strings.menubar_battery)
+                    .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                    .px(6.0)
+                    .gap(4.0)
+                    .center_y()
+                    .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+                    .continuous_corners()
+                    .fill(if battery_active {
+                        theme.active_bg
                     } else {
                         Color::TRANSPARENT
-                    },
-                )
-                .hover(if battery_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.hover_bg
-                })
-                .press(if battery_active {
-                    Color::TRANSPARENT
-                } else {
-                    theme.press_bg
-                })
-                .motion(Spring::NONE)
-                .press_motion(theme.press_motion.0, theme.press_motion.1)
-                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
-                    state.anchors.battery_x = rect[0] + rect[2] * 0.5;
-                    record_trigger_rect_for(state.monitor_id, |r| r.battery = rect);
-                    tx.live_only();
-                }),
+                    })
+                    .border(
+                        1.0,
+                        if battery_active {
+                            theme.active_border
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover(if battery_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.hover_bg
+                    })
+                    .press(if battery_active {
+                        Color::TRANSPARENT
+                    } else {
+                        theme.press_bg
+                    })
+                    .motion(Spring::NONE)
+                    .press_motion(theme.press_motion.0, theme.press_motion.1)
+                    .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
+                        state.anchors.battery_x = rect[0] + rect[2] * 0.5;
+                        record_trigger_rect_for(state.monitor_id, |r| r.battery = rect);
+                        tx.live_only();
+                    }),
+            ),
+            headless_direct,
+            MenuBarTriggerKind::Battery,
         ),
         battery_active,
         theme.reduce_transparency,
@@ -588,47 +628,51 @@ fn battery_indicator(
 fn build_clock_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
     let clock_active = s.active_trigger == Some(MenuBarTriggerKind::Clock);
     let mut clock_btn = apply_menubar_active_capsule_blur(
-        row()
-            .key("menubar-clock")
-            .role("button")
-            .label(theme.strings.menubar_clock)
-            .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-            .px(9.0)
-            .gap(5.0)
-            .center()
-            .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-            .continuous_corners()
-            .fill(if clock_active {
-                theme.active_bg
-            } else {
-                Color::TRANSPARENT
-            })
-            .border(
-                1.0,
-                if clock_active {
-                    theme.active_border
+        bind_headless_menubar_trigger(
+            row()
+                .key("menubar-clock")
+                .role("button")
+                .label(theme.strings.menubar_clock)
+                .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                .px(9.0)
+                .gap(5.0)
+                .center()
+                .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+                .continuous_corners()
+                .fill(if clock_active {
+                    theme.active_bg
                 } else {
                     Color::TRANSPARENT
-                },
-            )
-            .hover(if clock_active {
-                Color::TRANSPARENT
-            } else {
-                theme.hover_bg
-            })
-            .press(if clock_active {
-                Color::TRANSPARENT
-            } else {
-                theme.press_bg
-            })
-            .motion(Spring::NONE)
-            .press_motion(theme.press_motion.0, theme.press_motion.1)
-            .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
-                state.anchors.clock_x = rect[0] + rect[2] * 0.5;
-                state.clock_rect_dip = rect;
-                record_trigger_rect_for(state.monitor_id, |r| r.clock = rect);
-                tx.live_only();
-            }),
+                })
+                .border(
+                    1.0,
+                    if clock_active {
+                        theme.active_border
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(if clock_active {
+                    Color::TRANSPARENT
+                } else {
+                    theme.hover_bg
+                })
+                .press(if clock_active {
+                    Color::TRANSPARENT
+                } else {
+                    theme.press_bg
+                })
+                .motion(Spring::NONE)
+                .press_motion(theme.press_motion.0, theme.press_motion.1)
+                .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
+                    state.anchors.clock_x = rect[0] + rect[2] * 0.5;
+                    state.clock_rect_dip = rect;
+                    record_trigger_rect_for(state.monitor_id, |r| r.clock = rect);
+                    tx.live_only();
+                }),
+            s.headless_direct_triggers,
+            MenuBarTriggerKind::Clock,
+        ),
         clock_active,
         theme.reduce_transparency,
     );
@@ -742,7 +786,13 @@ pub(super) fn build_right_cluster(
     if let Some(pct) = s.battery_percent {
         let clamped = pct.min(100);
         let battery_active = s.active_trigger == Some(MenuBarTriggerKind::Battery);
-        right = right.child(battery_indicator(clamped, s.is_charging, battery_active, theme));
+        right = right.child(battery_indicator(
+            clamped,
+            s.is_charging,
+            battery_active,
+            s.headless_direct_triggers,
+            theme,
+        ));
     } else {
         clear_battery_trigger_rect_for(s.monitor_id);
     }

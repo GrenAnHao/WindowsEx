@@ -20,10 +20,12 @@ pub(super) use coalescing::{
 };
 
 pub use hooks::{
-    TrayHoverWinEventCallback, dispatch_win_event_for_test, is_foreground_location_dirty,
-    is_window_movesize_active, set_tray_hover_winevent_watch, should_dispatch_tray_hover_winevent,
+    ScreenshotWakeCallback, TrayHoverWinEventCallback, dispatch_win_event_for_test,
+    is_foreground_location_dirty, is_screenshot_overlay_dirty, is_window_movesize_active,
+    set_screenshot_overlay_active_hint, set_screenshot_overlay_wake_callback,
+    set_tray_hover_winevent_watch, should_dispatch_tray_hover_winevent,
     take_external_foreground_zorder_dirty, take_foreground_location_dirty,
-    take_pending_genie_recapture_hwnd,
+    take_pending_genie_recapture_hwnd, take_screenshot_overlay_dirty,
 };
 pub(crate) use hooks::current_process_id_cached;
 #[cfg(test)]

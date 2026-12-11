@@ -1,0 +1,193 @@
+pub fn manifest() {
+    #{
+        id: "clock_calendar",
+        name: "时钟与日程",
+        description: "60 帧平滑扫秒指针表盘、月历视图与独立风格设置",
+        category: "clock",
+        icon: "calendar",
+        accent_rgb: [255, 69, 58],
+        sizes: ["small", "medium", "large", "acc_circular", "acc_corner", "acc_rect", "acc_inline"],
+        permissions: ["time"],
+        allow_domains: [],
+        default_refresh_secs: 60,
+    }
+}
+
+fn format_time_str(hour, minute, use_24h) {
+    let mm_pad = if minute < 10 { `0${minute}` } else { `${minute}` };
+    if use_24h {
+        let hh_pad = if hour < 10 { `0${hour}` } else { `${hour}` };
+        `${hh_pad}:${mm_pad}`
+    } else {
+        let h12 = hour % 12;
+        let disp = if h12 == 0 { 12 } else { h12 };
+        let ampm = if hour < 12 {
+            ::host::i18n::tr("上午", "上午", "AM")
+        } else {
+            ::host::i18n::tr("下午", "下午", "PM")
+        };
+        if ::host::i18n::locale() == "en-US" {
+            `${disp}:${mm_pad} ${ampm}`
+        } else {
+            `${ampm} ${disp}:${mm_pad}`
+        }
+    }
+}
+
+fn format_month_short(month) {
+    if ::host::i18n::locale() != "en-US" {
+        `${month}月`
+    } else if month == 1 { "Jan" }
+    else if month == 2 { "Feb" }
+    else if month == 3 { "Mar" }
+    else if month == 4 { "Apr" }
+    else if month == 5 { "May" }
+    else if month == 6 { "Jun" }
+    else if month == 7 { "Jul" }
+    else if month == 8 { "Aug" }
+    else if month == 9 { "Sep" }
+    else if month == 10 { "Oct" }
+    else if month == 11 { "Nov" }
+    else { "Dec" }
+}
+
+pub fn render(ctx) {
+    let now = ::host::time::now();
+    let dial_style = ::host::config::get("dial_style", "auto");
+    let sweep_mode = ::host::config::get("sweep_mode", "sweep");
+    let use_24h = ::host::config::get_bool("use_24h", true);
+
+    let show_seconds = sweep_mode != "off";
+    let sweep_seconds = sweep_mode == "sweep";
+    let time_str = format_time_str(now.hour, now.minute, use_24h);
+    let clock_opts_small = #{
+        diameter: 128.0,
+        show_seconds: show_seconds,
+        dial_style: `${dial_style}`,
+        sweep_seconds: sweep_seconds,
+        live: true,
+    };
+    let clock_opts_large = #{
+        diameter: 100.0,
+        show_seconds: show_seconds,
+        dial_style: `${dial_style}`,
+        sweep_seconds: sweep_seconds,
+        live: true,
+    };
+
+    if ctx.size == "acc_circular" || ctx.size == "acc_corner" {
+        return ui::tree(
+            ui::glass_bg(),
+            60,
+            0.78,
+            ui::col("cc", 0.0, 4.0, "center", [
+                ui::spacer("sp_t", 0.0),
+                ui::text("wd", `${now.weekday_label}`, "micro", 11.5, #{ role: "critical", bold: true }),
+                ui::text("day", `${now.day}`, "display", 25.0, #{ role: "primary", bold: true, tabular: true }),
+                ui::spacer("sp_b", 0.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "acc_inline" {
+        return ui::tree(
+            ui::glass_bg(),
+            60,
+            0.78,
+            ui::row("il", 6.0, 4.0, "center", [
+                ui::spacer("sl", 8.0),
+                ui::icon("ico", "calendar", 14.0, "critical"),
+                ui::text("t", `${now.weekday_label} ${now.date_label} · ${time_str}`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
+                ui::spacer("sr", 8.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "acc_rect" {
+        return ui::tree(
+            ui::glass_bg(),
+            60,
+            0.80,
+            ui::col("ar", 2.0, 9.0, "stretch", [
+                ui::spacer("sp_t", 0.0),
+                ui::row("ah", 5.0, 0.0, "center", [
+                    ui::icon("ico", "calendar", 12.5, "critical"),
+                    ui::text("wd", `${now.weekday_label} · ${now.date_label}`, "caption", 11.5, #{ role: "critical", bold: true, tabular: true }),
+                ]),
+                ui::text("tm", time_str, "title", 20.0, #{ role: "primary", bold: true, tabular: true }),
+                ui::spacer("sp_b", 0.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "small" {
+        let card_bg = if dial_style == "porcelain" {
+            ui::solid_bg([246, 247, 250])
+        } else if dial_style == "dark" {
+            ui::solid_bg([28, 30, 35])
+        } else {
+            ui::glass_bg()
+        };
+        return ui::tree(
+            card_bg,
+            60,
+            0.85,
+            ui::col("sm", 0.0, 14.0, "center", [
+                ui::spacer("sp_t", 0.0),
+                ui::clock("clk", now.hour, now.minute, now.second, clock_opts_small),
+                ui::spacer("sp_b", 0.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "large" {
+        let yr_lbl = if ctx.locale == "en-US" {
+            `${now.year} · ${now.weekday_label}`
+        } else {
+            `${now.year}年 · ${now.weekday_label}`
+        };
+        let time_prefix = ::host::i18n::tr("当前时间", "目前時間", "Time");
+        return ui::tree(
+            ui::glass_bg(),
+            60,
+            0.88,
+            ui::col("lg", 10.0, 16.0, "stretch", [
+                ui::row("top", 14.0, 0.0, "center", [
+                    ui::clock("clk", now.hour, now.minute, now.second, clock_opts_large),
+                    ui::col("meta", 4.0, 0.0, "start", [
+                        ui::text("wd", yr_lbl, "caption", 12.5, #{ role: "critical", bold: true, tabular: true }),
+                        ui::text("dnum", `${now.date_label}`, "display", 28.0, #{ role: "primary", bold: true, tabular: true }),
+                        ui::text("tm", `${time_prefix} ${time_str}`, "caption", 12.0, #{ role: "secondary", tabular: true }),
+                    ]),
+                ]),
+                ui::divider("div"),
+                ui::calendar_grid("cal", now.year, now.month, now.day, false),
+            ]),
+        );
+    }
+
+    let dial_badge = if sweep_mode == "sweep" {
+        ::host::i18n::tr("60帧扫秒", "60格掃秒", "60Hz")
+    } else if sweep_mode == "tick" {
+        ::host::i18n::tr("跳秒显示", "跳秒顯示", "Tick")
+    } else {
+        ::host::i18n::tr("极简表盘", "極簡錶盤", "Minimal")
+    };
+    let month_short = format_month_short(now.month);
+
+    ui::tree(
+        ui::glass_bg(),
+        60,
+        0.86,
+        ui::row("med", 12.0, 14.0, "stretch", [
+            ui::col("left", 3.0, 0.0, "start", [
+                ui::text("wd", `${now.weekday_label}`, "caption", 12.5, #{ role: "critical", bold: true }),
+                ui::text("dnum", `${now.day}`, "display", 38.0, #{ role: "primary", bold: false, tabular: true }),
+                ui::text("tm", `${month_short} · ${time_str}`, "micro", 11.0, #{ role: "secondary", tabular: true }),
+                ui::spacer("sp_l", 0.0),
+                ui::badge("ev_bg", dial_badge, Some("clock"), "secondary"),
+            ]),
+            ui::calendar_grid("cal", now.year, now.month, now.day, true),
+        ]),
+    )
+}

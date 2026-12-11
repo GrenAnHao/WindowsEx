@@ -8,7 +8,7 @@ exclude = ["vendor/rune"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.1.4"
+version = "0.1.5"
 repository = "https://github.com/GrenAnHao/WindowsEx"
 
 [workspace.dependencies]
@@ -18,6 +18,16 @@ shell-win32 = { path = "crates/shell-win32" }
 shell-compositor = { path = "crates/shell-compositor" }
 shell-ui = { path = "crates/shell-ui" }
 macos-kit = { path = "crates/macos-kit" }
+shell-widget-ir = { path = "crates/shell-widget-ir" }
+shell-widgets = { path = "crates/shell-widgets" }
+
+# Serialization & sandboxed script runtime dependencies (strictly decoupled from UI vendor/rune).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rune-script = { package = "rune", version = "0.14", default-features = false, features = ["alloc", "std", "workspace", "emit", "capture-io"] }
+rune-script-modules = { package = "rune-modules", version = "0.14", default-features = false, features = ["json", "toml", "base64", "rand"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
+notify = { version = "8", default-features = false }
 
 # Vendored Rune crate (`anomalyco/rune` branch `dev`, zero local patches).
 rune = { path = "vendor/rune/crates/rune" }

@@ -280,3 +280,60 @@ pub(in crate::tray) fn publish_tray_anchor_rect(
     }
     state.seq = seq;
 }
+
+/// Temporarily clears `RTPR` SHM entries while running `f` (e.g. a direct Explorer
+/// `Shell_NotifyIconGetRect` probe), restoring the cached entries on drop including on panic.
+pub(in crate::tray) fn with_tap_rect_answers_suspended<T>(f: impl FnOnce() -> T) -> T {
+    let Some(publisher_lock) = OnceLock::get(&RECT_PUBLISHER) else {
+        return f();
+    };
+    let Ok(mut state) = publisher_lock.lock() else {
+        return f();
+    };
+    struct RestoreGuard<'a> {
+        state: std::sync::MutexGuard<'a, TapRectPublisher>,
+        cleared: bool,
+    }
+    impl Drop for RestoreGuard<'_> {
+        fn drop(&mut self) {
+            if !self.cleared {
+                return;
+            }
+            let mut seq = self.state.seq;
+            let snapshot = self.state.entries.clone();
+            if let Some(table_ptr) = self
+                .state
+                .shm
+                .as_ref()
+                .map(OwnedRectShm::as_table_mut_ptr)
+                .filter(|p| !p.is_null())
+            {
+                // SAFETY: `table_ptr` points to the process-owned `RTPR` mapping serialized by `RECT_PUBLISHER`.
+                unsafe {
+                    write_rect_table_seqlock(table_ptr, &mut seq, &snapshot);
+                }
+                self.state.seq = seq;
+            }
+        }
+    }
+
+    let cleared = if !state.entries.is_empty()
+        && let Some(table_ptr) = state
+            .shm
+            .as_ref()
+            .map(OwnedRectShm::as_table_mut_ptr)
+            .filter(|p| !p.is_null())
+    {
+        let mut seq = state.seq;
+        // SAFETY: `table_ptr` points to the process-owned `RTPR` mapping serialized by `RECT_PUBLISHER`.
+        unsafe {
+            write_rect_table_seqlock(table_ptr, &mut seq, &[]);
+        }
+        state.seq = seq;
+        true
+    } else {
+        false
+    };
+    let _guard = RestoreGuard { state, cleared };
+    f()
+}

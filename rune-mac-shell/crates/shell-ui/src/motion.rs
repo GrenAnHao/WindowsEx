@@ -98,6 +98,30 @@ pub const SPRING_WINDOW_FAN_OPEN: Spring = Spring::new(0.26, 0.06);
 /// Multi-window dock fan single-card hover lift spring (`T = 0.16s`, `zeta = 1.00`, critically damped).
 pub const SPRING_WINDOW_FAN_LIFT: Spring = Spring::new(0.16, 0.0);
 
+/// Desktop widget slot-grid alignment spring (`T = 0.24s`, subtle crisp settle).
+pub const SPRING_WIDGET_GRID_SNAP: Spring = Spring::new(0.24, 0.10);
+
+/// Desktop widget Smart Stack vertical page-flip spring (`T = 0.28s`, tactile flip bounce).
+pub const SPRING_WIDGET_STACK_FLIP: Spring = Spring::new(0.28, 0.14);
+
+/// Desktop widget Smart Stack dual-layer relay transition spring (`T = 0.30s`, subtle settle).
+pub const SPRING_WIDGET_STACK_RELAY: Spring = Spring::new(0.30, 0.06);
+
+/// Apple-style visual Edit Stack carousel vertical scroll spring (`T = 0.26s`, gentle settle).
+pub const SPRING_STACK_EDITOR_CAROUSEL: Spring = Spring::new(0.26, 0.08);
+
+/// Desktop widget Smart Stack drag-to-merge halo & lift spring (`T = 0.20s`, `bounce = 0.12`).
+pub const SPRING_WIDGET_MERGE_HALO: Spring = Spring::new(0.20, 0.12);
+
+/// Desktop widget Smart Stack hover indicator reveal & auto-hide spring (`T = 0.18s`, critically damped).
+pub const SPRING_WIDGET_DOTS_REVEAL: Spring = Spring::new(0.18, 0.0);
+
+/// Desktop widget smooth gauge / ring metric value transition spring (`T = 0.24s`, critically damped).
+pub const SPRING_WIDGET_VALUE_SMOOTH: Spring = Spring::new(0.24, 0.0);
+
+/// Desktop widget subtle hover elevation & scale spring (`T = 0.14s`, critically damped).
+pub const SPRING_WIDGET_HOVER_SCALE: Spring = Spring::new(0.14, 0.0);
+
 /// Instant horizontal MenuBar hover-to-switch transition (`0.00s`).
 pub const TRANSITION_MENU_HOVER_SWITCH: Spring = Spring::NONE;
 

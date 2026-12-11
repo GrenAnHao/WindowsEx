@@ -81,6 +81,11 @@ pub enum BusEvent {
     ConfigUpdated(StageManagerConfig),
     DockAppClick { monitor: String, app_key: String, alt_held: bool },
     DockStashActiveApp { monitor: String, app_key: String },
+    OverlayYieldChanged {
+        screenshot_yielded: bool,
+        non_topmost_target_hwnd: Option<isize>,
+        fullscreen_monitor_rects: Vec<(i32, i32, i32, i32)>,
+    },
     Shutdown,
 }
 
@@ -90,6 +95,7 @@ pub struct LockFreeShellBus {
     wgc_dirty_bits: AtomicU64,
     stage_enabled: AtomicBool,
     wgc_drag_paused: AtomicBool,
+    screenshot_yielded: AtomicBool,
     shutdown: AtomicBool,
     tx: Sender<BusEvent>,
     rx: Receiver<BusEvent>,
@@ -115,6 +121,7 @@ impl LockFreeShellBus {
             wgc_dirty_bits: AtomicU64::new(0),
             stage_enabled: AtomicBool::new(false),
             wgc_drag_paused: AtomicBool::new(false),
+            screenshot_yielded: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             tx,
             rx,
@@ -193,6 +200,19 @@ impl LockFreeShellBus {
     #[inline]
     pub fn is_wgc_drag_paused(&self) -> bool {
         self.wgc_drag_paused.load(Ordering::Acquire)
+    }
+
+    /// Updates lock-free screenshot overlay yield state read wait-free by sidebar `wnd_proc`.
+    #[inline]
+    pub fn set_screenshot_yielded(&self, yielded: bool) {
+        self.screenshot_yielded.store(yielded, Ordering::Release);
+    }
+
+    /// Returns `true` while Stage Manager overlays must yield Z-order and mouse hit-testing
+    /// below an active fullscreen screenshot overlay.
+    #[inline]
+    pub fn is_screenshot_yielded(&self) -> bool {
+        self.screenshot_yielded.load(Ordering::Acquire)
     }
 
     /// Atomically drains all pending dirty WGC slot bits on `T4`.

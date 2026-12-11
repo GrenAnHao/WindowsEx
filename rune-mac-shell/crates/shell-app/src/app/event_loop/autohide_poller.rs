@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use shell_compositor::{is_alt_key_down, is_any_mouse_button_down, sync_cursor_screen_point};
 use shell_ui::{MotionConfig, compute_dock_pill_bounds_for_layout_with_metrics};
 use shell_win32::interaction::compute_cursor_velocity_dip_per_sec;
-use shell_win32::{ComGuard, DockMigrationController, is_window_movesize_active};
+use shell_win32::{
+    ComGuard, DockMigrationController, is_window_movesize_active, set_screenshot_overlay_active_hint,
+    set_screenshot_overlay_wake_callback,
+};
 
 use crate::apps_launcher::AppsLauncherController;
 use crate::layout::ShellWindowLayout;
@@ -29,6 +32,7 @@ use super::fullscreen_peek::{
     PrimaryMenubarFsCtx, PrimaryMenubarFsState, SecondaryMenubarsFsCtx,
     tick_primary_menubar_fullscreen, tick_secondary_menubars_fullscreen,
 };
+use super::screenshot_yield::ScreenshotYieldController;
 use super::window_ecology::WindowEcologyState;
 use super::window_fan_hover::{WindowFanTickCtx, tick_window_fan_hover};
 
@@ -57,7 +61,9 @@ struct PollerLoopState {
     ecology: WindowEcologyState,
     mb_fs: PrimaryMenubarFsState,
     dock_state: DockAutohideState,
+    was_cursor_hitting_widgets: bool,
     migration_ctrl: DockMigrationController,
+    screenshot_yield: ScreenshotYieldController,
 }
 
 struct CursorMotionFrame {
@@ -126,8 +132,15 @@ fn run_autohide_poller_loop(svc: PollerServices) {
         ecology: WindowEcologyState::new(),
         mb_fs: PrimaryMenubarFsState::new(),
         dock_state: DockAutohideState::new(),
+        was_cursor_hitting_widgets: false,
         migration_ctrl: DockMigrationController::new(svc.runtime.active_dock_monitor()),
+        screenshot_yield: ScreenshotYieldController::new(),
     };
+
+    let rt_screenshot_wake = Arc::clone(&svc.runtime);
+    set_screenshot_overlay_wake_callback(Some(Arc::new(move || {
+        rt_screenshot_wake.notify_autohide_poller();
+    })));
 
     while !svc.stop_flag.load(Ordering::Acquire) {
         let now_ms = state.started_at.elapsed().as_millis() as u64;
@@ -146,6 +159,28 @@ fn run_autohide_poller_loop(svc: PollerServices) {
             &svc.menubar_compositor,
         );
         let cursor_moved = frame.cursor_opt != state.last_cursor;
+        let screenshot_yield_active = state.screenshot_yield.tick(
+            &svc.runtime,
+            &svc.popovers,
+            now_ms,
+            discrete_due,
+            cursor_moved,
+            dirty,
+            &state.ecology.cached_fs_monitors,
+        );
+        if screenshot_yield_active {
+            sync_desktop_widgets_click_through(
+                &mut state.was_cursor_hitting_widgets,
+                &svc.runtime,
+                frame.cursor_opt,
+                frame.mouse_button_down,
+                true,
+            );
+            state.last_cursor = frame.cursor_opt;
+            svc.runtime
+                .wait_autohide_poller_tick(Duration::from_millis(CURSOR_ACTIVE_TICK_MS));
+            continue;
+        }
         let immersive_hidden = state.ecology.update_topmost_and_immersive(
             &svc.runtime,
             now_ms,
@@ -220,6 +255,13 @@ fn run_autohide_poller_loop(svc: PollerServices) {
                 apps_launcher: &svc.apps_launcher,
             },
         );
+        sync_desktop_widgets_click_through(
+            &mut state.was_cursor_hitting_widgets,
+            &svc.runtime,
+            frame.cursor_opt,
+            frame.mouse_button_down,
+            false,
+        );
 
         let sec_active = tick_secondary_menubars_fullscreen(SecondaryMenubarsFsCtx {
             now_ms,
@@ -265,6 +307,7 @@ fn run_autohide_poller_loop(svc: PollerServices) {
             || any_active_motion
             || dock_res.dock_drag_active
             || dock_res.dock_hold_visible
+            || (state.was_cursor_hitting_widgets && frame.mouse_button_down)
             || fan_hover_active
             || pending_mm_reconcile
             || state.ecology.cached_primary_fs
@@ -277,6 +320,41 @@ fn run_autohide_poller_loop(svc: PollerServices) {
         svc.runtime
             .wait_autohide_poller_tick(Duration::from_millis(sleep_ms));
     }
+
+    set_screenshot_overlay_wake_callback(None);
+    set_screenshot_overlay_active_hint(false);
+    shell_compositor::set_shell_overlay_screenshot_yielded(false);
+    svc.runtime.set_screenshot_yield_active(false);
+}
+
+fn sync_desktop_widgets_click_through(
+    was_hitting: &mut bool,
+    runtime: &ShellRuntime,
+    cursor_opt: Option<(i32, i32)>,
+    mouse_button_down: bool,
+    force_click_through: bool,
+) {
+    let Some(wake) = runtime.desktop_widgets_surface_wake() else {
+        return;
+    };
+    let hitting = wake.sync_click_through_from_live_cursor(
+        cursor_opt,
+        mouse_button_down,
+        force_click_through,
+    );
+    if *was_hitting && !hitting
+        && let Some(handle) = runtime.desktop_widgets_handle()
+    {
+        handle.update_if(|st, tx| {
+            if st.clear_pointer_hover() {
+                tx.wake_after(Duration::ZERO);
+                true
+            } else {
+                false
+            }
+        });
+    }
+    *was_hitting = hitting;
 }
 
 fn poll_display_change_burst(

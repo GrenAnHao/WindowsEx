@@ -8,7 +8,7 @@ fn spec_menubar_dual_mode_gesture_fsm() {
     let mut fsm = MenuBarGestureFsm::new();
     assert_eq!(fsm.state(), &MenuBarGestureState::Closed);
 
-    // Mode 1: press & release in title < 400ms -> OpenSticky; hover adjacent switches menu.
+    // Mode 1: press & release in title < 400ms -> OpenSticky; moving across titles does NOT auto-switch.
     assert_eq!(
         fsm.handle(MenuBarGestureEvent::PointerDownOnTitle {
             title_idx: 0,
@@ -36,13 +36,29 @@ fn spec_menubar_dual_mode_gesture_fsm() {
             over_title: Some(1),
             over_popover_item: None
         }),
-        MenuBarGestureAction::SwitchMenu { title_idx: 1 }
+        MenuBarGestureAction::None
     );
     assert_eq!(
         fsm.state(),
         &MenuBarGestureState::OpenSticky {
-            active_title_idx: 1
+            active_title_idx: 0
         }
+    );
+    // Explicit click on another title switches cleanly.
+    assert_eq!(
+        fsm.handle(MenuBarGestureEvent::PointerDownOnTitle {
+            title_idx: 1,
+            now_ms: 350
+        }),
+        MenuBarGestureAction::SwitchMenu { title_idx: 1 }
+    );
+    assert_eq!(
+        fsm.handle(MenuBarGestureEvent::PointerUp {
+            now_ms: 380,
+            inside_original_title: true,
+            over_popover_item: None
+        }),
+        MenuBarGestureAction::EnterSticky { title_idx: 1 }
     );
     // Re-clicking active sticky title closes menu cleanly.
     assert_eq!(

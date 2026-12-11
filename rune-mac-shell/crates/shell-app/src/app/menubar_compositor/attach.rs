@@ -254,7 +254,6 @@ fn handle_menubar_mouse_down(
 
 fn handle_menubar_drag_move(
     ctx: &MenuBarEventCtx<'_>,
-    mb_ctx: PopoverMonitorContext,
     screen_x: i32,
     screen_y: i32,
 ) {
@@ -274,24 +273,7 @@ fn handle_menubar_drag_move(
         pop_hwnd,
         &pop_card_rects,
     ) {
-        MenuDragTarget::MenuBar { client_dip, .. } => {
-            let fsm_opt = hit_test_trigger_for_monitor(
-                ctx.eff_mon_id,
-                ctx.is_primary,
-                client_dip.0,
-                client_dip.1,
-            )
-            .and_then(menubar_trigger_to_session);
-            if let Some((ui_trig, fsm_t)) = fsm_opt
-                && matches!(
-                    ctx.rt.handle_menu_session(MenuSessionEvent::MoveOverMenuBarTrigger {
-                        trigger: Some(fsm_t),
-                    }),
-                    MenuSessionAction::SwitchPopover { .. }
-                )
-            {
-                switch_menubar_menu_in_place_on_monitor(ui_trig, Some(mb_ctx), ctx.rt, ctx.pop);
-            }
+        MenuDragTarget::MenuBar { .. } => {
             ctx.rt.popover_handle.update(|st, _| {
                 let _ = st.set_drag_hover_point(None);
             });
@@ -323,8 +305,6 @@ fn handle_menubar_drag_move(
 
 fn handle_menubar_mouse_move(
     ctx: &MenuBarEventCtx<'_>,
-    client_x: i32,
-    client_y: i32,
     screen_x: i32,
     screen_y: i32,
     left_button_down: bool,
@@ -335,26 +315,8 @@ fn handle_menubar_mouse_move(
         ctx.is_primary,
         ctx.eff_scale,
     );
-    let mb_ctx = ctx.current_menubar_ctx();
     if left_button_down {
-        handle_menubar_drag_move(ctx, mb_ctx, screen_x, screen_y);
-    } else if ctx.rt.active_menu_session_trigger().is_some()
-        && ctx.rt.menu_session_active_drag().is_none()
-    {
-        let x_dip = client_x as f32 / ctx.eff_scale;
-        let y_dip = client_y as f32 / ctx.eff_scale;
-        if let Some((ui_trig, fsm_t)) =
-            hit_test_trigger_for_monitor(ctx.eff_mon_id, ctx.is_primary, x_dip, y_dip)
-                .and_then(menubar_trigger_to_session)
-            && matches!(
-                ctx.rt.handle_menu_session(MenuSessionEvent::MoveOverMenuBarTrigger {
-                    trigger: Some(fsm_t),
-                }),
-                MenuSessionAction::SwitchPopover { .. }
-            )
-        {
-            switch_menubar_menu_in_place_on_monitor(ui_trig, Some(mb_ctx), ctx.rt, ctx.pop);
-        }
+        handle_menubar_drag_move(ctx, screen_x, screen_y);
     }
 }
 
@@ -572,20 +534,11 @@ fn build_menubar_surface_event_hook(deps: EventHookDeps) -> MenuSurfaceEventHook
                 ..
             } => handle_menubar_mouse_down(&ctx, msg, client_x, client_y, modifiers.alt),
             MenuSurfaceEvent::MouseMove {
-                client_x,
-                client_y,
                 screen_x,
                 screen_y,
                 left_button_down,
                 ..
-            } => handle_menubar_mouse_move(
-                &ctx,
-                client_x,
-                client_y,
-                screen_x,
-                screen_y,
-                left_button_down,
-            ),
+            } => handle_menubar_mouse_move(&ctx, screen_x, screen_y, left_button_down),
             MenuSurfaceEvent::MouseUp {
                 msg: 0x0202,
                 screen_x,

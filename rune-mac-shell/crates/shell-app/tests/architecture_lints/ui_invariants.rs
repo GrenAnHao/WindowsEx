@@ -6,6 +6,7 @@ use crate::*;
 fn redline_bento_card_border_scoped_to_control_center() {
     let crates_dir = workspace_crates_dir();
     let colors_rs = crates_dir.join("shell-ui").join("src").join("colors.rs");
+    let colors_dir = crates_dir.join("shell-ui").join("src").join("colors");
     let lib_rs = crates_dir.join("shell-ui").join("src").join("lib.rs");
     let cc_main = crates_dir.join("shell-ui").join("src").join("popover").join("control_center.rs");
     let cc_sheets = crates_dir
@@ -18,7 +19,7 @@ fn redline_bento_card_border_scoped_to_control_center() {
     collect_prod_rs_files(&crates_dir, &mut files);
     let mut violations = Vec::new();
     for path in files {
-        if path == colors_rs || path == lib_rs || path == cc_main || path == cc_sheets {
+        if path == colors_rs || path.starts_with(&colors_dir) || path == lib_rs || path == cc_main || path == cc_sheets {
             continue;
         }
         let prod = strip_comments_and_inline_tests(
@@ -246,7 +247,7 @@ fn redline_shell_ui_views_ratchet_inline_srgb_rgba_and_spring_literals() {
             &fs::read_to_string(path).expect("read shell-ui production .rs"),
         );
 
-        if rel != "colors.rs" {
+        if rel != "colors.rs" && !rel.starts_with("colors/") {
             let count = prod.matches("srgb_rgba(").count();
             let cap = srgb_caps
                 .iter()

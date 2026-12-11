@@ -258,7 +258,7 @@ fn build_dock_interactive_icon(
         let app_id_sec = item.app_id.clone();
         interactive_icon = interactive_icon
             .hit()
-            .on_press_tx(move |state: &mut DockState, _tx: &mut Tx| {
+            .on_press(move |state: &mut DockState, _tx: &mut Tx| {
                 if state.is_dragging() || state.take_suppressed_click() {
                     return;
                 }

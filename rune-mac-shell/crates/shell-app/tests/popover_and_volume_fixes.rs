@@ -21,6 +21,9 @@ mod popovers;
 #[path = "../src/spotlight.rs"]
 mod spotlight;
 #[allow(dead_code)]
+#[path = "../src/widgets/mod.rs"]
+mod widgets;
+#[allow(dead_code)]
 #[path = "../src/state/mod.rs"]
 mod state;
 #[allow(dead_code)]
@@ -440,13 +443,19 @@ fn desktop_focus_opens_window_and_workspace_menus_disabled_and_plain_clock_never
         }
     );
 
-    // 3. Hover/switch to `Workspace` menu while Desktop is focused: opens cleanly with enabled items!
+    // 3. Hovering/dragging onto `Workspace` does NOT auto-switch; explicit click switches cleanly!
     let ws_trig = MenuBarPopoverTrigger::WorkspaceMenu {
         anchor_x_dip: 210.0,
     };
     assert_eq!(
         rt.handle_menu_session(MenuSessionEvent::MoveOverMenuBarTrigger {
             trigger: Some(MenuSessionTrigger::Workspace),
+        }),
+        MenuSessionAction::NoOp
+    );
+    assert_eq!(
+        rt.handle_menu_session(MenuSessionEvent::PressMenuBarTrigger {
+            trigger: MenuSessionTrigger::Workspace,
         }),
         MenuSessionAction::SwitchPopover {
             trigger: MenuSessionTrigger::Workspace
@@ -607,6 +616,7 @@ fn menubar_click_open_shadow_overlap_release_fast_dblclk_close_and_reopen() {
             MenuBarTriggerKind::AppleMenu => MenuSessionTrigger::Apple,
             MenuBarTriggerKind::WindowMenu => MenuSessionTrigger::Window,
             MenuBarTriggerKind::WorkspaceMenu => MenuSessionTrigger::Workspace,
+            MenuBarTriggerKind::Widgets => MenuSessionTrigger::Widgets,
             MenuBarTriggerKind::Network => MenuSessionTrigger::Network,
             MenuBarTriggerKind::Battery => MenuSessionTrigger::Battery,
             MenuBarTriggerKind::ControlCenter => MenuSessionTrigger::ControlCenter,
@@ -642,6 +652,7 @@ fn menubar_click_open_shadow_overlap_release_fast_dblclk_close_and_reopen() {
                         MenuBarTriggerKind::AppleMenu => MenuSessionTrigger::Apple,
                         MenuBarTriggerKind::WindowMenu => MenuSessionTrigger::Window,
                         MenuBarTriggerKind::WorkspaceMenu => MenuSessionTrigger::Workspace,
+                        MenuBarTriggerKind::Widgets => MenuSessionTrigger::Widgets,
                         MenuBarTriggerKind::Network => MenuSessionTrigger::Network,
                         MenuBarTriggerKind::Battery => MenuSessionTrigger::Battery,
                         MenuBarTriggerKind::ControlCenter => MenuSessionTrigger::ControlCenter,

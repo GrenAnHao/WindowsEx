@@ -1,0 +1,518 @@
+use std::collections::HashMap;
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use rune_script::runtime::{Object, VmError, VmResult};
+use rune_script::{ContextError, Module, ToValue};
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::DefaultConnector;
+
+use crate::host::context::{HostExecSlot, current_exec_ctx};
+
+const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+const HTTP_TIMEOUT_SECS: u64 = 8;
+
+/// Checks IPv4/IPv6 against SSRF deny ranges (loopback, RFC1918, link-local, CGNAT, ULA,
+/// unspecified, multicast, and IPv4-mapped IPv6).
+pub fn is_ssrf_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_v4(mapped);
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ipv6_ula(v6)
+                || is_ipv6_link_local(v6)
+        }
+    }
+}
+
+fn is_blocked_v4(ip: Ipv4Addr) -> bool {
+    let oct = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || oct[0] == 0
+        || (oct[0] == 100 && (64..=127).contains(&oct[1]))
+        || (oct[0] == 192 && oct[1] == 0 && (oct[2] == 0 || oct[2] == 2))
+}
+
+fn is_hard_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_v4(mapped);
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ipv6_link_local(v6)
+        }
+    }
+}
+
+#[inline]
+fn is_ipv6_ula(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xfe00) == 0xfc00
+}
+
+#[inline]
+fn is_ipv6_link_local(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xffc0) == 0xfe80
+}
+
+fn parse_proxy_authority(raw: &str) -> Option<(String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let uri: Uri = with_scheme.parse().ok()?;
+    let auth = uri.authority()?;
+    let host = auth.host().trim_matches(['[', ']']).to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let port = auth.port_u16().unwrap_or(match uri.scheme_str() {
+        Some("https") => 443,
+        Some("socks5" | "socks5h") => 1080,
+        _ => 80,
+    });
+    Some((host, port))
+}
+
+fn resolve_env_proxy_authority() -> Option<(String, u16)> {
+    for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+        if let Ok(val) = std::env::var(var)
+            && let Some(parsed) = parse_proxy_authority(&val)
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+/// Custom `ureq` resolver rejecting any hostname whose resolved IPs include blocked private/local ranges.
+#[derive(Clone, Debug, Default)]
+pub struct SsrfSafeResolver {
+    proxy_authority: Option<(String, u16)>,
+}
+
+impl SsrfSafeResolver {
+    /// Builds a resolver aware of any explicit `HTTPS_PROXY`/`ALL_PROXY` tunnel endpoint.
+    pub fn from_env() -> Self {
+        Self {
+            proxy_authority: resolve_env_proxy_authority(),
+        }
+    }
+
+    fn is_configured_proxy(&self, uri: &Uri) -> bool {
+        let Some((proxy_host, proxy_port)) = &self.proxy_authority else {
+            return false;
+        };
+        let Some(auth) = uri.authority() else {
+            return false;
+        };
+        let host = auth.host().trim_matches(['[', ']']).to_ascii_lowercase();
+        let port = auth.port_u16().unwrap_or(match uri.scheme_str() {
+            Some("https") => 443,
+            _ => 80,
+        });
+        host == *proxy_host && port == *proxy_port
+    }
+}
+
+impl Resolver for SsrfSafeResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let Some(scheme) = uri.scheme() else {
+            return Err(ureq::Error::HostNotFound);
+        };
+        let Some(authority) = uri.authority() else {
+            return Err(ureq::Error::HostNotFound);
+        };
+        let allow_proxy = self.is_configured_proxy(uri)
+            && matches!(scheme.as_str(), "http" | "https");
+        if !allow_proxy && scheme.as_str() != "https" {
+            return Err(ureq::Error::HostNotFound);
+        }
+        let Some(host_port) = DefaultResolver::host_and_port(scheme, authority) else {
+            return Err(ureq::Error::HostNotFound);
+        };
+        let addrs: Vec<SocketAddr> = host_port.to_socket_addrs()?.collect();
+        if addrs.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        let family = config.ip_family();
+        let mut out = self.empty();
+        if allow_proxy {
+            for addr in family.keep_wanted(addrs.into_iter()) {
+                if out.len() < 16 {
+                    out.push(addr);
+                }
+            }
+        } else {
+            if addrs.iter().any(|addr| is_hard_blocked_ip(addr.ip())) {
+                return Err(ureq::Error::HostNotFound);
+            }
+            let safe = addrs.into_iter().filter(|addr| !is_ssrf_blocked_ip(addr.ip()));
+            for addr in family.keep_wanted(safe) {
+                if out.len() < 16 {
+                    out.push(addr);
+                }
+            }
+        }
+        if out.is_empty() {
+            Err(ureq::Error::HostNotFound)
+        } else {
+            Ok(out)
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SwrEntry {
+    body_json: String,
+    fetched_at: Instant,
+    last_error: Option<String>,
+}
+
+struct FetchJob {
+    url: String,
+    instance_id: u64,
+}
+
+/// Single-thread non-blocking Stale-While-Revalidate (SWR) HTTPS JSON cache & fetcher.
+pub struct SwrNetService {
+    cache: Arc<RwLock<HashMap<String, SwrEntry>>>,
+    in_flight: Arc<Mutex<HashMap<String, Instant>>>,
+    tx: Option<mpsc::SyncSender<FetchJob>>,
+    shutdown: Arc<AtomicBool>,
+    join_handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Default for SwrNetService {
+    fn default() -> Self {
+        Self::new_headless()
+    }
+}
+
+impl SwrNetService {
+    /// Creates a cache-only SWR service with no background thread (used for unit tests/offline audit).
+    pub fn new_headless() -> Self {
+        Self {
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            tx: None,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            join_handle: Mutex::new(None),
+        }
+    }
+
+    /// Starts the dedicated `widget-net-io` worker thread notifying `on_complete(instance_id)`.
+    pub fn start(on_complete: Arc<dyn Fn(u64) + Send + Sync>) -> Self {
+        let cache = Arc::new(RwLock::new(HashMap::new()));
+        let in_flight = Arc::new(Mutex::new(HashMap::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::sync_channel::<FetchJob>(64);
+
+        let cache_w = Arc::clone(&cache);
+        let inflight_w = Arc::clone(&in_flight);
+        let stop_w = Arc::clone(&shutdown);
+        let join_handle = thread::Builder::new()
+            .name("widget-net-io".to_string())
+            .spawn(move || run_net_worker(rx, stop_w, cache_w, inflight_w, on_complete))
+            .ok();
+
+        Self {
+            cache,
+            in_flight,
+            tx: Some(tx),
+            shutdown,
+            join_handle: Mutex::new(join_handle),
+        }
+    }
+
+    /// Returns `true` when backed by a live `widget-net-io` background worker thread.
+    pub fn is_live(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// Seeds a deterministic cached JSON entry for offline audits and unit tests.
+    pub fn seed_cache_entry(&self, url: &str, json_body: &str, age_secs: u64) {
+        if let Ok(mut map) = self.cache.write() {
+            let fetched_at = Instant::now()
+                .checked_sub(Duration::from_secs(age_secs))
+                .unwrap_or_else(Instant::now);
+            map.insert(
+                url.to_string(),
+                SwrEntry {
+                    body_json: json_body.to_string(),
+                    fetched_at,
+                    last_error: None,
+                },
+            );
+        }
+    }
+
+    /// Validates HTTPS URL + `allow_domains` and performs instant non-blocking SWR cache lookup.
+    pub fn get_json_cached(
+        &self,
+        url: &str,
+        ttl_secs: u64,
+        allow_domains: &[String],
+    ) -> (String, Option<String>, Option<String>) {
+        if let Err(reason) = validate_fetch_url(url, allow_domains) {
+            return ("error".to_string(), None, Some(reason));
+        }
+
+        let ttl = Duration::from_secs(ttl_secs.max(5));
+        let now = Instant::now();
+        let cached = self.cache.read().ok().and_then(|m| m.get(url).cloned());
+        match cached {
+            Some(entry) if now.duration_since(entry.fetched_at) <= ttl => (
+                "fresh".to_string(),
+                Some(entry.body_json),
+                entry.last_error,
+            ),
+            Some(entry) => {
+                self.enqueue_refresh(url, 0);
+                (
+                    "stale".to_string(),
+                    Some(entry.body_json),
+                    entry.last_error,
+                )
+            }
+            None => {
+                self.enqueue_refresh(url, 0);
+                ("loading".to_string(), None, None)
+            }
+        }
+    }
+
+    /// Non-blocking SWR variant recording the triggering widget `instance_id` for wakeup.
+    pub fn get_json_for_instance(
+        &self,
+        instance_id: u64,
+        url: &str,
+        ttl_secs: u64,
+        allow_domains: &[String],
+    ) -> (String, Option<String>, Option<String>) {
+        if let Err(reason) = validate_fetch_url(url, allow_domains) {
+            return ("error".to_string(), None, Some(reason));
+        }
+
+        let ttl = Duration::from_secs(ttl_secs.max(5));
+        let now = Instant::now();
+        let cached = self.cache.read().ok().and_then(|m| m.get(url).cloned());
+        match cached {
+            Some(entry) if now.duration_since(entry.fetched_at) <= ttl => (
+                "fresh".to_string(),
+                Some(entry.body_json),
+                entry.last_error,
+            ),
+            Some(entry) => {
+                self.enqueue_refresh(url, instance_id);
+                (
+                    "stale".to_string(),
+                    Some(entry.body_json),
+                    entry.last_error,
+                )
+            }
+            None => {
+                self.enqueue_refresh(url, instance_id);
+                ("loading".to_string(), None, None)
+            }
+        }
+    }
+
+    fn enqueue_refresh(&self, url: &str, instance_id: u64) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        if let Ok(mut inflight) = self.in_flight.lock() {
+            if let Some(started) = inflight.get(url)
+                && started.elapsed() < Duration::from_secs(12)
+            {
+                return;
+            }
+            inflight.insert(url.to_string(), Instant::now());
+        }
+        let _ = tx.try_send(FetchJob {
+            url: url.to_string(),
+            instance_id,
+        });
+    }
+
+    /// Stops `widget-net-io` cleanly during shutdown.
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.join_handle.lock()
+            && let Some(join_handle) = guard.take()
+        {
+            let _ = join_handle.join();
+        }
+    }
+}
+
+impl Drop for SwrNetService {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Validates HTTPS scheme, non-IP hostname, and `allow_domains` membership.
+pub fn validate_fetch_url(raw_url: &str, allow_domains: &[String]) -> Result<(), String> {
+    let uri: Uri = raw_url
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid URI `{raw_url}`"))?;
+    if uri.scheme_str() != Some("https") {
+        return Err("only https:// URLs are allowed".to_string());
+    }
+    let Some(host) = uri.host() else {
+        return Err("URL missing host".to_string());
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower.parse::<IpAddr>().is_ok() || lower == "localhost" {
+        return Err(format!("raw IP or localhost forbidden: `{lower}`"));
+    }
+    if !allow_domains.iter().any(|allowed| allowed == &lower) {
+        return Err(format!("domain `{lower}` not in manifest.allow_domains"));
+    }
+    Ok(())
+}
+
+/// Constructs a hardened `ureq::Agent` enforcing HTTPS-only, platform TLS verification,
+/// zero redirects, global timeout, and SSRF IP deny resolution.
+pub(crate) fn build_ssrf_safe_agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let cfg = Config::builder()
+        .https_only(true)
+        .tls_config(tls)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)))
+        .build();
+    ureq::Agent::with_parts(cfg, DefaultConnector::default(), SsrfSafeResolver::from_env())
+}
+
+fn run_net_worker(
+    rx: mpsc::Receiver<FetchJob>,
+    shutdown: Arc<AtomicBool>,
+    cache: Arc<RwLock<HashMap<String, SwrEntry>>>,
+    in_flight: Arc<Mutex<HashMap<String, Instant>>>,
+    on_complete: Arc<dyn Fn(u64) + Send + Sync>,
+) {
+    let agent = build_ssrf_safe_agent();
+
+    while !shutdown.load(Ordering::Acquire) {
+        let Ok(job) = rx.recv_timeout(Duration::from_millis(200)) else {
+            continue;
+        };
+        let outcome = execute_https_json_fetch(&agent, &job.url);
+        if let Ok(mut map) = cache.write() {
+            match outcome {
+                Ok(body_json) => {
+                    map.insert(
+                        job.url.clone(),
+                        SwrEntry {
+                            body_json,
+                            fetched_at: Instant::now(),
+                            last_error: None,
+                        },
+                    );
+                }
+                Err(err_msg) => {
+                    map.entry(job.url.clone())
+                        .and_modify(|e| {
+                            e.last_error = Some(err_msg.clone());
+                            e.fetched_at = Instant::now();
+                        })
+                        .or_insert(SwrEntry {
+                            body_json: String::new(),
+                            fetched_at: Instant::now(),
+                            last_error: Some(err_msg),
+                        });
+                }
+            }
+        }
+        if let Ok(mut inflight) = in_flight.lock() {
+            inflight.remove(&job.url);
+        }
+        on_complete(job.instance_id);
+    }
+}
+
+pub(crate) fn execute_https_json_fetch(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("HTTPS fetch error: {e}"))?;
+    let mut reader = resp.into_body().into_reader().take((MAX_RESPONSE_BYTES + 1) as u64);
+    let mut buf = Vec::with_capacity(8192);
+    reader
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("response read error: {e}"))?;
+    if buf.len() > MAX_RESPONSE_BYTES {
+        return Err(format!("response exceeded {MAX_RESPONSE_BYTES} byte limit"));
+    }
+    let text = String::from_utf8(buf).map_err(|_| "response was not UTF-8".to_string())?;
+    serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|e| format!("invalid JSON payload: {e}"))?;
+    Ok(text)
+}
+
+/// Installs `::host::net::get_json_cached(url, ttl_secs)` returning non-blocking SWR metadata.
+pub fn install_net_module(
+    ctx: &mut rune_script::Context,
+    exec_slot: HostExecSlot,
+) -> Result<(), ContextError> {
+    let mut m = Module::with_crate_item("host", ["net"])?;
+    m.function("get_json_cached", move |url: &str, ttl_secs: i64| -> VmResult<Object> {
+        let Some(host) = current_exec_ctx(&exec_slot) else {
+            return VmResult::Ok(Object::new());
+        };
+        if let Err(err) = host.require_permission("net.http") {
+            return VmResult::Err(VmError::panic(err));
+        }
+        let (status, body, err) = host.net_service.get_json_for_instance(
+            host.instance_id,
+            url,
+            ttl_secs.max(5) as u64,
+            &host.manifest.allow_domains,
+        );
+        let mut obj = Object::new();
+        let _ = obj.insert("status".try_into().unwrap(), status.as_str().to_value().unwrap());
+        let data_str = body.unwrap_or_default();
+        let _ = obj.insert("data_json".try_into().unwrap(), data_str.as_str().to_value().unwrap());
+        let err_str = err.unwrap_or_default();
+        let _ = obj.insert("error".try_into().unwrap(), err_str.as_str().to_value().unwrap());
+        VmResult::Ok(obj)
+    })
+    .build()?;
+    ctx.install(m)
+}

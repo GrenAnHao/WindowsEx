@@ -309,7 +309,7 @@ impl HomeIndicatorHost {
         let rt_weak = Arc::downgrade(runtime);
         let win_rect = next_geom.window_rect_px;
         let win_spec = WindowSpec::from_app(format!("home_indicator_{hmon:x}"), app)
-            .configured_options(shell_overlay_window_options(
+            .options(shell_overlay_window_options(
                 (win_rect.left, win_rect.top),
                 Some((
                     win_rect.width().max(1) as u32,

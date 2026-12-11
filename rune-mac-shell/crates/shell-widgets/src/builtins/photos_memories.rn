@@ -1,0 +1,183 @@
+pub fn manifest() {
+    #{
+        id: "photos_memories",
+        name: "精选回忆",
+        description: "沉浸光影影集，支持指定本地照片目录轮播或精选渐变主题",
+        category: "photos",
+        icon: "photo",
+        accent_rgb: [191, 90, 242],
+        sizes: ["small", "medium", "large"],
+        permissions: ["storage.kv", "photos.folder", "time"],
+        allow_domains: [],
+        default_refresh_secs: 180,
+    }
+}
+
+fn read_idx() {
+    match ::host::storage::get_str("mem_idx") {
+        Some(v) => {
+            let started = false;
+            let acc = 0;
+            for ch in v.chars() {
+                if ch >= '0' && ch <= '9' {
+                    started = true;
+                    let d = match ch {
+                        '0' => 0, '1' => 1, '2' => 2, '3' => 3, '4' => 4,
+                        '5' => 5, '6' => 6, '7' => 7, '8' => 8, _ => 9,
+                    };
+                    acc = acc * 10 + d;
+                } else if started {
+                    break;
+                }
+            }
+            if started { acc % 10000 } else { 0 }
+        }
+        None => 0,
+    }
+}
+
+fn base_idx_for_theme(theme) {
+    if theme == "alpine" {
+        1
+    } else if theme == "forest" {
+        2
+    } else if theme == "midnight" {
+        3
+    } else {
+        0
+    }
+}
+
+pub fn on_action(_ctx, slot_id) {
+    if slot_id == "next_memory" {
+        let next = (read_idx() + 1) % 10000;
+        ::host::storage::set_str("mem_idx", `${next}`);
+    } else if slot_id == "prev_memory" {
+        let prev = (read_idx() + 9999) % 10000;
+        ::host::storage::set_str("mem_idx", `${prev}`);
+    }
+}
+
+pub fn render(ctx) {
+    let cfg_theme = ::host::config::get("theme", "sunset");
+    let cfg_caption = ::host::config::get("caption", "");
+    let show_caption = ::host::config::get_bool("show_caption", true);
+    let interval_secs = ::host::config::get_int("interval_secs", 180);
+    let offset = read_idx();
+    let photos = ::host::photos::list();
+
+    let is_small = ctx.size == "small";
+    let is_large = ctx.size == "large";
+    let pad = if is_large { 16.0 } else { 14.0 };
+    let header_tag = if is_small {
+        ::host::i18n::tr("影集", "相簿", "Photos")
+    } else {
+        ::host::i18n::tr("本地影集", "本機相簿", "Local Photos")
+    };
+    let next_lbl = if is_small { "" } else { ::host::i18n::tr("下一张", "下一張", "Next") };
+
+    if photos.len() > 0 {
+        let total = photos.len();
+        let auto_slot = if interval_secs > 0 {
+            let now = ::host::time::now();
+            (now.unix_secs / interval_secs) % total
+        } else {
+            0
+        };
+        let pick = (auto_slot + offset) % total;
+        let item = photos[pick];
+        let bg = ui::local_photo_bg(item.path, cfg_theme, 0.48);
+        let refresh = if interval_secs > 0 {
+            if interval_secs < 15 { 15 } else { interval_secs }
+        } else {
+            300
+        };
+        let ttl = if cfg_caption.len() > 0 && offset == 0 {
+            cfg_caption
+        } else {
+            item.title
+        };
+        let sub = `${item.date} · ${pick + 1}/${total}`;
+
+        let rows = [
+            ui::row("top", 6.0, 0.0, "center", [
+                ui::icon("ico", "photo", 15.0, "on_color"),
+                ui::text("tag", header_tag, "caption", 12.0, #{ role: "on_color", bold: true }),
+                ui::spacer("sp", 4.0),
+                ui::button("nxt", next_lbl, "next_memory", "on_color", "arrow.clockwise"),
+            ]),
+            ui::spacer("mid", 0.0),
+        ];
+        if show_caption {
+            rows.push(ui::text("ttl", ttl, "title", if is_large { 20.0 } else { 16.0 }, #{ role: "on_color", bold: true, max_lines: 1 }));
+            rows.push(ui::text("sub", sub, "caption", 11.5, #{ role: "on_color", max_lines: 1 }));
+        }
+        return ui::tree(bg, refresh, 0.78, ui::col("root", 4.0, pad, "start", rows));
+    }
+
+    let idx = (base_idx_for_theme(cfg_theme) + offset) % 4;
+    let bg = if idx == 0 {
+        ui::photo_bg("sunset", 0.36)
+    } else if idx == 1 {
+        ui::photo_bg("alpine", 0.36)
+    } else if idx == 2 {
+        ui::photo_bg("forest", 0.36)
+    } else {
+        ui::gradient([28, 34, 68], [14, 18, 34], 155.0)
+    };
+
+    let default_title = if idx == 0 {
+        ::host::i18n::tr("黄浦江日落", "黃浦江日落", "Bund Sunset")
+    } else if idx == 1 {
+        ::host::i18n::tr("雪山初霁", "雪山初霽", "Alpine Dawn")
+    } else if idx == 2 {
+        ::host::i18n::tr("林间晨光", "林間晨光", "Forest Mist")
+    } else {
+        ::host::i18n::tr("极夜星穹", "極夜星穹", "Aurora Sky")
+    };
+    let title = if offset == 0 && cfg_caption.len() > 0 {
+        cfg_caption
+    } else {
+        default_title
+    };
+
+    let subtitle = if idx == 0 {
+        ::host::i18n::tr("2026年秋 · 上海外滩", "2026年秋 · 上海外灘", "Autumn 2026 · The Bund")
+    } else if idx == 1 {
+        ::host::i18n::tr("2025年冬 · 阿尔卑斯", "2025年冬 · 阿爾卑斯", "Winter 2025 · Alps")
+    } else if idx == 2 {
+        ::host::i18n::tr("2026年夏 · 静谧森境", "2026年夏 · 靜謐森境", "Summer 2026 · Woods")
+    } else {
+        ::host::i18n::tr("2026年冬 · 北纬极光", "2026年冬 · 北緯極光", "Winter 2026 · North")
+    };
+
+    let fb_header_tag = if is_small {
+        ::host::i18n::tr("精选", "精選", "Featured")
+    } else {
+        ::host::i18n::tr("回忆精选", "回憶精選", "Memories")
+    };
+    let sub_text = if is_small {
+        if idx == 0 { ::host::i18n::tr("上海外滩 · 秋", "上海外灘 · 秋", "The Bund · Fall") }
+        else if idx == 1 { ::host::i18n::tr("阿尔卑斯 · 冬", "阿爾卑斯 · 冬", "Alps · Winter") }
+        else if idx == 2 { ::host::i18n::tr("静谧森境 · 夏", "靜謐森境 · 夏", "Woods · Summer") }
+        else { ::host::i18n::tr("极夜星穹 · 冬", "極夜星穹 · 冬", "Aurora · Winter") }
+    } else {
+        subtitle
+    };
+
+    let fb_rows = [
+        ui::row("top", 6.0, 0.0, "center", [
+            ui::icon("ico", "photo", 15.0, "on_color"),
+            ui::text("tag", fb_header_tag, "caption", 12.0, #{ role: "on_color", bold: true }),
+            ui::spacer("sp", 4.0),
+            ui::button("nxt", next_lbl, "next_memory", "on_color", "arrow.clockwise"),
+        ]),
+        ui::spacer("mid", 0.0),
+    ];
+    if show_caption {
+        fb_rows.push(ui::text("ttl", title, "title", if is_large { 22.0 } else { 18.0 }, #{ role: "on_color", bold: true, max_lines: 2 }));
+        fb_rows.push(ui::text("sub", sub_text, "caption", 12.0, "on_color"));
+    }
+
+    ui::tree(bg, 180, 0.72, ui::col("root", 6.0, pad, "start", fb_rows))
+}

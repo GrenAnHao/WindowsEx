@@ -1,0 +1,16 @@
+[package]
+name = "shell-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sandboxed crates.io Rune 0.14 desktop widget runtime with single-thread wake scheduler, SWR HTTPS networking, hot-reload, and Dev Mode diagnostics."
+
+[dependencies]
+notify = { workspace = true }
+rune-script = { workspace = true }
+rune-script-modules = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+shell-widget-ir = { workspace = true }
+ureq = { workspace = true }

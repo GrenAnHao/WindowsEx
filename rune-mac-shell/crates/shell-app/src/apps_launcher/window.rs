@@ -99,6 +99,7 @@ impl AppsLauncherController {
         self.hwnd = hwnd;
         self.self_weak = Some(Arc::downgrade(self_arc));
         runtime.register_own_hwnd(hwnd);
+        runtime.set_apps_launcher_hwnd(hwnd);
 
         if let Err(err) = configure_spotlight_window(hwnd) {
             eprintln!("[shell-app] AppsLauncher configure_spotlight_window failed: {err}");
@@ -169,6 +170,7 @@ impl AppsLauncherController {
         self.hwnd = 0;
         self.window_handle = None;
         if old_hwnd != 0 {
+            runtime.set_apps_launcher_hwnd(0);
             runtime.unregister_own_hwnd(old_hwnd);
         }
     }

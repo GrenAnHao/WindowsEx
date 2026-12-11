@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use rune::AppHandle;
 use shell_compositor::InteractiveHitRegions;
@@ -25,7 +25,8 @@ use super::motion::{
 use super::types::{
     DockAttentionState, DockClickGuardState, DockDragRuntimeState, DockSurfaceMetricsState,
     HomeIndicatorRuntimeState, MonitorTrackingState, MotionRuntimeState, RuntimeCoreCallbacks,
-    RuntimeCoreFlags, ShellRuntime, WindowFanRuntimeState, WorkareaRuntimeState,
+    RuntimeCoreFlags, ShellRuntime, WidgetRuntimeSummary, WindowFanRuntimeState,
+    WorkareaRuntimeState,
 };
 
 /// Maps a [`UiLocale`] from `shell-ui` to its corresponding [`SystemLocale`] in `shell-win32`.
@@ -390,6 +391,10 @@ impl ShellRuntime {
             click_guards: DockClickGuardState::default(),
             core_flags: RuntimeCoreFlags::new(initial_locale, cfg.tray_proxy_on_demand),
             home_indicator: HomeIndicatorRuntimeState::default(),
+            widget_summary: RwLock::new(WidgetRuntimeSummary::default()),
+            desktop_widgets_ctrl: Mutex::new(None),
+            desktop_widgets_surface_wake: OnceLock::new(),
+            desktop_widgets_handle: OnceLock::new(),
         }
     }
 

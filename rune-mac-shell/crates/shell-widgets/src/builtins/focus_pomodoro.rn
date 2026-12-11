@@ -1,0 +1,225 @@
+pub fn manifest() {
+    #{
+        id: "focus_pomodoro",
+        name: "番茄专注",
+        description: "每秒实时倒计时、专注/休息切换与自定义时长",
+        category: "productivity",
+        icon: "timer",
+        accent_rgb: [255, 149, 0],
+        sizes: ["small", "medium", "acc_circular"],
+        permissions: ["storage.kv", "time"],
+        allow_domains: [],
+        default_refresh_secs: 15,
+    }
+}
+
+fn read_kv_int(key, fallback) {
+    match ::host::storage::get_str(key) {
+        Some(v) => {
+            let started = false;
+            let acc = 0;
+            for ch in v.chars() {
+                if ch >= '0' && ch <= '9' {
+                    started = true;
+                    let d = match ch {
+                        '0' => 0, '1' => 1, '2' => 2, '3' => 3, '4' => 4,
+                        '5' => 5, '6' => 6, '7' => 7, '8' => 8, _ => 9,
+                    };
+                    acc = acc * 10 + d;
+                } else if started {
+                    break;
+                }
+            }
+            if started { acc } else { fallback }
+        }
+        None => fallback,
+    }
+}
+
+fn is_break_phase() {
+    match ::host::storage::get_str("phase") {
+        Some(v) => v == "break",
+        None => false,
+    }
+}
+
+fn phase_total_secs() {
+    let focus_m = ::host::config::get_int("focus_mins", 25);
+    if focus_m < 5 { focus_m = 5; }
+    if focus_m > 120 { focus_m = 120; }
+    let break_m = ::host::config::get_int("break_mins", 5);
+    if break_m < 1 { break_m = 1; }
+    if break_m > 60 { break_m = 60; }
+    if is_break_phase() { break_m * 60 } else { focus_m * 60 }
+}
+
+pub fn on_action(_ctx, slot_id) {
+    let now = ::host::time::now();
+    let total_secs = phase_total_secs();
+    let running = read_kv_int("running", 0) != 0;
+    let touched = read_kv_int("touched", 0) != 0;
+
+    if slot_id == "toggle_timer" {
+        if running {
+            let end_u = read_kv_int("end_unix", 0);
+            let rem = if end_u > now.unix_secs { end_u - now.unix_secs } else { 0 };
+            ::host::storage::set_str("running", "0");
+            ::host::storage::set_str("touched", "1");
+            ::host::storage::set_str("rem_secs", `${rem}`);
+        } else {
+            let cur = if touched { read_kv_int("rem_secs", total_secs) } else { total_secs };
+            if cur <= 0 { cur = total_secs; }
+            let end_u = now.unix_secs + cur;
+            ::host::storage::set_str("running", "1");
+            ::host::storage::set_str("touched", "1");
+            ::host::storage::set_str("rem_secs", `${cur}`);
+            ::host::storage::set_str("end_unix", `${end_u}`);
+        }
+    } else if slot_id == "reset_timer" {
+        ::host::storage::set_str("running", "0");
+        ::host::storage::set_str("touched", "0");
+        ::host::storage::set_str("end_unix", "0");
+        ::host::storage::set_str("rem_secs", `${total_secs}`);
+    } else if slot_id == "switch_phase" {
+        let next_phase = if is_break_phase() { "focus" } else { "break" };
+        ::host::storage::set_str("phase", next_phase);
+        ::host::storage::set_str("running", "0");
+        ::host::storage::set_str("touched", "0");
+        ::host::storage::set_str("end_unix", "0");
+    }
+}
+
+pub fn render(ctx) {
+    let now = ::host::time::now();
+    let break_mode = is_break_phase();
+    let total_secs = phase_total_secs();
+    let running = read_kv_int("running", 0) != 0;
+    let touched = read_kv_int("touched", 0) != 0;
+
+    let secs = if running {
+        let end_u = read_kv_int("end_unix", 0);
+        if end_u > 0 {
+            let diff = end_u - now.unix_secs;
+            if diff > 0 { diff } else { 0 }
+        } else {
+            read_kv_int("rem_secs", total_secs)
+        }
+    } else if touched {
+        read_kv_int("rem_secs", total_secs)
+    } else {
+        total_secs
+    };
+
+    if secs > total_secs { secs = total_secs; }
+    let mins = secs / 60;
+    let rem_s = secs % 60;
+    let s_pad = if rem_s < 10 { `0${rem_s}` } else { `${rem_s}` };
+    let clock_str = `${mins}:${s_pad}`;
+    let progress = if total_secs > 0 { (secs as f64) / (total_secs as f64) } else { 0.0 };
+    let next_refresh = if running && secs > 0 { 1 } else { 15 };
+    let role_color = if break_mode { "positive" } else { "warning" };
+    let phase_name = if break_mode {
+        ::host::i18n::tr("休息", "休息", "Break")
+    } else {
+        ::host::i18n::tr("专注", "專注", "Focus")
+    };
+
+    if ctx.size == "acc_circular" {
+        return ui::tree(
+            ui::glass_bg(),
+            next_refresh,
+            0.76,
+            ui::col("ac", 0.0, 4.0, "center", [
+                ui::spacer("sp_t", 0.0),
+                ui::ring("pr", progress, 62.0, `${role_color}`, #{ stroke: 5.5, center_label: `${mins}m`, center_icon: "timer" }),
+                ui::spacer("sp_b", 0.0),
+            ]),
+        );
+    }
+
+    let action_label = if running {
+        ::host::i18n::tr("暂停", "暫停", "Pause")
+    } else {
+        ::host::i18n::tr("开始", "開始", "Start")
+    };
+    let reset_label = ::host::i18n::tr("重置", "重置", "Reset");
+    let action_icon = if running { "pause.fill" } else { "play.fill" };
+
+    if ctx.size == "small" {
+        return ui::tree(
+            ui::glass_bg(),
+            next_refresh,
+            0.80,
+            ui::col("sm", 6.0, 14.0, "center", [
+                ui::spacer("sp_t", 0.0),
+                ui::ring("rng", progress, 78.0, `${role_color}`, #{ stroke: 7.0, center_label: clock_str }),
+                ui::spacer("sp_b", 0.0),
+                ui::row("btns", 6.0, 0.0, "center", [
+                    ui::button("go", action_label, "toggle_timer", `${role_color}`, #{ symbol: action_icon, min_h: 30.0 }),
+                    ui::button("rst", "", "reset_timer", "secondary", #{ symbol: "arrow.clockwise", min_h: 30.0, pill: true }),
+                ]),
+            ]),
+        );
+    }
+
+    let sub_txt = if running {
+        if secs == 0 {
+            if ctx.locale == "en-US" {
+                `${phase_name} complete · Tap Reset`
+            } else {
+                ::host::i18n::tr(`${phase_name}已完成，可重置下一轮`, `${phase_name}已完成，可重置下一輪`, "")
+            }
+        } else if ctx.locale == "en-US" {
+            `${phase_name} active · Live 1s tick`
+        } else {
+            ::host::i18n::tr(`${phase_name}计时中 · 每秒实时刷新`, `${phase_name}計時中 · 每秒即時刷新`, "")
+        }
+    } else if touched {
+        if ctx.locale == "en-US" {
+            `${phase_name} paused · Tap Start`
+        } else {
+            ::host::i18n::tr(`${phase_name}已暂停 · 点击继续`, `${phase_name}已暫停 · 點擊繼續`, "")
+        }
+    } else if ctx.locale == "en-US" {
+        `${phase_name} ${total_secs / 60} min · Ready`
+    } else {
+        ::host::i18n::tr(
+            `本轮${phase_name} ${total_secs / 60} 分钟 · 准备就绪`,
+            `本輪${phase_name} ${total_secs / 60} 分鐘 · 準備就緒`,
+            "",
+        )
+    };
+    let header_ttl = if ctx.locale == "en-US" {
+        `${phase_name} Timer`
+    } else {
+        ::host::i18n::tr(`番茄${phase_name}`, `番茄${phase_name}`, "")
+    };
+    let switch_lbl = if break_mode {
+        ::host::i18n::tr("专注", "專注", "Focus")
+    } else {
+        ::host::i18n::tr("休息", "休息", "Break")
+    };
+
+    ui::tree(
+        ui::glass_bg(),
+        next_refresh,
+        0.82,
+        ui::row("med", 14.0, 14.0, "center", [
+            ui::ring("rng", progress, 88.0, `${role_color}`, #{ stroke: 7.5, center_label: clock_str }),
+            ui::col("info", 8.0, 0.0, "start", [
+                ui::spacer("sp_it", 0.0),
+                ui::row("hdr", 6.0, 0.0, "center", [
+                    ui::icon("ico", "timer", 14.0, `${role_color}`),
+                    ui::text("ttl", header_ttl, "headline", 14.0, #{ role: "primary", bold: true }),
+                ]),
+                ui::text("sub", sub_txt, "caption", 11.5, "secondary"),
+                ui::row("btns", 5.0, 0.0, "center", [
+                    ui::button("go", action_label, "toggle_timer", `${role_color}`, #{ symbol: action_icon, min_h: 30.0 }),
+                    ui::button("rst", reset_label, "reset_timer", "secondary", #{ symbol: "arrow.clockwise", min_h: 30.0 }),
+                    ui::button("ph", switch_lbl, "switch_phase", "secondary", #{ symbol: "sparkles", min_h: 30.0 }),
+                ]),
+                ui::spacer("sp_ib", 0.0),
+            ]),
+        ]),
+    )
+}

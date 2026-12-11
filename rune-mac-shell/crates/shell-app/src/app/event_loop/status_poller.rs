@@ -55,6 +55,21 @@ pub(crate) fn spawn_status_and_media_poller(
                     crate::popovers::kickoff_battery_popover_refresh(&runtime, &popovers);
                 }
 
+                if let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(&runtime) {
+                    crate::widgets::DesktopWidgetsController::push_telemetry_from_background(
+                        &ctrl_arc,
+                        &runtime,
+                    );
+                }
+                let widget_summary = runtime.widget_summary_snapshot();
+                if widget_summary.show_desktop_widgets && widget_summary.has_visible_desktop_widgets {
+                    let dw_hwnd = runtime.desktop_widgets_hwnd();
+                    if dw_hwnd != 0 && shell_compositor::is_desktop_widgets_buried_or_hidden(dw_hwnd)
+                    {
+                        let _ = shell_compositor::post_desktop_widgets_zorder_sync(dw_hwnd);
+                    }
+                }
+
                 // Action Center toasts & Dock unread badges are event-driven via `WpnEvent`
                 // (0 Hz idle polling; no periodic `wpndatabase.db` polling loop).
 

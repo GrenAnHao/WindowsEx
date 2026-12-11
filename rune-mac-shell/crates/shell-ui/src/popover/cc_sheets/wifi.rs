@@ -231,7 +231,7 @@ fn render_wifi_network_row(
         })
         .hover(p.hover_bg)
         .hit()
-        .on_press_tx(move |state: &mut PopoverState, tx: &mut Tx| {
+        .on_press(move |state: &mut PopoverState, tx: &mut Tx| {
             if is_connected {
                 return;
             }

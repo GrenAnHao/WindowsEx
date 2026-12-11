@@ -5,14 +5,16 @@ use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
-    ShowWindow,
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_NOTOPMOST,
+    HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowPos, ShowWindow,
 };
 
 use crate::backdrop::{BackdropRegion, HostBackdropController};
 use crate::hit_test::RectPx;
-use crate::window_style::{configure_hud_overlay_window, validate_hwnd};
+use crate::window_style::{
+    configure_hud_overlay_window, is_shell_overlay_screenshot_yielded, validate_hwnd,
+};
 use crate::{CompositorError, Result};
 
 use super::placement::{
@@ -48,10 +50,15 @@ pub fn show_popover_window(
     // SAFETY: `hwnd_win` is validated via `IsWindow`. `SWP_NOACTIVATE` guarantees the popover
     // never steals focus from the user's foreground application.
     crate::window_style::record_set_window_pos(hwnd);
+    let z_insert = if is_shell_overlay_screenshot_yielded() {
+        HWND_NOTOPMOST
+    } else {
+        HWND_TOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd_win,
-            Some(HWND_TOPMOST),
+            Some(z_insert),
             rect_px.left,
             rect_px.top,
             w_px,
@@ -98,10 +105,15 @@ pub fn show_popover_window_with_margin(
     // SAFETY: `hwnd_win` is validated via `IsWindow`. `SWP_NOACTIVATE` guarantees the popover
     // never steals focus from the user's foreground application.
     crate::window_style::record_set_window_pos(hwnd);
+    let z_insert = if is_shell_overlay_screenshot_yielded() {
+        HWND_NOTOPMOST
+    } else {
+        HWND_TOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd_win,
-            Some(HWND_TOPMOST),
+            Some(z_insert),
             outer_window_rect_px.left,
             outer_window_rect_px.top,
             w_px,
@@ -161,10 +173,15 @@ pub fn show_popover_window_with_regions(
     // SAFETY: `hwnd_win` is validated via `IsWindow`. `SWP_NOACTIVATE` guarantees the popover
     // never steals focus from the user's foreground application.
     crate::window_style::record_set_window_pos(hwnd);
+    let z_insert = if is_shell_overlay_screenshot_yielded() {
+        HWND_NOTOPMOST
+    } else {
+        HWND_TOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd_win,
-            Some(HWND_TOPMOST),
+            Some(z_insert),
             outer_window_rect_px.left,
             outer_window_rect_px.top,
             w_px,
@@ -211,10 +228,15 @@ pub fn show_spotlight_window(
     // SAFETY: `hwnd_win` is validated via `IsWindow`. Intentionally omits `SWP_NOACTIVATE` so
     // Spotlight receives immediate keyboard focus.
     crate::window_style::record_set_window_pos(hwnd);
+    let z_insert = if is_shell_overlay_screenshot_yielded() {
+        HWND_NOTOPMOST
+    } else {
+        HWND_TOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd_win,
-            Some(HWND_TOPMOST),
+            Some(z_insert),
             rect_px.left,
             rect_px.top,
             w_px,
@@ -264,10 +286,15 @@ pub fn show_spotlight_window_with_margin(
     // SAFETY: `hwnd_win` is validated via `IsWindow`. Intentionally omits `SWP_NOACTIVATE` so
     // Spotlight receives immediate keyboard focus.
     crate::window_style::record_set_window_pos(hwnd);
+    let z_insert = if is_shell_overlay_screenshot_yielded() {
+        HWND_NOTOPMOST
+    } else {
+        HWND_TOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd_win,
-            Some(HWND_TOPMOST),
+            Some(z_insert),
             outer_window_rect_px.left,
             outer_window_rect_px.top,
             w_px,

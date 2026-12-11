@@ -25,8 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::bus::{BusEvent, LockFreeShellBus, SeamBarrierSnapshot, rect_phys_to_dip};
 use super::cloak::{
-    ActiveFlightController, WindowCloakTable, cloak_window_zero_flicker,
-    reveal_incoming_group_atomically,
+    ActiveFlightController, WindowCloakTable, reveal_incoming_group_atomically,
 };
 use super::drag_overlay::StageDragVisualState;
 use super::filter::enumerate_stage_windows;
@@ -38,7 +37,8 @@ use super::overlay_wnd::{OverlayHostSet, StageSidebarWindow};
 use super::process_watch::ProcessExitWatcher;
 use super::drag_freeze::poll_external_drag_sample;
 use super::service_events::{
-    apply_effects, handle_bus_event, prune_dead_windows, register_record_bookkeeping,
+    apply_effects, cloak_and_freeze_if_minimized, handle_bus_event, prune_dead_windows,
+    register_record_bookkeeping,
 };
 use super::service_render::{
     any_spring_active, render_all_monitors, sync_wgc_tiers, tick_springs,
@@ -100,6 +100,7 @@ pub struct StageManagerHandle {
     pub(super) managed_hwnds: Arc<ArcSwap<HashSet<isize>>>,
     pub(super) hwnd_to_monitor: Arc<ArcSwap<HashMap<isize, String>>>,
     pub(super) shell_anchors: Arc<[AtomicIsize; 3]>,
+    pub(super) desktop_widgets_hwnd: Arc<AtomicIsize>,
 }
 
 impl StageManagerHandle {
@@ -190,6 +191,32 @@ impl StageManagerHandle {
         self.shell_anchors[2].store(popover, Ordering::Release);
     }
 
+    pub fn set_desktop_widgets_hwnd(&self, hwnd: isize) {
+        self.desktop_widgets_hwnd.store(hwnd, Ordering::Release);
+    }
+
+    /// Asynchronously asks desktop widgets to verify Z-order after wallpaper clicks or Stage Manager reveal-desktop.
+    pub fn notify_desktop_revealed(&self) {
+        let hwnd = self.desktop_widgets_hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            let _ = shell_compositor::post_desktop_widgets_zorder_sync(hwnd);
+        }
+    }
+
+    pub fn set_overlay_yield_state(
+        &self,
+        screenshot_yielded: bool,
+        non_topmost_target_hwnd: Option<isize>,
+        fullscreen_monitor_rects: Vec<(i32, i32, i32, i32)>,
+    ) {
+        self.bus.set_screenshot_yielded(screenshot_yielded);
+        self.bus.post(BusEvent::OverlayYieldChanged {
+            screenshot_yielded,
+            non_topmost_target_hwnd,
+            fullscreen_monitor_rects,
+        });
+    }
+
     #[inline]
     pub(super) fn shell_anchors(&self) -> [isize; 3] {
         [
@@ -222,6 +249,7 @@ impl StageManagerService {
         let managed_hwnds = Arc::new(ArcSwap::from_pointee(HashSet::new()));
         let hwnd_to_monitor = Arc::new(ArcSwap::from_pointee(HashMap::new()));
         let shell_anchors = Arc::new([AtomicIsize::new(0), AtomicIsize::new(0), AtomicIsize::new(0)]);
+        let desktop_widgets_hwnd = Arc::new(AtomicIsize::new(0));
 
         let handle = StageManagerHandle {
             bus: Arc::clone(&bus),
@@ -232,6 +260,7 @@ impl StageManagerService {
             managed_hwnds,
             hwnd_to_monitor,
             shell_anchors,
+            desktop_widgets_hwnd,
         };
         let t4_handle = handle.clone();
         let t4_join = thread::Builder::new()
@@ -286,6 +315,9 @@ pub(super) struct OrchestratorState {
     pub(super) last_liveness_sweep_at: Instant,
     pub(super) dismiss_popovers: Option<DismissPopoversFn>,
     pub(super) dirty_monitors: HashSet<String>,
+    pub(super) screenshot_yielded: bool,
+    pub(super) screenshot_non_topmost_target: Option<isize>,
+    pub(super) fullscreen_monitor_rects: Vec<(i32, i32, i32, i32)>,
     pub(super) wal: Option<WatchdogShmGuard>,
     pub(super) _icon_worker: StaIconWorker,
     pub(super) _winevent_guard: WinEventPumpGuard,
@@ -355,6 +387,9 @@ fn run_t4_orchestrator(
         last_liveness_sweep_at: Instant::now(),
         dismiss_popovers,
         dirty_monitors: HashSet::new(),
+        screenshot_yielded: false,
+        screenshot_non_topmost_target: None,
+        fullscreen_monitor_rects: Vec::new(),
         wal,
         _icon_worker: icon_worker,
         _winevent_guard: winevent_guard,
@@ -373,6 +408,7 @@ fn run_t4_orchestrator(
 
     shell_compositor::set_shell_overlay_topmost_drag_paused(false);
     st.handle.bus.set_wgc_drag_paused(false);
+    st.handle.bus.set_screenshot_yielded(false);
     let eff = st.engine.disable_all();
     apply_effects(&mut st, eff);
     let lingering = st.cloaks.cloaked_hwnds();
@@ -542,7 +578,7 @@ fn drain_pending_cloaks_after_frame0(st: &mut OrchestratorState, now: Instant) {
     for (mon, hwnds, armed_at) in items {
         if now.saturating_duration_since(armed_at) >= Duration::from_millis(4) {
             for h in hwnds {
-                let _ = cloak_window_zero_flicker(h, &mut st.cloaks, st.wal.as_ref());
+                let _ = cloak_and_freeze_if_minimized(st, h);
             }
             st.mark_monitor_dirty(&mon);
         } else {
@@ -645,7 +681,7 @@ fn process_flight_arrivals(
         }
     }
     for h in arrived_out {
-        let _ = cloak_window_zero_flicker(h, &mut st.cloaks, st.wal.as_ref());
+        let _ = cloak_and_freeze_if_minimized(st, h);
         if let Some(mon) = st.engine.windows.get(&h).map(|r| r.monitor_device.clone()) {
             st.mark_monitor_dirty(&mon);
         }
@@ -760,4 +796,38 @@ pub(super) fn publish_seams_to_bus(st: &OrchestratorState) {
     });
     st.mouse_hook
         .sync_requirements(want_hook, st.engine.config.click_wallpaper_to_reveal_desktop);
+}
+
+pub(super) fn handle_overlay_yield_changed(
+    st: &mut OrchestratorState,
+    screenshot_yielded: bool,
+    non_topmost_target_hwnd: Option<isize>,
+    fullscreen_monitor_rects: Vec<(i32, i32, i32, i32)>,
+) {
+    st.handle.bus.set_screenshot_yielded(screenshot_yielded);
+    let was_yielded = st.screenshot_yielded;
+    let prev_target = st.screenshot_non_topmost_target;
+    let fs_changed = st.fullscreen_monitor_rects != fullscreen_monitor_rects;
+
+    st.screenshot_yielded = screenshot_yielded;
+    st.screenshot_non_topmost_target = non_topmost_target_hwnd;
+    st.fullscreen_monitor_rects = fullscreen_monitor_rects;
+
+    if screenshot_yielded {
+        for hov in st.hovered_slot.values_mut() {
+            *hov = None;
+        }
+        if !was_yielded || prev_target != non_topmost_target_hwnd {
+            st.overlays.demote_all_below_screenshot(non_topmost_target_hwnd);
+        }
+        if !was_yielded || fs_changed {
+            st.mark_all_monitors_dirty();
+        }
+    } else if was_yielded {
+        st.overlays
+            .restore_all_zorder_below_shell(st.handle.shell_anchors());
+        st.mark_all_monitors_dirty();
+    } else if fs_changed {
+        st.mark_all_monitors_dirty();
+    }
 }

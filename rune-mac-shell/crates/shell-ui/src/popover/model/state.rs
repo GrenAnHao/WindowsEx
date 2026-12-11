@@ -1,11 +1,13 @@
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 use rune::{Live, Pixels, TextEdit, Tx};
 
 use crate::i18n::UiLocale;
 use crate::motion::{
-    AnalyticSpring1D, PANEL_POP_INITIAL_SCALE, SPRING_WINDOW_FAN_LIFT, SPRING_WINDOW_FAN_OPEN,
-    set_live_with_motion,
+    AnalyticSpring1D, PANEL_POP_INITIAL_SCALE, SPRING_STACK_EDITOR_CAROUSEL,
+    SPRING_WINDOW_FAN_LIFT, SPRING_WINDOW_FAN_OPEN, set_live_with_motion,
 };
 use crate::motion_config::MotionConfig;
 use crate::state::load_straight_rgba;
@@ -65,6 +67,14 @@ pub struct PopoverState {
     pub(crate) wifi_password_target_cipher: String,
     pub(crate) wifi_password_target_guid: u128,
     pub(crate) wifi_password_edit: TextEdit,
+    pub(crate) widget_settings_edit: TextEdit,
+    pub(crate) widget_settings_edit_alt: TextEdit,
+    pub(crate) gallery_search_edit: TextEdit,
+    pub(crate) gallery_scroll_bits: Arc<(AtomicU32, AtomicU32)>,
+    pub(crate) stack_editor_scroll: AnalyticSpring1D,
+    pub(crate) stack_wheel_cooldown_until: f64,
+    pub(crate) drag_out_dimmed: bool,
+    pub(crate) photo_cache: HashMap<String, Pixels>,
     pub(crate) wifi_password_revealed: bool,
     pub(crate) wifi_password_error: Option<String>,
     pub(crate) active_slider_target: Option<ControlCenterSliderKind>,
@@ -103,6 +113,10 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => nc.locale,
             PopoverContent::Battery(bat) => bat.locale,
             PopoverContent::AboutPc(about) => about.locale,
+            PopoverContent::WidgetGallery(gal) => gal.locale,
+            PopoverContent::StackEditor(ed) => ed.locale,
+            PopoverContent::WidgetInspector(insp) => insp.locale,
+            PopoverContent::WidgetSettings(ws) => ws.locale,
             PopoverContent::VolumeHud { locale, .. }
             | PopoverContent::DownloadsStack { locale, .. }
             | PopoverContent::WindowFan { locale, .. } => *locale,
@@ -111,6 +125,16 @@ impl PopoverState {
         let mut pw_edit = TextEdit::default();
         pw_edit.set_single_line(true);
         pw_edit.set_secure(true);
+        let mut settings_edit = TextEdit::default();
+        settings_edit.set_single_line(true);
+        let mut settings_edit_alt = TextEdit::default();
+        settings_edit_alt.set_single_line(true);
+        let mut gallery_edit = TextEdit::default();
+        gallery_edit.set_single_line(true);
+        let stack_init = match &content {
+            PopoverContent::StackEditor(ed) => ed.active_index as f32,
+            _ => 0.0,
+        };
         let mut st = Self {
             content,
             is_open: false,
@@ -146,6 +170,17 @@ impl PopoverState {
             wifi_password_target_cipher: String::new(),
             wifi_password_target_guid: 0,
             wifi_password_edit: pw_edit,
+            widget_settings_edit: settings_edit,
+            widget_settings_edit_alt: settings_edit_alt,
+            gallery_search_edit: gallery_edit,
+            gallery_scroll_bits: Arc::new((
+                AtomicU32::new(0.0_f32.to_bits()),
+                AtomicU32::new(420.0_f32.to_bits()),
+            )),
+            stack_editor_scroll: AnalyticSpring1D::with_tolerance(stack_init, 0.005, 0.02),
+            stack_wheel_cooldown_until: 0.0,
+            drag_out_dimmed: false,
+            photo_cache: HashMap::new(),
             wifi_password_revealed: false,
             wifi_password_error: None,
             active_slider_target: None,
@@ -383,6 +418,30 @@ impl PopoverState {
         }
     }
 
+    /// Stores a decoded straight-alpha RGBA photo texture so Gallery & Stack Editor render
+    /// local folder photo backgrounds crisply.
+    pub fn set_photo_rgba(&mut self, path: String, width: u32, height: u32, rgba: Vec<u8>) {
+        if path.is_empty() || width == 0 || height == 0 {
+            return;
+        }
+        let px = self.photo_cache.entry(path).or_default();
+        let _ = load_straight_rgba(px, width, height, rgba);
+    }
+
+    pub(crate) fn step_stack_editor_spring(&mut self, dt: f32) -> (bool, bool) {
+        if !matches!(self.content, PopoverContent::StackEditor(_))
+            || self.stack_editor_scroll.settled
+        {
+            return (false, false);
+        }
+        let changed = self.stack_editor_scroll.step_with_motion(
+            SPRING_STACK_EDITOR_CAROUSEL,
+            dt,
+            self.reduce_motion,
+        );
+        (changed, !self.stack_editor_scroll.settled)
+    }
+
     pub(crate) fn step_window_fan_springs(&mut self, now: f64, fallback_dt: f32) -> (bool, bool) {
         if !matches!(self.content, PopoverContent::WindowFan { .. }) {
             return (false, false);
@@ -541,11 +600,33 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
             PopoverContent::Battery(bat) => self.locale = bat.locale,
             PopoverContent::AboutPc(about) => self.locale = about.locale,
+            PopoverContent::WidgetGallery(gal) => {
+                self.locale = gal.locale;
+                self.gallery_search_edit = TextEdit::new(&gal.search_query);
+                self.gallery_search_edit.set_single_line(true);
+            }
+            PopoverContent::StackEditor(ed) => {
+                self.locale = ed.locale;
+                self.stack_editor_scroll.snap_to(ed.active_index as f32);
+            }
+            PopoverContent::WidgetInspector(insp) => self.locale = insp.locale,
+            PopoverContent::WidgetSettings(ws) => {
+                self.locale = ws.locale;
+                self.widget_settings_edit = TextEdit::new(
+                    ws.settings.get("caption").map(String::as_str).unwrap_or(""),
+                );
+                self.widget_settings_edit.set_single_line(true);
+                self.widget_settings_edit_alt = TextEdit::new(
+                    ws.settings.get("photo_dir").map(String::as_str).unwrap_or(""),
+                );
+                self.widget_settings_edit_alt.set_single_line(true);
+            }
             PopoverContent::VolumeHud { locale, .. }
             | PopoverContent::DownloadsStack { locale, .. }
             | PopoverContent::WindowFan { locale, .. } => self.locale = *locale,
             PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
         }
+        self.drag_out_dimmed = false;
         self.hover_switch_instant = false;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
@@ -569,7 +650,11 @@ impl PopoverState {
                 | PopoverContent::NetworkMenu(_)
                 | PopoverContent::NotificationCenter(_)
                 | PopoverContent::Battery(_)
-                | PopoverContent::AboutPc(_) => PANEL_POP_INITIAL_SCALE,
+                | PopoverContent::AboutPc(_)
+                | PopoverContent::WidgetGallery(_)
+                | PopoverContent::StackEditor(_)
+                | PopoverContent::WidgetInspector(_)
+                | PopoverContent::WidgetSettings(_) => PANEL_POP_INITIAL_SCALE,
                 PopoverContent::Menu { .. }
                 | PopoverContent::Tooltip(_)
                 | PopoverContent::VolumeHud { .. }
@@ -592,11 +677,33 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => self.locale = nc.locale,
             PopoverContent::Battery(bat) => self.locale = bat.locale,
             PopoverContent::AboutPc(about) => self.locale = about.locale,
+            PopoverContent::WidgetGallery(gal) => {
+                self.locale = gal.locale;
+                self.gallery_search_edit = TextEdit::new(&gal.search_query);
+                self.gallery_search_edit.set_single_line(true);
+            }
+            PopoverContent::StackEditor(ed) => {
+                self.locale = ed.locale;
+                self.stack_editor_scroll.snap_to(ed.active_index as f32);
+            }
+            PopoverContent::WidgetInspector(insp) => self.locale = insp.locale,
+            PopoverContent::WidgetSettings(ws) => {
+                self.locale = ws.locale;
+                self.widget_settings_edit = TextEdit::new(
+                    ws.settings.get("caption").map(String::as_str).unwrap_or(""),
+                );
+                self.widget_settings_edit.set_single_line(true);
+                self.widget_settings_edit_alt = TextEdit::new(
+                    ws.settings.get("photo_dir").map(String::as_str).unwrap_or(""),
+                );
+                self.widget_settings_edit_alt.set_single_line(true);
+            }
             PopoverContent::VolumeHud { locale, .. }
             | PopoverContent::DownloadsStack { locale, .. }
             | PopoverContent::WindowFan { locale, .. } => self.locale = *locale,
             PopoverContent::Menu { .. } | PopoverContent::Tooltip(_) => {}
         }
+        self.drag_out_dimmed = false;
         self.hover_switch_instant = true;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
@@ -623,6 +730,7 @@ impl PopoverState {
     /// Closes the popover and resets entrance/flash state.
     pub fn close(&mut self) {
         self.is_open = false;
+        self.drag_out_dimmed = false;
         self.hover_switch_instant = false;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
@@ -651,6 +759,7 @@ impl PopoverState {
     /// any `80/90 ms` close fade-out animation.
     pub fn hard_hide(&mut self) {
         self.is_open = false;
+        self.drag_out_dimmed = false;
         self.hover_switch_instant = false;
         self.confirm_flash = None;
         self.hovered_menu_index = None;
@@ -754,6 +863,10 @@ impl PopoverState {
             PopoverContent::NotificationCenter(nc) => nc.locale = locale,
             PopoverContent::Battery(bat) => bat.locale = locale,
             PopoverContent::AboutPc(about) => about.locale = locale,
+            PopoverContent::WidgetGallery(gal) => gal.locale = locale,
+            PopoverContent::StackEditor(ed) => ed.locale = locale,
+            PopoverContent::WidgetInspector(insp) => insp.locale = locale,
+            PopoverContent::WidgetSettings(ws) => ws.locale = locale,
             PopoverContent::VolumeHud { locale: loc, .. }
             | PopoverContent::DownloadsStack { locale: loc, .. }
             | PopoverContent::WindowFan { locale: loc, .. } => *loc = locale,
@@ -849,5 +962,22 @@ impl PopoverState {
             return true;
         }
         false
+    }
+
+    /// Updates cross-window drag dimming on the popover card; returns `true` when changed.
+    pub fn set_drag_out_dimmed(&mut self, dimmed: bool) -> bool {
+        let changed = self.drag_out_dimmed != dimmed;
+        self.drag_out_dimmed = dimmed;
+        changed
+    }
+
+    /// Snaps the visual Stack Editor carousel spring directly to `index`.
+    pub fn snap_stack_editor_scroll(&mut self, index: f32) {
+        self.stack_editor_scroll.snap_to(index);
+    }
+
+    /// Animates the visual Stack Editor carousel spring toward `index`.
+    pub fn retarget_stack_editor_scroll(&mut self, index: f32) {
+        self.stack_editor_scroll.retarget(index);
     }
 }

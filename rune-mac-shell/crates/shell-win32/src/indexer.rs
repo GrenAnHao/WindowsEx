@@ -16,7 +16,9 @@ mod tests;
 
 pub use calculator::evaluate_calculator;
 pub use categories::{AppCategory, SpotlightEntry, SpotlightItemKind, classify_app_category};
-pub use clipboard::copy_text_to_clipboard;
+pub use clipboard::{
+    clipboard_sequence_number, copy_text_to_clipboard, try_read_clipboard_text_preview,
+};
 pub use commands::{
     CMD_EMPTY_RECYCLE_BIN, CMD_LOCK_SCREEN, CMD_QUIT_SHELL, CMD_SLEEP, CMD_SYSTEM_SETTINGS,
     CMD_TASK_MANAGER, CMD_TOGGLE_DOCK_AUTOHIDE, CMD_TOGGLE_LANGUAGE, builtin_commands,

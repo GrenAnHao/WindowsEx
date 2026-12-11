@@ -87,8 +87,11 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
                 purge_window_completely(st, hwnd);
             }
         }
-        BusEvent::WinShow(hwnd) => handle_win_show(st, hwnd),
+        BusEvent::WinShow(hwnd) if !st.screenshot_yielded => handle_win_show(st, hwnd),
         BusEvent::WinForeground(hwnd) => {
+            if st.screenshot_yielded {
+                return;
+            }
             if st.engine.config.enabled
                 && !st.engine.is_tracked(hwnd)
                 && !st.engine.is_self_mutated(hwnd, now_ms)
@@ -101,17 +104,35 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
         }
         BusEvent::WinMinimizeStart(hwnd) => {
             st.wgc.freeze_thumbnail(hwnd);
+            if st.cloaks.contains(hwnd) {
+                return;
+            }
             let eff = st.engine.on_minimize_started(hwnd, now_ms);
             apply_effects(st, eff);
             st.mark_all_monitors_dirty();
         }
         BusEvent::WinMoveSizeStart(hwnd) => handle_move_size_start(st, hwnd),
         BusEvent::WinMoveSizeEnd(hwnd) => handle_move_size_end(st, hwnd),
+        BusEvent::OverlayYieldChanged {
+            screenshot_yielded,
+            non_topmost_target_hwnd,
+            fullscreen_monitor_rects,
+        } => super::service::handle_overlay_yield_changed(
+            st,
+            screenshot_yielded,
+            non_topmost_target_hwnd,
+            fullscreen_monitor_rects,
+        ),
         other => handle_interaction_bus_event(st, other, now_ms),
     }
 }
 
 fn handle_interaction_bus_event(st: &mut OrchestratorState, ev: BusEvent, now_ms: u64) {
+    if st.screenshot_yielded
+        && !matches!(ev, BusEvent::DockAppClick { .. } | BusEvent::DockStashActiveApp { .. })
+    {
+        return;
+    }
     match ev {
         BusEvent::SidebarWakeHoverEnter { monitor } => {
             prune_dead_windows(st);
@@ -199,6 +220,7 @@ fn handle_interaction_bus_event(st: &mut OrchestratorState, ev: BusEvent, now_ms
             if let Some(dev) = monitor_for_phys_point(st, pt_phys) {
                 let eff = st.engine.on_desktop_wallpaper_click(&dev, move_px);
                 apply_effects(st, eff);
+                st.handle.notify_desktop_revealed();
                 st.mark_monitor_dirty(&dev);
             }
         }
@@ -206,6 +228,7 @@ fn handle_interaction_bus_event(st: &mut OrchestratorState, ev: BusEvent, now_ms
             if let Some(dev) = st.topo.get(mon_idx).map(|m| m.device.clone()) {
                 let eff = st.engine.on_desktop_wallpaper_click(&dev, move_px);
                 apply_effects(st, eff);
+                st.handle.notify_desktop_revealed();
                 st.mark_monitor_dirty(&dev);
             }
         }
@@ -773,6 +796,18 @@ fn apply_config_change(st: &mut OrchestratorState, new_cfg: StageManagerConfig, 
     st.mark_all_monitors_dirty();
 }
 
+pub(super) fn cloak_and_freeze_if_minimized(st: &mut OrchestratorState, hwnd: isize) -> bool {
+    let cloaked = cloak_window_zero_flicker(hwnd, &mut st.cloaks, st.wal.as_ref());
+    if cloaked {
+        if st.cloaks.is_minimized_fallback(hwnd) {
+            st.wgc.freeze_thumbnail(hwnd);
+        } else {
+            st.wgc.mark_post_cloak_verify(hwnd);
+        }
+    }
+    cloaked
+}
+
 pub(super) fn apply_effects(st: &mut OrchestratorState, effects: Vec<StageEffect>) {
     let now_ms = now_epoch_ms();
     let reduce_motion = query_system_reduce_motion();
@@ -783,9 +818,10 @@ pub(super) fn apply_effects(st: &mut OrchestratorState, effects: Vec<StageEffect
         match eff {
             StageEffect::MarkSelfMutation(hwnds) => st.engine.mark_self_mutation(&hwnds, now_ms),
             StageEffect::CloakWindowGroup { monitor, hwnds } => {
+                st.engine.mark_self_mutation_for(&hwnds, now_ms, 300);
                 for h in hwnds {
                     let _ = st.wgc.capture_fresh_before_cloak(&st.gpu, h);
-                    let _ = cloak_window_zero_flicker(h, &mut st.cloaks, st.wal.as_ref());
+                    let _ = cloak_and_freeze_if_minimized(st, h);
                 }
                 st.mark_monitor_dirty(&monitor);
             }
@@ -859,6 +895,11 @@ fn execute_begin_flight(
         policies.insert(h, p);
     }
     for &h in outgoing_hwnds {
+        let rc = query_extended_or_window_rect(HWND(h as *mut c_void));
+        let px = (rc.left, rc.top, rc.right, rc.bottom);
+        if !is_minimized_or_sentinel_rect(false, px) {
+            st.saved_desk_rect_px.insert(h, px);
+        }
         let _ = st.wgc.capture_fresh_before_cloak(&st.gpu, h);
     }
 
@@ -879,7 +920,7 @@ fn execute_begin_flight(
     }
     if reduce_motion {
         for &h in outgoing_hwnds {
-            let _ = cloak_window_zero_flicker(h, &mut st.cloaks, st.wal.as_ref());
+            let _ = cloak_and_freeze_if_minimized(st, h);
         }
         st.pending_cloak_after_frame0.retain(|(m, _, _)| m != monitor);
     }
@@ -897,7 +938,11 @@ fn build_flight_cards(
         .iter()
         .filter_map(|&h| {
             let rec = st.engine.windows.get(&h)?;
-            let fallback = st.cloaks.saved_normal_rect_px(h);
+            let fallback = st
+                .saved_desk_rect_px
+                .get(&h)
+                .copied()
+                .or_else(|| st.cloaks.saved_normal_rect_px(h));
             let (l, t, r, b) = query_reliable_desktop_rect_px(HWND(h as *mut c_void), fallback);
             let abs_dip = rect_phys_to_dip(l, t, r, b, rec.dpi_scale.max(0.5));
             let local_dip = Rect2D::from_xywh(

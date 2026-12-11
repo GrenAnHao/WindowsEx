@@ -9,6 +9,10 @@ use crate::tokens::{
 
 use super::super::battery::BatteryPopoverState;
 use super::super::notification::NotificationCenterState;
+use super::super::stack_editor::{StackEditorAction, StackEditorState};
+use super::super::widget_gallery::WidgetGalleryState;
+use super::super::widget_inspector::WidgetDevInspectorState;
+use super::super::widget_settings::{WidgetSettingsAction, WidgetSettingsState};
 use super::super::window_fan::WindowFanCard;
 use super::control_center::{ControlCenterSheetKind, ControlCenterState, NetworkMenuState};
 use super::menu_items::PopoverMenuItem;
@@ -133,7 +137,7 @@ impl RgbaImage {
 }
 
 /// Payload variants rendered inside the shared frosted-glass [`super::super::render::popover_view`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum PopoverContent {
     Menu {
@@ -173,6 +177,14 @@ pub enum PopoverContent {
         windows: Vec<WindowFanCard>,
         locale: UiLocale,
     },
+    /// macOS Sequoia Widget Gallery (`660 x 460 DIP`).
+    WidgetGallery(WidgetGalleryState),
+    /// Apple `insetGrouped` Smart Stack Editor + `2x5` Add Widget picker (`360 x 440 DIP`).
+    StackEditor(StackEditorState),
+    /// 4-tab live Widget Dev Inspector (`440 x 520 DIP`).
+    WidgetInspector(WidgetDevInspectorState),
+    /// Per-widget independent settings sheet (`380 x 500 DIP`).
+    WidgetSettings(WidgetSettingsState),
 }
 
 impl Default for PopoverContent {
@@ -200,7 +212,11 @@ pub fn popover_corner_radius_dip(content: &PopoverContent) -> f32 {
         | PopoverContent::NetworkMenu(_)
         | PopoverContent::NotificationCenter(_)
         | PopoverContent::Battery(_)
-        | PopoverContent::AboutPc(_) => POPOVER_CORNER_RADIUS_DIP,
+        | PopoverContent::AboutPc(_)
+        | PopoverContent::WidgetGallery(_)
+        | PopoverContent::StackEditor(_)
+        | PopoverContent::WidgetInspector(_)
+        | PopoverContent::WidgetSettings(_) => POPOVER_CORNER_RADIUS_DIP,
     }
 }
 
@@ -232,6 +248,54 @@ pub type PopoverBoolCallback = Arc<dyn Fn(bool) + Send + Sync>;
 pub type PopoverStageAnimModeCallback = Arc<dyn Fn(crate::StageAnimMode) + Send + Sync>;
 /// Callback selecting Stage Manager 2nd-order spring physics preset.
 pub type PopoverStageSpringPresetCallback = Arc<dyn Fn(crate::StageSpringPreset) + Send + Sync>;
+/// Callback mounting or previewing a widget template from the Widget Gallery.
+pub type PopoverWidgetAddCallback = Arc<dyn Fn(&str, shell_widget_ir::WidgetSize) + Send + Sync>;
+/// Callback filtering categories in the Widget Gallery sidebar.
+pub type PopoverWidgetCategoryCallback =
+    Arc<dyn Fn(Option<shell_widget_ir::WidgetCategory>) + Send + Sync>;
+/// Callback mutating Smart Stack slots or Smart Rotate toggle inside [`StackEditorState`].
+pub type PopoverStackEditorCallback = Arc<dyn Fn(StackEditorAction) + Send + Sync>;
+/// Callback dispatching [`shell_widget_ir::WidgetDevAction`] diagnostics/stress/reload actions.
+pub type PopoverWidgetDevCallback = Arc<dyn Fn(shell_widget_ir::WidgetDevAction) + Send + Sync>;
+/// Callback dispatching an interactive control token inside Notification Center Accessory slots.
+pub type PopoverWidgetNodeCallback = Arc<dyn Fn(shell_widget_ir::CallbackToken) + Send + Sync>;
+/// Callback mutating per-widget independent settings inside [`WidgetSettingsState`].
+pub type PopoverWidgetSettingsCallback = Arc<dyn Fn(WidgetSettingsAction) + Send + Sync>;
+
+/// Callback requesting background evaluation of visible Widget Gallery preview cards.
+pub type PopoverWidgetPreviewRequestCallback =
+    Arc<dyn Fn(Vec<(String, shell_widget_ir::WidgetSize)>) + Send + Sync>;
+
+/// Origin panel initiating a cross-window drag-out onto the desktop canvas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PopoverWidgetDragSource {
+    Gallery,
+    StackEditor { card_id: u64, instance_id: u64 },
+}
+
+/// Pointer drag handoff events emitted while dragging a widget out of Gallery or Edit Stack.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PopoverWidgetDragEvent {
+    Move {
+        source: PopoverWidgetDragSource,
+        widget_id: String,
+        display_name: String,
+        size: shell_widget_ir::WidgetSize,
+        tree: Option<Box<shell_widget_ir::WidgetTree>>,
+        screen_px: (i32, i32),
+    },
+    Drop {
+        source: PopoverWidgetDragSource,
+        widget_id: String,
+        size: shell_widget_ir::WidgetSize,
+        screen_px: (i32, i32),
+    },
+    Cancel,
+}
+
+/// Callback reporting cross-window widget drag handoff gestures to `shell-app`.
+pub type PopoverWidgetDragCallback = Arc<dyn Fn(PopoverWidgetDragEvent) + Send + Sync>;
+
 /// Callback receiving `(device_id, container_id, currently_connected)` to connect/disconnect a
 /// paired Bluetooth device.
 pub type PopoverBtToggleDeviceCallback =
@@ -293,4 +357,15 @@ pub struct PopoverCallbacks {
     pub on_open_notification_settings: Option<PopoverSimpleCallback>,
     pub on_set_locale: Option<PopoverLocaleCallback>,
     pub on_dismiss: Option<PopoverSimpleCallback>,
+    pub on_widget_gallery_add: Option<PopoverWidgetAddCallback>,
+    pub on_widget_gallery_select_category: Option<PopoverWidgetCategoryCallback>,
+    pub on_widget_gallery_select_size: Option<PopoverWidgetAddCallback>,
+    pub on_widget_gallery_request_previews: Option<PopoverWidgetPreviewRequestCallback>,
+    pub on_widget_drag_event: Option<PopoverWidgetDragCallback>,
+    pub on_stack_editor_action: Option<PopoverStackEditorCallback>,
+    pub on_widget_dev_action: Option<PopoverWidgetDevCallback>,
+    pub on_widget_node_action: Option<PopoverWidgetNodeCallback>,
+    pub on_widget_settings_action: Option<PopoverWidgetSettingsCallback>,
+    pub on_widget_settings_focus_changed: Option<PopoverBoolCallback>,
+    pub on_toggle_nc_aod: Option<PopoverBoolCallback>,
 }

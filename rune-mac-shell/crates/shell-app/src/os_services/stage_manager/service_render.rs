@@ -11,7 +11,7 @@ use shell_ui::{
     STAGE_SPRING_TARGET_DEADZONE_PX, SidebarEdge, SidebarWindowBoundsDip, SidebarWindowMode,
     Spring1D, StageBadgeInput, StageCardInput, StageId, compute_physical_swapchain_size,
     compute_sidebar_local_slot_rects, compute_sidebar_window_bounds_dip,
-    evaluate_flight_frame_physical_with_arc_amp, hit_test_sidebar_slot_px,
+    evaluate_flight_frame_physical_with_motion, hit_test_sidebar_slot_px,
 };
 use shell_win32::{query_system_reduce_transparency, read_apps_use_light_theme};
 
@@ -434,6 +434,12 @@ pub(super) fn render_monitor_sidebar(
     reduce_transparency: bool,
     shell_anchors: [isize; 3],
 ) -> bool {
+    if !st.screenshot_yielded && st.fullscreen_monitor_rects.contains(&m.monitor_rect_phys) {
+        if let Some(sidebar) = st.overlays.sidebars.get_mut(&m.device) {
+            sidebar.hide();
+        }
+        return false;
+    }
     let vis_ids = st
         .engine
         .workspaces
@@ -500,7 +506,7 @@ pub(super) fn render_monitor_sidebar(
             cards: Vec::new(),
             badge_groups: Vec::new(),
             shell_anchors,
-            skip_zorder_and_rgn_mutation: in_external_drag,
+            skip_zorder_and_rgn_mutation: in_external_drag || st.screenshot_yielded,
         };
         return st
             .overlays
@@ -554,7 +560,7 @@ pub(super) fn render_monitor_sidebar(
         cards: cards_cmd,
         badge_groups: fan_out.badge_groups,
         shell_anchors,
-        skip_zorder_and_rgn_mutation: in_external_drag,
+        skip_zorder_and_rgn_mutation: in_external_drag || st.screenshot_yielded,
     };
     st.overlays
         .sidebars
@@ -674,12 +680,14 @@ fn append_flight_draws(
     let scale = m.scale.max(0.5);
     let flight_samples = st.flights.evaluate_for_monitor(&m.device);
     for (fw, sample, opacity) in flight_samples {
-        let phys = evaluate_flight_frame_physical_with_arc_amp(
+        let phys = evaluate_flight_frame_physical_with_motion(
             &fw.endpoints,
             fw.spring.value,
+            fw.spring.velocity,
             fw.is_incoming,
             scale,
             fw.arc_amp,
+            fw.finished_committed,
         );
         let (srv, has_thumbnail) = match st.wgc.flight_srv(fw.hwnd) {
             Some((live_srv, _is_full)) => (live_srv, true),

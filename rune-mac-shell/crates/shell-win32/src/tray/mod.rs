@@ -96,8 +96,10 @@ pub use registry_sync::{
 pub use tap_client::{
     TRAY_TAP_HANDSHAKE_TIMEOUT_MS, TRAY_TAP_PIPE_INBOUND_BUFFER_BYTES,
     TRAY_TAP_REATTACH_BACKOFF_MS, TapClientEvent, TapClientStatus, TapEventCallback, TrayTapClient,
-    emergency_stop_tray_tap, reattach_backoff_ms, resolve_tray_tap_dll_path,
-    resolve_tray_tap_dll_path_from_exe, verify_pipe_client_pid,
+    default_embedded_tray_tap_cache_dir, emergency_stop_tray_tap,
+    materialize_embedded_tray_tap_dll_in, reattach_backoff_ms, register_embedded_tray_tap_dll,
+    resolve_tray_tap_dll_path, resolve_tray_tap_dll_path_from_exe,
+    resolve_tray_tap_dll_path_with_embedded, verify_pipe_client_pid,
 };
 pub use tap_protocol::{
     MAX_ICON_DIM, MAX_ICON_RGBA_LEN, MAX_INFO_TITLE_UTF8_LEN, MAX_INFO_UTF8_LEN,
@@ -131,7 +133,8 @@ pub use types::{
     TrayButtonOutcome, TrayClickKind, TrayClickOutcome, TrayFilterReason, TrayIconEntry,
     TrayIdentityKind, TrayMergeReport, TrayPackedMessage, TrayProxyMode, TrayRuntimeKey,
     TrayScreenRectMap, TrayToolbarContainer, TrayToolbarContainerDiag, TrayToolbarScanDiag,
-    WINFORMS_TRAY_CALLBACK_MSG, decode_png_bytes_wic, default_is_promoted_for_source,
+    WINFORMS_TRAY_CALLBACK_MSG, WU_TRAY_CALLBACK_MSG, decode_png_bytes_wic,
+    default_is_promoted_for_source,
     encode_rgba_png_wic, explorer_tray_is_rendering, is_class_identity, merge_toolbar_tray_items,
     merge_toolbar_tray_items_with_report, parse_guid_str, resolve_notify_icon_exe_path,
 };

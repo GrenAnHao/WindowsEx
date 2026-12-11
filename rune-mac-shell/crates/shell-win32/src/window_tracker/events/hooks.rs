@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -13,8 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
     EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPSTART,
     EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GW_OWNER, GWL_EXSTYLE,
-    GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW,
+    GWL_STYLE, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, WS_CAPTION,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use super::super::enumerate::{is_shell_desktop_or_taskbar_class, read_window_class};
@@ -30,7 +31,9 @@ const MAX_QUEUED_WIN_EVENTS: usize = 256;
 /// when a hovered tray icon's owning process (or a native `#32768` popup menu) emits
 /// `EVENT_OBJECT_SHOW` (`0x8002`), `EVENT_OBJECT_LOCATIONCHANGE` (`0x800B`), or
 /// `EVENT_SYSTEM_MENUPOPUPSTART` (`0x0006`): `(event, pid, hwnd)`.
-pub type TrayHoverWinEventCallback = Arc<dyn Fn(u32, u32, isize) + Send + Sync>;
+/// Callback triggered by `win_event_proc` when a large topmost/borderless overlay window
+/// shows, hides, destroys, or cloaks so background screenshot-yield polling wakes immediately.
+pub type ScreenshotWakeCallback = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct QueuedWinEvent {
@@ -45,10 +48,16 @@ struct WinEventQueue {
     overflow_needs_resync: bool,
 }
 
+/// Real-time WinEvent preemption callback invoked by `WindowTracker`'s persistent `win_event_proc`
+/// when a hovered tray icon's owning process (or a native `#32768` popup menu) emits
+/// `EVENT_OBJECT_SHOW` (`0x8002`), `EVENT_OBJECT_LOCATIONCHANGE` (`0x800B`), or
+/// `EVENT_SYSTEM_MENUPOPUPSTART` (`0x0006`): `(event, pid, hwnd)`.
+pub type TrayHoverWinEventCallback = Arc<dyn Fn(u32, u32, isize) + Send + Sync>;
 static ACTIVE_TRACKER_HWND: OnceLock<Mutex<isize>> = OnceLock::new();
 static TRAY_HOVER_WATCH_PID: AtomicU32 = AtomicU32::new(0);
 static TRAY_HOVER_WATCH_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HOVER_WATCH_CB: OnceLock<Mutex<Option<TrayHoverWinEventCallback>>> = OnceLock::new();
+static SCREENSHOT_WAKE_CB: OnceLock<Mutex<Option<ScreenshotWakeCallback>>> = OnceLock::new();
 static WINEVENT_QUEUE: OnceLock<Mutex<WinEventQueue>> = OnceLock::new();
 static WINEVENT_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 pub(super) static WINEVENT_GEOMETRY_PENDING: AtomicBool = AtomicBool::new(false);
@@ -59,6 +68,8 @@ pub(super) static WINDOW_MOVESIZE_HWND: AtomicIsize = AtomicIsize::new(0);
 static CACHED_CURRENT_PID: AtomicU32 = AtomicU32::new(0);
 static FOREGROUND_LOCATION_DIRTY: AtomicBool = AtomicBool::new(false);
 static EXTERNAL_FOREGROUND_ZORDER_DIRTY: AtomicBool = AtomicBool::new(false);
+static SCREENSHOT_OVERLAY_DIRTY: AtomicBool = AtomicBool::new(false);
+static SCREENSHOT_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn winevent_queue_slot() -> &'static Mutex<WinEventQueue> {
     WINEVENT_QUEUE.get_or_init(|| Mutex::new(WinEventQueue::default()))
@@ -118,6 +129,50 @@ fn tray_hover_watch_cb_slot() -> &'static Mutex<Option<TrayHoverWinEventCallback
     TRAY_HOVER_WATCH_CB.get_or_init(|| Mutex::new(None))
 }
 
+#[inline]
+fn screenshot_wake_cb_slot() -> &'static Mutex<Option<ScreenshotWakeCallback>> {
+    SCREENSHOT_WAKE_CB.get_or_init(|| Mutex::new(None))
+}
+
+/// Registers an optional wakeup callback triggered when a potential fullscreen screenshot overlay
+/// shows, hides, destroys, or cloaks in `win_event_proc`.
+pub fn set_screenshot_overlay_wake_callback(cb: Option<ScreenshotWakeCallback>) {
+    let mut slot = screenshot_wake_cb_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = cb;
+}
+
+/// Returns and clears whether `win_event_proc` saw a fullscreen screenshot overlay enter/exit.
+#[inline]
+pub fn take_screenshot_overlay_dirty() -> bool {
+    SCREENSHOT_OVERLAY_DIRTY.swap(false, Ordering::AcqRel)
+}
+
+/// Returns `true` when `win_event_proc` has flagged a pending screenshot overlay re-probe.
+#[inline]
+pub fn is_screenshot_overlay_dirty() -> bool {
+    SCREENSHOT_OVERLAY_DIRTY.load(Ordering::Acquire)
+}
+
+/// Updates whether the shell currently has an active fullscreen screenshot overlay yield in effect
+/// so `EVENT_OBJECT_HIDE`/`DESTROY`/`CLOAKED` events wake the poller immediately on exit.
+#[inline]
+pub fn set_screenshot_overlay_active_hint(active: bool) {
+    SCREENSHOT_OVERLAY_ACTIVE.store(active, Ordering::Release);
+}
+
+fn mark_screenshot_overlay_dirty_and_wake() {
+    SCREENSHOT_OVERLAY_DIRTY.store(true, Ordering::Release);
+    let cb_opt = screenshot_wake_cb_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(cb) = cb_opt {
+        cb();
+    }
+}
+
 pub(super) fn reset_tracker_global_flags() {
     {
         let mut q = winevent_queue_slot()
@@ -130,6 +185,8 @@ pub(super) fn reset_tracker_global_flags() {
     WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
     FOREGROUND_LOCATION_DIRTY.store(false, Ordering::Release);
     EXTERNAL_FOREGROUND_ZORDER_DIRTY.store(false, Ordering::Release);
+    SCREENSHOT_OVERLAY_DIRTY.store(false, Ordering::Release);
+    SCREENSHOT_OVERLAY_ACTIVE.store(false, Ordering::Release);
 }
 
 /// Arms or clears the real-time tray hover WinEvent preemption fast path inside `win_event_proc`.
@@ -368,10 +425,36 @@ pub(super) unsafe extern "system" fn win_event_proc(
     if pid == current_process_id_cached() {
         return;
     }
+    if SCREENSHOT_OVERLAY_ACTIVE.load(Ordering::Acquire)
+        && matches!(
+            event,
+            EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY | EVENT_OBJECT_CLOAKED
+        )
+    {
+        mark_screenshot_overlay_dirty_and_wake();
+    }
     let tracked_teardown =
         (event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_HIDE) && is_tracked_window_hwnd(raw);
     if !tracked_teardown && (pid == 0 || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd) {
         return;
+    }
+    if matches!(
+        event,
+        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_FOREGROUND
+    ) {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex_style & WS_EX_TRANSPARENT.0) == 0
+            && ((ex_style & WS_EX_TOPMOST.0) != 0 || (style & WS_CAPTION.0) == 0)
+        {
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
+                && (rc.right - rc.left) >= 640
+                && (rc.bottom - rc.top) >= 400
+            {
+                mark_screenshot_overlay_dirty_and_wake();
+            }
+        }
     }
 
     // Zero-lock atomic fast check for real-time tray hover custom flyout / popup menu preemption.

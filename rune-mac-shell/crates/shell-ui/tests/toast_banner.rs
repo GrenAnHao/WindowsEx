@@ -416,7 +416,7 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
     // Second frame after `on_layout` height measurement settles.
     single_rt.frame(1.0 / 60.0);
     let (sw_dip, sh_dip) = single_rt.state.window_size_dip();
-    single_rt.viewport = (sw_dip, sh_dip);
+    single_rt.set_viewport((sw_dip, sh_dip), scale);
     single_rt.frame(2.0 / 60.0);
 
     let (spw, sph) = ((sw_dip * scale).round() as u32, (sh_dip * scale).round() as u32);
@@ -454,7 +454,7 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
     dark_rt.frame(1.0 / 60.0);
     dark_rt.state.snap_all_active();
     let (dw_dip, dh_dip) = dark_rt.state.window_size_dip();
-    dark_rt.viewport = (dw_dip, dh_dip);
+    dark_rt.set_viewport((dw_dip, dh_dip), scale);
     dark_rt.frame(2.0 / 60.0);
 
     // Assert exact 344 DIP card width and 10 DIP stack gap from live GPU layout.
@@ -524,7 +524,7 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
     light_rt.frame(1.0 / 60.0);
     light_rt.state.snap_all_active();
     let (lw_dip, lh_dip) = light_rt.state.window_size_dip();
-    light_rt.viewport = (lw_dip, lh_dip);
+    light_rt.set_viewport((lw_dip, lh_dip), scale);
     light_rt.frame(2.0 / 60.0);
 
     let (lpw, lph) = ((lw_dip * scale).round() as u32, (lh_dip * scale).round() as u32);
@@ -560,7 +560,7 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
     rt_dark_rt.frame(1.0 / 60.0);
     rt_dark_rt.state.snap_all_active();
     let (rtd_w, rtd_h) = rt_dark_rt.state.window_size_dip();
-    rt_dark_rt.viewport = (rtd_w, rtd_h);
+    rt_dark_rt.set_viewport((rtd_w, rtd_h), scale);
     rt_dark_rt.frame(2.0 / 60.0);
     let (rtd_pw, rtd_ph) = ((rtd_w * scale).round() as u32, (rtd_h * scale).round() as u32);
     let rtd_target = Offscreen::new(&gpu.device, rtd_pw, rtd_ph);
@@ -590,7 +590,7 @@ fn toast_banner_targeted_gpu_visual_snapshots_and_pixel_probes() {
     rt_light_rt.frame(1.0 / 60.0);
     rt_light_rt.state.snap_all_active();
     let (rtl_w, rtl_h) = rt_light_rt.state.window_size_dip();
-    rt_light_rt.viewport = (rtl_w, rtl_h);
+    rt_light_rt.set_viewport((rtl_w, rtl_h), scale);
     rt_light_rt.frame(2.0 / 60.0);
     let (rtl_pw, rtl_ph) = ((rtl_w * scale).round() as u32, (rtl_h * scale).round() as u32);
     let rtl_target = Offscreen::new(&gpu.device, rtl_pw, rtl_ph);

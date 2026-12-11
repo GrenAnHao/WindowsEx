@@ -27,7 +27,8 @@ pub(in crate::tray) use client::with_thread_tray_uia;
 pub(in crate::tray) use hints::{ExplorerUiaMatch, query_explorer_live_uia_tray_hints_in_hosts};
 #[cfg(test)]
 pub(in crate::tray) use invoke::{
-    match_overflow_entry_by_anchors, try_invoke_tray_icon_uia_in_hosts,
+    UiaTrayIconMeta, match_overflow_entry_by_anchors, select_direct_tray_icon_index,
+    try_invoke_tray_icon_uia_in_hosts,
 };
 #[cfg(test)]
 pub(in crate::tray) use labels::{

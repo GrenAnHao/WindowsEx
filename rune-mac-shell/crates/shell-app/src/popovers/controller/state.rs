@@ -63,6 +63,7 @@ pub struct PopoverController {
     pub(super) release_on_close: bool,
     pub(super) pending_show: Option<PendingPopoverShow>,
     pub(super) launcher_hotkey_label: String,
+    pub(super) pause_dismiss_guard_override: bool,
 }
 
 impl PopoverController {
@@ -94,6 +95,7 @@ impl PopoverController {
             release_on_close,
             pending_show: None,
             launcher_hotkey_label,
+            pause_dismiss_guard_override: false,
         }
     }
 
@@ -285,5 +287,19 @@ impl PopoverController {
 
     pub fn launcher_hotkey_label(&self) -> &str {
         &self.launcher_hotkey_label
+    }
+
+    /// Temporarily forces `OutsideClickDismissGuard` paused (e.g. during cross-window widget
+    /// drag-out or while a native modal folder picker dialog is open).
+    pub fn set_dismiss_guard_override(&mut self, paused: bool, runtime: &crate::state::ShellRuntime) {
+        self.pause_dismiss_guard_override = paused;
+        self.sync_dismiss_guard_paused(runtime);
+    }
+
+    /// Returns `true` when physical screen coordinate `(sx, sy)` falls inside any open popover card.
+    pub fn is_screen_point_inside_card(&self, sx: i32, sy: i32) -> bool {
+        self.active_card_rects_px()
+            .iter()
+            .any(|r| sx >= r.left && sx < r.right && sy >= r.top && sy < r.bottom)
     }
 }

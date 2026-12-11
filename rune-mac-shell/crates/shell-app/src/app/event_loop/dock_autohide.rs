@@ -507,7 +507,8 @@ fn sync_dock_click_through_and_hover(
     dock_drag_active: bool,
 ) {
     let dock_hwnd = runtime.dock_hwnd();
-    let cursor_hits_dock = if dock_hwnd != 0 {
+    let screenshot_yield = runtime.is_screenshot_yield_active();
+    let cursor_hits_dock = if dock_hwnd != 0 && !screenshot_yield {
         !should_hide
             && (dock_drag_active
                 || cursor_opt.is_some_and(|(cx, cy)| runtime.dock_hit_contains_screen_point(cx, cy)))

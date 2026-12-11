@@ -15,8 +15,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, IsWindow, LWA_ALPHA, SW_HIDE,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, LWA_ALPHA,
+    SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
     SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
     WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -40,8 +40,10 @@ pub use dpi_sync::{
 pub use topmost_zorder::{
     MAX_TOPMOST_ZORDER_WALK_STEPS, TopmostZOrderOps, WS_EX_TOPMOST_FLAG, Win32TopmostZOrderOps,
     ensure_menubar_overlay_topmost_interactive, ensure_shell_overlay_topmost,
-    ensure_shell_overlay_topmost_with, is_shell_overlay_topmost_drag_paused, needs_topmost_raise,
-    needs_topmost_raise_with, set_shell_overlay_topmost_drag_paused,
+    ensure_shell_overlay_topmost_with, is_shell_overlay_screenshot_yielded,
+    is_shell_overlay_topmost_drag_paused, needs_topmost_raise, needs_topmost_raise_with,
+    set_shell_overlay_screenshot_yielded, set_shell_overlay_topmost_drag_paused,
+    yield_shell_overlay_below_screenshot,
 };
 
 /// Maximum physical window extent (width or height in pixels) permitted by
@@ -284,10 +286,15 @@ pub fn show_home_indicator_window(hwnd: isize, rect: RectPx) -> Result<()> {
     }
     let _reposition_guard = RepositionGuard::enter(hwnd);
     record_set_window_pos(hwnd);
+    let z_insert = if is_shell_overlay_screenshot_yielded() {
+        HWND_NOTOPMOST
+    } else {
+        HWND_TOPMOST
+    };
     unsafe {
         SetWindowPos(
             hwnd_win,
-            Some(HWND_TOPMOST),
+            Some(z_insert),
             rect.left,
             rect.top,
             w,
@@ -541,13 +548,18 @@ pub fn set_shell_overlay_fullscreen_hidden(
                 SetWindowLongPtrW(hwnd_win, GWL_EXSTYLE, cleaned as isize);
             }
         }
-        // Re-asserts `HWND_TOPMOST` and reveals the window without activating or altering its
-        // position/size.
+        // Re-asserts `HWND_TOPMOST` (or `HWND_NOTOPMOST` when screenshot yield is active) and
+        // reveals the window without activating or altering its position/size.
         record_set_window_pos(hwnd);
+        let z_insert = if is_shell_overlay_screenshot_yielded() {
+            HWND_NOTOPMOST
+        } else {
+            HWND_TOPMOST
+        };
         unsafe {
             SetWindowPos(
                 hwnd_win,
-                Some(HWND_TOPMOST),
+                Some(z_insert),
                 0,
                 0,
                 0,

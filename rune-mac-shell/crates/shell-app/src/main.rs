@@ -21,6 +21,8 @@ mod apps_launcher;
 mod cli;
 mod genie_actor;
 mod layout;
+#[path = "main/embedded_tray_tap.rs"]
+mod embedded_tray_tap;
 #[path = "main/host_bundle.rs"]
 mod host_bundle;
 #[path = "main/post_frame0_bootstrap.rs"]
@@ -45,6 +47,7 @@ mod startup_metrics;
 mod state;
 mod tray_diag;
 mod watchdog;
+mod widgets;
 
 use std::sync::Arc;
 
@@ -178,8 +181,12 @@ fn main() {
                 hide_native_taskbars_on_frame0,
                 &hosts_for_factory,
             );
-            let tray_hover_session =
-                ui_callbacks::wire_all_ui_callbacks(is_headless, &surface, &hosts_for_factory);
+            let tray_hover_session = ui_callbacks::wire_all_ui_callbacks(
+                is_headless,
+                launch_cfg.is_virtual_desktop,
+                &surface,
+                &hosts_for_factory,
+            );
             if !is_headless {
                 post_frame0_bootstrap::spawn_post_frame0_bootstrap(
                     &launch_cfg,

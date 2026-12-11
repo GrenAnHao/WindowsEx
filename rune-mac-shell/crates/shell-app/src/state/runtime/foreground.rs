@@ -34,11 +34,31 @@ impl ShellRuntime {
             .remove(&hwnd);
     }
 
-    /// Pushes current `[MenuBar, Dock, Popover]` HWND anchors to Stage Manager for Z-order clamping.
+    /// Pushes current `[MenuBar, Dock, Popover]` HWND anchors and `desktop_widgets` HWND to Stage Manager.
     pub fn sync_stage_manager_anchors(&self) {
         if let Some(sm) = self.stage_manager_handle() {
             sm.set_shell_anchors(self.menubar_hwnd(), self.dock_hwnd(), self.popover_hwnd());
+            sm.set_desktop_widgets_hwnd(self.desktop_widgets_hwnd());
         }
+    }
+
+    /// Records the live desktop-widgets canvas `HWND`, registers it in `own_hwnds`, and syncs Stage Manager.
+    pub fn set_desktop_widgets_hwnd(&self, hwnd: isize) {
+        self.core_flags
+            .desktop_widgets_hwnd
+            .store(hwnd, Ordering::Release);
+        self.register_own_hwnd(hwnd);
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.set_desktop_widgets_hwnd(hwnd);
+        }
+    }
+
+    /// Returns the live desktop-widgets canvas `HWND` (`0` if not yet created / headless).
+    #[inline]
+    pub fn desktop_widgets_hwnd(&self) -> isize {
+        self.core_flags
+            .desktop_widgets_hwnd
+            .load(Ordering::Acquire)
     }
 
     /// Records the live top MenuBar window `HWND` and registers it in `own_hwnds`.

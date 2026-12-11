@@ -46,6 +46,7 @@ pub enum MenuSessionTrigger {
     Apple,
     Window,
     Workspace,
+    Widgets,
     Network,
     Battery,
     ControlCenter,
@@ -285,39 +286,9 @@ impl MenuSessionFsm {
 
     fn handle_move_over_trigger(
         &mut self,
-        trigger: Option<MenuSessionTrigger>,
+        _trigger: Option<MenuSessionTrigger>,
     ) -> MenuSessionAction {
-        if self.active_drag.is_some() {
-            return MenuSessionAction::NoOp;
-        }
-        match self.state {
-            MenuSessionState::OpeningPress {
-                initial_trigger, ..
-            } => {
-                if let Some(t) = trigger
-                    && t != initial_trigger
-                {
-                    self.state = MenuSessionState::OpeningPress {
-                        initial_trigger: t,
-                        entered_popover: false,
-                    };
-                    MenuSessionAction::SwitchPopover { trigger: t }
-                } else {
-                    MenuSessionAction::NoOp
-                }
-            }
-            MenuSessionState::StickyOpen { active_trigger } => {
-                if let Some(t) = trigger
-                    && t != active_trigger
-                {
-                    self.state = MenuSessionState::StickyOpen { active_trigger: t };
-                    MenuSessionAction::SwitchPopover { trigger: t }
-                } else {
-                    MenuSessionAction::NoOp
-                }
-            }
-            MenuSessionState::Idle | MenuSessionState::ClosingPress => MenuSessionAction::NoOp,
-        }
+        MenuSessionAction::NoOp
     }
 
     fn handle_release_with_active_drag(&mut self) -> MenuSessionAction {
@@ -362,9 +333,13 @@ impl MenuSessionFsm {
                 initial_trigger,
                 entered_popover,
             } => {
-                if let Some(t) = on_menubar_trigger {
-                    self.state = MenuSessionState::StickyOpen { active_trigger: t };
-                    MenuSessionAction::SettleSticky { trigger: t }
+                if on_menubar_trigger == Some(initial_trigger) {
+                    self.state = MenuSessionState::StickyOpen {
+                        active_trigger: initial_trigger,
+                    };
+                    MenuSessionAction::SettleSticky {
+                        trigger: initial_trigger,
+                    }
                 } else if let Some(PopoverReleaseHit::EnabledMenuItem { item_id }) = popover_hit {
                     self.state = MenuSessionState::Idle;
                     MenuSessionAction::ExecuteMenuItem {

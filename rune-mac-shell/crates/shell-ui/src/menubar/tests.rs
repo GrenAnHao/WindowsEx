@@ -53,6 +53,7 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
         ("menubar-shell-btn", MenuBarTriggerKind::AppleMenu),
         ("menubar-item-Window", MenuBarTriggerKind::WindowMenu),
         ("menubar-item-Workspace", MenuBarTriggerKind::WorkspaceMenu),
+        ("menubar-item-Widgets", MenuBarTriggerKind::Widgets),
         ("menubar-battery", MenuBarTriggerKind::Battery),
         ("menubar-control-center", MenuBarTriggerKind::ControlCenter),
         ("menubar-clock", MenuBarTriggerKind::Clock),
@@ -87,6 +88,10 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
     );
     assert_eq!(
         menubar_trigger_rects_dip(MenuBarTriggerKind::WorkspaceMenu, 210.0).len(),
+        1
+    );
+    assert_eq!(
+        menubar_trigger_rects_dip(MenuBarTriggerKind::Widgets, 268.0).len(),
         1
     );
     assert_eq!(

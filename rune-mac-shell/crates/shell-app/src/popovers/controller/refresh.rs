@@ -17,7 +17,7 @@ use super::super::menu::{
     build_apple_popover_content, build_apps_launcher_menu_content, build_dock_app_menu_content,
     build_dock_settings_menu_content, build_downloads_stack_content,
     build_downloads_stack_menu_content, build_recycle_bin_menu_content,
-    build_window_popover_content, build_workspace_popover_content,
+    build_widgets_popover_content, build_window_popover_content, build_workspace_popover_content,
 };
 use super::super::notification_center::build_notification_center_state;
 use super::super::window_fan::{build_window_fan_content, spawn_window_fan_thumbnail_worker};
@@ -47,6 +47,9 @@ impl PopoverController {
             }
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::WorkspaceMenu) => {
                 build_workspace_popover_content(locale, &self.launcher_hotkey_label, runtime)
+            }
+            ActivePopoverSource::MenuBar(MenuBarTriggerKind::Widgets) => {
+                build_widgets_popover_content(locale, runtime)
             }
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::ControlCenter) => {
                 PopoverContent::ControlCenter(build_control_center_state(runtime))
@@ -134,6 +137,65 @@ impl PopoverController {
             }
             ActivePopoverSource::DockRecycleBin => build_recycle_bin_menu_content(locale, runtime),
             ActivePopoverSource::DockSettings => build_dock_settings_menu_content(locale, runtime),
+            ActivePopoverSource::WidgetGallery => {
+                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
+                    return;
+                };
+                let Ok(ctrl) = ctrl_arc.lock() else {
+                    return;
+                };
+                PopoverContent::WidgetGallery(ctrl.build_gallery_state(locale))
+            }
+            ActivePopoverSource::WidgetStackEditor(card_id) => {
+                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
+                    return;
+                };
+                let Ok(ctrl) = ctrl_arc.lock() else {
+                    return;
+                };
+                let Some(ed) = ctrl.build_stack_editor_state(*card_id, locale) else {
+                    return;
+                };
+                PopoverContent::StackEditor(ed)
+            }
+            ActivePopoverSource::WidgetInspector(inst_id) => {
+                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
+                    return;
+                };
+                let Ok(ctrl) = ctrl_arc.lock() else {
+                    return;
+                };
+                let Some(snap) = ctrl.dev_snapshot_for(*inst_id) else {
+                    return;
+                };
+                crate::widgets::build_widget_inspector_content(snap, ctrl.wireframe_on, locale)
+            }
+            ActivePopoverSource::WidgetCardMenu(card_id) => {
+                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
+                    return;
+                };
+                let Ok(ctrl) = ctrl_arc.lock() else {
+                    return;
+                };
+                let Some(menu) = ctrl.build_context_menu_for_card(*card_id, locale) else {
+                    return;
+                };
+                menu
+            }
+            ActivePopoverSource::WidgetSettings(instance_id) => {
+                let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime) else {
+                    return;
+                };
+                let Ok(ctrl) = ctrl_arc.lock() else {
+                    return;
+                };
+                let Some(settings_state) =
+                    ctrl.build_settings_state_for_instance(*instance_id, locale)
+                else {
+                    return;
+                };
+                PopoverContent::WidgetSettings(settings_state)
+            }
             ActivePopoverSource::TrayTooltip(_) => {
                 return;
             }

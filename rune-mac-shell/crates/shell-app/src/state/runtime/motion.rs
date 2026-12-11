@@ -209,6 +209,53 @@ impl ShellRuntime {
     }
 
     #[inline]
+    pub fn volume_hud_hwnd(&self) -> isize {
+        self.volume_hud_hwnd.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_spotlight_hwnd(&self, hwnd: isize) {
+        self.core_flags.spotlight_hwnd.store(hwnd, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn spotlight_hwnd(&self) -> isize {
+        self.core_flags.spotlight_hwnd.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_toast_banner_hwnd(&self, hwnd: isize) {
+        self.core_flags.toast_banner_hwnd.store(hwnd, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn toast_banner_hwnd(&self) -> isize {
+        self.core_flags.toast_banner_hwnd.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_apps_launcher_hwnd(&self, hwnd: isize) {
+        self.core_flags.apps_launcher_hwnd.store(hwnd, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn apps_launcher_hwnd(&self) -> isize {
+        self.core_flags.apps_launcher_hwnd.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_screenshot_yield_active(&self, active: bool) {
+        self.core_flags
+            .screenshot_yield_active
+            .store(active, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_screenshot_yield_active(&self) -> bool {
+        self.core_flags.screenshot_yield_active.load(Ordering::Acquire)
+    }
+
+    #[inline]
     pub fn set_menubar_popover_open(&self, open: bool) {
         self.menubar_popover_open.store(open, Ordering::Release);
     }

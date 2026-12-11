@@ -437,7 +437,7 @@ fn build_text_field_specimen(
                 .radius(8.0)
                 .focusable(false)
                 .hit()
-                .on_press_tx(|s: &mut StudioState, tx: &mut Tx| {
+                .on_press(|s: &mut StudioState, tx: &mut Tx| {
                     s.lab_input_edit.clear();
                     s.lab_input_edit.focused = true;
                     s.lab_input_submitted = None;

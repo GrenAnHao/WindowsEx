@@ -36,6 +36,10 @@ use super::model::{
     DownloadsStackItem, PopoverContent, PopoverMenuItem, PopoverState, popover_corner_radius_dip,
 };
 use super::notification::notification_center_body;
+use super::stack_editor::stack_editor_body;
+use super::widget_gallery::widget_gallery_body;
+use super::widget_inspector::widget_inspector_body;
+use super::widget_settings::widget_settings_body;
 use super::window_fan::window_fan_body;
 
 /// Frame poll hook for `PopoverState` driving menu click confirmation flashes,
@@ -97,9 +101,10 @@ pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
     }
 
     let (fan_rebuilt, fan_active) = s.step_window_fan_springs(now, dt);
-    needs_rebuild |= fan_rebuilt;
+    let (se_rebuilt, se_active) = s.step_stack_editor_spring(dt);
+    needs_rebuild |= fan_rebuilt || se_rebuilt;
 
-    if flash_active || sheet_active || fan_active {
+    if flash_active || sheet_active || fan_active || se_active {
         tx.wake_after(std::time::Duration::ZERO);
         if !needs_rebuild {
             tx.live_only();
@@ -335,6 +340,7 @@ fn build_popover_body(
             dark,
             s.reduce_transparency,
             motion_profile,
+            s.callbacks.on_widget_node_action.clone(),
         ),
         PopoverContent::Battery(bat) => battery_popover_body(bat, dark, s.reduce_transparency),
         PopoverContent::AboutPc(about) => about_pc_body(about, dark),
@@ -364,6 +370,16 @@ fn build_popover_body(
             windows,
             locale,
         } => window_fan_body(s, app_id, app_name, windows, *locale, dark),
+        PopoverContent::WidgetGallery(gal) => {
+            widget_gallery_body(s, gal, dark, s.reduce_transparency)
+        }
+        PopoverContent::StackEditor(ed) => stack_editor_body(s, ed, dark, s.reduce_transparency),
+        PopoverContent::WidgetInspector(insp) => {
+            widget_inspector_body(insp, dark, s.reduce_transparency)
+        }
+        PopoverContent::WidgetSettings(ws) => {
+            widget_settings_body(s, ws, dark, s.reduce_transparency)
+        }
     }
 }
 
@@ -385,6 +401,10 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
             | PopoverContent::NotificationCenter(_)
             | PopoverContent::Battery(_)
             | PopoverContent::AboutPc(_)
+            | PopoverContent::WidgetGallery(_)
+            | PopoverContent::StackEditor(_)
+            | PopoverContent::WidgetInspector(_)
+            | PopoverContent::WidgetSettings(_)
     );
     let enter_spring = if s.hover_switch_instant {
         TRANSITION_MENU_HOVER_SWITCH
@@ -493,8 +513,24 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
         cfg.opacity_spring,
         cfg.content_open_anim,
     );
+    let card = if s.drag_out_dimmed {
+        card.opacity(0.16)
+    } else {
+        card
+    };
 
-    wrap_popover_root_with_shadow_margin(root, card, margin)
+    let mut wrapped = wrap_popover_root_with_shadow_margin(root, card, margin);
+    if let PopoverContent::WidgetGallery(gal) = &s.content
+        && let Some(overlay) = super::widget_gallery_grid::render_gallery_drag_overlay(
+            s,
+            gal,
+            dark,
+            s.reduce_transparency,
+        )
+    {
+        wrapped = wrapped.child(overlay);
+    }
+    wrapped
 }
 
 /// Pure declarative view builder for the Tahoe top-right mini Volume HUD capsule.

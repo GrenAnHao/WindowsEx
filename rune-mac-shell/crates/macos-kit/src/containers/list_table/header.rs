@@ -416,7 +416,7 @@ pub(super) fn make_sort_binder<S: 'static>(
     Box::new(move |col_id: &str, next_dir: SortDirection, el: El| {
         let cb = Rc::clone(&shared);
         let id = col_id.to_owned();
-        el.on_press_tx(move |s: &mut S, tx: &mut Tx| cb(s, &id, next_dir, tx))
+        el.on_press(move |s: &mut S, tx: &mut Tx| cb(s, &id, next_dir, tx))
     })
 }
 

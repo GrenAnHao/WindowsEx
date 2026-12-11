@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use rune::raw_window_handle::RawWindowHandle;
-use rune::{Display, WindowHandle, WindowOptions, WindowsWindowOptions};
+use rune::{Display, WindowHandle, WindowOptions};
 use shell_ui::{
     AudioOutputDeviceItem, BatteryPopoverState, BluetoothDeviceViewItem, ControlCenterSheetKind,
     ControlCenterState, DockItemState, DockState, EthernetAdapterViewItem, MenuBarCallbacks,
@@ -781,24 +781,22 @@ pub(crate) fn shell_overlay_window_options(
     size_px: Option<(u32, u32)>,
     no_activate: bool,
     visible: bool,
-) -> rune::ConfiguredWindowOptions {
-    WindowOptions {
-        transparent: true,
-        borderless: true,
-        always_on_top: true,
-        visible,
-        resizable: false,
-        position: Some(pos_px),
-        physical_size: size_px,
-        min_size: Some((0.0, 0.0)),
-        ..Default::default()
-    }
-    .windows(
-        WindowsWindowOptions::default()
-            .tool_window(true)
-            .no_activate(no_activate)
-            .composition_topmost(true),
-    )
+) -> WindowOptions {
+    let mut opts = WindowOptions::default()
+        .transparent(true)
+        .borderless(true)
+        .always_on_top(true)
+        .visible(visible)
+        .resizable(false)
+        .position(pos_px)
+        .min_size((0.0, 0.0))
+        .windows(|w| {
+            w.tool_window(true)
+                .no_activate(no_activate)
+                .composition_topmost(true)
+        });
+    opts.physical_size = size_px;
+    opts
 }
 
 pub(crate) fn enqueue_volume_hud_show(

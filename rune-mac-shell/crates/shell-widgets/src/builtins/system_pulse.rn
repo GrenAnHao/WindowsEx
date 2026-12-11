@@ -1,0 +1,248 @@
+pub fn manifest() {
+    #{
+        id: "system_pulse",
+        name: "系统遥测",
+        description: "CPU、内存、磁盘三色占用条与实时性能趋势曲线",
+        category: "system",
+        icon: "cpu",
+        accent_rgb: [48, 209, 88],
+        sizes: ["small", "medium", "large", "acc_circular", "acc_corner", "acc_rect", "acc_inline"],
+        permissions: ["sys.metrics", "compute"],
+        allow_domains: [],
+        default_refresh_secs: 1,
+    }
+}
+
+fn history_floats(sys) {
+    let out = [];
+    for v in sys.cpu_history {
+        out.push(v as f64);
+    }
+    if out.len() < 2 {
+        out = [12.0, 16.0, 21.0, 18.0, 24.0, 19.0, sys.cpu as f64];
+    }
+    out
+}
+
+fn fmt_rate(kbps) {
+    if kbps >= 1024 {
+        let mb = ((kbps as f64) / 102.4).round() / 10.0;
+        `${mb} MB/s`
+    } else {
+        `${kbps} KB/s`
+    }
+}
+
+fn bar_block(key, label, pct, val_01, role) {
+    ui::col(key, 3.5, 0.0, "stretch", [
+        ui::row(`${key}_r`, 4.0, 0.0, "center", [
+            ui::text(`${key}_l`, label, "micro", 11.5, #{ role: "secondary", bold: true }),
+            ui::spacer(`${key}_sp`, 4.0),
+            ui::text(`${key}_v`, `${pct}%`, "caption", 12.0, #{ role: role, bold: true, tabular: true }),
+        ]),
+        ui::gauge(`${key}_g`, val_01, 6.0, role),
+    ])
+}
+
+pub fn render(ctx) {
+    let sys = ::host::sys::metrics();
+    let refresh_secs = ::host::config::get_int("refresh_secs", 1);
+    if refresh_secs < 1 { refresh_secs = 1; }
+    if refresh_secs > 5 { refresh_secs = 5; }
+    let show_disk = ::host::config::get_bool("show_disk", true);
+
+    let cpu_01 = (sys.cpu as f64) / 100.0;
+    let ram_01 = (sys.ram as f64) / 100.0;
+    let disk_01 = (sys.disk_c as f64) / 100.0;
+    let series = ::host::compute::lttb(history_floats(sys), 14);
+
+    let used_gb = (sys.ram_used_gb * 10.0).round() / 10.0;
+    let total_gb = sys.ram_total_gb.round() as i64;
+    let has_mem_gb = sys.ram_total_gb > 0.5;
+    let mem_header = if has_mem_gb { `${used_gb}/${total_gb} GB` } else { `${sys.ram}%` };
+
+    let d_used_gb = sys.disk_c_used_gb.round() as i64;
+    let d_total_gb = sys.disk_c_total_gb.round() as i64;
+    let has_disk_gb = sys.disk_c_total_gb > 1.0;
+    let disk_header = if has_disk_gb { `C: ${d_used_gb}/${d_total_gb} GB` } else { `C: ${sys.disk_c}%` };
+
+    let ram_lbl = ::host::i18n::tr("内存", "記憶體", "RAM");
+    let disk_lbl = ::host::i18n::tr("磁盘 C:", "磁碟 C:", "Disk C:");
+    let mon_ttl = ::host::i18n::tr("系统遥测", "系統遙測", "System Monitor");
+
+    if ctx.size == "acc_circular" || ctx.size == "acc_corner" {
+        return ui::tree(
+            ui::glass_bg(),
+            refresh_secs,
+            0.78,
+            ui::col("ac", 0.0, 4.0, "center", [
+                ui::spacer("sp_t", 0.0),
+                ui::ring("cr", cpu_01, 62.0, "accent", #{ stroke: 5.5, center_label: `${sys.cpu}%`, center_icon: "cpu" }),
+                ui::spacer("sp_b", 0.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "acc_inline" {
+        return ui::tree(
+            ui::glass_bg(),
+            refresh_secs,
+            0.74,
+            ui::row("il", 6.0, 4.0, "center", [
+                ui::spacer("sl", 8.0),
+                ui::icon("ico", "cpu", 14.0, "accent"),
+                ui::text("t", `CPU ${sys.cpu}% · ${ram_lbl} ${sys.ram}% · C: ${sys.disk_c}%`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
+                ui::spacer("sr", 8.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "acc_rect" {
+        return ui::tree(
+            ui::glass_bg(),
+            refresh_secs,
+            0.78,
+            ui::col("ar", 3.0, 8.0, "stretch", [
+                ui::spacer("sp_t", 0.0),
+                ui::row("r1", 4.0, 0.0, "center", [
+                    ui::icon("c_ico", "cpu", 11.5, "accent"),
+                    ui::text("cl", "CPU", "micro", 11.0, #{ role: "secondary", bold: true }),
+                    ui::spacer("sp1", 4.0),
+                    ui::text("cv", `${sys.cpu}%`, "caption", 11.5, #{ role: "accent", bold: true, tabular: true }),
+                ]),
+                ui::gauge("cg", cpu_01, 4.5, "accent"),
+                ui::spacer("sp_m", 0.0),
+                ui::row("r2", 4.0, 0.0, "center", [
+                    ui::icon("r_ico", "memorychip", 11.5, "positive"),
+                    ui::text("rl", ram_lbl, "micro", 11.0, #{ role: "secondary", bold: true }),
+                    ui::spacer("sp2", 4.0),
+                    ui::text("rv", `${sys.ram}%`, "caption", 11.5, #{ role: "positive", bold: true, tabular: true }),
+                ]),
+                ui::gauge("rg", ram_01, 4.5, "positive"),
+                ui::spacer("sp_b", 0.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "small" {
+        let items = [
+            ui::row("hdr", 5.0, 0.0, "center", [
+                ui::icon("i", "cpu", 14.0, "accent"),
+                ui::text("ttl", ::host::i18n::tr("系统遥测", "系統遙測", "System"), "headline", 13.5, #{ role: "primary", bold: true }),
+                ui::spacer("sp", 4.0),
+            ]),
+            ui::spacer("sp_m", 0.0),
+            bar_block("cpu", "CPU", sys.cpu, cpu_01, "accent"),
+            bar_block("ram", ram_lbl, sys.ram, ram_01, "positive"),
+        ];
+        if show_disk {
+            items.push(bar_block("dsk", disk_lbl, sys.disk_c, disk_01, "warning"));
+        } else {
+            items.push(ui::sparkline("spk", series, 38.0, "accent", true));
+        }
+        return ui::tree(
+            ui::glass_bg(),
+            refresh_secs,
+            0.82,
+            ui::col("sm", 8.0, 14.0, "stretch", items),
+        );
+    }
+
+    let cpu_platter = ui::section("cpu_sec", 8.0, 8.0, "platter",
+        ui::col("c_col", 4.0, 0.0, "start", [
+            ui::row("cr", 4.0, 0.0, "center", [
+                ui::text("cn", "CPU", "caption", 11.5, #{ role: "secondary", bold: true }),
+                ui::spacer("cs", 4.0),
+                ui::text("cv", `${sys.cpu}%`, "headline", 13.5, #{ role: "accent", bold: true, tabular: true }),
+            ]),
+            ui::gauge("cg", cpu_01, 5.0, "accent"),
+        ])
+    );
+
+    let ram_platter = ui::section("ram_sec", 8.0, 8.0, "platter",
+        ui::col("r_col", 4.0, 0.0, "start", [
+            ui::row("rr", 4.0, 0.0, "center", [
+                ui::text("rn", ram_lbl, "caption", 11.5, #{ role: "secondary", bold: true }),
+                ui::spacer("rs", 4.0),
+                ui::text("rv", `${sys.ram}%`, "headline", 13.5, #{ role: "positive", bold: true, tabular: true }),
+            ]),
+            ui::gauge("rg", ram_01, 5.0, "positive"),
+        ])
+    );
+
+    let disk_platter = ui::section("dsk_sec", 8.0, 8.0, "platter",
+        ui::col("d_col", 4.0, 0.0, "start", [
+            ui::row("dr", 4.0, 0.0, "center", [
+                ui::text("dn", disk_lbl, "caption", 11.5, #{ role: "secondary", bold: true }),
+                ui::spacer("ds", 4.0),
+                ui::text("dv", `${sys.disk_c}%`, "headline", 13.5, #{ role: "warning", bold: true, tabular: true }),
+            ]),
+            ui::gauge("dg", disk_01, 5.0, "warning"),
+        ])
+    );
+
+    if ctx.size == "large" {
+        let rings_row = [
+            ui::col("c_rc", 4.0, 0.0, "center", [
+                ui::ring("c_rng", cpu_01, 66.0, "accent", #{ stroke: 6.0, center_label: `${sys.cpu}%` }),
+                ui::text("c_lbl", "CPU", "caption", 12.0, #{ role: "primary", bold: true }),
+            ]),
+            ui::col("r_rc", 4.0, 0.0, "center", [
+                ui::ring("r_rng", ram_01, 66.0, "positive", #{ stroke: 6.0, center_label: `${sys.ram}%` }),
+                ui::text("r_lbl", `${mem_header}`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
+            ]),
+        ];
+        if show_disk {
+            rings_row.push(ui::col("d_rc", 4.0, 0.0, "center", [
+                ui::ring("d_rng", disk_01, 66.0, "warning", #{ stroke: 6.0, center_label: `${sys.disk_c}%` }),
+                ui::text("d_lbl", `C: ${sys.disk_c}%`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
+            ]));
+        }
+        return ui::tree(
+            ui::glass_bg(),
+            refresh_secs,
+            0.86,
+            ui::col("lg", 10.0, 16.0, "start", [
+                ui::row("hdr", 8.0, 0.0, "center", [
+                    ui::icon("i", "cpu", 16.0, "accent"),
+                    ui::text("ttl", ::host::i18n::tr("系统实时遥测", "系統即時遙測", "System Monitor"), "headline", 14.0, #{ role: "primary", bold: true }),
+                    ui::spacer("sp", 6.0),
+                    ui::text("net", `↓${fmt_rate(sys.net_down_kbps)}`, "micro", 11.5, #{ role: "secondary", tabular: true }),
+                ]),
+                ui::row("rings", 14.0, 0.0, "center", rings_row),
+                ui::divider("div"),
+                ui::text("tr_lbl", ::host::i18n::tr("CPU 负载曲线", "CPU 負載曲線", "CPU Load History"), "caption", 12.0, #{ role: "secondary", bold: true }),
+                ui::sparkline("spk", series, 96.0, "accent", true),
+                ui::spacer("sp_foot", 0.0),
+                ui::section("mem_sec", 8.0, 9.0, "platter",
+                    ui::row("mr", 8.0, 0.0, "center", [
+                        ui::icon("mi", "memorychip", 14.0, "positive"),
+                        ui::text("mt", `${ram_lbl} ${mem_header} · ${disk_header}`, "caption", 11.5, #{ role: "primary", bold: true, tabular: true }),
+                    ])
+                ),
+            ]),
+        );
+    }
+
+    let cards = if show_disk {
+        [cpu_platter, ram_platter, disk_platter]
+    } else {
+        [cpu_platter, ram_platter]
+    };
+
+    ui::tree(
+        ui::glass_bg(),
+        refresh_secs,
+        0.84,
+        ui::col("med", 8.0, 14.0, "start", [
+            ui::row("hdr", 6.0, 0.0, "center", [
+                ui::icon("i", "cpu", 15.0, "accent"),
+                ui::text("ttl", mon_ttl, "headline", 13.5, #{ role: "primary", bold: true }),
+                ui::spacer("sp", 6.0),
+                ui::text("gb", mem_header, "micro", 11.5, #{ role: "secondary", tabular: true }),
+            ]),
+            ui::row("cards", 8.0, 0.0, "center", cards),
+            ui::sparkline("spk", series, 40.0, "accent", true),
+        ]),
+    )
+}

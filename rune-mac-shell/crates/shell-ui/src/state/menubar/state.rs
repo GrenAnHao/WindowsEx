@@ -118,6 +118,9 @@ pub struct MenuBarState {
     pub known_custom_flyout_ids: HashSet<String>,
     /// Last logical clock timestamp observed by `menubar_poll` (seconds).
     pub last_tray_poll_now: Option<f64>,
+    /// Opt-in Rune `.on_press` trigger dispatch for `--desktop` headless recordings where Win32
+    /// `MenuBarCompositor` subclasses are absent (`false` in live mode & default unit states).
+    pub headless_direct_triggers: bool,
     pub callbacks: MenuBarCallbacks,
     pub anchors: MenuBarTriggerAnchors,
     /// Layout-measured local DIP rect (`[x, y, width, height]`) of the Clock button.
@@ -179,6 +182,7 @@ impl Default for MenuBarState {
             tray_tooltip: TrayTooltipFsm::default(),
             known_custom_flyout_ids: HashSet::new(),
             last_tray_poll_now: None,
+            headless_direct_triggers: false,
             callbacks: MenuBarCallbacks::default(),
             anchors: MenuBarTriggerAnchors::default(),
             clock_rect_dip: [0.0; 4],

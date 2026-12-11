@@ -841,3 +841,67 @@ fn live_hwnd_needs_topmost_raise_idempotent_and_no_activate_styles_locked() {
     ensure_menubar_overlay_topmost_interactive(mb_raw)
         .expect("ensure_menubar_overlay_topmost_interactive");
 }
+
+#[test]
+fn live_hwnd_screenshot_yield_demotes_and_suppresses_topmost_raises() {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOREDIRECTIONBITMAP,
+    };
+    use windows_core::w;
+
+    struct YieldResetGuard;
+    impl Drop for YieldResetGuard {
+        fn drop(&mut self) {
+            topmost_zorder::set_test_thread_screenshot_yield_override(None);
+        }
+    }
+    struct DestroyGuard(HWND);
+    impl Drop for DestroyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    let _yield_reset = YieldResetGuard;
+    let hinstance = unsafe { GetModuleHandleW(None).expect("GetModuleHandleW") };
+    let overlay = DestroyGuard(unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-compositor-test-screenshot-yield"),
+            WS_POPUP,
+            40,
+            40,
+            320,
+            48,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("CreateWindowExW overlay")
+    });
+    let hwnd = overlay.0.0 as isize;
+    configure_shell_overlay_window(hwnd).expect("configure_shell_overlay_window");
+    assert!(is_window_topmost(hwnd));
+
+    topmost_zorder::set_test_thread_screenshot_yield_override(Some(true));
+    assert!(is_shell_overlay_screenshot_yielded());
+    yield_shell_overlay_below_screenshot(hwnd, None).expect("yield below screenshot");
+    assert!(
+        !is_window_topmost(hwnd),
+        "demoted shell overlay must lose WS_EX_TOPMOST while screenshot yield is active"
+    );
+
+    // While screenshot yield is active, global topmost re-assertions must no-op cleanly.
+    ensure_shell_overlay_topmost(hwnd).expect("suppressed ensure_shell_overlay_topmost");
+    assert!(!is_window_topmost(hwnd));
+
+    topmost_zorder::set_test_thread_screenshot_yield_override(None);
+    assert!(!is_shell_overlay_screenshot_yielded());
+    ensure_shell_overlay_topmost(hwnd).expect("restored ensure_shell_overlay_topmost");
+    assert!(is_window_topmost(hwnd));
+}

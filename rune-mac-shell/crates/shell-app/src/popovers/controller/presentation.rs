@@ -479,10 +479,15 @@ impl PopoverController {
         let (pre_monitor, pre_scale) = monitor_ctx
             .map(|c| (c.monitor_bounds_px(), c.dpi_scale()))
             .unwrap_or_else(|| {
-                (
-                    get_primary_monitor_bounds_px(),
-                    (runtime.current_layout().scale as f32).max(0.5),
-                )
+                if self.hwnd == 0 && !self.release_on_close {
+                    let ctx = PopoverMonitorContext::primary(runtime);
+                    (ctx.monitor_bounds_px(), ctx.dpi_scale())
+                } else {
+                    (
+                        get_primary_monitor_bounds_px(),
+                        (runtime.current_layout().scale as f32).max(0.5),
+                    )
+                }
             });
         let parent_card_rect_px = compute_popover_rect_px(anchor, size_dip, pre_monitor, pre_scale);
         let submenu_side =
@@ -546,16 +551,27 @@ impl PopoverController {
         runtime.set_window_fan_open(is_window_fan);
 
         if self.hwnd == 0 {
+            let card_rect_px = compute_popover_rect_px(anchor, size_dip, pre_monitor, pre_scale);
+            self.active_card_rect_px = Some(card_rect_px);
             if !self.release_on_close {
+                let frame_dip = [
+                    card_rect_px.left as f32 / pre_scale,
+                    card_rect_px.top as f32 / pre_scale,
+                    size_dip.0.max(1.0),
+                    size_dip.1.max(1.0),
+                ];
+                runtime.popover_handle.update(move |_, tx| {
+                    tx.instant();
+                    tx.set_window_frame(frame_dip);
+                });
+                runtime.popover_handle.show();
                 return;
             }
-            let card_rect_px = compute_popover_rect_px(anchor, size_dip, pre_monitor, pre_scale);
             let (outer_rect_px, _) = expand_card_rect_with_shadow_margin_px(
                 card_rect_px,
                 POPOVER_SHADOW_MARGIN_DIP,
                 pre_scale,
             );
-            self.active_card_rect_px = Some(card_rect_px);
             self.pending_show = Some(pending);
             runtime
                 .popover_handle
@@ -683,6 +699,13 @@ impl PopoverController {
             runtime.set_battery_popover_open(false);
             runtime.set_window_fan_open(false);
             return;
+        }
+
+        if matches!(
+            pending.source,
+            ActivePopoverSource::WidgetGallery | ActivePopoverSource::WidgetSettings(_)
+        ) {
+            self.set_keyboard_focusable(true);
         }
 
         sync_control_center_slider_cache(self, &pending.source, runtime);

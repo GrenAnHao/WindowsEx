@@ -73,7 +73,7 @@ fn render_wired_ipv4_row(
         })
         .hover(if is_copied { emerald.alpha(0.24) } else { hover_bg })
         .hit()
-        .on_press_tx(move |state: &mut PopoverState, tx: &mut Tx| {
+        .on_press(move |state: &mut PopoverState, tx: &mut Tx| {
             if let Some(cb) = &state.callbacks.on_copy_ip {
                 cb(&ip_clone);
             }

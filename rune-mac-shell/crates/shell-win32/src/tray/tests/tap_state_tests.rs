@@ -7,6 +7,7 @@ use crate::tray::tap_protocol::{
 };
 use crate::tray::tap_rects::{
     TrayTapRectEntry, TrayTapRectTable, publish_tray_anchor_rect, upsert_rect_entry,
+    with_tap_rect_answers_suspended,
 };
 
 fn make_hermetic_state() -> TrayState {
@@ -581,6 +582,10 @@ fn publish_tray_anchor_rect_roundtrips_rtpr_shm_and_skips_empty_or_unidentified(
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::core::HSTRING;
 
+    let _serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
     // Empty rect and unidentified (hwnd=0, guid=None) are ignored cleanly.
     publish_tray_anchor_rect(0, 0, None, ScreenRectPx::new(10, 0, 34, 24));
     publish_tray_anchor_rect(0x1234, 7, None, ScreenRectPx::default());
@@ -613,7 +618,12 @@ fn publish_tray_anchor_rect_roundtrips_rtpr_shm_and_skips_empty_or_unidentified(
     assert_eq!(table.version, TRAY_TAP_SHM_VERSION);
     assert_eq!(table.seq % 2, 0);
     assert!(table.count >= 1);
-    let head = table.entries[0];
+    let active_len = (table.count as usize).min(table.entries.len());
+    let head = table.entries[..active_len]
+        .iter()
+        .copied()
+        .find(|e| e.hwnd == 0x000D_0C9E && e.uid == 9)
+        .expect("published RTPR entry for (0x000D_0C9E, 9) must exist");
     assert_eq!(head.hwnd, 0x000D_0C9E);
     assert_eq!(head.uid, 9);
     assert_eq!(head.has_guid, 1);
@@ -621,4 +631,87 @@ fn publish_tray_anchor_rect_roundtrips_rtpr_shm_and_skips_empty_or_unidentified(
     assert_eq!(head.top, expected_rect.top);
     assert_eq!(head.right, expected_rect.right);
     assert_eq!(head.bottom, expected_rect.bottom);
+}
+
+#[test]
+fn with_tap_rect_answers_suspended_hides_and_restores_rtpr_shm_including_on_panic() {
+    use windows::Win32::System::Memory::{
+        FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::core::HSTRING;
+
+    let _serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let guid_str = "7820ae81-23e3-4229-82c1-e41cb67d5b9c";
+    let expected_rect = ScreenRectPx::new(1620, 6, 1644, 30);
+    publish_tray_anchor_rect(0x000A_0010, 0x8001, Some(guid_str), expected_rect);
+
+    let read_table = || -> TrayTapRectTable {
+        let pid = unsafe { GetCurrentProcessId() };
+        let wide = HSTRING::from(tray_tap_rects_shm_name(pid));
+        let raw_map = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, &wide) }
+            .expect("RTPR shared memory must exist");
+        let map = OwnedHandle::from_raw(raw_map).expect("valid SHM handle");
+        let view = unsafe {
+            MapViewOfFile(
+                map.0,
+                FILE_MAP_READ,
+                0,
+                0,
+                std::mem::size_of::<TrayTapRectTable>(),
+            )
+        };
+        assert!(!view.Value.is_null());
+        let table = unsafe { std::ptr::read_volatile(view.Value as *const TrayTapRectTable) };
+        unsafe {
+            let _ = UnmapViewOfFile(view);
+        }
+        table
+    };
+
+    let before = read_table();
+    assert!(before.count >= 1);
+    assert_eq!(before.seq % 2, 0);
+
+    with_tap_rect_answers_suspended(|| {
+        let inside = read_table();
+        assert_eq!(inside.count, 0, "RTPR must report 0 entries while suspended");
+        assert_eq!(inside.seq % 2, 0, "seqlock must remain even while suspended");
+    });
+
+    let after_normal = read_table();
+    assert_eq!(after_normal.count, before.count);
+    let normal_entry = after_normal.entries
+        [..(after_normal.count as usize).min(after_normal.entries.len())]
+        .iter()
+        .copied()
+        .find(|e| e.hwnd == 0x000A_0010 && e.uid == 0x8001)
+        .expect("RTPR entry for (0x000A_0010, 0x8001) must be restored");
+    assert_eq!(normal_entry.left, expected_rect.left);
+
+    let panic_res = std::panic::catch_unwind(|| {
+        with_tap_rect_answers_suspended(|| {
+            let inside = read_table();
+            assert_eq!(inside.count, 0);
+            panic!("simulated probe panic");
+        });
+    });
+    assert!(panic_res.is_err());
+
+    let after_panic = read_table();
+    assert_eq!(
+        after_panic.count, before.count,
+        "Drop guard must restore RTPR entries even after a panic"
+    );
+    let panic_entry = after_panic.entries
+        [..(after_panic.count as usize).min(after_panic.entries.len())]
+        .iter()
+        .copied()
+        .find(|e| e.hwnd == 0x000A_0010 && e.uid == 0x8001)
+        .expect("Drop guard must restore exact (0x000A_0010, 0x8001) RTPR entry after panic");
+    assert_eq!(panic_entry.left, expected_rect.left);
+    assert_eq!(after_panic.seq % 2, 0);
 }

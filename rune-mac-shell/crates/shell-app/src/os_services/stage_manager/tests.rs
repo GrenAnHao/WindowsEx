@@ -18,8 +18,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::bus::{BusEvent, LockFreeShellBus, SeamBarrierSnapshot, SeamBarrierZone};
 use super::cloak::{
-    CloakStrategy, FlightHandoffPolicy, choose_flight_handoff_policy,
-    reveal_self_heal_window_with_ops, sanitize_captured_orig_ex_style, select_cloak_strategy,
+    CloakStrategy, FlightHandoffPolicy, MinimizeCloakPath, choose_flight_handoff_policy,
+    choose_flight_handoff_policy_for_surface, choose_minimize_cloak_path,
+    is_dcomp_layered_unreliable_window, reveal_self_heal_window_with_ops,
+    sanitize_captured_orig_ex_style, select_cloak_strategy, select_cloak_strategy_for_surface,
 };
 use super::drag_freeze::{
     DragFreezeSampleOutcome, DragFreezeSession, precompute_monitor_drop_zone,
@@ -346,7 +348,19 @@ fn filter_rejects_pre_minimized_windows_and_cloak_protects_ulw_wechat() {
         select_cloak_strategy(0, false, true),
         CloakStrategy::MinimizedWithSavedRect
     );
+    assert_eq!(
+        select_cloak_strategy(WS_EX_NOREDIRECTIONBITMAP.0 as isize, false, false),
+        CloakStrategy::MinimizedWithSavedRect
+    );
     assert_eq!(select_cloak_strategy(0, false, false), CloakStrategy::LayeredAlpha);
+    assert_eq!(
+        choose_minimize_cloak_path(true),
+        MinimizeCloakPath::PostSysCommandFirst
+    );
+    assert_eq!(
+        choose_minimize_cloak_path(false),
+        MinimizeCloakPath::ShowWindowAsyncFirst
+    );
 }
 
 #[test]
@@ -857,4 +871,79 @@ fn monitor_sidebar_anim_state_preset_pulse_and_zero_idle_convergence() {
         let _ = anim.tick(1.0 / 60.0, false);
     }
     assert!(!anim.any_active(), "all normalized fan and mag springs must settle cleanly to 0 fps");
+}
+
+#[test]
+fn filter_excludes_snowshot_recording_panels_and_unowned_borderless_topmost_overlays() {
+    let mut snow_no_app = base_filter_input();
+    snow_no_app.process_name_lower = "snow_shot".into();
+    snow_no_app.ex_style = 0x0000_0008; // WS_EX_TOPMOST
+    snow_no_app.style = 0x9600_0000; // WS_POPUP | WS_VISIBLE
+    snow_no_app.owner_hwnd = None;
+    assert_eq!(
+        classify_window_eligibility(&snow_no_app),
+        WindowEligibility::Excluded("protected_overlay_utility")
+    );
+
+    let mut snow_app = snow_no_app.clone();
+    snow_app.ex_style |= WS_EX_APPWINDOW.0;
+    assert_eq!(
+        classify_window_eligibility(&snow_app),
+        WindowEligibility::Excluded("protected_overlay_utility")
+    );
+
+    for stem in ["obs64", "screenclippinghost", "sharex"] {
+        let mut rec_tool = base_filter_input();
+        rec_tool.process_name_lower = stem.into();
+        rec_tool.ex_style |= WS_EX_APPWINDOW.0;
+        assert_eq!(
+            classify_window_eligibility(&rec_tool),
+            WindowEligibility::Excluded("protected_overlay_utility"),
+            "expected overlay/recorder {stem} to stay excluded"
+        );
+    }
+
+    let mut unknown_floating_bar = base_filter_input();
+    unknown_floating_bar.process_name_lower = "custom_toolbar".into();
+    unknown_floating_bar.style = 0x9400_0000; // WS_POPUP without WS_CAPTION
+    unknown_floating_bar.ex_style = 0x0000_0008; // WS_EX_TOPMOST without WS_EX_APPWINDOW
+    unknown_floating_bar.owner_hwnd = None;
+    assert_eq!(
+        classify_window_eligibility(&unknown_floating_bar),
+        WindowEligibility::Excluded("topmost_transient")
+    );
+
+    let mut always_on_top_app = base_filter_input();
+    always_on_top_app.style = 0x10CF_0000; // includes WS_CAPTION
+    always_on_top_app.ex_style = 0x0000_0008; // WS_EX_TOPMOST
+    always_on_top_app.owner_hwnd = None;
+    assert_eq!(
+        classify_window_eligibility(&always_on_top_app),
+        WindowEligibility::ManagedTopLevel
+    );
+}
+
+#[test]
+fn dcomp_chromium_windows_route_to_minimized_cloak_and_non_prewarmable_hold() {
+    assert!(is_dcomp_layered_unreliable_window("Chrome_WidgetWin_1", false));
+    assert!(!is_dcomp_layered_unreliable_window("CabinetWClass", false));
+    assert!(is_dcomp_layered_unreliable_window("CustomClass", true));
+
+    assert_eq!(
+        select_cloak_strategy_for_surface(0, false, false, true),
+        CloakStrategy::MinimizedWithSavedRect
+    );
+    assert_eq!(
+        choose_flight_handoff_policy_for_surface(0, false, false, true, true),
+        FlightHandoffPolicy::NonPrewarmableHold180ms
+    );
+
+    assert_eq!(
+        select_cloak_strategy_for_surface(0, false, false, false),
+        CloakStrategy::LayeredAlpha
+    );
+    assert_eq!(
+        choose_flight_handoff_policy_for_surface(0, false, false, false, true),
+        FlightHandoffPolicy::PreWarmedStandard
+    );
 }

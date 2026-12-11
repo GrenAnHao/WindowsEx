@@ -43,15 +43,18 @@ pub(super) fn build_all_window_specs(
     // drive physical surface dimensions; in live and `--desktop` modes use exact `layout`.
     let use_layout_px =
         !is_headless || launch_cfg.is_virtual_desktop || launch_cfg.requested_size_dip.is_none();
-    let popover_initially_visible = launch_cfg.targeted_window.as_deref() == Some("popover");
-    let spotlight_initially_visible = launch_cfg.targeted_window.as_deref() == Some("spotlight");
-    let apps_launcher_initially_visible =
-        launch_cfg.targeted_window.as_deref() == Some("apps_launcher");
+    let popover_initially_visible = !launch_cfg.is_virtual_desktop
+        && launch_cfg.targeted_window.as_deref() == Some("popover");
+    let spotlight_initially_visible = !launch_cfg.is_virtual_desktop
+        && launch_cfg.targeted_window.as_deref() == Some("spotlight");
+    let apps_launcher_initially_visible = !launch_cfg.is_virtual_desktop
+        && launch_cfg.targeted_window.as_deref() == Some("apps_launcher");
 
     let layout = surface.layout;
     let runtime = surface.runtime;
     let volume_hud_controller = surface.volume_hud_controller;
     let toast_banner_controller = surface.toast_banner_controller;
+    let desktop_widgets_controller = surface.desktop_widgets_controller;
 
     let menubar_window = build_menubar_window_spec(
         surface.menubar_app,
@@ -94,7 +97,7 @@ pub(super) fn build_all_window_specs(
         };
 
     let popover_window = WindowSpec::from_app("popover", popover_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             layout.monitor_origin,
             (is_headless && use_layout_px).then_some(layout.initial_popover_size_px()),
             true, // WS_EX_NOACTIVATE: never steals focus from foreground apps
@@ -103,7 +106,7 @@ pub(super) fn build_all_window_specs(
         .boxed();
 
     let spotlight_window = WindowSpec::from_app("spotlight", spotlight_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             layout.monitor_origin,
             (is_headless && use_layout_px).then_some(layout.initial_spotlight_size_px()),
             false, // Focusable: Spotlight accepts immediate keyboard input!
@@ -112,7 +115,7 @@ pub(super) fn build_all_window_specs(
         .boxed();
 
     let apps_launcher_window = WindowSpec::from_app("apps_launcher", apps_launcher_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             layout.monitor_origin,
             None,
             false, // Focusable: Apps Launcher accepts search & arrow-key input
@@ -121,7 +124,7 @@ pub(super) fn build_all_window_specs(
         .boxed();
 
     let volume_hud_window = WindowSpec::from_app("volume_hud", volume_hud_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             layout.monitor_origin,
             None,
             true, // WS_EX_NOACTIVATE: Tahoe Volume HUD never steals keyboard focus
@@ -139,7 +142,7 @@ pub(super) fn build_all_window_specs(
     ];
     if let Some(tb_app) = toast_banner_app {
         let toast_banner_window = WindowSpec::from_app("toast_banner", tb_app)
-            .configured_options(shell_overlay_window_options(
+            .options(shell_overlay_window_options(
                 layout.monitor_origin,
                 None,
                 true, // WS_EX_NOACTIVATE: desktop toast banners never steal keyboard focus
@@ -148,6 +151,14 @@ pub(super) fn build_all_window_specs(
             .boxed();
         windows.push(toast_banner_window);
     }
+    windows.push(crate::widgets::build_desktop_widgets_window_spec(
+        is_headless,
+        use_layout_px,
+        surface.desktop_widgets_app,
+        &runtime,
+        &desktop_widgets_controller,
+        extract_win32_hwnd,
+    ));
     if is_headless {
         windows.push(build_headless_home_indicator_window(launch_cfg, &runtime));
     }
@@ -176,7 +187,7 @@ fn build_menubar_window_spec(
     let hover_for_mb = Arc::clone(tray_hover_session);
 
     WindowSpec::from_app("menubar", menubar_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             layout.menubar_pos_px,
             use_layout_px.then_some(layout.menubar_size_px),
             true,
@@ -356,7 +367,7 @@ fn build_dock_window_spec(
     let rt_dock_created = Arc::clone(runtime);
     let pop_dock_created = Arc::clone(&hosts.popover_controller);
     WindowSpec::from_app("dock", dock_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             layout.dock_pos_px,
             use_layout_px.then_some(layout.dock_size_px),
             true,
@@ -605,7 +616,7 @@ fn build_headless_home_indicator_window(
             (prev_size.0 - w_dip).abs() > 0.25 || (prev_size.1 - h_dip).abs() > 0.25
         });
     WindowSpec::from_app("home_indicator", home_indicator_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             layout.monitor_origin,
             None,
             true,

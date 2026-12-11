@@ -1,0 +1,10 @@
+[package]
+name = "shell-widget-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure declarative IR, Apple HIG widget geometry/modes, and Dev Mode diagnostics shared between shell-widgets, shell-ui, and shell-app."
+
+[dependencies]
+serde = { workspace = true }

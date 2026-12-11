@@ -889,6 +889,12 @@ pub const CONCENTRIC_CORNER_SPECS: &[ConcentricCornerSpec] = &[
         r_inner: BATTERY_POPOVER_TILE_RADIUS_DIP,
         padding: BATTERY_POPOVER_PAD_DIP,
     },
+    ConcentricCornerSpec {
+        name: "desktop_widget_card",
+        r_outer: 22.0,
+        r_inner: 8.0,
+        padding: 14.0,
+    },
 ];
 
 // Compile-time invariants enforced unconditionally during `cargo check` / compilation:

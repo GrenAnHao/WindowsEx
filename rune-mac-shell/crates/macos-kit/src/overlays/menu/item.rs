@@ -172,7 +172,7 @@ impl MacMenuItem {
     }
 
     pub fn on_select_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.on_select = Some(Box::new(move |e| e.on_press_tx(f)));
+        self.on_select = Some(Box::new(move |e| e.on_press(f)));
         self
     }
 

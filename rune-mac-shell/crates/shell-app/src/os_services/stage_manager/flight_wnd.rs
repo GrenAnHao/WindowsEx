@@ -26,7 +26,8 @@ use windows_core::w;
 
 use super::overlay_scene::{
     StageBadgeGroupDrawCmd, StageCardDrawCmd, StageGpuShared, clear_swap_transparent,
-    create_dcomp_swap_chain, draw_stage_scene, ensure_swap_geometry, recreate_swap_rtv,
+    create_dcomp_swap_chain, draw_stage_scene, ensure_swap_geometry,
+    position_stage_window_below_shell_overlays, recreate_swap_rtv,
 };
 use shell_ui::Rect2D;
 
@@ -147,6 +148,29 @@ impl StageFlightCanvasWindow {
     #[inline]
     pub(super) fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    pub(super) fn demote_below_screenshot(&self, non_topmost_target: Option<isize>) {
+        if self.visible {
+            let _ = shell_compositor::yield_shell_overlay_below_screenshot(
+                self.hwnd.0 as isize,
+                non_topmost_target,
+            );
+        }
+    }
+
+    pub(super) fn restore_zorder_below_shell(&self, anchors: [isize; 3]) {
+        if self.visible {
+            position_stage_window_below_shell_overlays(
+                self.hwnd,
+                anchors,
+                self.origin_phys.0,
+                self.origin_phys.1,
+                self.size_phys.0 as i32,
+                self.size_phys.1 as i32,
+                false,
+            );
+        }
     }
 
     pub(super) fn render_frame(

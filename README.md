@@ -13,8 +13,8 @@ Runs directly on **Windows 11 x64 (22H2–25H2)** with a DirectX 12 GPU — no R
 
 | Download Option | Direct One-Click Download | How to Run |
 |---|---|---|
-| **Full Portable Bundle (Recommended)** | [Download `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | Extract anywhere and double-click **`WindowsEx.exe`** (includes `tray_tap.dll` for real-time system tray updates) |
-| **Standalone Executable** | [Download `WindowsEx-win64.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.exe) | Download and double-click directly (uses built-in injection-free tray fallback when `tray_tap.dll` is absent) |
+| **Full Portable Bundle** | [Download `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | Extract anywhere and double-click **`WindowsEx.exe`** (ships with sibling `tray_tap.dll` alongside README/license docs) |
+| **Standalone Single-File EXE (Recommended)** | [Download `WindowsEx-win64.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.exe) | Download and double-click directly (embeds `tray_tap.dll` inside the EXE and extracts it on demand to `%LOCALAPPDATA%\rune-mac-shell\bin\`; pass `--no-tray-tap` to disable) |
 | **All Versions & Changelog** | [GitHub Releases](https://github.com/GrenAnHao/WindowsEx/releases) · [Changelog](CHANGELOG.md) | Pick a specific release tag (`WindowsEx-vX.Y.Z-win64.*`), view release notes, or verify `SHA256SUMS.txt` |
 
 **Quick Start Tips:**
@@ -31,8 +31,9 @@ Runs directly on **Windows 11 x64 (22H2–25H2)** with a DirectX 12 GPU — no R
 - **Spotlight & Apps Launcher**: Global `Alt + Space` Spotlight launcher with live app/window filtering and inline calculator evaluation, plus a full-grid Apps Launcher (Launchpad).
 - **WPN Notification Takeover & Toast Banners**: Low-overhead Windows Push Notification (`WPN`) event sink and `wpndatabase.db` incremental reader with Liquid Glass floating banners and grouped Notification Center integration.
 - **Multi-Monitor & Per-Monitor DPI v2**: Independent MenuBar hosts, dynamic Dock monitor migration, mixed-DPI scaling, and negative-coordinate secondary display support.
+- **Desktop Widgets System & 11 Built-in Sandboxed Widgets (v0.1.5)**: Powered by pure-Rust `rune-script 0.14` sandboxing and declarative IR (`shell-widget-ir` / `shell-widgets`), shipping 11 built-in `.rn` widgets (Clock, Weather w/ Open-Meteo, Batteries, Reminders, System Telemetry, Pomodoro, Desk Hub, Stocks, Photos, Shortcuts, Notes) with Smart Stacks, Gallery, per-widget Settings, Notification Center Accessory widgets, and `Auto` / `FullColor` / `Vibrant` / `Clear` / `Tinted` appearance modes.
 - **Accessibility & Localization**: Supports Windows `Reduce Transparency` and `Reduce Motion` preferences, light/dark themes, Windows MUI preferred language negotiation, and seamless switching across Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW` / `zh-HK`), and English (`en-US`).
-- **Non-Destructive `ExplorerGuard`**: Safely hides and restores the native taskbar without ever killing `explorer.exe` or touching `Winlogon` registry entries.
+- **Non-Destructive `ExplorerGuard` & Screenshot Overlay Yield**: Safely hides and restores the native taskbar without killing `explorer.exe`, ships with compile-time embedded `tray_tap.dll` single-file EXE extraction, and cleanly yields overlays during fullscreen WeChat/QQ/Snipaste/Snipping Tool captures.
 
 ## Showcase
 
@@ -69,6 +70,23 @@ The screenshots below are rendered deterministically by the project's headless `
 | ![Control Center and Floating Sheets](docs/assets/shell-control-center.png) | ![Dark, Light, and Reduce Transparency Comparison](docs/assets/shell-themes-accessibility.png) |
 | **Main Panel · Bluetooth Sheet · Wi-Fi Password Drawer** — Single-pass Liquid Glass backdrop with depth-dimmed modal sheets, live hardware metrics, and bilingual switcher. | **Dark Liquid Glass · Light Liquid Glass · Reduce Transparency** — Automatic light/dark adaptation and crisp opaque matte fallback when Windows *Reduce Transparency* is enabled. |
 
+### Desktop Widgets & Stage Manager (`v0.1.5` Headless Renders & Full-Desktop Demo)
+
+- **Headless Full-Desktop Walkthrough (`2560×1440 @ 60fps` via Rune `--desktop`)**: [windowsex-v0.1.5-desktop-demo.mp4](docs/assets/live/windowsex-v0.1.5-desktop-demo.mp4) — Demonstrates Smart Stack scroll flipping, Stack Editor, Widget Gallery quick-add, Liquid Glass `Clear` appearance transition, Notification Center Accessory widgets & AOD toggle, Control Center `EN`/`zh-CN` switching, and Dock Gaussian magnification.
+
+![Headless Full Desktop with Widgets](docs/assets/widgets-desktop-overview.png)
+*Headless `--desktop` composite featuring MenuBar `Widgets` dropdown, 4 default Desktop Widgets / Smart Stack, and floating Bottom Dock.*
+
+| 11 Built-in Sandboxed Widgets Showcase | Dark / Light / Reduce Transparency Comparison |
+| :---: | :---: |
+| ![11 Built-in Widgets Showcase](docs/assets/widgets-builtins-showcase.png) | ![Desktop Widgets Dark](docs/assets/widgets-desktop-dark.png)<br>![Desktop Widgets Light](docs/assets/widgets-desktop-light.png) ![Desktop Widgets Reduce Transparency](docs/assets/widgets-desktop-rt.png) |
+| Clock, Weather, Batteries, Reminders, System Pulse, Focus Pomodoro, Desk Hub, Stocks, Photos, Shortcuts, and Notes running under strict `rune-script` budgets. | Automatic dark Liquid Glass, light frosted glass, and Windows *Reduce Transparency* matte fallback. |
+
+| Widget Gallery (`780×540`) & Stack Editor | Settings · Notification Center Accessory · Stage Manager |
+| :---: | :---: |
+| <img src="docs/assets/widgets-gallery-dark.png" width="60%" alt="Widget Gallery" /> <img src="docs/assets/widgets-stack-editor-dark.png" width="36%" alt="Stack Editor" /> | <img src="docs/assets/widgets-settings-dark.png" width="34%" alt="Widget Settings" /> <img src="docs/assets/widgets-nc-dark.png" width="31%" alt="Notification Center Widgets" /> <img src="docs/assets/stage-manager-cc-dark.png" width="31%" alt="Stage Manager Control Center" /> |
+| Categorized & size-filtered Widget Gallery with drag-to-desktop or click `+` mounting alongside the Smart Stack Carousel Editor. | Open-Meteo city search / photo picker settings, Notification Center top 4 `AccRect` Accessory widgets (with AOD toggle), and Stage Manager Control Center sheet. |
+
 ### Design System & Optical Lab (`macos-kit-studio`)
 
 | 1:1 Component Alignment & Live Refraction Strip | Real-Time Optical & Physics Lab (Snell Refraction) |
@@ -99,6 +117,8 @@ All Rust crates live under `rune-mac-shell/crates/`:
 |---|---|
 | `shell-app` | Main binary (`shell-app.exe`), multi-window event loop, OS services hub (audio, brightness, Wi-Fi, Bluetooth, WPN, capture), and CLI |
 | `shell-ui` | Pure declarative Rune UI (`#![forbid(unsafe_code)]`, zero `windows*` dependencies), tokens, motion springs, and localization |
+| `shell-widget-ir` | Pure declarative desktop widget IR schema, layout grid types, appearance modes, callback tokens, and tree audit helpers |
+| `shell-widgets` | Sandboxed `rune-script 0.14` widget runtime, 11 built-in `.rn` scripts, atomic KV store, and SWR Open-Meteo network service |
 | `shell-compositor` | DirectComposition `HostBackdrop` squircle glass, `WM_NCHITTEST` click-through, and overlay window styling |
 | `shell-win32` | Win32 `ExplorerGuard`, AppBar work-area reservation, window tracking, tray proxy/state fusion, and High-DPI icon extraction |
 | `macos-kit` | macOS 27 design-system tokens and reusable Rune UI components |
@@ -129,17 +149,16 @@ If you already cloned without `--recursive`:
 git submodule update --init --recursive
 ```
 
-Build **both** `shell-app` and `tray-tap-dll` in Release mode so `tray_tap.dll` sits next to `shell-app.exe`:
+Building `shell-app` automatically compiles and embeds `tray_tap.dll` inside `shell-app.exe` (you can also pass `tray-tap-dll` explicitly if you want a separate copy next to the executable):
 
 ```powershell
-cargo build --release -p shell-app -p tray-tap-dll
+cargo build --release -p shell-app
 ```
 
-Output binaries:
-- `rune-mac-shell\target\release\shell-app.exe`
-- `rune-mac-shell\target\release\tray_tap.dll`
+Output binary:
+- `rune-mac-shell\target\release\shell-app.exe` (single-file executable with `tray_tap.dll` embedded)
 
-> **Important:** `shell-app.exe` only loads `tray_tap.dll` from the exact same directory as the executable (to prevent DLL search-order hijacking). If `tray_tap.dll` is missing, `shell-app.exe` still runs normally using its injection-free tray fallback pipeline.
+> **Important:** For DLL search-order security, `shell-app.exe` only loads a sibling `tray_tap.dll` next to the executable first; if none is present, it materializes the embedded DLL into `%LOCALAPPDATA%\rune-mac-shell\bin\` (never searching CWD, `%TEMP%`, or `PATH`). Pass `--no-tray-tap` to run completely without DLL extraction or loading via the injection-free tray fallback pipeline.
 
 ## Usage & CLI Options
 
@@ -177,6 +196,7 @@ shell-app [OPTIONS]
 ## Configuration & Log Paths
 
 - Settings & persistent state: `%APPDATA%\rune-mac-shell\` (`settings.json`, `motion_config.json`, `tray_layout.json`, `notifications_dismissed.json`, `wpn_suppress.json`)
+- Embedded DLL cache (when running standalone EXE without sibling `tray_tap.dll`): `%LOCALAPPDATA%\rune-mac-shell\bin\`
 - Diagnostic logs: `%TEMP%\rune-mac-shell.log` (with `--debug-log`) and `%TEMP%\rune-mac-shell-freeze.log`
 
 ## Acknowledgements

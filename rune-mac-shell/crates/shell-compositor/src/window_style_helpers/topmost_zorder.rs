@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::{CompositorError, Result};
@@ -21,6 +22,17 @@ use super::{record_set_window_pos, strip_window_transparent_ex_style};
 pub const MAX_TOPMOST_ZORDER_WALK_STEPS: usize = 512;
 
 static OVERLAY_TOPMOST_DRAG_PAUSED: AtomicBool = AtomicBool::new(false);
+static OVERLAY_SCREENSHOT_YIELDED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SCREENSHOT_YIELD_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_thread_screenshot_yield_override(override_val: Option<bool>) {
+    TEST_SCREENSHOT_YIELD_OVERRIDE.with(|slot| slot.set(override_val));
+}
 
 /// Pauses or resumes global `SetWindowPos(HWND_TOPMOST)` re-assertions on shell overlays while
 /// Stage Manager tracks an external window drag (`MOVESIZESTART..MOVESIZEEND`).
@@ -33,6 +45,24 @@ pub fn set_shell_overlay_topmost_drag_paused(paused: bool) {
 #[inline]
 pub fn is_shell_overlay_topmost_drag_paused() -> bool {
     OVERLAY_TOPMOST_DRAG_PAUSED.load(Ordering::Acquire)
+}
+
+/// Marks whether an external fullscreen screenshot overlay is currently active, suppressing
+/// `SetWindowPos(HWND_TOPMOST)` raises across all shell overlays so capture drags remain unobstructed.
+#[inline]
+pub fn set_shell_overlay_screenshot_yielded(yielded: bool) {
+    OVERLAY_SCREENSHOT_YIELDED.store(yielded, Ordering::Release);
+}
+
+/// Returns `true` while shell overlays are temporarily yielding Z-order below an active
+/// screenshot overlay.
+#[inline]
+pub fn is_shell_overlay_screenshot_yielded() -> bool {
+    #[cfg(test)]
+    if let Some(val) = TEST_SCREENSHOT_YIELD_OVERRIDE.with(|slot| slot.get()) {
+        return val;
+    }
+    OVERLAY_SCREENSHOT_YIELDED.load(Ordering::Acquire)
 }
 
 /// Raw Win32 `WS_EX_TOPMOST` bitmask (`0x0000_0008`), re-exported for mock [`TopmostZOrderOps`]
@@ -297,7 +327,7 @@ pub fn ensure_shell_overlay_topmost_with(
 /// For non-layered overlays (`MenuBar` / `Spotlight`), still strips any stray `WS_EX_TRANSPARENT`
 /// bit so visible MenuBars can never click-through.
 pub fn ensure_shell_overlay_topmost(hwnd: isize) -> Result<()> {
-    if is_shell_overlay_topmost_drag_paused() {
+    if is_shell_overlay_topmost_drag_paused() || is_shell_overlay_screenshot_yielded() {
         return Ok(());
     }
     let _ = ensure_shell_overlay_topmost_with(hwnd, &Win32TopmostZOrderOps)?;
@@ -308,9 +338,57 @@ pub fn ensure_shell_overlay_topmost(hwnd: isize) -> Result<()> {
 /// and sits firmly at `HWND_TOPMOST` without moving, resizing, or activating (skipping
 /// `SetWindowPos(HWND_TOPMOST)` whenever [`needs_topmost_raise`] is `false` or drag-freeze is active).
 pub fn ensure_menubar_overlay_topmost_interactive(hwnd: isize) -> Result<()> {
-    if is_shell_overlay_topmost_drag_paused() {
+    if is_shell_overlay_topmost_drag_paused() || is_shell_overlay_screenshot_yielded() {
         return Ok(());
     }
     let _ = strip_window_transparent_ex_style(hwnd)?;
     ensure_shell_overlay_topmost(hwnd)
+}
+
+/// Demotes a shell overlay `HWND` out of the `HWND_TOPMOST` band (and optionally directly beneath
+/// `non_topmost_target_hwnd` when a screenshot tool uses a borderless non-topmost fullscreen mask),
+/// falling back to `HWND_BOTTOM` if Win32 rejects placement relative to an elevated process window.
+pub fn yield_shell_overlay_below_screenshot(
+    hwnd: isize,
+    non_topmost_target_hwnd: Option<isize>,
+) -> Result<()> {
+    if hwnd == 0 {
+        return Ok(());
+    }
+    let hwnd_win = HWND(hwnd as *mut _);
+    // SAFETY: Validate handle before mutating Z-order.
+    if unsafe { !IsWindow(Some(hwnd_win)).as_bool() } {
+        return Ok(());
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    record_set_window_pos(hwnd);
+    // SAFETY: `hwnd_win` is a validated live window; `HWND_NOTOPMOST` strips topmost band cleanly.
+    unsafe {
+        SetWindowPos(hwnd_win, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags).map_err(|e| {
+            CompositorError::win32(
+                "SetWindowPos(yield_shell_overlay_below_screenshot:notopmost)",
+                e.to_string(),
+            )
+        })?;
+    }
+    if let Some(target) = non_topmost_target_hwnd
+        && target != 0
+        && target != hwnd
+    {
+        let target_win = HWND(target as *mut _);
+        // SAFETY: Target window liveness verified via `IsWindow`.
+        if unsafe { IsWindow(Some(target_win)).as_bool() } {
+            record_set_window_pos(hwnd);
+            // SAFETY: Place shell overlay directly beneath `target_win`; if UIPI blocks
+            // referencing an elevated screenshot overlay, drop to `HWND_BOTTOM`.
+            let inserted = unsafe { SetWindowPos(hwnd_win, Some(target_win), 0, 0, 0, 0, flags) };
+            if inserted.is_err() {
+                record_set_window_pos(hwnd);
+                unsafe {
+                    let _ = SetWindowPos(hwnd_win, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+                }
+            }
+        }
+    }
+    Ok(())
 }

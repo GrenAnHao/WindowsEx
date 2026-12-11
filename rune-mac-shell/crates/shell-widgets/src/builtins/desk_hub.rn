@@ -1,0 +1,190 @@
+pub fn manifest() {
+    #{
+        id: "desk_hub",
+        name: "桌面媒体与中枢",
+        description: "SMTC 媒体播放控制、音量与可选剪贴板摘要",
+        category: "media",
+        icon: "music.note",
+        accent_rgb: [255, 55, 95],
+        sizes: ["small", "medium", "large"],
+        permissions: ["media.control", "audio.control", "clipboard.summary"],
+        allow_domains: [],
+        default_refresh_secs: 5,
+    }
+}
+
+pub fn on_action(_ctx, slot_id) {
+    if slot_id == "play_pause" {
+        ::host::media::play_pause();
+    } else if slot_id == "next" {
+        ::host::media::next();
+    } else if slot_id == "prev" {
+        ::host::media::prev();
+    } else if slot_id == "mute" {
+        ::host::audio::toggle_mute();
+    }
+}
+
+pub fn render(ctx) {
+    let m = ::host::media::now_playing();
+    let audio = ::host::audio::status();
+    let show_clipboard = ::host::config::get_bool("show_clipboard", false);
+
+    let pp_icon = if m.playing { "pause.fill" } else { "play.fill" };
+    let pp_label = if m.playing {
+        ::host::i18n::tr("暂停", "暫停", "Pause")
+    } else {
+        ::host::i18n::tr("播放", "播放", "Play")
+    };
+    let vol_icon = if audio.muted { "speaker.slash" } else { "speaker.wave.2" };
+    let card_bg = ui::gradient([58, 24, 68], [22, 16, 36], 148.0);
+
+    if ctx.size == "small" {
+        return ui::tree(
+            card_bg,
+            5,
+            0.86,
+            ui::col("sm", 6.0, 14.0, "stretch", [
+                ui::row("hdr", 9.0, 0.0, "center", [
+                    ui::section("art_sm", 8.0, 8.0, "platter",
+                        ui::icon("ico", "music.note", 18.0, "on_color")
+                    ),
+                    ui::col("meta", 1.0, 0.0, "start", [
+                        ui::text("ttl", `${m.title}`, "headline", 13.5, #{ role: "on_color", bold: true }),
+                        ui::text("art", `${m.artist}`, "micro", 11.5, "on_color"),
+                    ]),
+                ]),
+                ui::spacer("sp_m", 0.0),
+                ui::gauge("prog", m.progress, 4.5, "on_color"),
+                ui::spacer("sp_g", 2.0),
+                ui::row("ctrl", 10.0, 0.0, "center", [
+                    ui::spacer("cl", 0.0),
+                    ui::button("b_prev", "", "prev", "on_color", #{ symbol: "backward.fill", min_w: 32.0, min_h: 32.0 }),
+                    ui::button("b_pp", "", "play_pause", "on_color", #{ symbol: `${pp_icon}`, min_w: 36.0, min_h: 36.0 }),
+                    ui::button("b_next", "", "next", "on_color", #{ symbol: "forward.fill", min_w: 32.0, min_h: 32.0 }),
+                    ui::spacer("cr", 0.0),
+                ]),
+            ]),
+        );
+    }
+
+    let art_platter = ui::section("art_pl", 10.0, 10.0, "platter",
+        ui::icon("ico", "music.note", 20.0, "on_color")
+    );
+
+    if ctx.size == "large" {
+        let vol_01 = (audio.volume as f64) / 100.0;
+        let items = [
+            ui::row("hdr", 8.0, 0.0, "center", [
+                ui::icon("h_ico", "music.note", 15.0, "on_color"),
+                ui::text("h_ttl", if m.playing { ::host::i18n::tr("正在播放", "正在播放", "Now Playing") } else { ::host::i18n::tr("桌面媒体中枢", "桌面媒體中樞", "Media Hub") }, "headline", 13.5, #{ role: "on_color", bold: true }),
+                ui::spacer("sp_h", 4.0),
+                ui::button("b_mute", "", "mute", "on_color", #{ symbol: `${vol_icon}`, min_w: 30.0, min_h: 30.0 }),
+            ]),
+            ui::spacer("sp_top", 0.0),
+            ui::row("art_wrap", 0.0, 0.0, "center", [
+                ui::spacer("al", 0.0),
+                ui::section("art_hero", 16.0, 22.0, "platter",
+                    ui::icon("ico_hero", "music.note", 36.0, "on_color")
+                ),
+                ui::spacer("ar", 0.0),
+            ]),
+            ui::col("meta", 3.0, 0.0, "center", [
+                ui::text("ttl", `${m.title}`, "title", 17.0, #{ role: "on_color", bold: true }),
+                ui::text("art", `${m.artist}`, "caption", 12.5, "on_color"),
+            ]),
+            ui::gauge("prog", m.progress, 5.0, "on_color"),
+            ui::row("ctrl", 8.0, 0.0, "center", [
+                ui::button("b_prev", ::host::i18n::tr("上一首", "上一首", "Prev"), "prev", "on_color", #{ symbol: "backward.fill", min_h: 32.0 }),
+                ui::button("b_pp", `${pp_label}`, "play_pause", "on_color", #{ symbol: `${pp_icon}`, min_h: 32.0 }),
+                ui::button("b_next", ::host::i18n::tr("下一首", "下一首", "Next"), "next", "on_color", #{ symbol: "forward.fill", min_h: 32.0 }),
+            ]),
+            ui::spacer("sp_bot", 0.0),
+            ui::section("vol_sec", 10.0, 9.0, "platter",
+                ui::col("vol_col", 5.0, 0.0, "stretch", [
+                    ui::row("vol_row", 6.0, 0.0, "center", [
+                        ui::icon("v_ico", `${vol_icon}`, 13.5, "on_color"),
+                        ui::text("v_lbl", if audio.muted { ::host::i18n::tr("系统音频已静音", "系統音訊已靜音", "System Muted") } else { ::host::i18n::tr("系统输出音量", "系統輸出音量", "System Volume") }, "caption", 11.5, #{ role: "on_color", bold: true }),
+                        ui::spacer("sp_v", 4.0),
+                        ui::text("v_pct", `${audio.volume}%`, "caption", 12.0, #{ role: "on_color", bold: true, tabular: true }),
+                    ]),
+                    ui::gauge("vol_g", vol_01, 4.5, "on_color"),
+                ])
+            ),
+        ];
+        if show_clipboard {
+            let clip = ::host::clipboard::summary();
+            let clip_line = if clip.preview.len() > 0 {
+                if ctx.locale == "en-US" {
+                    `Clipboard (${clip.char_count}c): ${clip.preview}`
+                } else {
+                    ::host::i18n::tr(
+                        `剪贴板 (${clip.char_count}字): ${clip.preview}`,
+                        `剪貼簿 (${clip.char_count}字): ${clip.preview}`,
+                        "",
+                    )
+                }
+            } else {
+                ::host::i18n::tr("剪贴板当前为空或已启用隐私屏蔽", "剪貼簿目前為空或已啟用隱私屏蔽", "Clipboard empty or redacted")
+            };
+            items.push(ui::section("clip_sec", 8.0, 8.0, "platter",
+                ui::row("clip_row", 6.0, 0.0, "center", [
+                    ui::icon("c_ico", "doc.on.clipboard", 13.0, "on_color"),
+                    ui::text("c_txt", clip_line, "micro", 11.0, "on_color"),
+                ])
+            ));
+        }
+        return ui::tree(
+            card_bg,
+            5,
+            0.90,
+            ui::col("lg", 8.0, 16.0, "stretch", items),
+        );
+    }
+
+    let med_items = [
+        ui::row("top", 10.0, 0.0, "center", [
+            art_platter,
+            ui::col("meta", 2.0, 0.0, "start", [
+                ui::text("ttl", `${m.title}`, "headline", 13.5, #{ role: "on_color", bold: true }),
+                ui::text("art", `${m.artist} · ${::host::i18n::tr("音量", "音量", "Vol")} ${audio.volume}%`, "caption", 11.5, #{ role: "on_color", tabular: true }),
+            ]),
+            ui::spacer("sp", 4.0),
+            ui::button("b_mute", "", "mute", "on_color", #{ symbol: `${vol_icon}`, min_w: 30.0, min_h: 30.0 }),
+        ]),
+        ui::spacer("sp1", 0.0),
+        ui::gauge("prog", m.progress, 4.5, "on_color"),
+        ui::spacer("sp2", 0.0),
+    ];
+
+    if show_clipboard {
+        let clip = ::host::clipboard::summary();
+        let clip_pfx = ::host::i18n::tr("剪贴板", "剪貼簿", "Clip");
+        let clip_line = if clip.preview.len() > 0 {
+            `${clip_pfx}: ${clip.preview}`
+        } else {
+            ::host::i18n::tr("剪贴板为空", "剪貼簿為空", "Clipboard empty")
+        };
+        med_items.push(ui::row("bot_c", 6.0, 0.0, "center", [
+            ui::icon("c_ico", "doc.on.clipboard", 12.0, "on_color"),
+            ui::text("c_txt", clip_line, "micro", 11.0, "on_color"),
+            ui::spacer("sp_c", 4.0),
+            ui::button("b_pp", `${pp_label}`, "play_pause", "on_color", #{ symbol: `${pp_icon}`, min_h: 30.0 }),
+        ]));
+    } else {
+        med_items.push(ui::row("ctrl", 10.0, 0.0, "center", [
+            ui::spacer("cl", 0.0),
+            ui::button("b_prev", "", "prev", "on_color", #{ symbol: "backward.fill", min_w: 36.0, min_h: 30.0 }),
+            ui::button("b_pp", `${pp_label}`, "play_pause", "on_color", #{ symbol: `${pp_icon}`, min_w: 76.0, min_h: 30.0 }),
+            ui::button("b_next", "", "next", "on_color", #{ symbol: "forward.fill", min_w: 36.0, min_h: 30.0 }),
+            ui::spacer("cr", 0.0),
+        ]));
+    }
+
+    ui::tree(
+        card_bg,
+        5,
+        0.88,
+        ui::col("med", 6.0, 14.0, "stretch", med_items),
+    )
+}

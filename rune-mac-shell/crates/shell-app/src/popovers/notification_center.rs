@@ -58,10 +58,13 @@ pub fn build_notification_center_state(runtime: &ShellRuntime) -> NotificationCe
             }
         })
         .collect();
+    let ws = runtime.widget_summary_snapshot();
     NotificationCenterState {
         items,
         expanded_groups: runtime.nc_expanded_groups_snapshot(),
         do_not_disturb: runtime.is_do_not_disturb(),
+        accessory_widgets: ws.accessory_items,
+        aod_mode: ws.aod_mode,
         locale,
     }
 }

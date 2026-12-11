@@ -512,7 +512,7 @@ pub fn studio_view(state: &StudioState, cx: &mut Cx<StudioState>) -> El {
                 tx.live_only();
             }
         })
-        .on_background_press_tx(|s: &mut StudioState, tx: &mut Tx| {
+        .on_background_press(|s: &mut StudioState, tx: &mut Tx| {
             s.close_inputs_popups();
             s.set_widget_focus_tx(None, tx);
         })

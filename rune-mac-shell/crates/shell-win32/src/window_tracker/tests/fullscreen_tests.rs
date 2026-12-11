@@ -142,3 +142,144 @@ fn evaluate_fullscreen_monitor_ids_isolates_monitors_and_rejects_shell_and_maxim
     let _ = fullscreen_monitor_ids();
 }
 
+#[test]
+fn detect_active_screenshot_overlay_handles_tools_and_exclusions() {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+
+    let mon1 = (0x100, (0, 0, 2560, 1440));
+    let mon2 = (0x200, (2560, 0, 4480, 1080));
+    let monitors = [mon1, mon2];
+
+    let make_probe = |hwnd: isize,
+                      class_name: &'static str,
+                      exe_name: &'static str,
+                      style: u32,
+                      ex_style: u32,
+                      rect: (i32, i32, i32, i32)| ScreenshotOverlayProbe {
+        hwnd,
+        is_visible: true,
+        is_iconic: false,
+        is_own_process: false,
+        cloaked: 0,
+        class_name,
+        exe_name,
+        style,
+        ex_style,
+        window_rect: rect,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    // 1. WeChat/Weixin topmost borderless Qt6 overlay -> detected!
+    let wx = make_probe(
+        10,
+        "Qt662QWindowToolSaveBits",
+        "Weixin.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0,
+        mon1.1,
+    );
+    let res_wx = detect_active_screenshot_overlay(&[wx], &monitors, &[]);
+    assert!(res_wx.active);
+    assert_eq!(res_wx.primary_hwnd, 10);
+    assert!(res_wx.is_topmost);
+    assert_eq!(res_wx.covered_monitors, vec![0x100]);
+
+    // 2. Multi-monitor spanning Snipaste / PixPin / ScreenClippingHost -> covers all spanned monitors!
+    let span = make_probe(
+        11,
+        "Qt6Window",
+        "Snipaste.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0,
+        (0, 0, 4480, 1440),
+    );
+    let res_span = detect_active_screenshot_overlay(&[span], &monitors, &[]);
+    assert!(res_span.active);
+    assert_eq!(res_span.covered_monitors, vec![0x100, 0x200]);
+
+    let pix = make_probe(
+        12,
+        "Qt6QWindowIcon",
+        "PixPin.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0,
+        mon1.1,
+    );
+    assert!(detect_active_screenshot_overlay(&[pix], &monitors, &[]).active);
+
+    let win11_snip = make_probe(
+        13,
+        "Windows.UI.Core.CoreWindow",
+        "ScreenClippingHost.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0,
+        mon1.1,
+    );
+    assert!(detect_active_screenshot_overlay(&[win11_snip], &monitors, &[]).active);
+
+    // 3. Non-topmost known screenshot overlay records `is_topmost == false` so overlays yield below it!
+    let non_topmost_tool = make_probe(
+        14,
+        "wxScreenShotWnd",
+        "QQScreenshot.exe",
+        0x9600_0000,
+        WS_EX_TOOLWINDOW.0,
+        mon1.1,
+    );
+    let res_nontop = detect_active_screenshot_overlay(&[non_topmost_tool], &monitors, &[]);
+    assert!(res_nontop.active);
+    assert!(!res_nontop.is_topmost);
+    assert_eq!(res_nontop.primary_hwnd, 14);
+
+    // 4. Negative cases: WS_EX_TRANSPARENT, small pin sticker, WorkerW/Wallpaper Engine, captioned browser, own-process.
+    let transparent_hud = make_probe(
+        20,
+        "Qt6Window",
+        "Snipaste.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0,
+        mon1.1,
+    );
+    let small_pin = make_probe(
+        21,
+        "Qt6Window",
+        "Snipaste.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0,
+        (200, 200, 520, 440),
+    );
+    let worker_w = make_probe(
+        22,
+        "WorkerW",
+        "wallpaper64.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0,
+        mon1.1,
+    );
+    let chrome = make_probe(
+        23,
+        "Chrome_WidgetWin_1",
+        "chrome.exe",
+        0x16CF_0000 | WS_CAPTION.0,
+        WS_EX_APPWINDOW.0,
+        mon1.1,
+    );
+    let mut own = make_probe(
+        24,
+        "RuneWindow",
+        "shell-app.exe",
+        0x9600_0000,
+        WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0,
+        mon1.1,
+    );
+    own.is_own_process = true;
+
+    let neg = detect_active_screenshot_overlay(
+        &[transparent_hud, small_pin, worker_w, chrome, own],
+        &monitors,
+        &[],
+    );
+    assert!(!neg.active);
+    assert!(neg.covered_monitors.is_empty());
+}
+

@@ -207,4 +207,72 @@ impl ShellRuntime {
             self.refresh_recycle_bin();
         }
     }
+
+    /// Returns a cloned snapshot of live desktop widget settings and Notification Center Accessory items.
+    pub fn widget_summary_snapshot(&self) -> super::types::WidgetRuntimeSummary {
+        self.widget_summary
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Publishes an updated desktop widget summary from [`DesktopWidgetsController`].
+    pub fn set_widget_summary(&self, summary: super::types::WidgetRuntimeSummary) {
+        *self
+            .widget_summary
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = summary;
+    }
+
+    /// Registers a weak handle to the active desktop widget controller (`Arc<Mutex<DesktopWidgetsController>>`).
+    pub fn set_desktop_widgets_controller_any(
+        &self,
+        ctrl: std::sync::Weak<dyn std::any::Any + Send + Sync>,
+    ) {
+        *self
+            .desktop_widgets_ctrl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ctrl);
+    }
+
+    /// Upgrades the active desktop widget controller when mounted.
+    pub fn desktop_widgets_controller_any(
+        &self,
+    ) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+        self.desktop_widgets_ctrl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Registers the lock-free `DesktopWidgetsSurfaceWakeHandle` for cursor click-through sync.
+    pub fn set_desktop_widgets_surface_wake(
+        &self,
+        wake: shell_compositor::DesktopWidgetsSurfaceWakeHandle,
+    ) {
+        let _ = self.desktop_widgets_surface_wake.set(wake);
+    }
+
+    /// Returns the lock-free `DesktopWidgetsSurfaceWakeHandle` when mounted.
+    pub fn desktop_widgets_surface_wake(
+        &self,
+    ) -> Option<&shell_compositor::DesktopWidgetsSurfaceWakeHandle> {
+        std::sync::OnceLock::get(&self.desktop_widgets_surface_wake)
+    }
+
+    /// Registers the desktop widgets Rune `AppHandle` for lock-free hover clearing.
+    pub fn set_desktop_widgets_handle(
+        &self,
+        handle: rune::AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>,
+    ) {
+        let _ = self.desktop_widgets_handle.set(handle);
+    }
+
+    /// Returns the desktop widgets Rune `AppHandle` when mounted.
+    pub fn desktop_widgets_handle(
+        &self,
+    ) -> Option<&rune::AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>> {
+        std::sync::OnceLock::get(&self.desktop_widgets_handle)
+    }
 }

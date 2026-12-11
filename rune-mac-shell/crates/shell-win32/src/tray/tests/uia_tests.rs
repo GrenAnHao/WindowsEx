@@ -750,3 +750,71 @@ fn tray_label_file_roundtrips_multiline_tooltips() {
     assert_eq!(unescape_tray_label("unknown\\q"), "unknown\\q");
     assert_eq!(normalized_exe_label_key(" E:\\Program Files (x86)\\IncrediBuild\\xgTrayIcon.exe "), "e:\\program files (x86)\\incredibuild\\xgtrayicon.exe");
 }
+
+#[test]
+fn select_direct_tray_icon_matches_primary_taskbar_icon_by_rect_or_learned_label() {
+    let item = TrayIconEntry {
+        id: "guid:7820ae81-23e3-4229-82c1-e41cb67d5b9c".into(),
+        hwnd: 0x2000,
+        uid: 0x8001,
+        exe_name: r"C:\Windows\UUS\amd64\MoNotificationUx.exe".into(),
+        tooltip: "MoNotificationUx".into(),
+        guid: Some("7820ae81-23e3-4229-82c1-e41cb67d5b9c".into()),
+        is_visible: true,
+        is_promoted: true,
+        ..Default::default()
+    };
+    let icons = vec![
+        UiaTrayIconMeta {
+            auto_id: "NotifyItem:1".into(),
+            raw_name: "Discord".into(),
+            rect: Some(RECT {
+                left: 1700,
+                top: 1032,
+                right: 1732,
+                bottom: 1080,
+            }),
+        },
+        UiaTrayIconMeta {
+            auto_id: "NotifyItem:0".into(),
+            raw_name: "Windows 更新 - 需要重启".into(),
+            rect: Some(RECT {
+                left: 1740,
+                top: 1032,
+                right: 1772,
+                bottom: 1080,
+            }),
+        },
+    ];
+    let stem = uia_match_exe_stem(item.guid.as_deref(), &item.exe_name);
+
+    // 1. Matches pinned taskbar element by Explorer rect even when tooltip is an exe stem placeholder.
+    let expected_rc = RECT {
+        left: 1744,
+        top: 1044,
+        right: 1768,
+        bottom: 1068,
+    };
+    assert_eq!(
+        select_direct_tray_icon_index(&icons, &item, stem, Some(expected_rc), None),
+        Some(1)
+    );
+
+    // 2. Falls back to learned localized tooltip when rect probe is absent.
+    assert_eq!(
+        select_direct_tray_icon_index(
+            &icons,
+            &item,
+            stem,
+            None,
+            Some("Windows 更新 - 需要重启")
+        ),
+        Some(1)
+    );
+
+    // 3. Returns None without guessing when neither rect nor localized label matches.
+    assert_eq!(
+        select_direct_tray_icon_index(&icons, &item, stem, None, None),
+        None
+    );
+}

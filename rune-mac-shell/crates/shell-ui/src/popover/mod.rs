@@ -11,7 +11,15 @@ mod layout;
 mod menu;
 mod model;
 mod notification;
+mod notification_widgets;
 mod render;
+mod stack_editor;
+mod stack_editor_carousel;
+mod widget_gallery;
+mod widget_gallery_grid;
+mod widget_inspector;
+mod widget_settings;
+mod widget_settings_panels;
 mod window_fan;
 mod window_fan_layout;
 
@@ -76,9 +84,13 @@ pub use model::{
     PopoverBtToggleDeviceCallback, PopoverCallbacks, PopoverContent, PopoverLocaleCallback,
     PopoverMenuActionCallback, PopoverMenuItem, PopoverNotificationIdCallback,
     PopoverSheetChangedCallback, PopoverSimpleCallback, PopoverStageAnimModeCallback,
-    PopoverStageSpringPresetCallback, PopoverState, PopoverSubmenuChangedCallback,
-    PopoverVolumeCallback, PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback,
-    PopoverWiredToggleCallback, RgbaImage, StageManagerCcState, WifiNetworkViewItem,
+    PopoverStageSpringPresetCallback, PopoverStackEditorCallback, PopoverState,
+    PopoverSubmenuChangedCallback, PopoverVolumeCallback, PopoverWidgetAddCallback,
+    PopoverWidgetCategoryCallback, PopoverWidgetDevCallback, PopoverWidgetDragCallback,
+    PopoverWidgetDragEvent, PopoverWidgetDragSource, PopoverWidgetNodeCallback,
+    PopoverWidgetPreviewRequestCallback, PopoverWidgetSettingsCallback,
+    PopoverWifiConnectPasswordCallback, PopoverWifiConnectSavedCallback, PopoverWiredToggleCallback,
+    RgbaImage, StageManagerCcState, WifiNetworkViewItem,
     control_center_sound_outputs_extra_height_dip, format_bluetooth_subtitle,
     format_wifi_subtitle, format_wired_subtitle, parse_downloads_stack_action,
     popover_corner_radius_dip,
@@ -92,7 +104,26 @@ pub use notification::{
     NOTIFICATION_CENTER_WIDTH_DIP, NotificationCenterState, NotificationGroup,
     NotificationItemView, compute_notification_center_list_height_dip, group_notification_items,
 };
+pub use notification_widgets::{
+    NC_ACCESSORY_STRIP_HEIGHT_DIP, compute_nc_accessory_section_height_dip,
+};
 pub use render::{build_volume_hud_tree, popover_poll, popover_view};
+pub use stack_editor::{
+    STACK_EDITOR_HEIGHT_DIP, STACK_EDITOR_WIDTH_DIP, StackEditorAction, StackEditorEntryView,
+    StackEditorState, stack_editor_size_dip,
+};
+pub use widget_gallery::{
+    WIDGET_GALLERY_HEIGHT_DIP, WIDGET_GALLERY_WIDTH_DIP, WidgetGalleryActiveDrag,
+    WidgetGalleryMode, WidgetGallerySizeFilter, WidgetGalleryState,
+};
+pub use widget_inspector::{
+    WIDGET_INSPECTOR_HEIGHT_DIP, WIDGET_INSPECTOR_WIDTH_DIP, WidgetDevInspectorState,
+    WidgetInspectorTab,
+};
+pub use widget_settings::{
+    WIDGET_SETTINGS_HEIGHT_DIP, WIDGET_SETTINGS_WIDTH_DIP, WidgetSettingsAction,
+    WidgetSettingsCityItem, WidgetSettingsState,
+};
 pub use window_fan::{
     WINDOW_FAN_SELECT_PREFIX, WindowFanCard, WindowFanCardHit, WindowFanSelectAction,
     WindowFanSelectCallback, compute_window_fan_card_width_dip, parse_window_fan_action,

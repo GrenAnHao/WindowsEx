@@ -641,10 +641,10 @@ fn bidirectional_drag_merge_resize_exemption_and_same_stage_cohesion() {
     assert!(eng.on_external_foreground(back_hwnd, 5_000).is_empty());
     assert_eq!(eng.workspaces["MON1"].groups[&active_id].frontmost_hwnd(), Some(back_hwnd));
 
-    // Stale transition lock self-heals automatically once >= 450ms elapse.
+    // Stale transition lock self-heals automatically once >= STAGE_FLIGHT_START_GUARD_MS elapse.
     eng.mark_transition_started("MON1", 6_000);
     assert!(eng.workspaces["MON1"].transition_in_progress);
-    let _ = eng.on_external_foreground(back_hwnd, 6_500);
+    let _ = eng.on_external_foreground(back_hwnd, 6_000 + STAGE_FLIGHT_START_GUARD_MS + 50);
     assert!(!eng.workspaces["MON1"].transition_in_progress);
 }
 
@@ -963,4 +963,138 @@ fn single_window_extract_remembers_origin_and_rejoins_on_switch_and_minimize() {
     assert!(eng.is_disjoint_invariant_valid("MON1"));
     eng.reorder_sidebar_slot_to_gap("MON1", 0, 2);
     assert!(eng.is_disjoint_invariant_valid("MON1"));
+}
+
+#[test]
+fn incoming_flight_spring_presets_overshoot_and_preserve_bounce_until_settled() {
+    let run_peak_and_final = |preset: StageSpringPreset, is_single: bool| -> (f32, f32) {
+        let mut s = Spring1D::flight_for_preset(0.0, 0, true, is_single, preset);
+        s.set_target(1.0);
+        let mut peak = s.value;
+        for _ in 0..180 {
+            let _ = s.tick(1.0 / 60.0, false);
+            peak = peak.max(s.value);
+        }
+        (peak, s.value)
+    };
+
+    let (apple_group_peak, apple_group_end) = run_peak_and_final(StageSpringPreset::Apple, false);
+    let (apple_single_peak, apple_single_end) = run_peak_and_final(StageSpringPreset::Apple, true);
+    let (bouncy_peak, bouncy_end) = run_peak_and_final(StageSpringPreset::Bouncy, true);
+    let (smooth_peak, smooth_end) = run_peak_and_final(StageSpringPreset::Smooth, true);
+
+    assert!(apple_group_peak > 1.09 && (apple_group_end - 1.0).abs() < 0.01);
+    assert!(apple_single_peak > 1.10 && (apple_single_end - 1.0).abs() < 0.01);
+    assert!(bouncy_peak > 1.18 && (bouncy_end - 1.0).abs() < 0.01);
+    assert!(smooth_peak <= 1.001 && (smooth_end - 1.0).abs() < 0.01);
+
+    let desk = Rect2D::from_xywh(300.0, 100.0, 1000.0, 700.0);
+    let slot = Rect2D::from_xywh(16.0, 200.0, STAGE_SLOT_INNER_W_DIP, STAGE_SLOT_INNER_H_DIP);
+    let pose = compute_group_pose(slot, SidebarEdge::Left, 0.0);
+    let (_, cards) = compute_group_cards_layout(
+        &[StageCardInput { hwnd: 1, desktop_rect_dip: desk }],
+        slot,
+        SidebarEdge::Left,
+        0.0,
+    );
+    let endpoints = WindowFlightEndpoints {
+        hwnd: 1,
+        card_index: 0,
+        edge: SidebarEdge::Left,
+        side_pose: pose,
+        side_card: cards[0],
+        desk_rect_dip: desk,
+    };
+
+    // High-velocity overshoot near peak must NOT prematurely snap to desktop pixels.
+    let mid_bounce = evaluate_flight_frame_physical_with_motion(
+        &endpoints,
+        1.08,
+        2.0,
+        true,
+        1.5,
+        1.0,
+        false,
+    );
+    assert!(!mid_bounce.snapped_integer_pixels);
+    assert!(mid_bounce.width_px > 1500.0);
+    assert!(mid_bounce.height_px > 1050.0);
+    assert!(mid_bounce.card_center_px[0] > desk.center_x() * 1.5);
+    assert!(
+        mid_bounce.pose.theta_y_rad * pose.theta_y_rad < 0.0,
+        "incoming overshoot should produce subtle opposing rotation follow-through"
+    );
+
+    // Settled near 1.0 with low velocity snaps crisply to exact physical desktop pixels.
+    let settled = evaluate_flight_frame_physical_with_motion(
+        &endpoints,
+        0.999,
+        0.01,
+        true,
+        1.5,
+        1.0,
+        false,
+    );
+    assert!(settled.snapped_integer_pixels);
+    assert_eq!(settled.width_px, 1500.0);
+    assert_eq!(settled.height_px, 1050.0);
+}
+
+#[test]
+fn portrait_sidebar_card_anchors_collapsed_badge_to_actual_card_corner() {
+    let inputs = vec![StageFanCardInput {
+        hwnd: 0xAA,
+        app_key: "antigravity".into(),
+        slice_idx: 2,
+        desktop_rect_dip: Rect2D::from_xywh(400.0, 80.0, 500.0, 1000.0),
+        pick_t: 0.0,
+        drop_dx: 0.0,
+        drop_dy: 0.0,
+        drop_scale: 0.0,
+    }];
+    let slot = Rect2D::from_xywh(16.0, 200.0, 150.0, 110.0);
+
+    let solved_left = solve_stage_fan_group(
+        &inputs,
+        StageFanGroupParams {
+            view_w_dip: 192.0,
+            slot_rect: slot,
+            edge: SidebarEdge::Left,
+            anim_mode: StageAnimMode::Arc,
+            hover_t: 0.0,
+            fan_t: 0.0,
+            mag_t: 0.0,
+            is_hovered: false,
+            hovered_hwnd: None,
+        },
+    );
+    let c_left = &solved_left.cards[0];
+    let badge_x_left = c_left.icon.pose.pivot[0] + c_left.icon.center_rel_pivot[0];
+    assert!(
+        (badge_x_left - c_left.side_hit_rect.left).abs() <= 6.0,
+        "portrait badge on left edge must hug card corner ({badge_x_left:.2} vs card left {:.2})",
+        c_left.side_hit_rect.left
+    );
+
+    let solved_right = solve_stage_fan_group(
+        &inputs,
+        StageFanGroupParams {
+            view_w_dip: 192.0,
+            slot_rect: slot,
+            edge: SidebarEdge::Right,
+            anim_mode: StageAnimMode::Arc,
+            hover_t: 0.0,
+            fan_t: 0.0,
+            mag_t: 0.0,
+            is_hovered: false,
+            hovered_hwnd: None,
+        },
+    );
+    let c_right = &solved_right.cards[0];
+    let badge_x_right = c_right.icon.pose.pivot[0] + c_right.icon.center_rel_pivot[0];
+    assert!(
+        (badge_x_right - c_right.side_hit_rect.right).abs() <= 6.0,
+        "portrait badge on right edge must hug card corner ({badge_x_right:.2} vs card right {:.2})",
+        c_right.side_hit_rect.right
+    );
 }

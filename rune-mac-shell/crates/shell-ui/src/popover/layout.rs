@@ -22,6 +22,11 @@ use super::notification::{
     NC_FOOTER_HEIGHT_DIP, NC_HEADER_HEIGHT_DIP, NOTIFICATION_CENTER_WIDTH_DIP,
     compute_notification_center_list_height_dip,
 };
+use super::notification_widgets::compute_nc_accessory_section_height_dip;
+use super::stack_editor::stack_editor_size_dip;
+use super::widget_gallery::{WIDGET_GALLERY_HEIGHT_DIP, WIDGET_GALLERY_WIDTH_DIP};
+use super::widget_inspector::{WIDGET_INSPECTOR_HEIGHT_DIP, WIDGET_INSPECTOR_WIDTH_DIP};
+use super::widget_settings::{WIDGET_SETTINGS_HEIGHT_DIP, WIDGET_SETTINGS_WIDTH_DIP};
 use super::window_fan_layout::compute_window_fan_arc_layout;
 
 #[inline]
@@ -247,9 +252,11 @@ pub fn compute_popover_size_dip(content: &PopoverContent) -> (f32, f32) {
         PopoverContent::NetworkMenu(_) => (NETWORK_POPOVER_WIDTH_DIP, NETWORK_POPOVER_HEIGHT_DIP),
         PopoverContent::NotificationCenter(nc) => {
             let (list_h, _) = compute_notification_center_list_height_dip(nc);
-            // Top/bottom padding (20) + header (34) + gap (10) + list/empty + gap (10) + sep (1) + gap (6) + footer (30)
+            let acc_h = compute_nc_accessory_section_height_dip(nc);
+            // Top/bottom padding (20) + header (34) + optional accessory shelf + gap (10) + list/empty + gap (10) + sep (1) + gap (6) + footer (30)
             let height = CC_PAD_DIP * 2.0
                 + NC_HEADER_HEIGHT_DIP
+                + acc_h
                 + CC_GAP_DIP
                 + list_h
                 + CC_GAP_DIP
@@ -282,6 +289,14 @@ pub fn compute_popover_size_dip(content: &PopoverContent) -> (f32, f32) {
         PopoverContent::WindowFan { windows, .. } => {
             let layout = compute_window_fan_arc_layout(windows);
             (layout.stage_w, layout.stage_h)
+        }
+        PopoverContent::WidgetGallery(_) => (WIDGET_GALLERY_WIDTH_DIP, WIDGET_GALLERY_HEIGHT_DIP),
+        PopoverContent::StackEditor(ed) => stack_editor_size_dip(ed),
+        PopoverContent::WidgetInspector(_) => {
+            (WIDGET_INSPECTOR_WIDTH_DIP, WIDGET_INSPECTOR_HEIGHT_DIP)
+        }
+        PopoverContent::WidgetSettings(_) => {
+            (WIDGET_SETTINGS_WIDTH_DIP, WIDGET_SETTINGS_HEIGHT_DIP)
         }
     }
 }

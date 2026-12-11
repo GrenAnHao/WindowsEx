@@ -327,7 +327,7 @@ fn render_network_menu_header(
         .border(1.0, Color::WHITE.alpha(if header_active { 0.22 } else { 0.10 }))
         .opacity(if header_dimmed { 0.52 } else { 1.0 })
         .hit()
-        .on_press_tx(move |state: &mut PopoverState, tx: &mut Tx| match kind {
+        .on_press(move |state: &mut PopoverState, tx: &mut Tx| match kind {
             ControlCenterSheetKind::Wired => state.trigger_wired_circle_toggle(Some(tx)),
             ControlCenterSheetKind::Wifi => state.trigger_wifi_circle_toggle(),
             _ => {}

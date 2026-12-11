@@ -358,6 +358,8 @@ fn notification_center_optimistic_dismiss_clear_all_dnd_and_dynamic_height() {
         ],
         expanded_groups: Vec::new(),
         do_not_disturb: false,
+        accessory_widgets: Vec::new(),
+        aod_mode: false,
         locale: UiLocale::ZhCn,
     };
 
@@ -625,5 +627,142 @@ fn standalone_menubar_network_menu_supports_tab_switch_wifi_connect_password_and
     click(&mut rt, "cc-net-tab-wifi");
     click(&mut rt, "cc-sheet-master-toggle");
     assert_eq!(wifi_toggles.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn notification_center_bento_accessory_widgets_do_not_overlap_and_are_interactive() {
+    use shell_widget_ir::{
+        CrossAlign, FontRole, KeyedWidgetNode, SemanticRole, WidgetBackground, WidgetHealthState,
+        WidgetNode, WidgetSize, WidgetTree,
+    };
+
+    let menu_hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let aod_states: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut callbacks = PopoverCallbacks::default();
+    let mh = Arc::clone(&menu_hits);
+    callbacks.on_menu_action = Some(Arc::new(move |act: &str| {
+        mh.lock().unwrap().push(act.to_string());
+    }));
+    let ah = Arc::clone(&aod_states);
+    callbacks.on_toggle_nc_aod = Some(Arc::new(move |aod: bool| {
+        ah.lock().unwrap().push(aod);
+    }));
+
+    let make_acc = |id: u64, wid: &str, title: &str| crate::widget_renderer::DesktopWidgetItemView {
+        instance_id: id,
+        widget_id: wid.to_string(),
+        display_name: title.to_string(),
+        enabled: true,
+        tree: Some(WidgetTree {
+            manifest_id: wid.to_string(),
+            size: WidgetSize::AccRect,
+            background: if wid == "weather_air" {
+                WidgetBackground::Gradient {
+                    from_rgb: [20, 74, 156],
+                    to_rgb: [44, 114, 198],
+                    angle_deg: 160.0,
+                }
+            } else {
+                WidgetBackground::SystemGlass
+            },
+            root: KeyedWidgetNode::new(
+                "r",
+                WidgetNode::Column {
+                    gap_dip: 2.0,
+                    padding_dip: 8.0,
+                    align: CrossAlign::Start,
+                    children: vec![KeyedWidgetNode::new(
+                        "t",
+                        WidgetNode::Text {
+                            value: title.to_string(),
+                            font: FontRole::Caption,
+                            size_dip: 12.0,
+                            bold: true,
+                            tabular_nums: false,
+                            max_lines: 1,
+                            role: if wid == "weather_air" {
+                                SemanticRole::OnColor
+                            } else {
+                                SemanticRole::Primary
+                            },
+                        },
+                    )],
+                },
+            ),
+            next_refresh_secs: 60,
+            smart_relevance_score: 0.7,
+            skeleton_loading: false,
+        }),
+        health: WidgetHealthState::Ok { render_us: 200 },
+        ui_issues: Vec::new(),
+    };
+
+    let nc = NotificationCenterState {
+        items: vec![NotificationItemView {
+            id: 101,
+            group_key: "electron.app.antigravity".into(),
+            app_name: "Antigravity".into(),
+            attribution: String::new(),
+            title: "Antigravity".into(),
+            body: "Agent finished: Rune Mac Shell Plan".into(),
+            relative_time: "25 分钟前".into(),
+            icon_key: "app:antigravity".into(),
+            icon: None,
+        }],
+        expanded_groups: Vec::new(),
+        do_not_disturb: false,
+        accessory_widgets: vec![
+            make_acc(201, "clock_calendar", "时钟与日程"),
+            make_acc(202, "weather_air", "天气与空气"),
+            make_acc(203, "batteries_devices", "电池与外设"),
+            make_acc(204, "system_pulse", "系统遥测"),
+        ],
+        aod_mode: false,
+        locale: UiLocale::ZhCn,
+    };
+
+    let sz = compute_popover_size_dip(&PopoverContent::NotificationCenter(nc.clone()));
+    let mut st = PopoverState::new(PopoverContent::NotificationCenter(nc), callbacks);
+    st.snap_open_settled();
+    let mut rt = Runtime::new(st, popover_view, sz, Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let els = rt.elements();
+    let rect_of = |key: &str| {
+        els.iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    };
+
+    let shelf = rect_of("nc-accessory-widgets");
+    let list = rect_of("nc-list-viewport");
+    assert!(
+        shelf[1] + shelf[3] <= list[1] + 0.5,
+        "accessory shelf bottom ({}) must never overlap notification list top ({})",
+        shelf[1] + shelf[3],
+        list[1]
+    );
+
+    for idx in 0..4 {
+        let tile = rect_of(&format!("nc-acc-{idx}"));
+        assert!(tile[0] >= shelf[0] - 0.5 && tile[0] + tile[2] <= shelf[0] + shelf[2] + 0.5);
+        assert!(tile[1] >= shelf[1] - 0.5 && tile[1] + tile[3] <= shelf[1] + shelf[3] + 0.5);
+    }
+
+    let click = |rt: &mut Runtime<PopoverState>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("find {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    };
+    click(&mut rt, "nc-acc-1");
+    click(&mut rt, "nc-edit-widgets");
+    click(&mut rt, "nc-toggle-aod");
+    assert_eq!(
+        menu_hits.lock().unwrap().as_slice(),
+        &["widgets:nc_tap:weather_air", "widgets:gallery"]
+    );
+    assert_eq!(aod_states.lock().unwrap().as_slice(), &[true]);
 }
 

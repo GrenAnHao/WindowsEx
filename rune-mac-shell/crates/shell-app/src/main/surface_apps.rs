@@ -48,6 +48,11 @@ use crate::startup_metrics;
 use crate::state::{ShellRuntime, UiIconStore, sync_apps_launcher_pin};
 use crate::watchdog::{UiStage, enter_ui_stage, record_ui_heartbeat};
 
+use crate::widgets::{
+    popover_scene_nc_widgets_dark, popover_scene_nc_widgets_light, popover_scene_nc_widgets_rt,
+    popover_scene_widget_settings_dark, popover_scene_widget_settings_light,
+    popover_scene_widget_settings_rt,
+};
 use super::host_bundle::ShellHostBundle;
 use super::startup::StartupLaunchConfig;
 
@@ -71,6 +76,9 @@ pub(super) struct ShellSurfaceApps {
     pub(super) volume_hud_visible: Arc<AtomicBool>,
     pub(super) toast_banner_app: Option<App<ToastBannerState>>,
     pub(super) toast_banner_controller: Option<Arc<Mutex<ToastBannerController>>>,
+    pub(super) desktop_widgets_app: App<shell_ui::widget_renderer::DesktopWidgetsState>,
+    pub(super) desktop_widgets_handle: AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>,
+    pub(super) desktop_widgets_controller: Arc<Mutex<crate::widgets::DesktopWidgetsController>>,
     pub(super) runtime: Arc<ShellRuntime>,
 }
 
@@ -177,6 +185,14 @@ pub(super) fn build_shell_surface_apps(
         &overlays,
         hosts,
     );
+    let (desktop_widgets_app, desktop_widgets_handle, desktop_widgets_controller) =
+        crate::widgets::init_desktop_widgets_surface(
+            is_headless,
+            launch_cfg.is_virtual_desktop,
+            launch_cfg.widget_dev,
+            layout,
+            &runtime,
+        );
 
     ShellSurfaceApps {
         layout,
@@ -196,6 +212,9 @@ pub(super) fn build_shell_surface_apps(
         volume_hud_visible: overlays.volume_hud_visible,
         toast_banner_app: overlays.toast_banner_app,
         toast_banner_controller: overlays.toast_banner_controller,
+        desktop_widgets_app,
+        desktop_widgets_handle,
+        desktop_widgets_controller,
         runtime,
     }
 }
@@ -596,6 +615,23 @@ fn build_secondary_overlay_apps(
             ("battery-dark", popover_scene_battery_dark),
             ("battery-light", popover_scene_battery_light),
             ("battery-rt", popover_scene_battery_rt),
+            ("nc-widgets-dark", popover_scene_nc_widgets_dark),
+            ("nc-widgets-light", popover_scene_nc_widgets_light),
+            ("nc-widgets-rt", popover_scene_nc_widgets_rt),
+            ("widget-settings-dark", popover_scene_widget_settings_dark),
+            ("widget-settings-light", popover_scene_widget_settings_light),
+            ("widget-settings-rt", popover_scene_widget_settings_rt),
+            ("widget-settings-en", crate::widgets::popover_scene_widget_settings_en),
+            ("stack-editor-dark", crate::widgets::popover_scene_stack_editor_dark),
+            ("stack-editor-light", crate::widgets::popover_scene_stack_editor_light),
+            ("stack-editor-rt", crate::widgets::popover_scene_stack_editor_rt),
+            ("widget-gallery-dark", crate::widgets::popover_scene_widget_gallery_dark),
+            ("widget-gallery-light", crate::widgets::popover_scene_widget_gallery_light),
+            ("widget-gallery-rt", crate::widgets::popover_scene_widget_gallery_rt),
+            ("widget-gallery-en", crate::widgets::popover_scene_widget_gallery_en),
+            ("widget-gallery-drag-dark", crate::widgets::popover_scene_widget_gallery_drag_dark),
+            ("widget-gallery-drag-light", crate::widgets::popover_scene_widget_gallery_drag_light),
+            ("widget-gallery-drag-rt", crate::widgets::popover_scene_widget_gallery_drag_rt),
         ],
         poll: Some(popover_poll),
         ..AppSpec::new(

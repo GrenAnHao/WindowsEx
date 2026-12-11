@@ -212,7 +212,7 @@ impl WindowEcologyState {
         cursor_moved: bool,
         window_movesize_active: bool,
     ) -> bool {
-        if window_movesize_active {
+        if window_movesize_active || runtime.is_screenshot_yield_active() {
             return self
                 .cached_immersive_snap
                 .is_some_and(evaluate_immersive_hide);

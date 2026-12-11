@@ -224,7 +224,7 @@ pub fn classify_monitor_window_modes(
     modes
 }
 
-fn find_desktop_defview_host_hwnd() -> isize {
+pub(super) fn find_desktop_defview_host_hwnd() -> isize {
     unsafe {
         if let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null())
             && !progman.0.is_null()
@@ -330,7 +330,7 @@ struct ModeScan<'a> {
     probes: Vec<OwnedProbe>,
 }
 
-fn is_window_behind_desktop_or_wallpaper(hwnd: HWND, seen_desktop_defview: bool) -> bool {
+pub(super) fn is_window_behind_desktop_or_wallpaper(hwnd: HWND, seen_desktop_defview: bool) -> bool {
     if seen_desktop_defview {
         return true;
     }

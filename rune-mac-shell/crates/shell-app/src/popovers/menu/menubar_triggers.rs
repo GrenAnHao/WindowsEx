@@ -1,7 +1,6 @@
 //! MenuBar dropdown trigger dispatch, `Win+X` hotkey toggle, and Hover-to-Switch coordination.
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use shell_compositor::{PopoverAnchor, is_alt_key_down};
 use shell_ui::{
@@ -28,7 +27,8 @@ use super::super::notification_center::{
     build_notification_center_state, kickoff_notification_center_async_refresh,
 };
 use super::builders::{
-    build_apple_popover_content, build_window_popover_content, build_workspace_popover_content,
+    build_apple_popover_content, build_widgets_popover_content, build_window_popover_content,
+    build_workspace_popover_content,
 };
 
 fn build_menubar_trigger_payload(
@@ -58,6 +58,13 @@ fn build_menubar_trigger_payload(
                 menubar_height_dip: MENUBAR_HEIGHT_DIP,
             },
             build_workspace_popover_content(locale, hotkey_label, runtime),
+        ),
+        MenuBarPopoverTrigger::Widgets { anchor_x_dip } => (
+            PopoverAnchor::BelowMenuBar {
+                anchor_x_dip: (anchor_x_dip - 24.0).max(6.0),
+                menubar_height_dip: MENUBAR_HEIGHT_DIP,
+            },
+            build_widgets_popover_content(locale, runtime),
         ),
         MenuBarPopoverTrigger::ControlCenter { .. } => {
             // NEVER block the STA UI thread on WinRT `IAsyncOperation`; build immediately from the
@@ -335,7 +342,7 @@ pub fn handle_menubar_hover_switch_on_monitor(
         && ctrl.active_menubar_trigger().is_some()
         && ctrl.active_menubar_trigger() != Some(target_kind)
     {
-        ctrl.last_hover_switch_at = Some(Instant::now());
+        ctrl.last_hover_switch_at = None;
         ctrl.show_content_on_monitor(
             ActivePopoverSource::MenuBar(target_kind),
             anchor,

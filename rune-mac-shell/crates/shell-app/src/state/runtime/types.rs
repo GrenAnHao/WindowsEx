@@ -2,15 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, AtomicU32, AtomicU64};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use std::time::SystemTime;
 
 use rune::AppHandle;
 use shell_compositor::{DockDragCaptureHandle, InteractiveHitRegions};
+use shell_ui::widget_renderer::DesktopWidgetItemView;
 use shell_ui::{
     AppsLauncherState, DockItemState, DockState, MenuBarState, MotionConfig, PopoverState,
     SpotlightState, ToastBannerState, UiLocale,
 };
+use shell_widget_ir::WidgetAppearancePolicy;
 use shell_win32::tray::TrayLayoutStore;
 use shell_win32::{
     AboutPcInfo, ActionCenterToast, AppsRecentStore, BadgeSeenStore, DirChangeWatcher, DockAppEntry,
@@ -43,6 +45,17 @@ pub(in crate::state) type AppsLauncherToggleFn = Arc<dyn Fn(Option<MonitorMetric
 pub(in crate::state) type SecondaryMenuBarHandleEntry =
     (AppHandle<MenuBarState>, SurfaceWakeFn, isize);
 
+/// Read-only snapshot of live desktop widget settings and Notification Center Accessory items.
+#[derive(Clone, Debug, Default)]
+pub struct WidgetRuntimeSummary {
+    pub appearance_policy: WidgetAppearancePolicy,
+    pub show_desktop_widgets: bool,
+    pub has_visible_desktop_widgets: bool,
+    pub dev_mode: bool,
+    pub aod_mode: bool,
+    pub accessory_items: Vec<DesktopWidgetItemView>,
+}
+
 /// Pending Home Indicator wake signal emitted on `WM_MOUSEMOVE` or 28 ms seam recheck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HomeIndicatorWakeRequest {
@@ -72,6 +85,11 @@ pub(in crate::state) struct RuntimeCoreFlags {
     pub(in crate::state) display_dirty: AtomicBool,
     pub(in crate::state) tray_proxy_on_demand: AtomicBool,
     pub(in crate::state) cc_floating_sheet_open: AtomicBool,
+    pub(in crate::state) screenshot_yield_active: AtomicBool,
+    pub(in crate::state) spotlight_hwnd: AtomicIsize,
+    pub(in crate::state) toast_banner_hwnd: AtomicIsize,
+    pub(in crate::state) apps_launcher_hwnd: AtomicIsize,
+    pub(in crate::state) desktop_widgets_hwnd: AtomicIsize,
     pub(in crate::state) genie_client_slot: Mutex<Option<crate::genie_actor::GenieActorClient>>,
     pub(in crate::state) stage_manager_slot:
         Mutex<Option<crate::os_services::stage_manager::service::StageManagerHandle>>,
@@ -93,6 +111,11 @@ impl RuntimeCoreFlags {
             display_dirty: AtomicBool::new(false),
             tray_proxy_on_demand: AtomicBool::new(tray_proxy_on_demand),
             cc_floating_sheet_open: AtomicBool::new(false),
+            screenshot_yield_active: AtomicBool::new(false),
+            spotlight_hwnd: AtomicIsize::new(0),
+            toast_banner_hwnd: AtomicIsize::new(0),
+            apps_launcher_hwnd: AtomicIsize::new(0),
+            desktop_widgets_hwnd: AtomicIsize::new(0),
             genie_client_slot: Mutex::new(None),
             stage_manager_slot: Mutex::new(None),
         }
@@ -397,4 +420,10 @@ pub struct ShellRuntime {
     pub(in crate::state) click_guards: DockClickGuardState,
     pub(in crate::state) core_flags: RuntimeCoreFlags,
     pub(in crate::state) home_indicator: HomeIndicatorRuntimeState,
+    pub(crate) widget_summary: RwLock<WidgetRuntimeSummary>,
+    pub(crate) desktop_widgets_ctrl: Mutex<Option<Weak<dyn std::any::Any + Send + Sync>>>,
+    pub(crate) desktop_widgets_surface_wake:
+        OnceLock<shell_compositor::DesktopWidgetsSurfaceWakeHandle>,
+    pub(crate) desktop_widgets_handle:
+        OnceLock<AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>>,
 }

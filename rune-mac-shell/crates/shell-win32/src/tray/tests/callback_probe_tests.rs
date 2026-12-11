@@ -165,6 +165,9 @@ fn unverified_callback_probes_v4_once_after_silent_legacy_and_never_probes_verif
     let _serial = LIVE_TRAY_SINGLETON_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    if let Ok(mut guard) = verified_tray_callbacks().write() {
+        guard.clear();
+    }
 
     let mut child = ChildGuard(
         Command::new(std::env::current_exe().expect("current_exe"))
@@ -770,6 +773,9 @@ fn tray_reregister_useless_memory_is_per_exe_and_persists_across_restart() {
     let _serial = LIVE_TRAY_SINGLETON_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    if let Ok(mut guard) = verified_tray_callbacks().write() {
+        guard.clear();
+    }
     let dir = std::env::temp_dir().join(format!(
         "rune-tray-appdata-test-{}-{}",
         std::process::id(),
@@ -837,4 +843,315 @@ fn tray_reregister_useless_memory_is_per_exe_and_persists_across_restart() {
     *TEST_APP_DATA_DIR.lock().unwrap() = None;
     reset_persisted_tray_caches_for_test();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wu_icon_class_receives_v4_nin_select_and_context_menu_on_0x0403() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, Command, Stdio};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow, WINDOW_EX_STYLE};
+
+    let _ = crate::dpi::enable_process_per_monitor_dpi_v2();
+    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
+
+    const WM_TEST_QUIT_HELPER: u32 = WM_APP + 0x79;
+    const WM_TEST_QUERY_NIN_SELECT: u32 = WM_APP + 0x7A;
+    const WM_TEST_QUERY_LAST_WPARAM: u32 = WM_APP + 0x7B;
+
+    static NIN_SELECT_COUNT: AtomicU32 = AtomicU32::new(0);
+    static LAST_WPARAM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static POPUP_HWND_SLOT: AtomicIsize = AtomicIsize::new(0);
+
+    unsafe extern "system" fn wu_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_TEST_QUIT_HELPER {
+            unsafe {
+                let _ = PostThreadMessageW(GetCurrentThreadId(), WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_TEST_QUERY_NIN_SELECT {
+            return LRESULT(NIN_SELECT_COUNT.load(Ordering::Acquire) as isize);
+        }
+        if msg == WM_TEST_QUERY_LAST_WPARAM {
+            return LRESULT(LAST_WPARAM.load(Ordering::Acquire) as isize);
+        }
+        if msg == WU_TRAY_CALLBACK_MSG {
+            let low = (lparam.0 as u32) & 0xFFFF;
+            LAST_WPARAM.store(wparam.0, Ordering::Release);
+            if low == NIN_SELECT {
+                NIN_SELECT_COUNT.fetch_add(1, Ordering::AcqRel);
+            } else if low == WM_CONTEXTMENU {
+                let pop_raw = POPUP_HWND_SLOT.load(Ordering::Acquire);
+                if pop_raw != 0 {
+                    unsafe {
+                        let _ = ShowWindow(HWND(pop_raw as *mut c_void), SW_SHOWNOACTIVATE);
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    if std::env::var_os("RUNE_WU_TRAY_TEST_HELPER_CHILD").is_some() {
+        unsafe extern "system" fn def_popup_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        let cls = w!("WUIconClass");
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wu_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        let _ = unsafe { RegisterClassExW(&wc) };
+
+        let pop_cls = w!("RuneWuPopupTestCls");
+        let pop_wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(def_popup_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: pop_cls,
+            ..Default::default()
+        };
+        let _ = unsafe { RegisterClassExW(&pop_wc) };
+
+        // Mirror `MusNotifyIconHandler.dll`: hidden 0x0 top-level window (NOT HWND_MESSAGE).
+        let owner = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                cls,
+                w!("WUIconWindow"),
+                windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }
+        .expect("create WUIconClass helper");
+        let popup = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                pop_cls,
+                w!("WuContextMenu"),
+                WS_POPUP,
+                500,
+                12,
+                200,
+                180,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }
+        .expect("create hidden popup");
+        POPUP_HWND_SLOT.store(popup.0 as isize, Ordering::Release);
+
+        println!("HELPER_READY {} {}", owner.0 as isize, popup.0 as isize);
+        let _ = std::io::stdout().flush();
+
+        let owner_raw = owner.0 as isize;
+        thread::spawn(move || {
+            let mut buf = [0u8; 16];
+            let _ = std::io::Read::read(&mut std::io::stdin(), &mut buf);
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(owner_raw as *mut c_void)),
+                    WM_TEST_QUIT_HELPER,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+
+        let mut msg = MSG::default();
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        unsafe {
+            let _ = DestroyWindow(popup);
+            let _ = DestroyWindow(owner);
+        }
+        return;
+    }
+
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let _serial = LIVE_TRAY_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Ok(mut guard) = verified_tray_callbacks().write() {
+        guard.clear();
+    }
+
+    let mut child = ChildGuard(
+        Command::new(std::env::current_exe().expect("current_exe"))
+            .env("RUNE_WU_TRAY_TEST_HELPER_CHILD", "1")
+            .args([
+                "--exact",
+                "tray::tests::callback_probe_tests::wu_icon_class_receives_v4_nin_select_and_context_menu_on_0x0403",
+                "--nocapture",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn external WUIconClass helper process"),
+    );
+
+    let stdout = child.0.stdout.take().expect("child stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut owner_raw: isize = 0;
+    let mut popup_raw: isize = 0;
+    let mut line = String::new();
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        if let Some(rest) = line.trim().strip_prefix("HELPER_READY ") {
+            let mut parts = rest.split_whitespace();
+            owner_raw = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            popup_raw = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            break;
+        }
+        line.clear();
+    }
+    assert_ne!(owner_raw, 0);
+    assert_ne!(popup_raw, 0);
+
+    let owner_hwnd = HWND(owner_raw as *mut c_void);
+    let popup_hwnd = HWND(popup_raw as *mut c_void);
+    let mon = query_monitor_bounds_near((500, 12));
+    let menubar = ScreenRectPx::new(mon.left, mon.top, mon.right, mon.top + 42);
+    let expected_wparam = (((42i16 as u16) as usize) << 16) | ((520i16 as u16) as usize);
+
+    // Unverified entry carrying the legacy fallback `WM_USER + 1` and `version: 0`.
+    let wu_entry_guessed = TrayIconEntry {
+        id: "guid:7820ae81-23e3-4229-82c1-e41cb67d5b9c".into(),
+        hwnd: owner_raw,
+        uid: 0,
+        callback_message: DEFAULT_TRAY_CALLBACK_MSG,
+        version: 0,
+        exe_name: r"C:\Windows\UUS\amd64\MoNotificationUx.exe".into(),
+        tooltip: "MoNotificationUx".into(),
+        icon: None,
+        guid: Some("7820ae81-23e3-4229-82c1-e41cb67d5b9c".into()),
+        is_visible: true,
+        is_promoted: true,
+        ..Default::default()
+    };
+
+    let right_outcome = forward_tray_click_with_anchor(
+        &wu_entry_guessed,
+        TrayClickKind::RightClick,
+        (520, 16),
+        (520, 42),
+        Some(menubar),
+        None,
+    )
+    .expect("RightClick on WUIconClass");
+    assert_eq!(right_outcome, TrayClickOutcome::Delivered);
+    for _ in 0..20 {
+        if unsafe { IsWindowVisible(popup_hwnd) }.as_bool() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        unsafe { IsWindowVisible(popup_hwnd) }.as_bool(),
+        "WUIconClass RightClick must upgrade to 0x0403 v4 WM_CONTEXTMENU and open native menu"
+    );
+    let mut query_res: usize = 0;
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            owner_hwnd,
+            WM_TEST_QUERY_LAST_WPARAM,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            200,
+            Some(&mut query_res),
+        )
+    };
+    assert_eq!(query_res, expected_wparam);
+
+    let _ = cancel_active_tray_popup_guard();
+    unsafe {
+        let _ = ShowWindowAsync(popup_hwnd, SW_HIDE);
+    }
+    for _ in 0..20 {
+        if !unsafe { IsWindowVisible(popup_hwnd) }.as_bool() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // LeftClick with `callback_message: 0` (also unverified): must deliver NIN_SELECT on 0x0403
+    // strictly ONCE (no duplicate double-click/UIA fire).
+    let wu_entry_zero = TrayIconEntry {
+        id: "guid:7820ae81-23e3-4229-82c1-e41cb67d5b9c-zero".into(),
+        callback_message: 0,
+        ..wu_entry_guessed.clone()
+    };
+    let left_outcome = forward_tray_click_with_anchor(
+        &wu_entry_zero,
+        TrayClickKind::LeftClick,
+        (520, 16),
+        (520, 42),
+        Some(menubar),
+        None,
+    )
+    .expect("LeftClick on WUIconClass");
+    assert_eq!(left_outcome, TrayClickOutcome::Delivered);
+
+    let mut nin_count: usize = 0;
+    for _ in 0..20 {
+        let _ = unsafe {
+            SendMessageTimeoutW(
+                owner_hwnd,
+                WM_TEST_QUERY_NIN_SELECT,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                200,
+                Some(&mut nin_count),
+            )
+        };
+        if nin_count > 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        nin_count, 1,
+        "LeftClick on WUIconClass must deliver NIN_SELECT on 0x0403 strictly once"
+    );
+
+    if let Ok(mut guard) = verified_tray_callbacks().write() {
+        guard.clear();
+    }
 }

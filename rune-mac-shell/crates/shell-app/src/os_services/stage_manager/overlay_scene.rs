@@ -30,9 +30,9 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongW, HWND_TOPMOST, IsWindow,
-    SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-    WS_EX_TOPMOST,
+    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongW, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsWindow, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_EX_TOPMOST,
 };
 use windows_core::Interface;
 
@@ -297,6 +297,20 @@ pub(super) fn position_stage_window_below_shell_overlays(
     h: i32,
     needs_show: bool,
 ) {
+    if shell_compositor::is_shell_overlay_screenshot_yielded() {
+        let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if needs_show {
+            flags |= SWP_SHOWWINDOW;
+        }
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), x, y, w.max(8), h.max(8), flags);
+            if needs_show {
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+            }
+        }
+        return;
+    }
+
     let mut insert_after: Option<HWND> = None;
     let mut cur_opt = unsafe { GetTopWindow(None) }.ok();
     for _ in 0..48 {

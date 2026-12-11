@@ -40,6 +40,29 @@ pub(super) struct PreparedClickTarget {
     pub(super) authoritative_class: bool,
 }
 
+/// Upgrades unverified callback and protocol version metadata from a window-class match without
+/// overwriting a previously verified callback.
+pub(super) fn apply_helper_class_meta(
+    effective: &mut TrayIconEntry,
+    callback_verified: bool,
+    version_verified: &mut bool,
+    cb_msg: u32,
+    def_ver: u32,
+    is_auth: bool,
+) {
+    if effective.callback_message == 0
+        || (!callback_verified && is_auth && effective.callback_message == DEFAULT_TRAY_CALLBACK_MSG)
+    {
+        effective.callback_message = cb_msg;
+    }
+    if effective.version == 0 && def_ver != 0 {
+        effective.version = normalize_tray_protocol_version(def_ver);
+        if is_auth {
+            *version_verified = true;
+        }
+    }
+}
+
 fn try_learn_callback_via_proxy_reregister(
     effective: &mut TrayIconEntry,
     callback_verified: &mut bool,
@@ -149,12 +172,14 @@ pub(super) fn resolve_click_target_entry(item: &TrayIconEntry) -> PreparedClickT
             {
                 effective.hwnd = found.hwnd;
                 effective.uid = found.uid;
-                if effective.callback_message == 0 {
-                    effective.callback_message = found.callback_message;
-                }
-                if effective.version == 0 && found.version != 0 {
-                    effective.version = found.version;
-                }
+                apply_helper_class_meta(
+                    &mut effective,
+                    callback_verified,
+                    &mut version_verified,
+                    found.callback_message,
+                    found.version,
+                    found.authoritative_class,
+                );
                 authoritative_class |= found.authoritative_class;
             }
         }
@@ -238,14 +263,14 @@ pub(super) fn supplement_live_owner_metadata(
         if let Some((_, cb_msg, def_ver, is_auth)) =
             classify_tray_helper_window_meta(&cls, false, false, 0, 0)
         {
-            if effective.callback_message == 0
-                || (!is_auth && effective.callback_message == DEFAULT_TRAY_CALLBACK_MSG)
-            {
-                effective.callback_message = cb_msg;
-            }
-            if effective.version == 0 && def_ver != 0 {
-                effective.version = normalize_tray_protocol_version(def_ver);
-            }
+            apply_helper_class_meta(
+                effective,
+                *callback_verified,
+                version_verified,
+                cb_msg,
+                def_ver,
+                is_auth,
+            );
             *authoritative_class |= is_auth;
         }
     }

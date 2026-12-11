@@ -75,7 +75,7 @@ pub fn mac_toolbar_group_button<S: 'static>(
         .no_window_drag()
         .token_motion(Spring::NONE);
     let surface =
-        apply_glass_press_energize(btn.hit(), BUTTON_ARMED_PRESS_SCALE, theme).on_press_tx(on_press);
+        apply_glass_press_energize(btn.hit(), BUTTON_ARMED_PRESS_SCALE, theme).on_press(on_press);
     let glyph_dip = if glyph.view >= 24.0 { 16.0 } else { 12.0 };
     let icon_overlay = el()
         .key(format!("{key_str}-icon-layer"))
@@ -181,7 +181,7 @@ pub fn mac_toolbar_island_button_overlay<S: 'static>(
         BUTTON_ARMED_PRESS_SCALE,
         theme,
     )
-    .on_press_tx(on_press);
+    .on_press(on_press);
 
     let op = if icon_overlay.opacity.is_finite() {
         icon_overlay.opacity.clamp(0.0, 1.0)
@@ -441,7 +441,7 @@ impl MacToolbarPopUp {
     }
 
     pub fn on_press<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.action = Some(Box::new(move |e: El| e.on_press_tx(f)));
+        self.action = Some(Box::new(move |e: El| e.on_press(f)));
         self
     }
 
@@ -542,7 +542,7 @@ impl MacToolbarPullDown {
     }
 
     pub fn on_press<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.action = Some(Box::new(move |e: El| e.on_press_tx(f)));
+        self.action = Some(Box::new(move |e: El| e.on_press(f)));
         self
     }
 

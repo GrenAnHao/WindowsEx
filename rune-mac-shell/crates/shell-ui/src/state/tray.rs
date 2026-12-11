@@ -10,6 +10,7 @@ pub enum MenuBarTriggerKind {
     AppleMenu,
     WindowMenu,
     WorkspaceMenu,
+    Widgets,
     Network,
     Battery,
     ControlCenter,
@@ -23,6 +24,7 @@ pub enum MenuBarPopoverTrigger {
     AppleMenu { anchor_x_dip: f32 },
     WindowMenu { anchor_x_dip: f32 },
     WorkspaceMenu { anchor_x_dip: f32 },
+    Widgets { anchor_x_dip: f32 },
     Network { anchor_x_dip: f32 },
     Battery { anchor_x_dip: f32 },
     ControlCenter { anchor_x_dip: f32 },
@@ -36,6 +38,7 @@ impl MenuBarPopoverTrigger {
             Self::AppleMenu { .. } => MenuBarTriggerKind::AppleMenu,
             Self::WindowMenu { .. } => MenuBarTriggerKind::WindowMenu,
             Self::WorkspaceMenu { .. } => MenuBarTriggerKind::WorkspaceMenu,
+            Self::Widgets { .. } => MenuBarTriggerKind::Widgets,
             Self::Network { .. } => MenuBarTriggerKind::Network,
             Self::Battery { .. } => MenuBarTriggerKind::Battery,
             Self::ControlCenter { .. } => MenuBarTriggerKind::ControlCenter,
@@ -49,6 +52,7 @@ impl MenuBarPopoverTrigger {
             Self::AppleMenu { anchor_x_dip }
             | Self::WindowMenu { anchor_x_dip }
             | Self::WorkspaceMenu { anchor_x_dip }
+            | Self::Widgets { anchor_x_dip }
             | Self::Network { anchor_x_dip }
             | Self::Battery { anchor_x_dip }
             | Self::ControlCenter { anchor_x_dip }

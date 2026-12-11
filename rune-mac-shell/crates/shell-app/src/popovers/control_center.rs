@@ -32,6 +32,12 @@ pub fn apply_locale_everywhere(
 ) {
     runtime.set_locale(locale);
 
+    if let Some(wc) = crate::widgets::resolve_widgets_controller(runtime)
+        && let Ok(mut ctrl) = wc.lock()
+    {
+        ctrl.refresh_locale(locale, runtime);
+    }
+
     SpotlightController::refresh_locale_arc(spotlight, locale, runtime);
 
     if let Ok(mut pop) = popovers.lock() {

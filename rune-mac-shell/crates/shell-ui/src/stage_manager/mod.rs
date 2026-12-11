@@ -47,13 +47,14 @@ pub use fsm_types::{
 pub use layout::{
     PhysicalFlightFrame, STAGE_BADGE_QUAD_PAD_RATIO, STAGE_BADGE_SHADOW_MARGIN_DIP,
     STAGE_CARD_CORNER_RADIUS_DESK_DIP, STAGE_CARD_CORNER_RADIUS_SIDE_DIP,
-    STAGE_CARD_SHADOW_MARGIN_DIP, STAGE_FLIGHT_PIXEL_SNAP_TC, STAGE_GROUP_MAX_VISIBLE_BADGES,
-    STAGE_GROUP_MAX_VISIBLE_CARDS, STAGE_MODE_B_MIN_CARD_H_DIP, STAGE_MODE_B_MIN_CARD_W_DIP,
-    STAGE_MODE_B_THRESHOLD_DIP, STAGE_SLOT_INNER_H_DIP, STAGE_SLOT_INNER_W_DIP, StageBadgeInput,
-    StageBadgeLayout, StageCardInput, StageCardLayout, StageStackMode, WindowFlightEndpoints,
-    WindowFlightSample, compute_group_badges_layout, compute_group_badges_layout_with_card,
-    compute_group_cards_layout, evaluate_flight_frame, evaluate_flight_frame_physical,
-    evaluate_flight_frame_physical_with_arc_amp, evaluate_flight_frame_with_arc_amp,
+    STAGE_CARD_SHADOW_MARGIN_DIP, STAGE_FLIGHT_PIXEL_SNAP_TC, STAGE_FLIGHT_PIXEL_SNAP_VEL_EPS,
+    STAGE_GROUP_MAX_VISIBLE_BADGES, STAGE_GROUP_MAX_VISIBLE_CARDS, STAGE_MODE_B_MIN_CARD_H_DIP,
+    STAGE_MODE_B_MIN_CARD_W_DIP, STAGE_MODE_B_THRESHOLD_DIP, STAGE_SLOT_INNER_H_DIP,
+    STAGE_SLOT_INNER_W_DIP, StageBadgeInput, StageBadgeLayout, StageCardInput, StageCardLayout,
+    StageStackMode, WindowFlightEndpoints, WindowFlightSample, compute_group_badges_layout,
+    compute_group_badges_layout_with_card, compute_group_cards_layout, evaluate_flight_frame,
+    evaluate_flight_frame_physical, evaluate_flight_frame_physical_with_arc_amp,
+    evaluate_flight_frame_physical_with_motion, evaluate_flight_frame_with_arc_amp,
     hit_test_sidebar_slot, hit_test_sidebar_slot_px,
 };
 pub use matrix3d::{

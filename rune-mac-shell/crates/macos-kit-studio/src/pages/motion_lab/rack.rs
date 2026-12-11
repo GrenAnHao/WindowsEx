@@ -76,7 +76,7 @@ fn build_active_lock_seg(state: &StudioState, strip_bg: Color) -> El {
                 .fill(bg)
                 .border(hairline, bdr)
                 .hit()
-                .on_press_tx(move |s: &mut StudioState, tx: &mut Tx| {
+                .on_press(move |s: &mut StudioState, tx: &mut Tx| {
                     s.set_lab_active_lock(target_lock);
                     tx.wake_after(Duration::ZERO);
                 })
@@ -166,7 +166,7 @@ fn build_rack_sticky_header(state: &StudioState, ui_theme: &MacTheme) -> El {
             },
         )
         .hit()
-        .on_press_tx(|s: &mut StudioState, tx: &mut Tx| {
+        .on_press(|s: &mut StudioState, tx: &mut Tx| {
             s.reset_lab_to_preset();
             tx.wake_after(Duration::ZERO);
         })

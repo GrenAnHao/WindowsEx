@@ -10,6 +10,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
+use windows::Win32::UI::Shell::NOTIFYICON_VERSION_4;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, IsWindow, PostMessageW, WM_NULL,
 };
@@ -57,6 +58,7 @@ struct ClickDispatchCtx<'a> {
     session_gen: u64,
     callback_verified: bool,
     version_verified: bool,
+    authoritative_class: bool,
     explorer_allowlisted: Option<ExplorerAllowlistedTrayGuid>,
     expanded_pids: &'a [u32],
     initial_fg: HWND,
@@ -334,11 +336,14 @@ fn escalate_posted_left_click(
         );
         reacted = v4_reacted;
     }
+    let known_v4_authoritative = ctx.authoritative_class
+        && ctx.version_verified
+        && ctx.effective.version == NOTIFYICON_VERSION_4;
     // 2. Classic Win32 tray utilities (`version == 0` or unverified) that ignore
     //    single `WM_LBUTTONUP` / `NIN_SELECT` and restore their hidden main window
     //    strictly on `WM_LBUTTONDBLCLK`.
     if !reacted
-        && (!ctx.callback_verified || ctx.effective.version == 0)
+        && ((!ctx.callback_verified && !known_v4_authoritative) || ctx.effective.version == 0)
         && ctx.effective.callback_message != 0
         && unsafe { IsWindow(Some(owner_hwnd)) }.as_bool()
     {
@@ -347,6 +352,7 @@ fn escalate_posted_left_click(
     // 3. Explorer XAML `NotifyIconView` UIA invocation (knows exact `uCallbackMessage`).
     if !reacted
         && !ctx.callback_verified
+        && !known_v4_authoritative
         && try_invoke_tray_icon_uia(ctx.effective, TrayClickKind::LeftClick)
     {
         let _ = invoke_uia_with_stabilizer(&StabilizerBurstArgs {
@@ -842,6 +848,7 @@ pub fn forward_tray_click_with_anchor(
         session_gen,
         callback_verified,
         version_verified,
+        authoritative_class,
         explorer_allowlisted,
         expanded_pids: &dispatched.expanded_pids,
         initial_fg,

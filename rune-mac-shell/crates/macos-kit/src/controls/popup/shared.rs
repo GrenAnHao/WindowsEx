@@ -61,7 +61,7 @@ impl PopupToggleChain {
             }));
         if self.attach.is_none() {
             self.attach = Some(Box::new(|el: El, cbs| {
-                el.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                el.on_press(move |s: &mut S, tx: &mut Tx| {
                     // Release any previously focused text input before opening or toggling select.
                     tx.blur();
                     let any: &mut dyn Any = s;
@@ -81,9 +81,9 @@ impl PopupToggleChain {
             attach(el, self.cbs)
         } else {
             // Even stateless gallery triggers release stale text-field focus when clicked.
-            el.on_press_tx_any(|tx: &mut Tx| {
+            el.on_press(rune::TxHandler::any(|tx: &mut Tx| {
                 tx.blur();
-            })
+            }))
         }
     }
 }

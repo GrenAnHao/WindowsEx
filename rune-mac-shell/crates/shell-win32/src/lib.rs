@@ -22,6 +22,7 @@ pub mod indexer;
 pub mod interaction;
 pub mod logger;
 pub mod monitor_topology;
+pub mod photo_loader;
 pub mod process_monitor;
 pub mod raii;
 pub mod tray;
@@ -175,7 +176,8 @@ pub use indexer::{
     CMD_SYSTEM_SETTINGS, CMD_TASK_MANAGER, CMD_TOGGLE_DOCK_AUTOHIDE, CMD_TOGGLE_LANGUAGE,
     DEFAULT_SPOTLIGHT_SCAN_DELAY_MS, SpotlightEntry, SpotlightIndexer, SpotlightItemKind,
     builtin_commands, builtin_commands_for_locale, builtin_commands_localized,
-    classify_app_category, copy_text_to_clipboard,
+    classify_app_category, clipboard_sequence_number, copy_text_to_clipboard,
+    try_read_clipboard_text_preview,
     evaluate_calculator, extract_pinyin_initials, filter_and_rank_apps, fuzzy_score,
     score_builtin_command_query,
 };
@@ -206,6 +208,10 @@ pub use monitor_topology::{
     DockEdge, DockMigrationAction, DockMigrationConfig, DockMigrationController,
     DockMigrationInput, DockMigrationPhase, MonitorTopology,
 };
+pub use photo_loader::{
+    DecodedPhotoRgba, PhotoFileEntry, decode_photo_file_rgba, known_user_dir,
+    list_photos_in_folder, pick_folder_dialog,
+};
 pub use process_monitor::{
     MAX_PIDS_PER_SHARD, ProcessExitCallback, ProcessExitMonitor, is_process_alive,
 };
@@ -216,6 +222,7 @@ pub use raii::{
     SelectedGdiObject, WlanMemoryGuard, WtsProcessEntry, apply_window_rect_region,
     enumerate_wts_processes, get_gui_resource_counts, get_process_handle_count,
     get_process_memory_bytes, get_process_resource_snapshot, is_current_process_elevated,
+    is_window_uipi_elevated,
 };
 pub use tray::{
     AWT_TRAY_CALLBACK_MSG, BLANK_FRAME_HASH, CHROMIUM_TRAY_CALLBACK_MSG, CLSID_TRAY_NOTIFY,
@@ -231,7 +238,8 @@ pub use tray::{
     TrayIconEntry, TrayIconFrame, TrayIdentityKind, TrayMergeReport, TrayPackedMessage,
     TrayPollResult, TrayProxyMode, TrayRuntimeKey, TrayScanner, TrayScreenRectMap, TrayStableKey,
     TrayToolbarContainer, TrayToolbarContainerDiag, TrayToolbarScanDiag, TrayTracker,
-    TRAY_UIPI_RELAY_STATE_RESTORE_MS, WINFORMS_TRAY_CALLBACK_MSG, arm_tray_hover_popup_guard,
+    TRAY_UIPI_RELAY_STATE_RESTORE_MS, WINFORMS_TRAY_CALLBACK_MSG, WU_TRAY_CALLBACK_MSG,
+    arm_tray_hover_popup_guard,
     arm_tray_menu_menubar_align, can_receive_tray_hover, cancel_previous_tray_menu_owner,
     classify_toolbar_tray_button, classify_tray_helper_window, classify_tray_toolbar_ancestry,
     compute_clamped_tray_popup_origin, compute_tray_click_anchor_pt_phys, compute_tray_frame_hash,
@@ -247,11 +255,12 @@ pub use tray::{
     is_cursor_over_tray_app_popup_excluding, locate_tray_toolbar_button, merge_toolbar_tray_items,
     merge_toolbar_tray_items_with_report, normalize_tray_owner_hwnd, normalize_tray_protocol_version,
     pack_tray_click_messages, pack_tray_click_messages_with_anchor, pack_tray_params,
-    pinned_cursor_pos_for_tray_click, relay_tray_click_via_explorer_toolbar,
-    release_thread_tray_uia, resolve_notify_icon_exe_path, resolve_tray_hover_owner_context,
-    send_tray_wake_click, snapshot_tray_app_visible_hwnds, stabilize_tray_app_popups,
-    stabilize_tray_app_popups_excluding, tray_click_event_sequence, tray_icon_has_visible_pixels,
-    tray_icon_center_pt_phys, tray_icon_target_px_for_dpi, tray_uses_v4_protocol,
+    pinned_cursor_pos_for_tray_click, register_embedded_tray_tap_dll,
+    relay_tray_click_via_explorer_toolbar, release_thread_tray_uia, resolve_notify_icon_exe_path,
+    resolve_tray_hover_owner_context, send_tray_wake_click, snapshot_tray_app_visible_hwnds,
+    stabilize_tray_app_popups, stabilize_tray_app_popups_excluding, tray_click_event_sequence,
+    tray_icon_has_visible_pixels, tray_icon_center_pt_phys, tray_icon_target_px_for_dpi,
+    tray_uses_v4_protocol,
 };
 pub use tray_popup_detector::{
     DetectedExternalPopup, EXTERNAL_POPUP_MIN_EXTENT_PX,
@@ -272,11 +281,12 @@ pub use tray_popup_detector::{
 pub use window_tracker::{
     CoalescedWinEventBatch, CycleWindowCandidate, DEFAULT_WINDOW_RESIZE_MAX_MS,
     DEFAULT_WINDOW_RESIZE_MIN_MS, DesktopWindowPlacement, DockAppEntry, DockDodgeContext,
-    DockOrderTracker, DockSnapshot, DockWindowItem, DodgeWindowCandidate, ForegroundInfo,
+    DockOrderTracker, DockSnapshot, DockWindowItem, DodgeWindowCandidate, FastTelemetrySample,
+    ForegroundInfo,
     ForegroundWindowProps, FullscreenMonitorWindow, HSHELL_FLASH_CODE, ImmersiveHideInput,
     MonitorWindowMode, MonitorWindowProbe, OFFICIAL_WINDOW_RESIZE_SEC_PER_150PX, PinnedShortcut,
-    RunningWindowInfo, ScreenRectPx, ShortcutTargetMeta, SystemLocale, SystemStatus,
-    TrackedWindowRecord,
+    RunningWindowInfo, ScreenRectPx, ScreenshotOverlayProbe, ScreenshotOverlayState,
+    ScreenshotWakeCallback, ShortcutTargetMeta, SystemLocale, SystemStatus, TrackedWindowRecord,
     TrayHoverWinEventCallback, WINEVENT_FRAME_COALESCE_MS, WinEventFrameCoalescer,
     WindowFilterInput, WindowFlashEvent, WindowLifecycleCallback, WindowLifecycleEvent,
     WindowRegistry, WindowResizeAnimator, WindowTracker, WindowUpsertOutcome,
@@ -284,7 +294,8 @@ pub use window_tracker::{
     canonical_app_family_stem, classify_monitor_window_modes, close_all_windows,
     close_all_windows_for_app_hwnd, compute_usable_desktop_window_rect,
     compute_window_resize_duration_ms, compute_window_resize_duration_ms_from_rects,
-    cycle_foreground_app_windows, detect_system_locale, detect_system_locale_is_zh,
+    cycle_foreground_app_windows, detect_active_screenshot_overlay, detect_system_locale,
+    detect_system_locale_is_zh,
     dispatch_win_event_for_test, enumerate_taskbar_windows, evaluate_fullscreen_monitor_ids,
     evaluate_immersive_hide, evaluate_should_dodge_maximized_windows, evaluate_should_dodge_windows,
     extract_app_install_dirs, extract_msix_package_family_name, extract_profile_directory_arg,
@@ -298,27 +309,35 @@ pub use window_tracker::{
     is_bottom_dock_obstructed, is_clip_rect_confined_to_window,
     is_eligible_foreground_menubar_window, is_empty_immersive_shell_host,
     is_focus_or_minimize_win_event, is_foreground_location_dirty,
-    is_foreground_maximized_on_primary, is_fullscreen_window_candidate,
+    is_foreground_maximized_on_primary, is_fullscreen_window_candidate, is_known_screenshot_tool_exe,
     is_manageable_foreground_window, is_monitor_fullscreen, is_native_popup_menu_open,
-    is_primary_monitor_fullscreen, is_shell_desktop_or_taskbar_class, is_shell_flash_code,
+    is_primary_monitor_fullscreen, is_screenshot_or_overlay_exe, is_screenshot_overlay_class,
+    is_screenshot_overlay_dirty,
+    is_screenshot_overlay_hwnd_still_active, is_shell_desktop_or_taskbar_class,
+    is_shell_flash_code,
     is_taskbar_eligible_window, is_taskbar_eligible_window_with_props,
     is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
     is_window_movesize_active, launch_new_window, launch_new_window_with_result,
     launch_path_deelevated, launch_path_deelevated_with_result, load_pinned_taskbar_shortcuts,
+    local_timezone_city_label, local_utc_offset_secs,
     merge_pinned_and_running, minimize_all_windows, minimize_all_windows_for_app_hwnd,
     normalize_helper_exe_path, normalize_path_key, pinned_match_score,
     probe_foreground_window_mode, promote_launched_window_to_foreground,
-    query_active_focus_monitor, query_immersive_hide_snapshot, query_monitor_window_modes,
+    query_active_focus_monitor, query_active_screenshot_overlay, query_immersive_hide_snapshot,
+    query_monitor_window_modes,
     query_primary_usable_desktop_rect, query_should_dodge_maximized_windows,
     query_should_dodge_windows, query_usable_desktop_rect_for_hwnd,
     query_usable_desktop_rect_for_hwnd_on_active_dock, query_user_preferred_ui_languages,
     quit_app, quit_pids_safely,
     rect_covers_monitor, rect_covers_monitor_with_tolerance, rect_overlaps_dock_resting_zone,
     rect_spans_workarea_height, resolve_flash_event_for_snapshot, resolve_shortcut_target_meta,
-    restore_window_preserve_others, select_next_cycle_window, set_tray_hover_winevent_watch,
+    restore_window_preserve_others, sample_fast_cpu_memory_battery, select_next_cycle_window,
+    set_screenshot_overlay_active_hint, set_screenshot_overlay_wake_callback,
+    set_tray_hover_winevent_watch,
     should_accept_winevent_entry, should_dispatch_tray_hover_winevent, squirrel_stub_matches,
     take_external_foreground_zorder_dirty, take_foreground_location_dirty,
-    take_pending_genie_recapture_hwnd, usable_desktop_rect, usable_desktop_rect_for_monitor,
+    take_pending_genie_recapture_hwnd, take_screenshot_overlay_dirty, usable_desktop_rect,
+    usable_desktop_rect_for_monitor,
 };
 
 /// Unified error type returned by `shell-win32` operations.

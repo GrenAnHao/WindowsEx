@@ -362,3 +362,132 @@ fn battery_popover_formats_power_flow_renders_all_modes_and_updates_in_place() {
     }
 }
 
+#[test]
+fn widget_settings_popover_renders_themes_and_emits_weather_and_reminder_actions() {
+    use shell_widget_ir::WidgetSize;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    let emitted = Arc::new(Mutex::new(Vec::<WidgetSettingsAction>::new()));
+    let captured = Arc::clone(&emitted);
+
+    let mut wx_settings = BTreeMap::new();
+    wx_settings.insert("location_mode".to_string(), "auto".to_string());
+    wx_settings.insert("city".to_string(), "上海".to_string());
+    let ws_weather = WidgetSettingsState {
+        card_id: Some(2),
+        instance_id: 22,
+        widget_id: "weather_air".to_string(),
+        display_name: "天气与空气".to_string(),
+        current_size: WidgetSize::Medium,
+        supported_sizes: vec![
+            WidgetSize::Small,
+            WidgetSize::Medium,
+            WidgetSize::Large,
+            WidgetSize::AccCircular,
+            WidgetSize::AccRect,
+        ],
+        settings: wx_settings,
+        weather_detecting: false,
+        weather_searching: false,
+        weather_status_hint: Some("自动定位".to_string()),
+        weather_search_results: vec![WidgetSettingsCityItem {
+            name: "Tokyo".to_string(),
+            subtitle: "Japan".to_string(),
+            lat: 35.6762,
+            lon: 139.6503,
+        }],
+        locale: UiLocale::ZhCn,
+    };
+
+    let content = PopoverContent::WidgetSettings(ws_weather);
+    assert_eq!(
+        compute_popover_size_dip(&content),
+        (WIDGET_SETTINGS_WIDTH_DIP, WIDGET_SETTINGS_HEIGHT_DIP)
+    );
+
+    let cbs = PopoverCallbacks {
+        on_widget_settings_action: Some(Arc::new(move |act| {
+            captured.lock().unwrap().push(act);
+        })),
+        ..PopoverCallbacks::default()
+    };
+
+    for (dark, rt_flag) in [(true, false), (false, false), (true, true)] {
+        let mut st = PopoverState::new(content.clone(), cbs.clone());
+        st.dark = dark;
+        st.set_reduce_transparency(rt_flag);
+        st.snap_open_settled();
+        let sz = st.window_size_dip();
+        let mut rt = rune::Runtime::new(st, popover_view, sz, rune::Env::new(dark, 1.5));
+        rt.frame(0.0);
+        assert!(rt.presented("popover-widget-settings").is_some());
+        assert!(rt.presented("wset-w-res-0").is_some());
+        assert!(rt.presented("wset-sz-0").is_some());
+        assert!(rt.presented("wset-sz-1").is_some());
+        assert!(rt.presented("wset-sz-2").is_some());
+        assert!(rt.presented("wset-sz-3").is_none());
+        assert!(rt.presented("wset-done").is_some());
+    }
+
+    let mut st_wx = PopoverState::new(content, cbs.clone());
+    crate::popover::widget_settings::emit_action(
+        &mut st_wx,
+        WidgetSettingsAction::SelectWeatherCity {
+            instance_id: 22,
+            city: "Tokyo".to_string(),
+            lat: 35.6762,
+            lon: 139.6503,
+        },
+    );
+    if let PopoverContent::WidgetSettings(ws) = &st_wx.content {
+        assert_eq!(ws.settings.get("location_mode").map(String::as_str), Some("manual"));
+        assert_eq!(ws.settings.get("city").map(String::as_str), Some("Tokyo"));
+        assert!(ws.weather_search_results.is_empty());
+    } else {
+        panic!("expected WidgetSettings content");
+    }
+
+    let rem_content = PopoverContent::WidgetSettings(WidgetSettingsState {
+        card_id: Some(3),
+        instance_id: 33,
+        widget_id: "reminders_tasks".to_string(),
+        display_name: "待办事项".to_string(),
+        current_size: WidgetSize::Medium,
+        supported_sizes: vec![
+            WidgetSize::Small,
+            WidgetSize::Medium,
+            WidgetSize::Large,
+            WidgetSize::AccCircular,
+            WidgetSize::AccRect,
+        ],
+        settings: BTreeMap::new(),
+        weather_detecting: false,
+        weather_searching: false,
+        weather_status_hint: None,
+        weather_search_results: Vec::new(),
+        locale: UiLocale::ZhCn,
+    });
+    let st_rem_render = PopoverState::new(rem_content.clone(), cbs.clone());
+    let mut rt_rem = rune::Runtime::new(
+        st_rem_render,
+        popover_view,
+        (WIDGET_SETTINGS_WIDTH_DIP, WIDGET_SETTINGS_HEIGHT_DIP),
+        rune::Env::new(true, 1.5),
+    );
+    rt_rem.frame(0.0);
+    assert!(rt_rem.presented("wset-rem-del-0").is_some());
+    let mut st_rem_action = PopoverState::new(rem_content, cbs);
+    crate::popover::widget_settings::emit_action(
+        &mut st_rem_action,
+        WidgetSettingsAction::RemoveReminderTask {
+            instance_id: 33,
+            index: 0,
+        },
+    );
+
+    let log = emitted.lock().unwrap();
+    assert!(matches!(log[0], WidgetSettingsAction::SelectWeatherCity { instance_id: 22, .. }));
+    assert!(matches!(log[1], WidgetSettingsAction::RemoveReminderTask { instance_id: 33, index: 0 }));
+}
+

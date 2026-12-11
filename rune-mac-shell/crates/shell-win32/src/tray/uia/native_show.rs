@@ -159,6 +159,14 @@ impl NativeTrayShow {
         }
     }
 
+    pub(super) fn primary_hwnd(&self) -> HWND {
+        self.primary
+    }
+
+    pub(super) fn ensure_primary_content_bridge(&mut self) {
+        self.show_content_bridge_if_hidden();
+    }
+
     pub(super) fn overflow_hwnd(&self) -> Option<HWND> {
         let h = unsafe { FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null()) }
             .unwrap_or_default();

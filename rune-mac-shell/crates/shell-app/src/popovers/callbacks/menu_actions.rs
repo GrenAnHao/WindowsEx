@@ -527,6 +527,20 @@ pub(super) fn dispatch_menu_action(
     popovers: &Arc<Mutex<PopoverController>>,
     spotlight: &Arc<Mutex<SpotlightController>>,
 ) {
+    if (action_id.starts_with("widgets:") || action_id.starts_with("wcard:"))
+        && let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime)
+        && let Ok(mut ctrl) = ctrl_arc.lock()
+    {
+        let handled = if action_id.starts_with("widgets:") {
+            ctrl.handle_widgets_menu_action(action_id, runtime, popovers)
+        } else {
+            ctrl.handle_card_menu_action(action_id, runtime, popovers)
+        };
+        if handled {
+            return;
+        }
+    }
+
     if let Some(shell_action) =
         ShellAction::from_menu_action_id(action_id, runtime.is_option_alt_held())
         && dispatch_shell_action(shell_action, runtime)

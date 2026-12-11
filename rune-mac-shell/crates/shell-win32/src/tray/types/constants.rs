@@ -106,6 +106,9 @@ pub const TAO_TRAY_CALLBACK_MSG: u32 = WM_USER + 1001;
 pub const CHROMIUM_TRAY_CALLBACK_MSG: u32 = WM_APP + 1;
 /// Legacy Electron (`Electron_SystemTrayWindow`) tray callback message (`0x0402`).
 pub const ELECTRON_TRAY_CALLBACK_MSG: u32 = WM_USER + 2;
+/// Windows Update (`MoNotificationUx.exe` / `MusNotifyIconHandler.dll`, `WUIconClass`) tray
+/// callback message (`WM_USER + 3 = 0x0403`, `NOTIFYICON_VERSION_4`).
+pub const WU_TRAY_CALLBACK_MSG: u32 = WM_USER + 3;
 /// Qt 5 / Qt 6 `QWindowsSystemTrayIcon` (`MYWM_NOTIFYICON`) tray callback message (`WM_APP + 101 = 0x8065`).
 pub const QT_TRAY_CALLBACK_MSG: u32 = WM_APP + 101;
 /// Sciter (`SciterTrayCallback`, e.g. `ToDesk`) tray callback message (`0x0FC6`).

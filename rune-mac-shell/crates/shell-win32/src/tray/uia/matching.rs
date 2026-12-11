@@ -196,7 +196,7 @@ pub(in crate::tray) fn send_explorer_rect_probe(
         lpData: buf.as_mut_ptr() as *mut c_void,
     };
     let mut res: usize = 0;
-    let sent = unsafe {
+    let sent = super::super::tap_rects::with_tap_rect_answers_suspended(|| unsafe {
         SendMessageTimeoutW(
             explorer_hwnd,
             WM_COPYDATA,
@@ -206,7 +206,7 @@ pub(in crate::tray) fn send_explorer_rect_probe(
             40,
             Some(&mut res),
         )
-    };
+    });
     (sent.0 != 0, res)
 }
 

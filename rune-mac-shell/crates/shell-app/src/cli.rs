@@ -44,6 +44,7 @@ where
                 | "--list-windows"
                 | "--list-tray"
                 | "--restore"
+                | "--widget-audit"
                 | "--list-scenes"
                 | "--script"
                 | "--trace"
@@ -107,6 +108,11 @@ pub struct ShellCliArgs {
     /// taskbars, clears any orphaned top MenuBar work-area inset across all displays, refreshes
     /// maximized windows, and exits cleanly without touching `explorer.exe`.
     pub restore_desktop: bool,
+    /// Enable desktop Widget Dev Mode (`--widget-dev`: per-card health/render telemetry pills,
+    /// inline trap cards, W caliper toggle, 4-tab Inspector, and hot-reload).
+    pub widget_dev: bool,
+    /// Headless widget audit command (`--widget-audit <inspect|matrix|sim> ...`).
+    pub widget_audit_args: Option<Vec<String>>,
     /// Remaining arguments forwarded verbatim to Rune.
     pub rune_args: Vec<String>,
 }
@@ -138,6 +144,8 @@ impl ShellCliArgs {
         let mut show_version = false;
         let mut list_tray = false;
         let mut restore_desktop = false;
+        let mut widget_dev = false;
+        let mut widget_audit_args: Option<Vec<String>> = None;
         let mut rune_args = Vec::new();
 
         let mut it = iter.into_iter();
@@ -197,6 +205,12 @@ impl ShellCliArgs {
                 "-V" | "--version" => show_version = true,
                 "--list-tray" => list_tray = true,
                 "--restore" => restore_desktop = true,
+                "--widget-dev" => widget_dev = true,
+                "--widget-audit" => {
+                    let rest: Vec<String> = it.by_ref().map(Into::into).collect();
+                    widget_audit_args = Some(rest);
+                    break;
+                }
                 _ => rune_args.push(arg),
             }
         }
@@ -216,6 +230,8 @@ impl ShellCliArgs {
             show_version,
             list_tray,
             restore_desktop,
+            widget_dev,
+            widget_audit_args,
             rune_args,
         }
     }
@@ -245,6 +261,7 @@ impl ShellCliArgs {
     pub fn is_headless(&self) -> bool {
         self.list_tray
             || self.restore_desktop
+            || self.widget_audit_args.is_some()
             || self.rune_args.iter().any(|arg| {
             matches!(
                 arg.as_str(),

@@ -48,6 +48,7 @@ struct DockDragAndDownloadsCallbacks {
 /// shared [`TrayHoverSessionState`].
 pub(super) fn wire_all_ui_callbacks(
     is_headless: bool,
+    is_virtual_desktop: bool,
     surface: &ShellSurfaceApps,
     hosts: &ShellHostBundle,
 ) -> Arc<Mutex<TrayHoverSessionState>> {
@@ -65,7 +66,13 @@ pub(super) fn wire_all_ui_callbacks(
         click_trash,
         drag_downloads,
     );
-    wire_primary_menubar_callbacks(is_headless, surface, hosts, &tray_hover_session);
+    wire_primary_menubar_callbacks(
+        is_headless,
+        is_virtual_desktop,
+        surface,
+        hosts,
+        &tray_hover_session,
+    );
 
     tray_hover_session
 }
@@ -141,6 +148,16 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
     );
     surface.apps_launcher_handle.update(move |state, _| {
         state.callbacks = apps_cbs;
+    });
+
+    // 2c. Desktop Widgets callbacks
+    let widgets_cbs = crate::widgets::build_desktop_widgets_callbacks(
+        Arc::clone(runtime),
+        Arc::clone(&surface.desktop_widgets_controller),
+        Arc::clone(&hosts.popover_controller),
+    );
+    surface.desktop_widgets_handle.update(move |state, _| {
+        state.callbacks = widgets_cbs;
     });
 }
 
@@ -403,6 +420,7 @@ fn register_dock_slots_and_apply_callbacks(
 
 fn wire_primary_menubar_callbacks(
     is_headless: bool,
+    is_virtual_desktop: bool,
     surface: &ShellSurfaceApps,
     hosts: &ShellHostBundle,
     tray_hover_session: &Arc<Mutex<TrayHoverSessionState>>,
@@ -412,6 +430,9 @@ fn wire_primary_menubar_callbacks(
     let rt_ctx = Arc::clone(&surface.runtime);
     let primary_ctx_provider: Arc<dyn Fn() -> PopoverMonitorContext + Send + Sync> =
         Arc::new(move || {
+            if is_headless {
+                return PopoverMonitorContext::primary(&rt_ctx);
+            }
             mb_comp_ctx
                 .lock()
                 .map(|c| c.current_monitor_context(&rt_ctx))
@@ -441,8 +462,10 @@ fn wire_primary_menubar_callbacks(
     );
     let init_tray_expanded = !is_headless && surface.runtime.tray_is_expanded();
     let init_tray_explicit = !is_headless;
+    let enable_headless_direct = is_headless && is_virtual_desktop;
     surface.menubar_handle.update(move |state, _| {
         state.callbacks = primary_mb_callbacks;
+        state.headless_direct_triggers = enable_headless_direct;
         if init_tray_explicit {
             state.tray_zones_explicit = true;
             state.tray_expanded = init_tray_expanded;

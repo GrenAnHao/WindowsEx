@@ -167,14 +167,8 @@ impl MenuBarGestureFsm {
                 title_idx,
                 down_time_ms: _,
             } => {
-                if let Some(new_idx) = over_title
-                    && new_idx != title_idx
-                {
-                    self.state = MenuBarGestureState::DragSelecting {
-                        active_title_idx: new_idx,
-                        hovered_item_id: None,
-                    };
-                    return MenuBarGestureAction::SwitchMenu { title_idx: new_idx };
+                if over_title.is_some_and(|new_idx| new_idx != title_idx) {
+                    return MenuBarGestureAction::None;
                 }
                 if enabled_hover.is_some() || !inside_original_title {
                     self.state = MenuBarGestureState::DragSelecting {
@@ -191,14 +185,15 @@ impl MenuBarGestureFsm {
                 active_title_idx,
                 hovered_item_id,
             } => {
-                if let Some(new_idx) = over_title
-                    && new_idx != active_title_idx
-                {
-                    self.state = MenuBarGestureState::DragSelecting {
-                        active_title_idx: new_idx,
-                        hovered_item_id: None,
-                    };
-                    return MenuBarGestureAction::SwitchMenu { title_idx: new_idx };
+                if over_title.is_some_and(|new_idx| new_idx != active_title_idx) {
+                    if hovered_item_id.is_some() {
+                        self.state = MenuBarGestureState::DragSelecting {
+                            active_title_idx,
+                            hovered_item_id: None,
+                        };
+                        return MenuBarGestureAction::UpdateHover { item_id: None };
+                    }
+                    return MenuBarGestureAction::None;
                 }
                 if hovered_item_id != enabled_hover {
                     self.state = MenuBarGestureState::DragSelecting {
@@ -211,15 +206,7 @@ impl MenuBarGestureFsm {
                 }
                 MenuBarGestureAction::None
             }
-            MenuBarGestureState::OpenSticky { active_title_idx } => {
-                if let Some(new_idx) = over_title
-                    && new_idx != active_title_idx
-                {
-                    self.state = MenuBarGestureState::OpenSticky {
-                        active_title_idx: new_idx,
-                    };
-                    return MenuBarGestureAction::SwitchMenu { title_idx: new_idx };
-                }
+            MenuBarGestureState::OpenSticky { .. } => {
                 if over_title.is_none() {
                     return MenuBarGestureAction::UpdateHover {
                         item_id: enabled_hover,

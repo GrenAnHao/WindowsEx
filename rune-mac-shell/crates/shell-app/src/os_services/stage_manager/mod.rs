@@ -12,6 +12,7 @@ pub mod cloak;
 pub mod drag_freeze;
 mod drag_overlay;
 pub mod filter;
+mod flight_ctrl;
 pub mod flight_wnd;
 pub mod icon_extractor;
 pub mod mouse_hook;

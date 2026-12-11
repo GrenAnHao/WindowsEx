@@ -23,6 +23,11 @@ pub enum ActivePopoverSource {
     DockSettings,
     AboutPc,
     TrayTooltip(String),
+    WidgetGallery,
+    WidgetStackEditor(u64),
+    WidgetInspector(u64),
+    WidgetSettings(u64),
+    WidgetCardMenu(u64),
 }
 
 impl ActivePopoverSource {
@@ -37,6 +42,11 @@ impl ActivePopoverSource {
                 | Self::DockDownloadsStackMenu
                 | Self::DockRecycleBin
                 | Self::DockSettings
+                | Self::WidgetGallery
+                | Self::WidgetStackEditor(_)
+                | Self::WidgetInspector(_)
+                | Self::WidgetSettings(_)
+                | Self::WidgetCardMenu(_)
         )
     }
 
@@ -62,7 +72,12 @@ impl ActivePopoverSource {
             | Self::DockDownloadsStackMenu
             | Self::DockRecycleBin
             | Self::DockSettings
-            | Self::TrayTooltip(_) => None,
+            | Self::TrayTooltip(_)
+            | Self::WidgetGallery
+            | Self::WidgetStackEditor(_)
+            | Self::WidgetInspector(_)
+            | Self::WidgetSettings(_)
+            | Self::WidgetCardMenu(_) => None,
         }
     }
 }

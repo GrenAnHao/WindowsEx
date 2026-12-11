@@ -5,7 +5,7 @@ fn menubar_gesture_fsm_covers_sticky_and_press_drag_release() {
     let mut fsm = MenuBarGestureFsm::new();
     assert_eq!(fsm.state(), &MenuBarGestureState::Closed);
 
-    // Mode 1: quick click (< 400ms) inside original title -> OpenSticky, then hover switch.
+    // Mode 1: quick click (< 400ms) inside original title -> OpenSticky; moving across titles stays NoOp (None).
     assert_eq!(
         fsm.handle(MenuBarGestureEvent::PointerDownOnTitle {
             title_idx: 0,
@@ -33,17 +33,25 @@ fn menubar_gesture_fsm_covers_sticky_and_press_drag_release() {
             over_title: Some(2),
             over_popover_item: None
         }),
-        MenuBarGestureAction::SwitchMenu { title_idx: 2 }
+        MenuBarGestureAction::None
     );
     assert_eq!(
         fsm.state(),
         &MenuBarGestureState::OpenSticky {
-            active_title_idx: 2
+            active_title_idx: 0
         }
+    );
+    // Explicit click on another title switches cleanly.
+    assert_eq!(
+        fsm.handle(MenuBarGestureEvent::PointerDownOnTitle {
+            title_idx: 2,
+            now_ms: 300
+        }),
+        MenuBarGestureAction::SwitchMenu { title_idx: 2 }
     );
     fsm.reset();
 
-    // Mode 2: press -> drag across title -> drag into enabled Popover item -> release executes!
+    // Mode 2: press -> drag across another title (ignored, stays title 1) -> drag into enabled Popover item -> release executes!
     assert_eq!(
         fsm.handle(MenuBarGestureEvent::PointerDownOnTitle {
             title_idx: 1,
@@ -57,7 +65,7 @@ fn menubar_gesture_fsm_covers_sticky_and_press_drag_release() {
             over_title: Some(3),
             over_popover_item: None
         }),
-        MenuBarGestureAction::SwitchMenu { title_idx: 3 }
+        MenuBarGestureAction::None
     );
     assert_eq!(
         fsm.handle(MenuBarGestureEvent::PointerMove {
@@ -76,7 +84,7 @@ fn menubar_gesture_fsm_covers_sticky_and_press_drag_release() {
             over_popover_item: Some(("tile_left".into(), true))
         }),
         MenuBarGestureAction::ExecuteAndFlash {
-            title_idx: 3,
+            title_idx: 1,
             item_id: "tile_left".into()
         }
     );

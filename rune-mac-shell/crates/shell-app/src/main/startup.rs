@@ -30,6 +30,7 @@ pub(super) struct StartupLaunchConfig {
     pub(super) benchmark_startup_ms: Option<u64>,
     pub(super) enforce_menubar_workarea: bool,
     pub(super) want_hide_taskbar: bool,
+    pub(super) widget_dev: bool,
 }
 
 /// Parses CLI flags, handles immediate exit diagnostics (`--help`, `--version`, `--list-tray`),
@@ -54,6 +55,9 @@ pub(super) fn parse_cli_or_exit(raw_args: Vec<String>) -> Option<ShellCliArgs> {
     // COM / GPU / ExplorerGuard / AppBar initialization so the taskbar and work area stay untouched.
     if cli.list_tray {
         std::process::exit(tray_diag::run_list_tray_diagnostic());
+    }
+    if let Some(audit_args) = cli.widget_audit_args {
+        std::process::exit(crate::widgets::run_widget_audit_cli(&audit_args));
     }
     if cli.restore_desktop {
         let report = restore_desktop_environment_now();
@@ -109,6 +113,7 @@ pub(super) fn resolve_launch_config(cli: &ShellCliArgs) -> StartupLaunchConfig {
         benchmark_startup_ms: cli.benchmark_startup_ms,
         enforce_menubar_workarea: cli.should_register_appbar(),
         want_hide_taskbar: cli.should_engage_explorer_guard() && !cli.keep_taskbar,
+        widget_dev: cli.widget_dev,
     }
 }
 

@@ -143,10 +143,8 @@ fn menu_anti_flash_close_slider_capture_hover_switch_and_outside_dismiss() {
             fsm.handle(MenuSessionEvent::MoveOverMenuBarTrigger {
                 trigger: Some(fsm_trig),
             }),
-            MenuSessionAction::SwitchPopover { trigger: fsm_trig }
+            MenuSessionAction::NoOp
         );
-        mb_rt.state.active_trigger = Some(ui_kind);
-        mb_rt.frame(0.016);
     }
     assert!(
         hover_switches.lock().unwrap().is_empty(),
@@ -155,7 +153,7 @@ fn menu_anti_flash_close_slider_capture_hover_switch_and_outside_dismiss() {
     assert_eq!(
         fsm.state(),
         MenuSessionState::StickyOpen {
-            active_trigger: MenuSessionTrigger::ControlCenter,
+            active_trigger: MenuSessionTrigger::Apple,
         }
     );
 
@@ -825,14 +823,12 @@ fn menu_session_fsm_zero_hold_threshold_sticky_non_trigger_and_drag_guard() {
         fsm.handle(MenuSessionEvent::MoveOverMenuBarTrigger {
             trigger: Some(MenuSessionTrigger::Window),
         }),
-        MenuSessionAction::SwitchPopover {
-            trigger: MenuSessionTrigger::Window,
-        }
+        MenuSessionAction::NoOp
     );
     assert_eq!(
         fsm.state(),
         MenuSessionState::StickyOpen {
-            active_trigger: MenuSessionTrigger::Window,
+            active_trigger: MenuSessionTrigger::Apple,
         }
     );
     assert_eq!(
@@ -858,6 +854,38 @@ fn menu_session_fsm_zero_hold_threshold_sticky_non_trigger_and_drag_guard() {
         }),
         MenuSessionAction::SettleSticky {
             trigger: MenuSessionTrigger::ControlCenter,
+        }
+    );
+
+    // Dragging from one trigger to another during OpeningPress and releasing must NOT switch active_trigger.
+    assert_eq!(
+        fsm.handle(MenuSessionEvent::PressMenuBarTrigger {
+            trigger: MenuSessionTrigger::Apple,
+        }),
+        MenuSessionAction::SwitchPopover {
+            trigger: MenuSessionTrigger::Apple,
+        }
+    );
+    assert_eq!(
+        fsm.handle(MenuSessionEvent::MoveOverMenuBarTrigger {
+            trigger: Some(MenuSessionTrigger::Window),
+        }),
+        MenuSessionAction::NoOp
+    );
+    assert_eq!(
+        fsm.handle(MenuSessionEvent::ReleasePointer {
+            on_menubar_trigger: Some(MenuSessionTrigger::Window),
+            in_menubar: true,
+            popover_hit: None,
+        }),
+        MenuSessionAction::SettleSticky {
+            trigger: MenuSessionTrigger::Apple,
+        }
+    );
+    assert_eq!(
+        fsm.state(),
+        MenuSessionState::StickyOpen {
+            active_trigger: MenuSessionTrigger::Apple,
         }
     );
 }

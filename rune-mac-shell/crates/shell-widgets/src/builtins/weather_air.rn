@@ -1,0 +1,362 @@
+pub fn manifest() {
+    #{
+        id: "weather_air",
+        name: "天气与空气",
+        description: "自动定位当前城市或手动选城，实时温度与逐时多日预报",
+        category: "weather",
+        icon: "cloud.sun",
+        accent_rgb: [56, 152, 238],
+        sizes: ["small", "medium", "large", "acc_circular", "acc_corner", "acc_rect", "acc_inline"],
+        permissions: ["sys.metrics", "net.http"],
+        allow_domains: [
+            "api.open-meteo.com",
+            "geocoding-api.open-meteo.com",
+            "myip.ipip.net",
+            "ipwho.is",
+            "get.geojs.io",
+        ],
+        default_refresh_secs: 600,
+    }
+}
+
+fn parse_coord(raw, fallback) {
+    if raw.len() == 0 {
+        return fallback;
+    }
+    let neg = false;
+    let started = false;
+    let in_frac = false;
+    let whole = 0.0;
+    let frac = 0.0;
+    let div = 1.0;
+    for ch in raw.chars() {
+        if !started && ch == ' ' {
+            continue;
+        }
+        if !started && ch == '-' {
+            neg = true;
+            started = true;
+            continue;
+        }
+        if ch == '.' && !in_frac {
+            in_frac = true;
+            started = true;
+            continue;
+        }
+        if ch >= '0' && ch <= '9' {
+            started = true;
+            let d = match ch {
+                '0' => 0.0,
+                '1' => 1.0,
+                '2' => 2.0,
+                '3' => 3.0,
+                '4' => 4.0,
+                '5' => 5.0,
+                '6' => 6.0,
+                '7' => 7.0,
+                '8' => 8.0,
+                _ => 9.0,
+            };
+            if in_frac {
+                div = div * 10.0;
+                frac = frac + d / div;
+            } else {
+                whole = whole * 10.0 + d;
+            }
+        } else {
+            break;
+        }
+    }
+    if !started {
+        return fallback;
+    }
+    let val = whole + frac;
+    if neg { -val } else { val }
+}
+
+fn disp_temp(c_val, use_f) {
+    if use_f {
+        ((c_val as f64) * 1.8 + 32.0).round() as i64
+    } else {
+        c_val
+    }
+}
+
+fn norm_01(val, lo, span) {
+    let r = ((val - lo) as f64) / span;
+    if r < 0.0 {
+        0.0
+    } else if r > 1.0 {
+        1.0
+    } else {
+        r
+    }
+}
+
+fn hourly_col(key, hr_txt, sym, temp_val) {
+    ui::col(key, 2.0, 0.0, "center", [
+        ui::text(`${key}_h`, hr_txt, "micro", 11.0, #{ role: "on_color", tabular: true }),
+        ui::icon(`${key}_i`, sym, 15.0, "on_color"),
+        ui::text(`${key}_t`, `${temp_val}°`, "caption", 12.0, #{ role: "on_color", bold: true, tabular: true }),
+    ])
+}
+
+fn skeleton_placeholder(size) {
+    if size == "acc_circular" || size == "acc_corner" {
+        return ui::col("sk_ac", 0.0, 4.0, "center", [ui::skeleton("sk_r", Some(46.0), 46.0, 23.0)]);
+    }
+    if size == "acc_inline" {
+        return ui::row("sk_il", 6.0, 2.0, "center", [
+            ui::skeleton("sk_i", Some(14.0), 14.0, 7.0),
+            ui::skeleton("sk_t", Some(120.0), 12.0, 6.0),
+        ]);
+    }
+    if size == "acc_rect" {
+        return ui::col("sk_ar", 6.0, 8.0, "start", [
+            ui::skeleton("sk_1", Some(52.0), 11.0, 5.5),
+            ui::skeleton("sk_2", None, 14.0, 7.0),
+        ]);
+    }
+    let pad = if size == "large" { 16.0 } else { 14.0 };
+    ui::col("sk_root", 8.0, pad, "start", [
+        ui::skeleton("sk_top", Some(72.0), 14.0, 7.0),
+        ui::skeleton("sk_val", Some(82.0), 32.0, 10.0),
+        ui::spacer("sk_sp", 0.0),
+        ui::skeleton("sk_bot", None, 14.0, 7.0),
+    ])
+}
+
+pub fn render(ctx) {
+    let loc_mode = ::host::config::get("location_mode", "auto");
+    let cfg_city = ::host::config::get("city", "");
+    let cfg_lat = ::host::config::get("lat", "");
+    let cfg_lon = ::host::config::get("lon", "");
+    let use_f = ::host::config::get("unit", "c") == "f";
+    let show_details = ::host::config::get_bool("show_details", true);
+
+    let is_auto = loc_mode != "manual" || cfg_city == "" || cfg_lat == "" || cfg_lon == "";
+    let city = cfg_city;
+    let lat = 31.2304;
+    let lon = 121.4737;
+
+    if is_auto {
+        let geo = ::host::weather::auto_location();
+        let has_saved = cfg_city != "" && cfg_lat != "" && cfg_lon != "";
+        if geo.is_loading && !has_saved {
+            return ui::tree_loading(ui::glass_bg(), 2, 0.85, skeleton_placeholder(ctx.size));
+        }
+        if (geo.status == "loading" || geo.status == "fallback") && has_saved {
+            lat = parse_coord(cfg_lat, geo.lat);
+            lon = parse_coord(cfg_lon, geo.lon);
+        } else {
+            city = `${geo.city}`;
+            lat = geo.lat;
+            lon = geo.lon;
+        }
+    } else {
+        lat = parse_coord(cfg_lat, 31.2304);
+        lon = parse_coord(cfg_lon, 121.4737);
+    }
+    city = ::host::i18n::city_name(city);
+
+    let wx = ::host::weather::forecast(lat, lon);
+    if wx.is_loading {
+        return ui::tree_loading(ui::glass_bg(), 2, 0.85, skeleton_placeholder(ctx.size));
+    }
+    let temp = disp_temp(wx.temp_c, use_f);
+    let high = disp_temp(wx.high_c, use_f);
+    let low = disp_temp(wx.low_c, use_f);
+    let unit_suffix = if use_f { "°F" } else { "°C" };
+    let cond = `${wx.cond_label}`;
+    let w_icon = `${wx.icon_symbol}`;
+    let sky_bg = ui::gradient(wx.sky_from, wx.sky_to, 155.0);
+    let hl_txt = if ctx.locale == "en-US" {
+        `H:${high}°  L:${low}°`
+    } else {
+        `最高 ${high}° · 最低 ${low}°`
+    };
+
+    if ctx.size == "acc_circular" || ctx.size == "acc_corner" {
+        return ui::tree(
+            ui::glass_bg(),
+            600,
+            0.80,
+            ui::col("ac", 0.0, 4.0, "center", [
+                ui::spacer("sp_t", 0.0),
+                ui::ring("wr", 0.72, 62.0, "accent", #{ stroke: 5.5, center_label: `${temp}°`, center_icon: w_icon }),
+                ui::spacer("sp_b", 0.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "acc_inline" {
+        return ui::tree(
+            ui::glass_bg(),
+            600,
+            0.80,
+            ui::row("il", 6.0, 4.0, "center", [
+                ui::spacer("sl", 8.0),
+                ui::icon("ico", w_icon, 14.0, "accent"),
+                ui::text("txt", `${city} ${temp}${unit_suffix} · ${cond}`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
+                ui::spacer("sr", 8.0),
+            ]),
+        );
+    }
+
+    if ctx.size == "acc_rect" {
+        return ui::tree(
+            sky_bg,
+            600,
+            0.84,
+            ui::col("ar", 2.0, 9.0, "stretch", [
+                ui::row("top", 4.0, 0.0, "center", [
+                    ui::text("c", city, "caption", 12.0, #{ role: "on_color", bold: true }),
+                    ui::spacer("sp1", 4.0),
+                    ui::icon("ico", w_icon, 14.0, "on_color"),
+                ]),
+                ui::spacer("sp_m", 0.0),
+                ui::row("bot", 6.0, 0.0, "center", [
+                    ui::text("tp", `${temp}°`, "display", 22.0, #{ role: "on_color", bold: false, tabular: true }),
+                    ui::spacer("sp2", 4.0),
+                    ui::col("meta", 0.0, 0.0, "end", [
+                        ui::text("cd", cond, "micro", 11.0, "on_color"),
+                        ui::text("hl", `${high}°/${low}°`, "micro", 11.0, #{ role: "on_color", tabular: true }),
+                    ]),
+                ]),
+            ]),
+        );
+    }
+
+    if ctx.size == "small" {
+        return ui::tree(
+            sky_bg,
+            600,
+            0.90,
+            ui::col("sm", 3.0, 14.0, "start", [
+                ui::row("hdr", 4.0, 0.0, "center", [
+                    ui::text("city", city, "headline", 13.5, #{ role: "on_color", bold: true }),
+                    ui::icon("pin", if is_auto { "location" } else { "pin" }, 11.5, "on_color"),
+                    ui::spacer("sp", 4.0),
+                    ui::icon("ico", w_icon, 16.0, "on_color"),
+                ]),
+                ui::text("temp", `${temp}°`, "display", 38.0, #{ role: "on_color", bold: false, tabular: true }),
+                ui::spacer("mid", 4.0),
+                ui::text("cond", cond, "caption", 12.5, #{ role: "on_color", bold: true }),
+                ui::text("hl", hl_txt, "micro", 11.0, #{ role: "on_color", tabular: true }),
+            ]),
+        );
+    }
+
+    let h_cols = [];
+    let h_count = wx.hourly_labels.len();
+    if wx.hourly_temps_c.len() < h_count {
+        h_count = wx.hourly_temps_c.len();
+    }
+    if wx.hourly_icons.len() < h_count {
+        h_count = wx.hourly_icons.len();
+    }
+    if h_count > 6 {
+        h_count = 6;
+    }
+    let hi = 0;
+    while hi < h_count {
+        let lbl = `${wx.hourly_labels[hi]}`;
+        let sym = `${wx.hourly_icons[hi]}`;
+        let tval = disp_temp(wx.hourly_temps_c[hi], use_f);
+        h_cols.push(hourly_col(`h${hi}`, lbl, sym, tval));
+        hi += 1;
+    }
+    let hourly_row = ui::row("hourly", 6.0, 0.0, "center", h_cols);
+
+    let top_row = ui::row("top", 10.0, 0.0, "center", [
+        ui::col("left", 1.0, 0.0, "start", [
+            ui::row("city_r", 4.0, 0.0, "center", [
+                ui::text("city", city, "headline", 13.5, #{ role: "on_color", bold: true }),
+                ui::icon("pin", if is_auto { "location" } else { "pin" }, 11.5, "on_color"),
+            ]),
+            ui::text("temp", `${temp}°`, "display", 34.0, #{ role: "on_color", bold: false, tabular: true }),
+        ]),
+        ui::spacer("sp", 8.0),
+        ui::col("right", 2.0, 0.0, "end", [
+            ui::icon("ico", w_icon, 18.0, "on_color"),
+            ui::text("cond", cond, "caption", 12.5, #{ role: "on_color", bold: true }),
+            ui::text("hl", hl_txt, "micro", 11.0, #{ role: "on_color", tabular: true }),
+        ]),
+    ]);
+
+    if ctx.size == "large" {
+        let children = [
+            top_row,
+        ];
+        if show_details {
+            let rain_hint = `${wx.rain_hint}`;
+            let feels = disp_temp(wx.feels_like_c, use_f);
+            let feels_lbl = ::host::i18n::tr("体感", "體感", "Feels");
+            let meta_left = if rain_hint.len() > 0 { rain_hint } else { `${feels_lbl} ${feels}°` };
+            let hum_txt = if ctx.locale == "en-US" {
+                `Hum ${wx.humidity}% · Wind ${wx.wind_kph}km/h`
+            } else {
+                let hw = ::host::i18n::tr("湿度", "濕度", "Hum");
+                let ww = ::host::i18n::tr("风速", "風速", "Wind");
+                `${hw} ${wx.humidity}% · ${ww} ${wx.wind_kph}km/h`
+            };
+            children.push(ui::row("meta", 8.0, 0.0, "center", [
+                ui::text("rain", meta_left, "micro", 11.5, #{ role: "on_color", bold: true }),
+                ui::spacer("sp_m", 4.0),
+                ui::text("hum", hum_txt, "micro", 11.0, #{ role: "on_color", tabular: true }),
+            ]));
+        }
+        children.push(ui::divider("div1"));
+        children.push(hourly_row);
+        children.push(ui::divider("div2"));
+
+        let d_count = wx.daily_days.len();
+        if wx.daily_icons.len() < d_count { d_count = wx.daily_icons.len(); }
+        if wx.daily_highs_c.len() < d_count { d_count = wx.daily_highs_c.len(); }
+        if wx.daily_lows_c.len() < d_count { d_count = wx.daily_lows_c.len(); }
+        if d_count > 5 { d_count = 5; }
+
+        let w_span = (wx.week_max_c - wx.week_min_c) as f64;
+        if w_span < 1.0 { w_span = 1.0; }
+
+        let di = 0;
+        while di < d_count {
+            let d_lbl = `${wx.daily_days[di]}`;
+            let d_sym = `${wx.daily_icons[di]}`;
+            let d_lo_c = wx.daily_lows_c[di];
+            let d_hi_c = wx.daily_highs_c[di];
+            let d_lo = disp_temp(d_lo_c, use_f);
+            let d_hi = disp_temp(d_hi_c, use_f);
+            let lo_01 = norm_01(d_lo_c, wx.week_min_c, w_span);
+            let hi_01 = norm_01(d_hi_c, wx.week_min_c, w_span);
+            let cur_01 = if di == 0 { norm_01(wx.temp_c, wx.week_min_c, w_span) } else { -1.0 };
+
+            children.push(ui::row(`d${di}`, 10.0, 0.0, "center", [
+                ui::text(`dn${di}`, d_lbl, "caption", 12.0, #{ role: "on_color", bold: true }),
+                ui::icon(`di${di}`, d_sym, 14.5, "on_color"),
+                ui::text(`dl${di}`, `${d_lo}°`, "micro", 11.5, #{ role: "on_color", tabular: true }),
+                ui::temp_bar(`tb${di}`, lo_01, hi_01, cur_01),
+                ui::text(`dh${di}`, `${d_hi}°`, "caption", 12.0, #{ role: "on_color", bold: true, tabular: true }),
+            ]));
+            di += 1;
+        }
+
+        return ui::tree(
+            sky_bg,
+            600,
+            0.92,
+            ui::col("lg", 8.0, 16.0, "stretch", children),
+        );
+    }
+
+    ui::tree(
+        sky_bg,
+        600,
+        0.92,
+        ui::col("med", 6.0, 14.0, "start", [
+            top_row,
+            ui::divider("div"),
+            hourly_row,
+        ]),
+    )
+}

@@ -29,7 +29,7 @@ use super::super::popup_guard::{
     snapshot_tray_visible_hwnds_with_pids,
 };
 use super::super::types::{
-    DEFAULT_TRAY_CALLBACK_MSG, TrayClickKind, TrayIconEntry, classify_explorer_allowlisted_guid,
+    TrayClickKind, TrayIconEntry, classify_explorer_allowlisted_guid,
     open_explorer_allowlisted_fallback, parse_guid_str, resolve_notify_icon_exe_path,
 };
 use super::super::uia::try_invoke_tray_icon_uia;
@@ -265,12 +265,14 @@ fn resolve_live_tray_wake_target(item: &TrayIconEntry) -> (TrayIconEntry, bool, 
         if let Some(found) = resolve_owner_from_candidates(&pids, uid_probe, parsed_guid, &win_map) {
             effective.hwnd = found.hwnd;
             effective.uid = found.uid;
-            if effective.callback_message == 0 {
-                effective.callback_message = found.callback_message;
-            }
-            if effective.version == 0 && found.version != 0 {
-                effective.version = found.version;
-            }
+            super::resolve::apply_helper_class_meta(
+                &mut effective,
+                callback_verified,
+                &mut version_verified,
+                found.callback_message,
+                found.version,
+                found.authoritative_class,
+            );
         }
     }
 
@@ -313,14 +315,14 @@ fn resolve_live_tray_wake_target(item: &TrayIconEntry) -> (TrayIconEntry, bool, 
                 if let Some((_, cb_msg, def_ver, is_auth)) =
                     classify_tray_helper_window_meta(&cls, false, false, 0, 0)
                 {
-                    if effective.callback_message == 0
-                        || (!is_auth && effective.callback_message == DEFAULT_TRAY_CALLBACK_MSG)
-                    {
-                        effective.callback_message = cb_msg;
-                    }
-                    if effective.version == 0 && def_ver != 0 {
-                        effective.version = normalize_tray_protocol_version(def_ver);
-                    }
+                    super::resolve::apply_helper_class_meta(
+                        &mut effective,
+                        callback_verified,
+                        &mut version_verified,
+                        cb_msg,
+                        def_ver,
+                        is_auth,
+                    );
                 }
             }
         }

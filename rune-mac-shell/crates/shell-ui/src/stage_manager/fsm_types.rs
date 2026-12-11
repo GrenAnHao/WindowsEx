@@ -10,8 +10,8 @@ use super::matrix3d::{Rect2D, SidebarEdge};
 pub const STAGE_SIDEBAR_MAX_VISIBLE_GROUPS: usize = 6;
 /// Self-mutation echo suppression window (`150 ms`).
 pub const STAGE_SELF_MUTATION_GUARD_MS: u64 = 150;
-/// Extended self-mutation echo suppression window armed at flight launch (`450 ms`).
-pub const STAGE_FLIGHT_START_GUARD_MS: u64 = 450;
+/// Extended self-mutation echo suppression window armed at flight launch (`650 ms`).
+pub const STAGE_FLIGHT_START_GUARD_MS: u64 = 650;
 /// Renewal self-mutation echo suppression window armed on flight landing before `SetForegroundWindow` (`300 ms`).
 pub const STAGE_FLIGHT_LANDING_GUARD_MS: u64 = 300;
 /// Drag-out distance threshold (`> 36.0 DIP`) detaching/merging a sidebar group.
@@ -96,20 +96,29 @@ impl StageSpringPreset {
 
     #[inline]
     pub fn incoming_group_flight_params(self, card_index: usize) -> (f32, f32) {
-        let (k, z) = self.stiffness_and_zeta();
-        ((k * 0.82 - (card_index as f32) * 16.0).max(160.0), z)
+        match self {
+            Self::Apple => ((300.0 - (card_index as f32) * 14.0).max(180.0), 0.56),
+            Self::Bouncy => ((380.0 - (card_index as f32) * 14.0).max(200.0), 0.44),
+            Self::Smooth => ((190.0 * 0.82 - (card_index as f32) * 16.0).max(160.0), 1.04),
+        }
     }
 
     #[inline]
     pub fn incoming_single_flight_params(self) -> (f32, f32) {
-        let (k, z) = self.stiffness_and_zeta();
-        ((k * 0.85).max(160.0), z)
+        match self {
+            Self::Apple => (320.0, 0.54),
+            Self::Bouncy => (400.0, 0.42),
+            Self::Smooth => (160.0, 1.04),
+        }
     }
 
     #[inline]
     pub fn outgoing_flight_params(self, card_index: usize) -> (f32, f32) {
-        let (k, z) = self.stiffness_and_zeta();
-        ((k * 0.78 - (card_index as f32) * 14.0).max(150.0), z)
+        match self {
+            Self::Apple => ((300.0 - (card_index as f32) * 14.0).max(180.0), 0.72),
+            Self::Bouncy => ((340.0 - (card_index as f32) * 14.0).max(180.0), 0.56),
+            Self::Smooth => ((190.0 * 0.78 - (card_index as f32) * 14.0).max(150.0), 1.04),
+        }
     }
 }
 

@@ -16,6 +16,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shell-compositor = { workspace = true }
 shell-ui = { workspace = true }
+shell-widget-ir = { workspace = true }
+shell-widgets = { workspace = true }
 shell-win32 = { workspace = true }
 windows = { workspace = true, features = [
     "ApplicationModel",

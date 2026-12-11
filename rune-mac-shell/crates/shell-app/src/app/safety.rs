@@ -97,6 +97,7 @@ pub(crate) struct LiveServices {
     pub(crate) _window_cycle_hotkey: Option<GlobalHotkeyGuard>,
     pub(crate) _win_x_hotkey: Option<WinXHotkeyGuard>,
     pub(crate) _stage_manager_hotkey: Option<GlobalHotkeyGuard>,
+    pub(crate) _widget_dev_hotkey: Option<GlobalHotkeyGuard>,
     pub(crate) _stage_manager_service: Option<StageManagerService>,
     pub(crate) _replace_listener: Option<InstanceReplaceListener>,
     pub(crate) _genie_hook: Option<GenieMinimizeHook>,
@@ -120,6 +121,7 @@ impl LiveServices {
             _window_cycle_hotkey: None,
             _win_x_hotkey: None,
             _stage_manager_hotkey: None,
+            _widget_dev_hotkey: None,
             _stage_manager_service: None,
             _replace_listener: None,
             _genie_hook: None,
@@ -143,6 +145,7 @@ impl Drop for LiveServices {
             rt.notify_autohide_poller();
         }
         self._stage_manager_hotkey.take();
+        self._widget_dev_hotkey.take();
         self._stage_manager_service.take();
         self._os_services_hub.take();
         if let Some(handle) = self.status_thread.take() {

@@ -114,7 +114,15 @@ impl DockCompositorState {
             if self.hwnd != 0 {
                 let _ = sync_window_click_through_ex_style(self.hwnd, true);
             }
-        } else if self.hwnd != 0 && !self.fullscreen_hidden && allow_topmost {
+        } else if self.hwnd != 0
+            && !self.fullscreen_hidden
+            && allow_topmost
+            && !self
+                .runtime
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|rt| rt.is_screenshot_yield_active())
+        {
             // Re-assert HWND_TOPMOST without moving, resizing, or activating (`SWP_NOMOVE |
             // SWP_NOSIZE`) so Bottom-Edge Peek rises above maximized windows with 0 surface resize.
             let _ = ensure_shell_overlay_topmost(self.hwnd);

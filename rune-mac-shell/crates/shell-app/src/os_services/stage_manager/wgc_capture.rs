@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 
-use super::super::live_window_capture::LiveWindowCapture;
+use super::super::live_window_capture::{LiveWindowCapture, check_frame_has_visible_content};
 use super::bus::{BusEvent, LockFreeShellBus};
 use super::overlay_scene::{CropUniforms, StageGpuShared, pod_as_bytes, upload_dynamic_bytes};
 
@@ -130,6 +130,8 @@ struct CaptureSlotEntry {
     has_frame: bool,
     has_full_res: bool,
     frozen: bool,
+    verify_post_cloak: bool,
+    verify_post_restore: bool,
     pending_dirty: bool,
     last_blit_at: Option<Instant>,
     last_attempt_at: Option<Instant>,
@@ -285,6 +287,8 @@ impl WgcCapturePool {
             has_frame: false,
             has_full_res: false,
             frozen: false,
+            verify_post_cloak: false,
+            verify_post_restore: false,
             pending_dirty: false,
             last_blit_at: None,
             last_attempt_at: None,
@@ -411,6 +415,22 @@ impl WgcCapturePool {
                 let Ok(src_tex) = frame.texture() else {
                     continue;
                 };
+                if entry.verify_post_cloak || entry.verify_post_restore {
+                    let (cw, ch) = frame.content_size();
+                    if !check_frame_has_visible_content(&gpu.device, &gpu.context, &src_tex, cw, ch)
+                    {
+                        if entry.verify_post_cloak {
+                            entry.verify_post_cloak = false;
+                            entry.frozen = true;
+                            if let Some(mut cap) = entry.capture.take() {
+                                cap.close();
+                            }
+                        }
+                        continue;
+                    }
+                    entry.verify_post_cloak = false;
+                    entry.verify_post_restore = false;
+                }
                 if blit_wgc_frame_dual_tier(gpu, entry, &frame, &src_tex) {
                     entry.has_frame = true;
                     entry.last_blit_at = Some(now);
@@ -478,13 +498,17 @@ impl WgcCapturePool {
 
         if let Some(frame) = entry.capture.as_ref().and_then(|c| c.take_latest_frame())
             && let Ok(src_tex) = frame.texture()
-            && blit_wgc_frame_dual_tier(gpu, entry, &frame, &src_tex)
         {
-            let now = Instant::now();
-            entry.has_frame = true;
-            entry.last_blit_at = Some(now);
-            entry.last_valid_frame_at = Some(now);
-            return true;
+            let (cw, ch) = frame.content_size();
+            if check_frame_has_visible_content(&gpu.device, &gpu.context, &src_tex, cw, ch)
+                && blit_wgc_frame_dual_tier(gpu, entry, &frame, &src_tex)
+            {
+                let now = Instant::now();
+                entry.has_frame = true;
+                entry.last_blit_at = Some(now);
+                entry.last_valid_frame_at = Some(now);
+                return true;
+            }
         }
 
         if let Some(snap) = capture_window_bgra(hwnd)
@@ -532,12 +556,23 @@ impl WgcCapturePool {
         }
     }
 
+    /// Marks a `LayeredAlpha`-cloaked window for blank-frame verification so DComp transparency
+    /// never overwrites its cached sidebar thumbnail.
+    pub(super) fn mark_post_cloak_verify(&mut self, hwnd: isize) {
+        if let Some(&idx) = self.hwnd_to_slot.get(&hwnd)
+            && let Some(entry) = self.slots.get_mut(idx as usize).and_then(|s| s.as_mut())
+        {
+            entry.verify_post_cloak = true;
+        }
+    }
+
     /// Freezes the current thumbnail before window minimization and tears down any live WGC session.
     pub(super) fn freeze_thumbnail(&mut self, hwnd: isize) {
         if let Some(&idx) = self.hwnd_to_slot.get(&hwnd)
             && let Some(entry) = self.slots.get_mut(idx as usize).and_then(|s| s.as_mut())
         {
             entry.frozen = true;
+            entry.verify_post_cloak = false;
             entry.pending_dirty = false;
             if let Some(mut cap) = entry.capture.take() {
                 cap.close();
@@ -551,6 +586,8 @@ impl WgcCapturePool {
             && let Some(entry) = self.slots.get_mut(idx as usize).and_then(|s| s.as_mut())
         {
             entry.frozen = false;
+            entry.verify_post_cloak = false;
+            entry.verify_post_restore = true;
             entry.pending_dirty = true;
         }
     }

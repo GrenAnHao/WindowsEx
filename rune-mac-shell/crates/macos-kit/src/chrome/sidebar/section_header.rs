@@ -84,7 +84,7 @@ impl MacSidebarSectionHeader {
     }
 
     pub fn on_toggle<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.toggle = Some(Box::new(move |e: El| e.on_press_tx(f)));
+        self.toggle = Some(Box::new(move |e: El| e.on_press(f)));
         self
     }
 

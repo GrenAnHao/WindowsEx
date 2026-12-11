@@ -13,8 +13,8 @@
 
 | 下载方式 | 点击直接下载 | 使用方法 |
 |---|---|---|
-| **完整便携包（推荐）** | [点击下载 `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | 解压到任意文件夹后直接双击 **`WindowsEx.exe`**（内置 `tray_tap.dll`，托盘图标与通知同步更快） |
-| **独立单文件 EXE** | [点击下载 `WindowsEx-win64.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.exe) | 下载后直接双击运行（缺少 `tray_tap.dll` 时自动回退到免注入托盘管线） |
+| **完整便携包** | [点击下载 `WindowsEx-win64.zip`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.zip) | 解压到任意文件夹后直接双击 **`WindowsEx.exe`**（附带同目录 `tray_tap.dll` 及说明文档） |
+| **独立单文件 EXE（推荐）** | [点击下载 `WindowsEx-win64.exe`](https://github.com/GrenAnHao/WindowsEx/releases/latest/download/WindowsEx-win64.exe) | 下载后直接双击运行（已内置 `tray_tap.dll`，缺少同级 DLL 时自动按需释放到 `%LOCALAPPDATA%\rune-mac-shell\bin\`；传 `--no-tray-tap` 可禁用） |
 | **历史版本与更新日志** | [GitHub Releases](https://github.com/GrenAnHao/WindowsEx/releases) · [更新日志 CHANGELOG.md](CHANGELOG.md) | 查看历史版本（`WindowsEx-vX.Y.Z-win64.*`）、更新说明或校验 `SHA256SUMS.txt` |
 
 **新手安全体验提示：**
@@ -31,8 +31,9 @@
 - **Spotlight 搜索与启动台**：`Alt + Space` 全局呼出聚焦搜索（实时应用/窗口检索与内联表达式计算），支持全屏网格启动台（Launchpad / Apps Launcher）。
 - **WPN 系统通知接管与横幅**：低开销监听 Windows 推送通知（WPN）事件与 `wpndatabase.db` 增量读取，提供 Liquid Glass 悬浮通知横幅与分组通知中心。
 - **多显示器与混合 DPI 支持**：支持副屏独立菜单栏、Dock 跨屏动态迁移、负坐标显示器以及 Per-Monitor DPI v2。
+- **桌面小组件系统与 11 款内置沙盒小组件（v0.1.5）**：基于纯 Rust `rune-script 0.14` 沙盒与声明式 IR（`shell-widget-ir` / `shell-widgets`），提供时钟、天气（Open-Meteo）、设备电量、待办事项、系统遥测、番茄专注、媒体中枢、行情观察、回忆照片、快捷工具与便签等 11 款内置 `.rn` 小组件；支持智能叠放、小组件库、独立设置、通知中心顶部 4 个附属小组件以及 `自动` / `全彩` / `单色融合` / `通透玻璃` / `色调染色` 外观模式。
 - **无障碍与多语言国际化**：完整响应 Windows「降低透明度」与「减弱动态效果」系统设置、亮/暗主题自适应、Windows MUI 首选语言协商，并支持简体中文（`zh-CN`）、台湾繁体（`zh-TW`）、香港繁体（`zh-HK`）与英文（`en-US`）即时切换。
-- **安全可逆的 `ExplorerGuard`**：不结束 `explorer.exe`、不篡改 `Winlogon` 注册表，随时可一键无残留还原系统原生状态。
+- **安全可逆的 `ExplorerGuard` 与全屏截图避让**：不结束 `explorer.exe`、不篡改 `Winlogon` 注册表，支持单文件内嵌 `tray_tap.dll` 部署与微信/QQ/Snipaste/Windows 截图工具浮层自动无闪烁退让。
 
 ## 实机演示
 
@@ -69,6 +70,23 @@
 | ![控制中心与二级面板](docs/assets/shell-control-center.png) | ![深色、亮色与降低透明度模式对比](docs/assets/shell-themes-accessibility.png) |
 | **主面板 · 蓝牙设备 Sheet · Wi-Fi 密码抽屉** — 单域磨砂玻璃背景、父级景深压暗、实时硬件读数与中文/英文原地切换。 | **暗色玻璃 · 亮色玻璃 · 降低透明度实底** — 自适应深浅背景极性，开启 Windows「降低透明度」后自动切换高对比实色底板。 |
 
+### 桌面小组件与台前调度（`v0.1.5` 无头渲染与全桌面演示）
+
+- **全桌面交互演示视频（`2560×1440 @ 60fps` 无头 `--desktop` 录制）**：[windowsex-v0.1.5-desktop-demo.mp4](docs/assets/live/windowsex-v0.1.5-desktop-demo.mp4) —— 演示智能叠放翻页、叠放编辑、小组件库快速上桌、通透玻璃材质切换、通知中心 4 个附属小组件与息屏单色、控制中心中英切换与 Dock 高斯放大。
+
+![无头全桌面与小组件总览](docs/assets/widgets-desktop-overview.png)
+*`--desktop` 无头全桌面渲染：顶部菜单栏 `小组件` 菜单、4 个首发默认小组件 / 智能叠放与底部悬浮 Dock。*
+
+| 11 款内置沙盒小组件全景总览 | 深色 / 亮色 / 减弱透明效果对比 |
+| :---: | :---: |
+| ![11 款内置小组件全景图](docs/assets/widgets-builtins-showcase.png) | ![桌面小组件深色模式](docs/assets/widgets-desktop-dark.png)<br>![桌面小组件亮色与减弱透明](docs/assets/widgets-desktop-light.png) ![桌面小组件减弱透明](docs/assets/widgets-desktop-rt.png) |
+| 时钟、天气、电池、待办、系统遥测、番茄专注、媒体中枢、行情、照片、快捷工具与便签（`rune-script` 沙盒执行）。 | 自适应暗色玻璃、亮色通透玻璃以及 Windows「减弱透明效果」高对比纯色降级渲染。 |
+
+| 小组件库 (`780×540`) 与智能叠放编辑器 | 独立设置 · 通知中心附属 · 台前调度 |
+| :---: | :---: |
+| <img src="docs/assets/widgets-gallery-dark.png" width="60%" alt="小组件库" /> <img src="docs/assets/widgets-stack-editor-dark.png" width="36%" alt="叠放编辑器" /> | <img src="docs/assets/widgets-settings-dark.png" width="34%" alt="小组件独立设置" /> <img src="docs/assets/widgets-nc-dark.png" width="31%" alt="通知中心附属小组件" /> <img src="docs/assets/stage-manager-cc-dark.png" width="31%" alt="台前调度控制中心" /> |
+| 分类/尺寸筛选与拖拽添加小组件库、智能叠放卡片轮播排序器。 | 天气城市检索 / 本地相册配置、通知中心顶部 4 个 `AccRect` 附属小组件（支持 AOD 息屏单色），以及台前调度控制中心卡片。 |
+
 ### 设计系统与光学实验室（`macos-kit-studio`）
 
 | 1:1 控件对账台与实时折射测试带 | Liquid Glass 光学与物理实验室（Snell 折射） |
@@ -99,6 +117,8 @@ cargo run --release -p macos-kit-studio -- --page motion-lab --dark --lab-backdr
 |---|---|
 | `shell-app` | 主程序入口（`shell-app.exe`）、多窗口事件循环、OS 服务总线与命令行接口 |
 | `shell-ui` | 纯声明式 Rune UI 视图层（`#![forbid(unsafe_code)]`，零 `windows*` 依赖）、Token、动效与多语言 |
+| `shell-widget-ir` | 纯数据结构与声明式桌面小组件 IR 契约（节点树、布局网格、外观模式、回调 Token 与无害校验） |
+| `shell-widgets` | 基于 `rune-script 0.14` 的沙盒脚本小组件运行时、11 款内置 `.rn` 脚本、KV 持久化与 Open-Meteo 网络服务 |
 | `shell-compositor` | DirectComposition `HostBackdrop` 圆角矩形玻璃材质、`WM_NCHITTEST` 点击穿透与浮层窗口样式 |
 | `shell-win32` | Win32 `ExplorerGuard`、AppBar 工作区预留、窗口追踪、托盘代理/状态融合与高 DPI 图标提取 |
 | `macos-kit` | macOS 27 设计系统 Token 与通用 UI 控件库 |
@@ -129,17 +149,16 @@ cd WindowsEx\rune-mac-shell
 git submodule update --init --recursive
 ```
 
-编译 Release 版本时请**同时编译 `shell-app` 与 `tray-tap-dll`**，确保 `tray_tap.dll` 位于 `shell-app.exe` 同级目录：
+直接编译 `shell-app` 即会自动构建并将 `tray_tap.dll` 内嵌进 `shell-app.exe`（若需要在同目录单独生成副本，也可额外加上 `-p tray-tap-dll`）：
 
 ```powershell
-cargo build --release -p shell-app -p tray-tap-dll
+cargo build --release -p shell-app
 ```
 
 构建产物位置：
-- `rune-mac-shell\target\release\shell-app.exe`
-- `rune-mac-shell\target\release\tray_tap.dll`
+- `rune-mac-shell\target\release\shell-app.exe`（已内嵌 `tray_tap.dll` 的单文件可执行程序）
 
-> **注意：** 为防止 DLL 劫持，`shell-app.exe` 只从自身可执行文件同目录加载 `tray_tap.dll`。若未生成或移除该 DLL，主程序仍可正常运行并自动回退至零注入托盘链路。
+> **注意：** 为防止 DLL 劫持，`shell-app.exe` 仅优先加载可执行文件同级目录的 `tray_tap.dll`；若同级目录不存在该文件，会自动将内嵌 DLL 释放至 `%LOCALAPPDATA%\rune-mac-shell\bin\` 并加载（绝不搜索 CWD、`%TEMP%` 或 `PATH`）。若希望完全不释放也不加载任何 DLL，可使用 `--no-tray-tap` 启动免注入托盘管线。
 
 ## 运行与命令行参数
 
@@ -177,6 +196,7 @@ shell-app [OPTIONS]
 ## 配置与日志路径
 
 - 配置与持久化状态：`%APPDATA%\rune-mac-shell\`（`settings.json`、`motion_config.json`、`tray_layout.json`、`notifications_dismissed.json`、`wpn_suppress.json`）
+- 内嵌 DLL 缓存目录（单文件 EXE 且同级无 `tray_tap.dll` 时使用）：`%LOCALAPPDATA%\rune-mac-shell\bin\`
 - 诊断日志：`%TEMP%\rune-mac-shell.log`（需启用 `--debug-log`）及 `%TEMP%\rune-mac-shell-freeze.log`
 
 ## 致谢

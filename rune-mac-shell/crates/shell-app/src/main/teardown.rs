@@ -3,7 +3,10 @@
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use shell_win32::set_tray_hover_winevent_watch;
+use shell_win32::{
+    set_screenshot_overlay_active_hint, set_screenshot_overlay_wake_callback,
+    set_tray_hover_winevent_watch,
+};
 
 use crate::app::dock_compositor::{
     DOCK_BLANK_RCLICK_SLOT, DOCK_COMPOSITOR_SLOT, DOCK_ICON_DRAIN_SLOT,
@@ -28,6 +31,9 @@ pub(super) fn stop_bootstrap_and_teardown_hosts(hosts: ShellHostBundle) {
 
     // Tear down live threads, hooks, and Win32 compositor bindings BEFORE releasing ExplorerGuard & AppBar.
     set_tray_hover_winevent_watch(0, 0, None);
+    set_screenshot_overlay_wake_callback(None);
+    set_screenshot_overlay_active_hint(false);
+    shell_compositor::set_shell_overlay_screenshot_yielded(false);
     if let Some(slot) = MENUBAR_COMPOSITOR_SLOT.get() {
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -62,6 +68,11 @@ pub(super) fn stop_bootstrap_and_teardown_hosts(hosts: ShellHostBundle) {
         .and_then(|svc| svc.runtime.clone());
     if let Some(ref rt) = teardown_rt {
         rt.stop_and_join_workarea_setup();
+        if let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(rt)
+            && let Ok(mut ctrl) = ctrl_arc.lock()
+        {
+            ctrl.shutdown();
+        }
         if let Ok(mut host) = hosts.secondary_menubar_host.lock() {
             host.detach_all(rt);
         }

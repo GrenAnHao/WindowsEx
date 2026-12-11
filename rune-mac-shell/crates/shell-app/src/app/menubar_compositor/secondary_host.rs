@@ -232,7 +232,7 @@ fn build_secondary_window_spec(
     let slot_created = Arc::clone(sec_rt_slot);
 
     WindowSpec::from_app(key, sec_app)
-        .configured_options(shell_overlay_window_options(
+        .options(shell_overlay_window_options(
             sec_layout.menubar_pos_px,
             Some(sec_layout.menubar_size_px),
             true,

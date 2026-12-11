@@ -11,8 +11,7 @@ use shell_ui::{
 use shell_win32::{ScreenRectPx, cancel_previous_tray_menu_owner, get_cursor_pos_px};
 
 use crate::popovers::{
-    PopoverController, PopoverMonitorContext, VolumeHudController,
-    handle_menubar_hover_switch_on_monitor, handle_menubar_trigger_on_monitor,
+    PopoverController, PopoverMonitorContext, VolumeHudController, handle_menubar_trigger_on_monitor,
     hard_hide_tray_tooltip_bubble, hide_menubar_network_hover_tooltip,
     show_menubar_network_hover_tooltip_on_monitor,
 };
@@ -45,11 +44,6 @@ pub(crate) fn build_live_menubar_callbacks(
         Arc::clone(&runtime),
         Arc::clone(&popovers),
         spotlight,
-    );
-    let on_popover_hover = build_popover_hover_callback(
-        Arc::clone(&monitor_ctx_provider),
-        Arc::clone(&runtime),
-        Arc::clone(&popovers),
     );
     let on_tray_tooltip_hard_hide =
         build_tray_tooltip_hard_hide_callback(Arc::clone(&runtime), Arc::clone(&popovers));
@@ -97,7 +91,7 @@ pub(crate) fn build_live_menubar_callbacks(
 
     MenuBarCallbacks {
         on_popover_trigger: Some(on_popover_trigger),
-        on_popover_hover: Some(on_popover_hover),
+        on_popover_hover: None,
         on_network_hover: Some(on_network_hover),
         on_tray_hover: Some(on_tray_hover),
         on_tray_tooltip_hard_hide: Some(on_tray_tooltip_hard_hide),
@@ -125,17 +119,6 @@ fn build_popover_trigger_callback(
         // Any MenuBar interaction closes the menu the previous tray owner may still be showing.
         cancel_previous_tray_menu_owner();
         handle_menubar_trigger_on_monitor(trigger, Some(ctx), &runtime, &popovers, &spotlight);
-    })
-}
-
-fn build_popover_hover_callback(
-    monitor_ctx_provider: Arc<dyn Fn() -> PopoverMonitorContext + Send + Sync>,
-    runtime: Arc<ShellRuntime>,
-    popovers: Arc<Mutex<PopoverController>>,
-) -> PopoverTriggerCallback {
-    Arc::new(move |trigger| {
-        let ctx = monitor_ctx_provider();
-        handle_menubar_hover_switch_on_monitor(trigger, Some(ctx), &runtime, &popovers);
     })
 }
 

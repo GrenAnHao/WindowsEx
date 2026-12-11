@@ -57,6 +57,7 @@ struct BootstrapContext {
     hud_boot: Arc<Mutex<VolumeHudController>>,
     hud_vis_boot: Arc<AtomicBool>,
     toast_banner_boot: Option<Arc<Mutex<ToastBannerController>>>,
+    widgets_boot: Arc<Mutex<crate::widgets::DesktopWidgetsController>>,
     spotlight_hotkey: HotkeySpec,
     benchmark_startup_ms: Option<u64>,
     enforce_menubar_workarea: bool,
@@ -100,6 +101,7 @@ pub(super) fn spawn_post_frame0_bootstrap(
         hud_boot: Arc::clone(&surface.volume_hud_controller),
         hud_vis_boot: Arc::clone(&surface.volume_hud_visible),
         toast_banner_boot: surface.toast_banner_controller.clone(),
+        widgets_boot: Arc::clone(&surface.desktop_widgets_controller),
         spotlight_hotkey: launch_cfg.spotlight_hotkey.clone(),
         benchmark_startup_ms: launch_cfg.benchmark_startup_ms,
         enforce_menubar_workarea: launch_cfg.enforce_menubar_workarea,
@@ -145,7 +147,26 @@ fn run_post_frame0_bootstrap(ctx: BootstrapContext) {
     start_os_services_and_wpn(&ctx, &services_arc);
     start_background_pollers(&ctx, &services_arc, &svc_stop_flag);
     start_genie_services(&ctx, &services_arc);
+    start_desktop_widgets_service(&ctx, &services_arc);
     finish_deferred_spotlight_and_benchmark(&ctx);
+}
+
+fn start_desktop_widgets_service(
+    ctx: &BootstrapContext,
+    services_arc: &Arc<Mutex<LiveServices>>,
+) {
+    if ctx.stop_boot.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut ctrl) = ctx.widgets_boot.lock() {
+        ctrl.start_worker(Arc::clone(&ctx.rt_boot), Arc::clone(&ctx.widgets_boot));
+    }
+    if let Some(guard) =
+        crate::widgets::start_widget_dev_hotkey(Arc::clone(&ctx.rt_boot), Arc::clone(&ctx.widgets_boot))
+        && let Ok(mut svc) = services_arc.lock()
+    {
+        svc._widget_dev_hotkey = Some(guard);
+    }
 }
 
 fn start_replace_and_primary_hotkeys(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveServices>>) {
@@ -658,6 +679,7 @@ fn start_tray_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveServi
     let rt_tray_trk = Arc::clone(&ctx.rt_boot);
     let tray_proxy_mode = ctx.rt_boot.tray_proxy_mode();
     let balloon_cb: Option<shell_win32::TrayBalloonCallback> = if ctx.tray_tap_enabled {
+        crate::embedded_tray_tap::register_embedded_tray_tap_dll();
         let rt_balloon = Arc::clone(&ctx.rt_boot);
         let pop_balloon = Arc::clone(&ctx.pop_boot);
         let toast_balloon = ctx.toast_banner_boot.clone();

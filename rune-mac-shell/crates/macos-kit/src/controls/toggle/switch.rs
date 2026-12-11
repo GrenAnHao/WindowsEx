@@ -145,7 +145,7 @@ impl MacSwitch {
                         cb_drag(s, tx);
                     }
                 })
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     if flag_press.swap(false, Ordering::SeqCst) {
                         return;
                     }

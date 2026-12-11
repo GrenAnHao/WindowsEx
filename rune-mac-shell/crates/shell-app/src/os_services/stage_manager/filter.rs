@@ -43,11 +43,33 @@ const PROTECTED_SYSTEM_CLASSES: &[&str] = &[
 ];
 
 const PROTECTED_TOOL_KEYWORDS: &[&str] = &[
+    "snow_shot",
+    "snowshot",
+    "snow-shot",
     "snipaste",
     "pixpin",
     "screentogif",
+    "screenclippinghost",
+    "snippingtool",
+    "sharex",
+    "lightshot",
+    "greenshot",
+    "fscapture",
+    "flameshot",
+    "picpick",
+    "qqscreenshot",
+    "txscreenshot",
+    "wechatscreenshot",
     "powertoys",
     "magnifier",
+    "obs64",
+    "obs32",
+    "bandicam",
+    "evcapture",
+    "captura",
+    "licecap",
+    "camtasia",
+    "ocam",
 ];
 
 /// Snapshot attributes fed into the pure 7-layer classifier [`classify_window_eligibility`].
@@ -139,13 +161,25 @@ pub fn classify_window_eligibility(input: &WindowFilterInput) -> WindowEligibili
     }
 
     let class_lower = input.class_name.to_ascii_lowercase();
-    if PROTECTED_TOOL_KEYWORDS
-        .iter()
-        .any(|kw| input.process_name_lower.contains(kw) || class_lower.contains(kw))
+    let is_overlay_exe = !input.process_name_lower.is_empty() && {
+        let exe_candidate = if input.process_name_lower.ends_with(".exe") {
+            std::borrow::Cow::Borrowed(input.process_name_lower.as_str())
+        } else {
+            std::borrow::Cow::Owned(format!("{}.exe", input.process_name_lower))
+        };
+        shell_win32::is_screenshot_or_overlay_exe(exe_candidate.as_ref())
+    };
+    if is_overlay_exe
+        || PROTECTED_TOOL_KEYWORDS
+            .iter()
+            .any(|kw| input.process_name_lower.contains(kw) || class_lower.contains(kw))
     {
         return WindowEligibility::Excluded("protected_overlay_utility");
     }
-    if (input.ex_style & WS_EX_TOPMOST.0) != 0 && !has_appwindow && input.owner_hwnd.is_some() {
+    const WS_CAPTION_BIT: u32 = 0x00C0_0000;
+    let is_topmost = (input.ex_style & WS_EX_TOPMOST.0) != 0;
+    let is_borderless = (input.style & WS_CAPTION_BIT) == 0;
+    if is_topmost && !has_appwindow && (input.owner_hwnd.is_some() || is_borderless) {
         return WindowEligibility::Excluded("topmost_transient");
     }
 

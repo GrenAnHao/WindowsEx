@@ -158,6 +158,20 @@ pub(crate) fn apply_live_display_layout(
         rt_ui.request_workarea_setup_for_topology_if_changed(None);
     }
 
+    if (mon_changed || menubar_drift)
+        && let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(rt_ui)
+        && let Ok(mut ctrl) = ctrl_arc.try_lock()
+    {
+        let dw_scale = (new_layout.scale as f32).max(0.5);
+        let dw_work_area = [
+            0.0,
+            0.0,
+            (new_layout.monitor_size_px.0 as f32 / dw_scale).max(800.0),
+            (new_layout.monitor_size_px.1 as f32 / dw_scale).max(600.0),
+        ];
+        ctrl.on_display_layout_changed(dw_work_area, new_layout.monitor_origin, dw_scale);
+    }
+
     if dock_mon_changed || dock_drift {
         publish_live_dock_monitor_width_dip(next_dock_layout.monitor_width_dip());
         rt_ui.update_active_dock_layout(next_dock_hmon, next_dock_layout);

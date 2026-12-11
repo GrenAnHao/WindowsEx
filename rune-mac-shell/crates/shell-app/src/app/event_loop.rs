@@ -8,6 +8,7 @@ mod dock_migration;
 mod dock_reposition;
 mod fullscreen_peek;
 mod os_hub;
+mod screenshot_yield;
 mod status_poller;
 mod window_ecology;
 mod window_fan_hover;

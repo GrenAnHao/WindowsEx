@@ -42,28 +42,33 @@ pub(crate) use enumerate::{
 pub(crate) use enumerate::read_window_title_nonblocking;
 
 pub use events::{
-    CoalescedWinEventBatch, HSHELL_FLASH_CODE, TrayHoverWinEventCallback,
+    CoalescedWinEventBatch, HSHELL_FLASH_CODE, ScreenshotWakeCallback, TrayHoverWinEventCallback,
     WINEVENT_FRAME_COALESCE_MS, WinEventFrameCoalescer, WindowFlashEvent, WindowTracker,
     dispatch_win_event_for_test, is_focus_or_minimize_win_event, is_foreground_location_dirty,
-    is_shell_flash_code, is_window_movesize_active, resolve_flash_event_for_snapshot,
-    set_tray_hover_winevent_watch, should_accept_winevent_entry,
-    should_dispatch_tray_hover_winevent, take_external_foreground_zorder_dirty,
-    take_foreground_location_dirty, take_pending_genie_recapture_hwnd,
+    is_screenshot_overlay_dirty, is_shell_flash_code, is_window_movesize_active,
+    resolve_flash_event_for_snapshot, set_screenshot_overlay_active_hint,
+    set_screenshot_overlay_wake_callback, set_tray_hover_winevent_watch,
+    should_accept_winevent_entry, should_dispatch_tray_hover_winevent,
+    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
+    take_pending_genie_recapture_hwnd, take_screenshot_overlay_dirty,
 };
 pub(crate) use events::current_process_id_cached;
 
 pub use fullscreen::{
     FullscreenMonitorWindow, ImmersiveHideInput, MonitorWindowMode, MonitorWindowProbe,
-    classify_monitor_window_modes, evaluate_fullscreen_monitor_ids, evaluate_immersive_hide,
+    ScreenshotOverlayProbe, ScreenshotOverlayState, classify_monitor_window_modes,
+    detect_active_screenshot_overlay, evaluate_fullscreen_monitor_ids, evaluate_immersive_hide,
     fullscreen_monitor_ids, fullscreen_monitor_ids_ignoring, is_bottom_aero_snap_rect,
     is_clip_rect_confined_to_window, is_foreground_maximized_on_primary,
-    is_fullscreen_window_candidate, is_monitor_fullscreen, is_native_popup_menu_open,
-    is_primary_monitor_fullscreen, is_transient_unreserved_maximized_window,
-    is_true_fullscreen_window_on_monitor, probe_foreground_window_mode, query_active_focus_monitor,
+    is_fullscreen_window_candidate, is_known_screenshot_tool_exe, is_monitor_fullscreen,
+    is_native_popup_menu_open, is_primary_monitor_fullscreen, is_screenshot_or_overlay_exe,
+    is_screenshot_overlay_class, is_screenshot_overlay_hwnd_still_active,
+    is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
+    probe_foreground_window_mode, query_active_focus_monitor, query_active_screenshot_overlay,
     query_immersive_hide_snapshot, query_monitor_window_modes, rect_covers_monitor,
     rect_covers_monitor_with_tolerance,
 };
-pub(crate) use fullscreen::{is_screenshot_or_overlay_exe, is_wallpaper_engine_or_lively_exe};
+pub(crate) use fullscreen::is_wallpaper_engine_or_lively_exe;
 
 pub use geometry::{
     DEFAULT_WINDOW_RESIZE_MAX_MS, DEFAULT_WINDOW_RESIZE_MIN_MS, DesktopWindowPlacement,
@@ -85,10 +90,12 @@ pub use registry::{
 };
 
 pub use system_status::{
-    SystemLocale, SystemStatus, detect_system_locale, detect_system_locale_is_zh,
-    format_macos_datetime, format_macos_datetime_for_locale, format_macos_datetime_localized,
-    format_macos_datetime_parts, format_macos_datetime_parts_for_locale, get_system_status,
-    get_system_status_for_locale, get_system_status_localized, query_user_preferred_ui_languages,
+    FastTelemetrySample, SystemLocale, SystemStatus, detect_system_locale,
+    detect_system_locale_is_zh, format_macos_datetime, format_macos_datetime_for_locale,
+    format_macos_datetime_localized, format_macos_datetime_parts,
+    format_macos_datetime_parts_for_locale, get_system_status, get_system_status_for_locale,
+    get_system_status_localized, local_timezone_city_label, local_utc_offset_secs,
+    query_user_preferred_ui_languages, sample_fast_cpu_memory_battery,
 };
 
 #[cfg(test)]

@@ -222,7 +222,7 @@ fn build_tray_chevron(
             }
             tx.live_only();
         })
-        .on_press_tx(|state: &mut MenuBarState, tx: &mut Tx| {
+        .on_press(|state: &mut MenuBarState, tx: &mut Tx| {
             if state.is_tray_dragging() {
                 return;
             }

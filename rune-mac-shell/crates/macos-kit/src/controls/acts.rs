@@ -21,7 +21,7 @@ impl ControlActs {
         let f = Rc::new(f);
         self.0.push(Rc::new(move |e: El| {
             let f = Rc::clone(&f);
-            e.on_press_tx(move |s: &mut S, tx: &mut Tx| f(s, tx))
+            e.on_press(move |s: &mut S, tx: &mut Tx| f(s, tx))
         }));
     }
 

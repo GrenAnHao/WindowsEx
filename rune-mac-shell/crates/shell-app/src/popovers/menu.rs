@@ -10,7 +10,7 @@ mod tooltips;
 pub(crate) use builders::{
     build_apple_popover_content, build_apps_launcher_menu_content, build_dock_settings_menu_content,
     build_downloads_stack_menu_content, build_recycle_bin_menu_content,
-    build_window_popover_content, build_workspace_popover_content,
+    build_widgets_popover_content, build_window_popover_content, build_workspace_popover_content,
 };
 #[allow(unused_imports)]
 pub use builders::{build_dock_app_menu_content, build_downloads_stack_content};

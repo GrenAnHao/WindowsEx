@@ -231,7 +231,7 @@ pub(super) fn build_category_chips_row(s: &AppsLauncherState, ctx: &LauncherThem
                 ctx.hover_bg
             })
             .hit()
-            .on_press_tx(move |state: &mut AppsLauncherState, tx: &mut Tx| {
+            .on_press(move |state: &mut AppsLauncherState, tx: &mut Tx| {
                 state.set_category(category);
                 tx.scroll_to_instant(APPS_LAUNCHER_SCROLL_KEY, 0.0, 0.0);
             })

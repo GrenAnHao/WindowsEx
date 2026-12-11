@@ -107,7 +107,7 @@ impl MacOutlineNode {
     }
 
     pub fn on_select_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
-        self.on_select.push(Box::new(move |e: El| e.on_press_tx(f)));
+        self.on_select.push(Box::new(move |e: El| e.on_press(f)));
         self
     }
 
@@ -132,10 +132,10 @@ impl MacOutlineNode {
         let f_press = Rc::clone(&shared);
         let f_dbl = Rc::clone(&shared);
         self.on_toggle_press.push(Box::new(move |e: El| {
-            e.on_press_tx(move |s: &mut S, tx: &mut Tx| f_press(s, tx))
+            e.on_press(move |s: &mut S, tx: &mut Tx| f_press(s, tx))
         }));
         self.on_toggle_double_press.push(Box::new(move |e: El| {
-            e.on_double_press_tx(move |s: &mut S, tx: &mut Tx| f_dbl(s, tx))
+            e.on_double_press(move |s: &mut S, tx: &mut Tx| f_dbl(s, tx))
         }));
         self
     }
