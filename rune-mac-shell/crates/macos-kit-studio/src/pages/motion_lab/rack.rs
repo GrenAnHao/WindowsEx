@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use macos_kit::containers::MacScrollArea;
-use macos_kit::controls::{MacButton, MacSlider};
+use macos_kit::controls::{MacButton, MacSegmentedControl, MacSlider};
 use macos_kit::icons::MacIcon;
 use macos_kit::tokens::colors::srgb_rgba;
 use macos_kit::tokens::glass::ScrollEdgeStyle;
@@ -12,29 +12,14 @@ use shell_ui::optical_lab::{LabParamId, SurfaceProfile};
 
 use crate::state::StudioState;
 
-use super::layout::{LAB_RACK_WIDTH_DIP, LAB_TIME_SCALES, neutral_pill_colors};
+use super::layout::{LAB_RACK_WIDTH_DIP, LAB_TIME_SCALES};
 
 // ---------------------------------------------------------------------------
 // 4. Right Fixed 320 DIP Independently Scrollable Tuning Rack
 // ---------------------------------------------------------------------------
 
-fn rack_strip_bg(theme: &MacTheme) -> Color {
-    if theme.reduce_transparency {
-        if theme.dark {
-            srgb_rgba(34, 38, 48, 0.98)
-        } else {
-            srgb_rgba(232, 235, 242, 0.98)
-        }
-    } else if theme.dark {
-        Color::WHITE.alpha(0.07)
-    } else {
-        Color::BLACK.alpha(0.06)
-    }
-}
-
-fn build_active_lock_seg(state: &StudioState, strip_bg: Color) -> El {
+fn build_active_lock_seg(state: &StudioState) -> El {
     let theme = &state.theme;
-    let hairline = theme.hairline_dip();
     let zh = theme.language == MacLanguage::Zh;
     let active_lock_idx = match state.lab_spec.physics.active_lock {
         None => 0,
@@ -42,108 +27,51 @@ fn build_active_lock_seg(state: &StudioState, strip_bg: Color) -> El {
         Some(_) => 2,
     };
     let lock_labels: [&str; 3] = if zh {
-        ["随手势 Auto", "锁 0.5", "锁 1.0"]
+        ["随手势", "锁 0.5", "锁 1.0"]
     } else {
         ["Auto", "Lock 0.5", "Lock 1.0"]
     };
-    let mut lock_seg = row()
+    MacSegmentedControl::new(&lock_labels, Some(active_lock_idx))
         .key("lab-active-lock-seg")
-        .w_full()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(7.0)
-        .continuous_corners()
-        .fill(strip_bg);
-    for (idx, lbl) in lock_labels.iter().enumerate() {
-        let sel = active_lock_idx == idx;
-        let (bg, bdr, fg) = neutral_pill_colors(sel, theme);
-        let target_lock = match idx {
-            0 => None,
-            1 => Some(0.5),
-            _ => Some(1.0),
-        };
-        lock_seg = lock_seg.child(
-            row()
-                .key(format!("lab-lock-opt-{idx}"))
-                .role("button")
-                .label(*lbl)
-                .grow(1.0)
-                .min_w(0.0)
-                .h(22.0)
-                .center()
-                .radius(5.0)
-                .continuous_corners()
-                .fill(bg)
-                .border(hairline, bdr)
-                .hit()
-                .on_press(move |s: &mut StudioState, tx: &mut Tx| {
-                    s.set_lab_active_lock(target_lock);
-                    tx.wake_after(Duration::ZERO);
-                })
-                .child(
-                    text(*lbl)
-                        .font(MacTypography::single_line(MacTextRole::Caption2, sel))
-                        .color(fg),
-                ),
-        );
-    }
-    lock_seg
+        .size(ControlSize::Small)
+        .fill_width(true)
+        .on_select_tx(|s: &mut StudioState, idx, tx| {
+            let target_lock = match idx {
+                0 => None,
+                1 => Some(0.5),
+                _ => Some(1.0),
+            };
+            s.set_lab_active_lock(target_lock);
+            tx.wake_after(Duration::ZERO);
+        })
+        .build(theme)
 }
 
-fn build_time_scale_seg(state: &StudioState, strip_bg: Color) -> El {
+fn build_time_scale_seg(state: &StudioState) -> El {
     let theme = &state.theme;
-    let hairline = theme.hairline_dip();
     let ts_idx = LAB_TIME_SCALES
         .iter()
         .position(|&t| (t - state.lab_spec.physics.time_scale).abs() < 0.02);
     let ts_labels = ["0.1x", "0.25x", "0.5x", "1.0x"];
-    let mut ts_seg = row()
+    MacSegmentedControl::new(&ts_labels, ts_idx)
         .key("lab-time-scale-seg")
-        .w_full()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(7.0)
-        .continuous_corners()
-        .fill(strip_bg);
-    for (idx, lbl) in ts_labels.iter().enumerate() {
-        let sel = ts_idx == Some(idx);
-        let (bg, bdr, fg) = neutral_pill_colors(sel, theme);
-        let scale_val = LAB_TIME_SCALES[idx];
-        ts_seg = ts_seg.child(
-            row()
-                .key(format!("lab-ts-opt-{idx}"))
-                .role("button")
-                .label(*lbl)
-                .grow(1.0)
-                .min_w(0.0)
-                .h(22.0)
-                .center()
-                .radius(5.0)
-                .continuous_corners()
-                .fill(bg)
-                .border(hairline, bdr)
-                .hit()
-                .on_press(move |s: &mut StudioState| {
-                    s.lab_spec.physics.time_scale = scale_val;
-                    s.sync_lab_spec_to_kit();
-                })
-                .child(
-                    text(*lbl)
-                        .font(MacTypography::single_line(MacTextRole::Caption2, sel))
-                        .color(fg),
-                ),
-        );
-    }
-    ts_seg
+        .size(ControlSize::Small)
+        .fill_width(true)
+        .on_select(|s: &mut StudioState, idx| {
+            if let Some(&scale_val) = LAB_TIME_SCALES.get(idx) {
+                s.lab_spec.physics.time_scale = scale_val;
+                s.sync_lab_spec_to_kit();
+            }
+        })
+        .build(theme)
 }
 
 fn build_rack_sticky_header(state: &StudioState, ui_theme: &MacTheme) -> El {
     let theme = &state.theme;
     let pal = ui_theme.palette();
     let hairline = ui_theme.hairline_dip();
-    let strip_bg = rack_strip_bg(theme);
-    let lock_seg = build_active_lock_seg(state, strip_bg);
-    let ts_seg = build_time_scale_seg(state, strip_bg);
+    let lock_seg = build_active_lock_seg(state);
+    let ts_seg = build_time_scale_seg(state);
 
     let reset_btn = row()
         .key("lab-reset-all-btn")
@@ -262,48 +190,25 @@ fn build_rack_sticky_header(state: &StudioState, ui_theme: &MacTheme) -> El {
 }
 
 fn build_profile_strip(state: &StudioState, ui_theme: &MacTheme) -> El {
-    let theme = &state.theme;
-    let hairline = ui_theme.hairline_dip();
     let opt = state.lab_spec.optical;
-    let mut prof_strip = row()
+    let prof_labels: Vec<&str> = SurfaceProfile::ALL
+        .iter()
+        .map(|p| p.short_label())
+        .collect();
+    let sel_idx = SurfaceProfile::ALL
+        .iter()
+        .position(|&p| p == opt.profile);
+    MacSegmentedControl::new(&prof_labels, sel_idx)
         .key("lab-profile-strip")
-        .w_full()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(7.0)
-        .fill(if theme.dark {
-            Color::WHITE.alpha(0.07)
-        } else {
-            Color::BLACK.alpha(0.05)
-        });
-    for prof in SurfaceProfile::ALL {
-        let sel = opt.profile == prof;
-        let (bg, bdr, fg) = neutral_pill_colors(sel, theme);
-        prof_strip = prof_strip.child(
-            row()
-                .key(format!("lab-prof-{}", prof.index()))
-                .role("button")
-                .label(prof.short_label())
-                .grow(1.0)
-                .min_w(0.0)
-                .h(22.0)
-                .center()
-                .radius(5.0)
-                .fill(bg)
-                .border(hairline, bdr)
-                .hit()
-                .on_press(move |s: &mut StudioState| {
-                    s.lab_spec.optical.profile = prof;
-                    s.sync_lab_spec_to_kit();
-                })
-                .child(
-                    text(prof.short_label())
-                        .font(MacTypography::single_line(MacTextRole::Caption2, sel))
-                        .color(fg),
-                ),
-        );
-    }
-    prof_strip
+        .size(ControlSize::Small)
+        .fill_width(true)
+        .on_select(|s: &mut StudioState, idx| {
+            if let Some(&prof) = SurfaceProfile::ALL.get(idx) {
+                s.lab_spec.optical.profile = prof;
+                s.sync_lab_spec_to_kit();
+            }
+        })
+        .build(ui_theme)
 }
 
 fn build_drawer0_body(state: &StudioState, ui_theme: &MacTheme) -> El {

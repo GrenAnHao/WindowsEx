@@ -199,16 +199,15 @@ impl TrackerLoopCtx<'_> {
             // timers without running 8.3 Hz ToolbarWindow32 scans.
             let changed = {
                 if let Ok(mut guard) = self.state.lock() {
-                    guard.advance_proxy_visual_timers(monotonic_ms_now());
                     guard
-                        .rebuild_and_commit(false, false, false)
+                        .tick_tap_visual_timers_and_commit(monotonic_ms_now())
                         .map(|list| (Arc::clone(&guard.on_change), list))
                 } else {
                     None
                 }
             };
             if let Some((cb, list)) = changed {
-                cb(list);
+                publish_tracker_snapshot(cb, list);
             }
         }
         self.last_fast_poll_tick = Instant::now();

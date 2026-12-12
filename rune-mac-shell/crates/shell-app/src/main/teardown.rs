@@ -68,7 +68,11 @@ pub(super) fn stop_bootstrap_and_teardown_hosts(hosts: ShellHostBundle) {
         .and_then(|svc| svc.runtime.clone());
     if let Some(ref rt) = teardown_rt {
         rt.stop_and_join_workarea_setup();
-        if let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(rt)
+        let widgets_ctrl = crate::widgets::resolve_widgets_controller(rt);
+        if let Ok(mut host) = hosts.secondary_desktop_widgets_host.lock() {
+            host.detach_all(rt, widgets_ctrl.as_ref());
+        }
+        if let Some(ref ctrl_arc) = widgets_ctrl
             && let Ok(mut ctrl) = ctrl_arc.lock()
         {
             ctrl.shutdown();

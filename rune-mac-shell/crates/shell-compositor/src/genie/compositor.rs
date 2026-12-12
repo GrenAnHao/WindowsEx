@@ -435,10 +435,16 @@ impl GpuGenieCompositor {
         self.timer_period_guard = None;
     }
 
-    /// Pumps Win32 messages for all overlay HWNDs created on the current thread.
+    /// Pumps Win32 messages strictly for Genie overlay HWNDs owned by this compositor (never
+    /// draining unrelated Dock/MenuBar windows or thread-level `WM_QUIT` on the same thread).
     #[inline]
     pub fn pump_all_messages(&self) {
-        self.pipeline.pump_messages();
+        for slot in self.slots.active_values() {
+            self.pipeline.pump_hwnd_messages(slot.surface.hwnd);
+        }
+        for slot in self.slots.idle_values() {
+            self.pipeline.pump_hwnd_messages(slot.surface.hwnd);
+        }
     }
 
     /// Number of currently active (animating/holding) slots.

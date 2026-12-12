@@ -189,3 +189,35 @@ fn selectable_and_action_modes_handle_clicks() {
     assert!(elems.iter().any(|e| e.key.as_deref() == Some("seg-sel-segment-3")));
     assert!(elems.iter().any(|e| e.key.as_deref() == Some("seg-act-segment-1")));
 }
+
+#[test]
+fn fill_width_proportional_segments_align_indicator_on_frame0_and_frame1() {
+    fn view(_: &App, _: &mut Cx<App>) -> El {
+        let th = MacTheme::light();
+        col().w(284.0).child(
+            MacSegmentedControl::new(&["Mini", "Sm", "Med", "Lg", "XL"], Some(2))
+                .key("seg-fill")
+                .fill_width(true)
+                .build(&th),
+        )
+    }
+
+    let mut rt = Runtime::new(App::default(), view, (320.0, 80.0), Env::new(false, 1.5));
+    // Frame 0 (`t = 0.0`): indicator must ALREADY sit centered inside segment 2 (`Med`), never on `Sm`.
+    rt.frame(0.0);
+    let seg2_f0 = rect_of(&rt, "seg-fill-segment-2");
+    let ind_f0 = rect_of(&rt, "indicator-slot");
+    assert!(
+        (ind_f0[0] - seg2_f0[0]).abs() < 0.5 && (ind_f0[2] - seg2_f0[2]).abs() < 0.5,
+        "Frame-0 fill_width indicator drifted off segment 2: ind={ind_f0:?} vs seg2={seg2_f0:?}"
+    );
+
+    // Frame 1 (`t = 1/60s`): transition to measured absolute rect must snap instantaneously (zero fly-in).
+    rt.frame(1.0 / 60.0);
+    let seg2_f1 = rect_of(&rt, "seg-fill-segment-2");
+    let ind_f1 = rect_of(&rt, "indicator-slot");
+    assert!(
+        (ind_f1[0] - seg2_f1[0]).abs() < 0.5 && (ind_f1[2] - seg2_f1[2]).abs() < 0.5,
+        "Frame-1 fill_width indicator flew instead of snapping: ind={ind_f1:?} vs seg2={seg2_f1:?}"
+    );
+}

@@ -1,6 +1,6 @@
 //! Compact `Small 390×318` Save Dialog layout builder.
 
-use rune::{El, TextStyle, col, row, text};
+use rune::{El, Icon, TextStyle, col, icon, row, text};
 
 use crate::icons::MacIcon;
 use crate::theme::MacTheme;
@@ -14,6 +14,7 @@ use super::save_dialog_chrome::{
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_save_dialog_small_body(
     kp: &str,
+    header_icon: Option<&'static Icon>,
     title_str: String,
     desc_str: String,
     filename: String,
@@ -33,11 +34,11 @@ pub(super) fn build_save_dialog_small_body(
     // Official `Save Dialog - Small` (`390×318`, `171:9049`, `T5-P0-04`):
     // Clean 2-col layout (`pad = [20, 40, 10, 40]`, `80pt` right-aligned labels +
     // `223pt` controls: `Save As`, `Tags`, `File Format`, `Where`).
-    let header_block = col()
-        .w_full()
-        .pl(87.0)
-        .pb(6.0)
-        .gap(6.0)
+    let header_text = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(5.0)
         .child(
             text(title_str)
                 .font(MacTypography::style(MacTextRole::Headline, false))
@@ -47,10 +48,36 @@ pub(super) fn build_save_dialog_small_body(
         .child(
             text(desc_str)
                 .font(styles.sub_style)
-                .color(palette.label_primary)
+                .color(palette.label_secondary)
                 .wrap()
                 .w_full(),
         );
+
+    let header_block = if let Some(ic) = header_icon {
+        row()
+            .w_full()
+            .pb(6.0)
+            .gap(6.0)
+            .center_y()
+            .child(
+                row()
+                    .w(81.0)
+                    .justify_end()
+                    .center_y()
+                    .child(
+                        row()
+                            .size(44.0, 44.0)
+                            .radius(10.0)
+                            .continuous_corners()
+                            .fill(theme.accent_color().alpha(if theme.dark { 0.20 } else { 0.12 }))
+                            .center()
+                            .child(icon(ic, 22.0).color(theme.accent_color())),
+                    ),
+            )
+            .child(header_text)
+    } else {
+        header_text.w_full().pb(6.0)
+    };
 
     let label_slot = |lbl: &str, style: TextStyle| {
         row()

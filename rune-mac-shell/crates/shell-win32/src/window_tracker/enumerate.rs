@@ -36,6 +36,7 @@ pub use merge::{DockOrderTracker, merge_pinned_and_running};
 pub use shortcuts::{
     load_pinned_shortcuts_from_dir, load_pinned_taskbar_shortcuts, resolve_shortcut_target_meta,
 };
+pub(super) use shortcuts::resolve_lnk_if_existing;
 pub use types::{
     DockAppEntry, DockSnapshot, DockWindowItem, ForegroundInfo, PinnedShortcut, RunningWindowInfo,
     ShortcutTargetMeta,

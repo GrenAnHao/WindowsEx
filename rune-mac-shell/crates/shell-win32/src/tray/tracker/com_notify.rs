@@ -131,37 +131,39 @@ unsafe extern "system" fn cb_notify(
     dw_message: u32,
     notify_item: *mut NotifyItem,
 ) -> HRESULT {
-    if this.is_null() || notify_item.is_null() {
-        return S_OK;
-    }
-    let obj = unsafe { &*(this as *const NotificationCbObject) };
-    let item = unsafe { &*notify_item };
-    let pending = {
-        if let Ok(mut guard) = obj.state.lock() {
-            guard
-                .upsert_from_notify(dw_message, item)
-                .map(|list| (Arc::clone(&guard.on_change), list))
-        } else {
-            None
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if this.is_null() || notify_item.is_null() {
+            return;
         }
-    };
-    if let Some((cb, list)) = pending {
-        for entry in &list {
-            crate::logger::log_info(format!(
-                "tray icon discovered: exe='{}' tooltip='{}' hwnd=0x{:x} uid={} cb=0x{:x} ver={} visible={} promoted={}",
-                entry.exe_name,
-                entry.tooltip,
-                entry.hwnd,
-                entry.uid,
-                entry.callback_message,
-                entry.version,
-                entry.is_visible,
-                entry.is_promoted
-            ));
+        let obj = unsafe { &*(this as *const NotificationCbObject) };
+        let item = unsafe { &*notify_item };
+        let pending = {
+            if let Ok(mut guard) = obj.state.lock() {
+                guard
+                    .upsert_from_notify(dw_message, item)
+                    .map(|list| (Arc::clone(&guard.on_change), list))
+            } else {
+                None
+            }
+        };
+        if let Some((cb, list)) = pending {
+            for entry in &list {
+                crate::logger::log_info(format!(
+                    "tray icon discovered: exe='{}' tooltip='{}' hwnd=0x{:x} uid={} cb=0x{:x} ver={} visible={} promoted={}",
+                    entry.exe_name,
+                    entry.tooltip,
+                    entry.hwnd,
+                    entry.uid,
+                    entry.callback_message,
+                    entry.version,
+                    entry.is_visible,
+                    entry.is_promoted
+                ));
+            }
+            crate::logger::log_info(format!("tray refresh committed {} icons", list.len()));
+            super::watchers::publish_tracker_snapshot(cb, list);
         }
-        crate::logger::log_info(format!("tray refresh committed {} icons", list.len()));
-        cb(list);
-    }
+    }));
     S_OK
 }
 

@@ -306,7 +306,7 @@ fn already_layered_lwa_window_cloaks_and_restores_exact_saved_attributes() {
         Some(SavedLayeredAttributes {
             color_key: saved.color_key,
             alpha: CLOAK_LAYERED_ALPHA,
-            flags: LWA_ALPHA_FLAG,
+            flags: LWA_ALPHA_FLAG | LWA_COLORKEY_FLAG,
         })
     );
 
@@ -318,7 +318,12 @@ fn already_layered_lwa_window_cloaks_and_restores_exact_saved_attributes() {
         vec![
             LayeredCall::GetExStyle(hwnd),
             LayeredCall::GetLayered(hwnd),
-            LayeredCall::SetLayered(hwnd, saved.color_key, CLOAK_LAYERED_ALPHA, LWA_ALPHA_FLAG),
+            LayeredCall::SetLayered(
+                hwnd,
+                saved.color_key,
+                CLOAK_LAYERED_ALPHA,
+                LWA_ALPHA_FLAG | LWA_COLORKEY_FLAG,
+            ),
             LayeredCall::SetLayered(hwnd, saved.color_key, saved.alpha, saved.flags),
         ]
     );

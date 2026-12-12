@@ -33,27 +33,34 @@ fn vs(@builtin(vertex_index) vi: u32) -> V {
     return o;
 }
 
-fn s(uv: vec2<f32>) -> vec4<f32> {
-    return textureSampleLevel(src, smp, clamp(uv, u.region.xy, u.region.zw), 0.0);
+fn clamp_region_uv(uv: vec2<f32>, texel: vec2<f32>) -> vec2<f32> {
+    let mid = 0.5 * (u.region.xy + u.region.zw);
+    let lo = min(u.region.xy + 0.5 * texel, mid);
+    let hi = max(u.region.zw - 0.5 * texel, mid);
+    return clamp(uv, lo, hi);
+}
+
+fn s(uv: vec2<f32>, texel: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(src, smp, clamp_region_uv(uv, texel), 0.0);
 }
 
 @fragment
 fn fs_down(in: V) -> @location(0) vec4<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(src, 0));
     let uv = in.uv * u.map.xy + u.map.zw;
-    let a = s(uv + t * vec2<f32>(-2.0, -2.0));
-    let b = s(uv + t * vec2<f32>(0.0, -2.0));
-    let c = s(uv + t * vec2<f32>(2.0, -2.0));
-    let d = s(uv + t * vec2<f32>(-1.0, -1.0));
-    let e = s(uv + t * vec2<f32>(1.0, -1.0));
-    let f = s(uv + t * vec2<f32>(-2.0, 0.0));
-    let g = s(uv);
-    let h = s(uv + t * vec2<f32>(2.0, 0.0));
-    let i = s(uv + t * vec2<f32>(-1.0, 1.0));
-    let j = s(uv + t * vec2<f32>(1.0, 1.0));
-    let k = s(uv + t * vec2<f32>(-2.0, 2.0));
-    let l = s(uv + t * vec2<f32>(0.0, 2.0));
-    let m = s(uv + t * vec2<f32>(2.0, 2.0));
+    let a = s(uv + t * vec2<f32>(-2.0, -2.0), t);
+    let b = s(uv + t * vec2<f32>(0.0, -2.0), t);
+    let c = s(uv + t * vec2<f32>(2.0, -2.0), t);
+    let d = s(uv + t * vec2<f32>(-1.0, -1.0), t);
+    let e = s(uv + t * vec2<f32>(1.0, -1.0), t);
+    let f = s(uv + t * vec2<f32>(-2.0, 0.0), t);
+    let g = s(uv, t);
+    let h = s(uv + t * vec2<f32>(2.0, 0.0), t);
+    let i = s(uv + t * vec2<f32>(-1.0, 1.0), t);
+    let j = s(uv + t * vec2<f32>(1.0, 1.0), t);
+    let k = s(uv + t * vec2<f32>(-2.0, 2.0), t);
+    let l = s(uv + t * vec2<f32>(0.0, 2.0), t);
+    let m = s(uv + t * vec2<f32>(2.0, 2.0), t);
     return (d + e + i + j) * 0.125 + (a + b + g + f) * 0.03125 + (b + c + h + g) * 0.03125
          + (f + g + l + k) * 0.03125 + (g + h + m + l) * 0.03125;
 }
@@ -61,11 +68,12 @@ fn fs_down(in: V) -> @location(0) vec4<f32> {
 @fragment
 fn fs_up(in: V) -> @location(0) vec4<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(src, 0));
+    let tf = 1.0 / vec2<f32>(textureDimensions(fine, 0));
     let uv = in.uv * u.map.xy + u.map.zw;
-    var c = s(uv) * 4.0;
-    c += (s(uv + vec2<f32>(t.x, 0.0)) + s(uv - vec2<f32>(t.x, 0.0)) + s(uv + vec2<f32>(0.0, t.y)) + s(uv - vec2<f32>(0.0, t.y))) * 2.0;
-    c += s(uv + t) + s(uv - t) + s(uv + vec2<f32>(t.x, -t.y)) + s(uv + vec2<f32>(-t.x, t.y));
+    var c = s(uv, t) * 4.0;
+    c += (s(uv + vec2<f32>(t.x, 0.0), t) + s(uv - vec2<f32>(t.x, 0.0), t) + s(uv + vec2<f32>(0.0, t.y), t) + s(uv - vec2<f32>(0.0, t.y), t)) * 2.0;
+    c += s(uv + t, t) + s(uv - t, t) + s(uv + vec2<f32>(t.x, -t.y), t) + s(uv + vec2<f32>(-t.x, t.y), t);
     c /= 16.0;
-    let f = textureSampleLevel(fine, smp, clamp(uv, u.region.xy, u.region.zw), 0.0);
+    let f = textureSampleLevel(fine, smp, clamp_region_uv(uv, tf), 0.0);
     return mix(f, c, u.w.x);
 }

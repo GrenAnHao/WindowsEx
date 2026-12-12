@@ -4,7 +4,7 @@ use rune::AppHandle;
 use shell_ui::AppsLauncherState;
 use shell_win32::{AppsRecentRecord, MonitorMetrics};
 
-use crate::state::runtime::{AppsLauncherToggleFn, ShellRuntime};
+use crate::state::runtime::{AppsLauncherToggleFn, ShellRuntime, SurfaceWakeFn};
 
 impl ShellRuntime {
     /// Binds the dedicated `"apps_launcher"` Rune `AppHandle<AppsLauncherState>` once constructed.
@@ -24,6 +24,30 @@ impl ShellRuntime {
             .apps_launcher_toggle_cb
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
+    /// Installs a lock-free close hook dismissing an open Apps Launcher when another modal/menu
+    /// surface (`MenuBar`, `Win+X`, `Spotlight`) opens.
+    pub fn set_apps_launcher_close(&self, cb: SurfaceWakeFn) {
+        *self
+            .core_callbacks
+            .apps_launcher_close_cb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
+    /// Dismisses the Apps Launcher if currently open (no-op when closed).
+    pub fn close_apps_launcher(&self) {
+        let cb = self
+            .core_callbacks
+            .apps_launcher_close_cb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned();
+        if let Some(cb) = cb {
+            cb();
+        }
     }
 
     /// Toggles the floating frosted-glass Apps Launcher centered above the triggering display.

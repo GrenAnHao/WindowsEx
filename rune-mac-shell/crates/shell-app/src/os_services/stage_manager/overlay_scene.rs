@@ -142,7 +142,7 @@ pub(super) struct StageSidebarRenderInput {
     pub(super) solid_pills: Vec<(Rect2D, f32, [f32; 4])>,
     pub(super) cards: Vec<StageCardDrawCmd>,
     pub(super) badge_groups: Vec<StageBadgeGroupDrawCmd>,
-    pub(super) shell_anchors: [isize; 3],
+    pub(super) shell_anchors: std::sync::Arc<Vec<isize>>,
     pub(super) skip_zorder_and_rgn_mutation: bool,
 }
 
@@ -290,7 +290,7 @@ pub(super) fn clear_swap_transparent(
 
 pub(super) fn position_stage_window_below_shell_overlays(
     hwnd: HWND,
-    anchors: [isize; 3],
+    anchors: &[isize],
     x: i32,
     y: i32,
     w: i32,
@@ -360,7 +360,7 @@ pub(super) fn ensure_swap_geometry(
     cur_size: &mut (u32, u32),
     origin_phys: (i32, i32),
     size_phys: (u32, u32),
-    shell_anchors: [isize; 3],
+    shell_anchors: &[isize],
     needs_show: bool,
     allow_zorder_check: bool,
 ) -> Result<(), String> {

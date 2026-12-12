@@ -68,8 +68,7 @@ pub fn build_apple_menu_items_with_search_hotkey(
         ),
         PopoverMenuItem::Separator,
         PopoverMenuItem::action("apple:quit", s.menu_quit_shell)
-            .shortcut("Ctrl+Alt+Shift+Q")
-            .destructive(true),
+            .shortcut("Ctrl+Alt+Shift+Q"),
     ]
 }
 

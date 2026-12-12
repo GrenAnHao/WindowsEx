@@ -348,43 +348,8 @@ impl MacSegmentedControl {
             &eff_theme,
         );
 
-        let mut root = row()
-            .role(if self.as_tabs { "tablist" } else { "radiogroup" })
-            .orientation(Orientation::Horizontal)
-            .focus_group()
-            .h(metrics.h)
-            .radius(metrics.resolved_track_r)
-            .fill(metrics.track_fill)
-            .disabled(all_disabled);
-        if !metrics.use_proportional {
-            root = root.equal_columns(metrics.n);
-        }
-        if !metrics.is_full_capsule {
-            root = root.continuous_corners();
-        }
-        if eff_theme.high_contrast || eff_theme.reduce_transparency {
-            let track_border = if eff_theme.dark {
-                Color::WHITE.alpha(if eff_theme.high_contrast { 0.42 } else { 0.22 })
-            } else {
-                Color::BLACK.alpha(if eff_theme.high_contrast { 0.36 } else { 0.18 })
-            };
-            root = root.border(eff_theme.hairline_dip(), track_border);
-        }
-
         let key_for_tracker = self.key.clone();
-        if let Some(k) = self.key {
-            root = root.key(k);
-        }
-        if let Some(l) = self.label {
-            root = root.label(l);
-        }
-        root = if let Some(w) = self.width {
-            root.w(w)
-        } else if self.fill_width {
-            root.w_full()
-        } else {
-            root.w_fit()
-        };
+        let mut root = self.build_track_root(all_disabled, &metrics, &eff_theme);
 
         let active_sel = match self.mode {
             SegmentedMode::Selectable => self.selected.filter(|&idx| idx < self.segments.len()),
@@ -416,19 +381,14 @@ impl MacSegmentedControl {
             });
         }
 
-        let proportional_sel_box = active_sel.and_then(|sel| {
-            if !metrics.use_proportional {
-                return None;
-            }
-            if let Some(cached) = sep_tracker.cached_box(sel) {
-                return Some((cached.x, cached.width));
-            }
-            // Frame-0 fallback directly from proportional text-measured widths (scaled to explicit width if set).
-            let sum_w: f32 = metrics.measured_widths.iter().sum::<f32>().max(1.0);
-            let scale = self.width.map_or(1.0, |tw| tw / sum_w);
-            let x: f32 = metrics.measured_widths[..sel].iter().sum::<f32>() * scale;
-            Some((x, metrics.measured_widths[sel] * scale))
-        });
+        let (proportional_sel_box, flex_fill_unmeasured) = resolve_proportional_sel_box(
+            active_sel,
+            &metrics,
+            &sep_tracker,
+            self.width,
+            self.fill_width,
+        );
+        let snap_indicator = self.scrub_indicator_rect.is_none() && sep_tracker.take_indicator_snap();
 
         let sel_disabled = all_disabled
             || active_sel
@@ -442,10 +402,14 @@ impl MacSegmentedControl {
         let use_elevated_pill = self.window_active && self.style == SegmentedStyle::Elevated;
         let lens_active = self.scrub_lens_presence > 0.01 && !all_disabled;
 
-        if let Some(sel) = active_sel {
-            root = root.child(build_segmented_indicator(&IndicatorArgs {
+        let embed_frame0_in_selected =
+            self.scrub_indicator_rect.is_none() && flex_fill_unmeasured;
+        let mut frame0_embedded_ind = if let Some(sel) = active_sel {
+            let ind_el = build_segmented_indicator(&IndicatorArgs {
                 sel,
                 resolved_rect: self.scrub_indicator_rect.or(proportional_sel_box),
+                flex_fill_unmeasured: embed_frame0_in_selected,
+                snap_indicator,
                 sel_disabled,
                 sel_pressed,
                 use_accent_pill,
@@ -454,8 +418,16 @@ impl MacSegmentedControl {
                 scrub_lens_presence: self.scrub_lens_presence,
                 metrics: &metrics,
                 theme: &eff_theme,
-            }));
-        }
+            });
+            if embed_frame0_in_selected {
+                Some(ind_el)
+            } else {
+                root = root.child(ind_el);
+                None
+            }
+        } else {
+            None
+        };
 
         let live_scrub_enabled = self.mode == SegmentedMode::Selectable
             && eff_state == ControlState::Rest
@@ -465,6 +437,11 @@ impl MacSegmentedControl {
         let has_explicit_width = self.width.is_some() || self.fill_width;
 
         for (idx, seg_meta) in self.segments.into_iter().enumerate() {
+            let embedded_ind = if active_sel == Some(idx) {
+                frame0_embedded_ind.take()
+            } else {
+                None
+            };
             let item_args = SegmentItemArgs {
                 idx,
                 eff_state,
@@ -484,7 +461,12 @@ impl MacSegmentedControl {
                 metrics: &metrics,
                 theme: &eff_theme,
             };
-            root = root.child(build_segment_item(&item_args, seg_meta, self.as_tabs));
+            root = root.child(build_segment_item(
+                &item_args,
+                seg_meta,
+                self.as_tabs,
+                embedded_ind,
+            ));
         }
 
         if live_scrub_enabled
@@ -501,4 +483,72 @@ impl MacSegmentedControl {
         let _ = slice_at(&[0usize], 0);
         root
     }
+
+    fn build_track_root(
+        &self,
+        all_disabled: bool,
+        metrics: &super::render::SegmentedMetrics,
+        eff_theme: &MacTheme,
+    ) -> El {
+        let mut root = row()
+            .role(if self.as_tabs { "tablist" } else { "radiogroup" })
+            .orientation(Orientation::Horizontal)
+            .focus_group()
+            .h(metrics.h)
+            .radius(metrics.resolved_track_r)
+            .fill(metrics.track_fill)
+            .disabled(all_disabled);
+        if !metrics.use_proportional {
+            root = root.equal_columns(metrics.n);
+        }
+        if !metrics.is_full_capsule {
+            root = root.continuous_corners();
+        }
+        if eff_theme.high_contrast || eff_theme.reduce_transparency {
+            let track_border = if eff_theme.dark {
+                Color::WHITE.alpha(if eff_theme.high_contrast { 0.42 } else { 0.22 })
+            } else {
+                Color::BLACK.alpha(if eff_theme.high_contrast { 0.36 } else { 0.18 })
+            };
+            root = root.border(eff_theme.hairline_dip(), track_border);
+        }
+        if let Some(ref k) = self.key {
+            root = root.key(k.clone());
+        }
+        if let Some(ref l) = self.label {
+            root = root.label(l.clone());
+        }
+        if let Some(w) = self.width {
+            root.w(w)
+        } else if self.fill_width {
+            root.w_full()
+        } else {
+            root.w_fit()
+        }
+    }
+}
+
+fn resolve_proportional_sel_box(
+    active_sel: Option<usize>,
+    metrics: &super::render::SegmentedMetrics,
+    sep_tracker: &super::layout_cache::SegmentedSeparatorTracker,
+    width: Option<f32>,
+    fill_width: bool,
+) -> (Option<(f32, f32)>, bool) {
+    let Some(sel) = active_sel else {
+        return (None, false);
+    };
+    if !metrics.use_proportional {
+        return (None, false);
+    }
+    if let Some(cached) = sep_tracker.cached_box(sel) {
+        return (Some((cached.x, cached.width)), false);
+    }
+    if fill_width && width.is_none() {
+        return (None, true);
+    }
+    let sum_w: f32 = metrics.measured_widths.iter().sum::<f32>().max(1.0);
+    let scale = width.map_or(1.0, |tw| tw / sum_w);
+    let x: f32 = metrics.measured_widths[..sel].iter().sum::<f32>() * scale;
+    (Some((x, metrics.measured_widths[sel] * scale)), false)
 }

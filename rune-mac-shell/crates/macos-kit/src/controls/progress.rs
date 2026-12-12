@@ -1,16 +1,11 @@
-//! macOS 27.0.2 `MacProgressBar`, `MacProgressRing`, and 8-blade `MacSpinner`.
-//!
-//! Enforces official macOS 27 Liquid Glass specs (`track-2-glass-controls.md` §5 & `interactions.md` §4.3):
-//! - `MacProgressBar`: `Small 6pt` / `Medium 10pt`, fixed `0.5 DIP` track outline (`4347:9852`),
-//!   always-visible `0%` origin dot (`bar_h × bar_h`), `window_active` (`Active=True/False`)
-//!   active/inactive tinting, Over-Glass `Accents - Vibrant/Blue` & `LINEAR_BURN`/`LINEAR_DODGE`
-//!   blending, `48%` 2-stop indeterminate comet, and `0.25s` critically-damped determinate smoothing.
-//! - `MacProgressRing`: `Small 16×16` / `Large 32×32` with unified `5.0 DIP` ring stroke (`4349:10450`),
-//!   dual `0.5 DIP` inner/outer `Track - Outline`, 12 o'clock `5.0 DIP` `0%` origin dot, and
-//!   `window_active` neutral gray demotion (`0.85 × 0.17 = 0.1445`).
-//! - `MacSpinner`: official `16 / 32 DIP` sizes, container `opacity = 0.55`, 8 rounded blades
-//!   (`2×5` covering `r = 3..8` at 16pt; `4×10` covering `r = 6..16` at 32pt), and strict
-//!   arithmetic 8-step decay `[1.00, 0.15, 0.27, 0.39, 0.51, 0.63, 0.75, 0.87]`.
+//! macOS 27.0.2 `MacProgressBar`, `MacProgressRing`, and 8-blade `MacSpinner`
+//! (`track-2-glass-controls.md` §5 & `interactions.md` §4.3):
+//! - `MacProgressBar`: `Small 6pt` / `Medium 10pt`, `0.5 DIP` outline (`4347:9852`), `0%` origin dot,
+//!   Over-Glass vibrant blend, `48%` indeterminate comet, and `0.25s` critically-damped smoothing.
+//! - `MacProgressRing`: `Small 16×16` (`2.75 DIP`) / `Large 32×32` (`5.0 DIP`, `4349:10450`), dual
+//!   `0.5 DIP` inner/outer `Track - Outline`, 12 o'clock origin dot, and inactive gray demotion.
+//! - `MacSpinner`: `16 / 32 DIP`, container `opacity = 0.55`, 8 rounded blades (`2×5` / `4×10`),
+//!   arithmetic decay `[1.00, 0.15, 0.27, 0.39, 0.51, 0.63, 0.75, 0.87]`.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -30,8 +25,10 @@ use crate::tokens::typography::{MacTextStyleExt, MacTypography};
 
 use super::{effective_state, resolved_theme};
 
-/// Unified ring stroke thickness (`5.0 DIP`) for both `Small (16×16)` and `Large (32×32)`
-/// `Circular - Determinate` progress rings (`4349:10450`).
+/// Ring stroke thickness (`2.75 DIP`) for `Small (16×16)` circular progress rings.
+pub const PROGRESS_RING_SMALL_STROKE_WIDTH_DIP: f32 = 2.75;
+
+/// Ring stroke thickness (`5.0 DIP`) for `Large (32×32)` circular progress rings (`4349:10450`).
 pub const PROGRESS_RING_STROKE_WIDTH_DIP: f32 = 5.0;
 
 /// Fixed track outline width (`0.5 DIP`) for Linear and Circular determinate tracks (`4347:9852`).
@@ -175,12 +172,13 @@ impl ProgressRingSize {
         }
     }
 
-    /// Unified `5.0 DIP` ring stroke thickness for both `Small (16×16)` and `Large (32×32)`
-    /// (`4349:10450`: `Outer 16 - Inner 6` and `Outer 32 - Inner 22`).
+    /// Proportional ring stroke thickness (`2.75 DIP` at `Small 16×16`, `5.0 DIP` at `Large 32×32`).
     #[inline]
     pub const fn stroke_width(self) -> f32 {
-        let _ = self;
-        PROGRESS_RING_STROKE_WIDTH_DIP
+        match self {
+            Self::Small => PROGRESS_RING_SMALL_STROKE_WIDTH_DIP,
+            Self::Large => PROGRESS_RING_STROKE_WIDTH_DIP,
+        }
     }
 
     /// Maps a `ControlSize` onto the two official macOS 27 ring/spinner tiers (`16 / 32 DIP`).

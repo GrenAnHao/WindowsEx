@@ -1,7 +1,8 @@
 //! Shared-memory `RTPR` reader and `WM_COPYDATA (dwData == 3)` (`Shell_NotifyIconGetRect`)
 //! responder for `tray_tap.dll`.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -10,7 +11,7 @@ use crate::protocol::{
     MAX_RECT_ENTRIES, RECTS_MAGIC, SHELL_TRAY_MAGIC, SHM_VERSION, TRAY_TAP_RECTS_SIZE,
     format_rects_shm_name_wide_nul,
 };
-use crate::raii::{OwnedMapView, open_file_mapping_read};
+use crate::raii::{OwnedHandle, OwnedMapView, open_file_mapping_read};
 
 /// Single cached tray anchor rect entry inside [`TrayTapRectTable`] (48 bytes, 8-byte aligned).
 #[repr(C)]
@@ -219,37 +220,58 @@ pub fn pack_get_rect_lresult(message: u32, entry: &TrayTapRectEntry) -> Option<i
     Some(packed as usize as isize)
 }
 
+struct CachedRectMapping {
+    host_pid: u32,
+    _mapping: OwnedHandle,
+    view: OwnedMapView,
+}
+
+// SAFETY: `OwnedMapView` maps process-wide read-only pages (`FILE_MAP_READ`) accessed solely while
+// holding `CACHED_RECT_SHM`'s `Mutex`.
+unsafe impl Send for CachedRectMapping {}
+
+static CACHED_RECT_SHM: Mutex<Option<CachedRectMapping>> = Mutex::new(None);
+
+/// Unmaps and drops any cached read-only `RTPR` mapping before DLL unload.
+pub fn clear_cached_rect_mapping() {
+    let mut guard = match CACHED_RECT_SHM.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = None;
+}
+
 fn read_host_rect_table(host_pid: u32, shutting_down: &AtomicBool) -> Option<TrayTapRectTable> {
-    let name = format_rects_shm_name_wide_nul(host_pid);
-    let mapping = open_file_mapping_read(&name)?;
-    let view = OwnedMapView::map_read(&mapping, TRAY_TAP_RECTS_SIZE)?;
-    let mut snapshot = [0u8; TRAY_TAP_RECTS_SIZE];
-    for _ in 0..3 {
-        if shutting_down.load(Ordering::Acquire) {
-            return None;
-        }
-        let magic = view.read_volatile_u32(0)?;
-        let version = view.read_volatile_u32(4)?;
-        if magic != RECTS_MAGIC || version != SHM_VERSION {
-            return None;
-        }
-        let seq1 = view.read_volatile_u32(8)?;
-        if (seq1 & 1) != 0 {
-            std::hint::spin_loop();
-            continue;
-        }
-        fence(Ordering::Acquire);
-        if !view.read_volatile_bytes(&mut snapshot) {
-            return None;
-        }
-        fence(Ordering::Acquire);
-        let seq2 = view.read_volatile_u32(8)?;
-        if seq1 == seq2 && (seq2 & 1) == 0 {
-            return decode_rect_table_from_bytes(&snapshot);
-        }
-        std::hint::spin_loop();
+    if shutting_down.load(Ordering::Acquire) {
+        return None;
     }
-    None
+    let Ok(mut cache) = CACHED_RECT_SHM.try_lock() else {
+        return None;
+    };
+    if shutting_down.load(Ordering::Acquire) {
+        *cache = None;
+        return None;
+    }
+    if cache.as_ref().is_none_or(|c| c.host_pid != host_pid) {
+        *cache = None;
+        let name = format_rects_shm_name_wide_nul(host_pid);
+        let mapping = open_file_mapping_read(&name)?;
+        let view = OwnedMapView::map_read(&mapping, TRAY_TAP_RECTS_SIZE)?;
+        *cache = Some(CachedRectMapping {
+            host_pid,
+            _mapping: mapping,
+            view,
+        });
+    }
+    let cached = cache.as_ref()?;
+    let mut snapshot = [0u8; TRAY_TAP_RECTS_SIZE];
+    if !cached
+        .view
+        .read_seqlock_snapshot(RECTS_MAGIC, 8, &mut snapshot)
+    {
+        return None;
+    }
+    decode_rect_table_from_bytes(&snapshot)
 }
 
 /// Attempts to answer `WM_COPYDATA (dwData == 3)` directly from the host's `RTPR` SHM table.

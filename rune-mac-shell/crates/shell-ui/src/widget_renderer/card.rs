@@ -43,6 +43,13 @@ pub fn render_desktop_widget_card(state: &DesktopWidgetsState, card: &DesktopWid
         .drag_session
         .as_ref()
         .is_some_and(|d| d.card_id == card.card_id);
+    let is_cross_monitor_hidden = state
+        .drag_session
+        .as_ref()
+        .is_some_and(|d| d.card_id == card.card_id && d.cross_monitor_hidden);
+    if is_cross_monitor_hidden {
+        return render_cross_monitor_hidden_drag_slot(card.card_id, rect);
+    }
     let is_merge_target = state
         .drag_session
         .as_ref()
@@ -91,8 +98,7 @@ pub fn render_desktop_widget_card(state: &DesktopWidgetsState, card: &DesktopWid
     };
 
     let card_id = card.card_id;
-    let is_stack = card.is_stack();
-    let entry_count = card.entries.len();
+    let has_multi_pages = card.has_multiple_enabled_pages();
     let contact_shadow_col = widget_card_shadow_color(state.dark, true);
     inner_surface = inner_surface
         .key(format!("w{card_id}-chrome-body"))
@@ -113,8 +119,8 @@ pub fn render_desktop_widget_card(state: &DesktopWidgetsState, card: &DesktopWid
         .shadow(2.0, 5.0, contact_shadow_col)
         .shadow_outside()
         .on_hover_change(move |s: &mut DesktopWidgetsState, inside, tx| {
-            update_card_hover_state(s, card_id, is_stack, inside);
-            if is_stack {
+            update_card_hover_state(s, card_id, has_multi_pages, inside);
+            if has_multi_pages {
                 tx.wake_after(std::time::Duration::ZERO);
             }
         })
@@ -132,9 +138,9 @@ pub fn render_desktop_widget_card(state: &DesktopWidgetsState, card: &DesktopWid
         })
         .child(inner_surface);
 
-    if is_stack && entry_count > 1 {
+    if has_multi_pages {
         surface = surface.on_wheel(move |s: &mut DesktopWidgetsState, ev, tx| {
-            let consumed = handle_stack_wheel(s, card_id, entry_count, ev.dy);
+            let consumed = handle_stack_wheel(s, card_id, ev.dy);
             if consumed {
                 tx.wake_after(std::time::Duration::ZERO);
             }
@@ -168,10 +174,27 @@ pub fn render_desktop_widget_card(state: &DesktopWidgetsState, card: &DesktopWid
         .size(rect.w, rect.h)
         .child(surface);
 
-    if is_stack && state.dots_visible_for(card) {
+    if has_multi_pages && state.dots_visible_for(card) {
         wrapper = wrapper.child(render_floating_stack_dots(state, card, rect));
     }
     wrapper
+}
+
+fn render_cross_monitor_hidden_drag_slot(card_id: u64, rect: CardRectDip) -> El {
+    el().key(format!("widget-slot-{card_id}"))
+        .absolute(rect.x, rect.y)
+        .size(rect.w, rect.h)
+        .child(
+            el().key(format!("widget-card-{card_id}"))
+                .size(rect.w, rect.h)
+                .on_drag(move |s: &mut DesktopWidgetsState, d, tx| {
+                    let drag_ended = matches!(d.phase, Phase::Up);
+                    handle_card_drag(s, card_id, d);
+                    if drag_ended {
+                        tx.wake_after(std::time::Duration::ZERO);
+                    }
+                }),
+        )
 }
 
 fn resolve_card_scale(
@@ -445,7 +468,9 @@ fn render_floating_stack_dots(
         state.work_area[0] + state.work_area[2],
     );
     let col_w = 14.0_f32;
-    let n = card.entries.len();
+    let enabled_indices = card.enabled_entry_indices();
+    let active_eff = card.effective_active_index();
+    let n = enabled_indices.len();
     let total_h = (n as f32) * 10.0;
     let rel_x = dot_cx - rect.x - col_w * 0.5;
     let rel_y = (rect.h - total_h) * 0.5;
@@ -480,8 +505,8 @@ fn render_floating_stack_dots(
             tx.wake_after(std::time::Duration::ZERO);
         });
 
-    for idx in 0..n {
-        let active = idx == card.active_index;
+    for (page_pos, &entry_idx) in enabled_indices.iter().enumerate() {
+        let active = active_eff == Some(entry_idx);
         let dot_sz = if active {
             STACK_DOT_ACTIVE_DIP
         } else {
@@ -490,21 +515,21 @@ fn render_floating_stack_dots(
         let dot_col = widget_stack_dot_color(active, state.dark);
         dots = dots.child(
             row()
-                .key(format!("w{card_id}-chrome-dot-{idx}"))
+                .key(format!("w{card_id}-chrome-dot-{entry_idx}"))
                 .role("button")
-                .label(format!("Stack page {}", idx + 1))
+                .label(format!("Stack page {}", page_pos + 1))
                 .size(12.0, 10.0)
                 .center()
                 .hit()
                 .on_press(move |s: &mut DesktopWidgetsState| {
                     s.dots_visible_until.insert(card_id, s.now_s + 1.2);
                     if let Some(cb) = &s.callbacks.on_select_stack_page {
-                        cb(card_id, idx);
+                        cb(card_id, entry_idx);
                     }
                 })
                 .motion(Spring::NONE)
                 .child(
-                    el().key(format!("w{card_id}-chrome-dot-inner-{idx}"))
+                    el().key(format!("w{card_id}-chrome-dot-inner-{entry_idx}"))
                         .size(dot_sz, dot_sz)
                         .radius(dot_sz * 0.5)
                         .fill(dot_col)
@@ -518,10 +543,17 @@ fn render_floating_stack_dots(
 fn handle_stack_wheel(
     state: &mut DesktopWidgetsState,
     card_id: u64,
-    entry_count: usize,
     dy: f32,
 ) -> bool {
-    if entry_count <= 1 || dy.abs() < 0.01 {
+    if dy.abs() < 0.01 {
+        return false;
+    }
+    let has_pages = state
+        .cards
+        .iter()
+        .find(|c| c.card_id == card_id)
+        .is_some_and(DesktopWidgetCardView::has_multiple_enabled_pages);
+    if !has_pages {
         return false;
     }
     if state
@@ -535,13 +567,19 @@ fn handle_stack_wheel(
     state.dots_visible_until.insert(card_id, state.now_s + 1.2);
     let reduce = state.reduce_motion;
     if let Some(card) = state.cards.iter_mut().find(|c| c.card_id == card_id) {
+        let enabled = card.enabled_entry_indices();
+        if enabled.len() <= 1 {
+            return false;
+        }
         let prev_entry = card.active_entry().cloned();
-        let cur = card.active_index % entry_count;
-        let next = if dy < 0.0 {
-            (cur + 1) % entry_count
+        let cur_idx = card.effective_active_index().unwrap_or(enabled[0]);
+        let cur_pos = enabled.iter().position(|&i| i == cur_idx).unwrap_or(0);
+        let next_pos = if dy < 0.0 {
+            (cur_pos + 1) % enabled.len()
         } else {
-            (cur + entry_count - 1) % entry_count
+            (cur_pos + enabled.len() - 1) % enabled.len()
         };
+        let next = enabled[next_pos];
         card.active_index = next;
         let next_id = card.active_entry().map(|e| e.instance_id).unwrap_or(0);
         if !reduce
@@ -578,10 +616,25 @@ fn handle_card_drag(state: &mut DesktopWidgetsState, card_id: u64, d: &rune::Dra
                     live_x: card.x_dip,
                     live_y: card.y_dip,
                     merge_target_card_id: None,
+                    cross_monitor_hidden: false,
                 });
             }
         }
         Phase::Move => {
+            let cross_hidden = state
+                .callbacks
+                .on_card_drag_move
+                .as_ref()
+                .is_some_and(|cb| cb(card_id, d.screen_point()));
+            if cross_hidden {
+                if let Some(sess) = &mut state.drag_session
+                    && sess.card_id == card_id
+                {
+                    sess.cross_monitor_hidden = true;
+                    sess.merge_target_card_id = None;
+                }
+                return;
+            }
             let Some(card) = state.cards.iter().find(|c| c.card_id == card_id).cloned() else {
                 return;
             };
@@ -620,6 +673,7 @@ fn handle_card_drag(state: &mut DesktopWidgetsState, card_id: u64, d: &rune::Dra
             let merge_target =
                 find_merge_target_card(card_id, dragged_rect, card.size, &candidates);
             if let Some(sess) = &mut state.drag_session {
+                sess.cross_monitor_hidden = false;
                 sess.live_x = live_x;
                 sess.live_y = live_y;
                 sess.merge_target_card_id = merge_target;
@@ -629,7 +683,14 @@ fn handle_card_drag(state: &mut DesktopWidgetsState, card_id: u64, d: &rune::Dra
             let Some(sess) = state.drag_session.take() else {
                 return;
             };
-            if d.cancelled() || (d.dx.abs() <= 4.0 && d.dy.abs() <= 4.0) {
+            let cancelled = d.cancelled()
+                || (!sess.cross_monitor_hidden && d.dx.abs() <= 4.0 && d.dy.abs() <= 4.0);
+            let handled_cross = state
+                .callbacks
+                .on_card_drag_end
+                .as_ref()
+                .is_some_and(|cb| cb(card_id, d.screen_point(), cancelled));
+            if cancelled || handled_cross {
                 return;
             }
             if let Some(merge_id) = sess.merge_target_card_id {

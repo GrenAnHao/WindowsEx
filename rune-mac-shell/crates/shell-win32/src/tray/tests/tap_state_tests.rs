@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 use crate::ScreenRectPx;
 use crate::raii::OwnedHandle;
 use crate::tray::tap_protocol::{
@@ -714,4 +715,206 @@ fn with_tap_rect_answers_suspended_hides_and_restores_rtpr_shm_including_on_pani
         .expect("Drop guard must restore exact (0x000A_0010, 0x8001) RTPR entry after panic");
     assert_eq!(panic_entry.left, expected_rect.left);
     assert_eq!(after_panic.seq % 2, 0);
+}
+
+#[test]
+fn overlapped_io_guard_cancels_and_drains_pending_read_on_panic_unwind() {
+    use windows::Win32::Foundation::{ERROR_IO_PENDING, GetLastError};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
+        ReadFile,
+    };
+    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows::core::HSTRING;
+
+    let pipe_name = format!(
+        r"\\.\pipe\rune-mac-shell-ov-guard-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let pipe = crate::tray::tap_client::test_create_tap_named_pipe(&pipe_name)
+        .expect("create overlapped named pipe");
+    let io_ev = crate::tray::tap_client::test_create_manual_reset_event(None).expect("io event");
+    let stop_ev =
+        crate::tray::tap_client::test_create_manual_reset_event(None).expect("stop event");
+    let mut connect_ov = OVERLAPPED::default();
+    let already =
+        crate::tray::tap_client::test_start_overlapped_connect(pipe.0, io_ev.0, &mut connect_ov)
+            .expect("start overlapped connect");
+
+    let wide = HSTRING::from(&pipe_name);
+    let client_raw = unsafe {
+        CreateFileW(
+            &wide,
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .expect("connect client to named pipe");
+    let _client = OwnedHandle::from_raw(client_raw).expect("valid client handle");
+
+    if !already {
+        let out = crate::tray::tap_client::test_wait_for_overlapped_connect(
+            pipe.0,
+            io_ev.0,
+            stop_ev.0,
+            &connect_ov,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(
+            out,
+            crate::tray::tap_client::TestPipeWaitOutcome::Ready
+        );
+    }
+
+    // Issue a real pending overlapped ReadFile into a stack buffer inside catch_unwind, then
+    // panic before disarming OverlappedIoGuard: Drop MUST cancel and drain the kernel I/O before
+    // the stack frame unwinds.
+    let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut stack_buf = [0xA5u8; 64];
+        let mut read_ov = OVERLAPPED {
+            hEvent: io_ev.0,
+            ..Default::default()
+        };
+        let _guard = crate::tray::tap_client::TestOverlappedIoGuard::arm(pipe.0, &read_ov);
+        let mut got = 0u32;
+        let read_res = unsafe {
+            ReadFile(
+                pipe.0,
+                Some(&mut stack_buf[..]),
+                Some(&mut got),
+                Some(&mut read_ov),
+            )
+        };
+        assert!(read_res.is_err());
+        assert_eq!(unsafe { GetLastError() }, ERROR_IO_PENDING);
+        panic!("simulated unwind with pending kernel ReadFile");
+    }));
+    assert!(unwind_res.is_err());
+
+    // Verify no still-pending I/O remains on `pipe` by issuing and cleanly cancelling a fresh read.
+    let mut probe_buf = [0u8; 16];
+    let mut probe_ov = OVERLAPPED {
+        hEvent: io_ev.0,
+        ..Default::default()
+    };
+    {
+        let _probe_guard = crate::tray::tap_client::TestOverlappedIoGuard::arm(pipe.0, &probe_ov);
+        let mut got = 0u32;
+        let _ = unsafe {
+            ReadFile(
+                pipe.0,
+                Some(&mut probe_buf[..]),
+                Some(&mut got),
+                Some(&mut probe_ov),
+            )
+        };
+    }
+    let mut transferred = 0u32;
+    let still_pending = unsafe { GetOverlappedResult(pipe.0, &probe_ov, &mut transferred, false) }
+        .err()
+        .is_some_and(|_| unsafe { GetLastError() } == ERROR_IO_PENDING);
+    assert!(!still_pending, "OverlappedIoGuard::drop must drain pending kernel I/O");
+}
+
+#[test]
+fn high_bit_32bit_hwnd_normalizes_identically_in_tap_event_and_nim_delete() {
+    use crate::tray::tap_protocol::{
+        TAP_NIF_ICON, TAP_NIF_MESSAGE, TAP_NIF_TIP, TAP_NIM_ADD, TAP_NIM_DELETE, TapNotifyIcon,
+    };
+
+    let mut state = make_hermetic_state();
+    // 32-bit HWND with bit 31 set (`0x8001_2345`): `tray-tap-dll` sign-extends 4-byte wire handles
+    // to `-0x7FFE_DCBB_i64`, while Win32 APIs / NIS / Toolbar zero-extend to `0x8001_2345_isize`.
+    let sign_extended_wire_hwnd = (0x8001_2345_u32 as i32) as i64;
+    assert!(sign_extended_wire_hwnd < 0);
+    let expected_host_hwnd = 0x8001_2345_usize as isize;
+
+    let add_ev = TapNotifyIcon {
+        dw_message: TAP_NIM_ADD,
+        uid: 42,
+        owner_hwnd: sign_extended_wire_hwnd,
+        u_flags: TAP_NIF_MESSAGE | TAP_NIF_TIP | TAP_NIF_ICON,
+        u_callback_message: 0x8001,
+        dw_state: 0,
+        dw_state_mask: 0,
+        u_timeout_or_version: 4,
+        dw_info_flags: 0,
+        guid_bytes: None,
+        tip: "32-bit High-Bit App".into(),
+        info: String::new(),
+        info_title: String::new(),
+        icon_rgba: Some(TapIconRgba {
+            width: 2,
+            height: 2,
+            pixels: vec![255; 16],
+        }),
+    };
+    assert!(
+        state
+            .apply_tap_event(&add_ev, r"C:\Apps\App32.exe".into())
+            .0
+            .is_some()
+    );
+    assert_eq!(state.tap_items.len(), 1);
+    let stored = state.tap_items.values().next().expect("stored tap item");
+    assert_eq!(stored.entry.hwnd, expected_host_hwnd);
+
+    let del_ev = TapNotifyIcon {
+        dw_message: TAP_NIM_DELETE,
+        uid: 42,
+        owner_hwnd: sign_extended_wire_hwnd,
+        u_flags: 0,
+        u_callback_message: 0,
+        dw_state: 0,
+        dw_state_mask: 0,
+        u_timeout_or_version: 0,
+        dw_info_flags: 0,
+        guid_bytes: None,
+        tip: String::new(),
+        info: String::new(),
+        info_title: String::new(),
+        icon_rgba: None,
+    };
+    assert!(
+        state
+            .apply_tap_event(&del_ev, String::new())
+            .0
+            .is_some()
+    );
+    assert!(
+        state.tap_items.is_empty(),
+        "TAP_NIM_DELETE with negative sign-extended 32-bit HWND must match and remove the entry"
+    );
+}
+
+#[test]
+fn should_throttle_tray_hover_gates_within_35ms_and_allows_distinct_or_elapsed() {
+    let mut slot = None;
+    let t0 = Instant::now();
+    assert!(!crate::tray::click::should_throttle_tray_hover(
+        &mut slot, "tray:app_a", t0
+    ));
+    assert!(crate::tray::click::should_throttle_tray_hover(
+        &mut slot,
+        "tray:app_a",
+        t0 + Duration::from_millis(10)
+    ));
+    assert!(!crate::tray::click::should_throttle_tray_hover(
+        &mut slot,
+        "tray:app_b",
+        t0 + Duration::from_millis(12)
+    ));
+    assert!(!crate::tray::click::should_throttle_tray_hover(
+        &mut slot,
+        "tray:app_b",
+        t0 + Duration::from_millis(50)
+    ));
 }

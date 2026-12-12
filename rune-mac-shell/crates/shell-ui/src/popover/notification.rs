@@ -595,17 +595,17 @@ fn render_notification_card(
     let strings = locale.strings();
     let notif_id = item.id;
     let card_h = notification_card_height_dip(item, extra_count > 0);
-    let title_text = if !item.title.is_empty() {
-        item.title.as_str()
+    let title_repeats_app = !item.title.trim().is_empty()
+        && item.title.trim().eq_ignore_ascii_case(app_name.trim())
+        && !item.body.trim().is_empty();
+    let (title_text, body_text, promote_body_as_primary) = if title_repeats_app {
+        (item.body.as_str(), "", true)
+    } else if !item.title.is_empty() {
+        (item.title.as_str(), item.body.as_str(), false)
     } else if !item.body.is_empty() {
-        item.body.as_str()
+        (item.body.as_str(), "", true)
     } else {
-        app_name
-    };
-    let body_text = if !item.title.is_empty() {
-        item.body.as_str()
-    } else {
-        ""
+        (app_name, "", false)
     };
 
     // Sibling 1: Top metadata row (relative time + independent single-dismiss `×`).
@@ -623,14 +623,22 @@ fn render_notification_card(
     let has_dedicated_logo =
         item.icon_key.starts_with("logo:") && notification_icons.contains_key(&item.icon_key);
 
-    let mut text_stack = col().grow(1.0).min_w(0.0).gap(2.0).child(
+    let primary_el = if promote_body_as_primary {
+        text(title_text)
+            .font(TextStyle::new(12.0, 520.0))
+            .color(p.primary)
+            .max_lines(2)
+            .w_full()
+            .motion(Spring::NONE)
+    } else {
         text(title_text)
             .font(TextStyle::new(12.5, 620.0))
             .color(p.primary)
             .truncate()
             .w_full()
-            .motion(Spring::NONE),
-    );
+            .motion(Spring::NONE)
+    };
+    let mut text_stack = col().grow(1.0).min_w(0.0).gap(2.0).child(primary_el);
     if !body_text.is_empty() {
         text_stack = text_stack.child(
             text(body_text)

@@ -25,12 +25,12 @@ pub fn widget_glass_substrate_gradient(
         };
     }
     match (is_clear, is_tinted, dark) {
-        (_, true, true) => (srgb_rgba(24, 52, 88, 0.58), srgb_rgba(16, 36, 66, 0.50)),
-        (_, true, false) => (srgb_rgba(218, 234, 255, 0.68), srgb_rgba(196, 220, 250, 0.58)),
-        (true, false, true) => (srgb_rgba(255, 255, 255, 0.14), srgb_rgba(255, 255, 255, 0.06)),
-        (true, false, false) => (srgb_rgba(255, 255, 255, 0.54), srgb_rgba(244, 248, 255, 0.36)),
-        (false, false, true) => (srgb_rgba(32, 34, 42, 0.56), srgb_rgba(22, 24, 30, 0.48)),
-        (false, false, false) => (srgb_rgba(255, 255, 255, 0.78), srgb_rgba(242, 246, 252, 0.68)),
+        (_, true, true) => (srgb_rgba(22, 46, 80, 0.76), srgb_rgba(16, 32, 58, 0.70)),
+        (_, true, false) => (srgb_rgba(218, 234, 255, 0.74), srgb_rgba(196, 220, 250, 0.66)),
+        (true, false, true) => (srgb_rgba(28, 30, 38, 0.36), srgb_rgba(20, 22, 30, 0.26)),
+        (true, false, false) => (srgb_rgba(255, 255, 255, 0.56), srgb_rgba(244, 248, 255, 0.40)),
+        (false, false, true) => (srgb_rgba(32, 34, 42, 0.76), srgb_rgba(22, 24, 30, 0.70)),
+        (false, false, false) => (srgb_rgba(255, 255, 255, 0.82), srgb_rgba(242, 246, 252, 0.74)),
     }
 }
 
@@ -267,12 +267,13 @@ pub fn widget_vibrant_monochrome_rgb(dark: bool) -> ([u8; 3], [u8; 3], [u8; 3], 
     }
 }
 
-/// Monochromatic accented foreground tokens for `Tinted` rendering mode (`alpha = 1.0` text).
+/// Monochromatic accented foreground tokens for `Tinted` rendering mode (`alpha = 1.0` text,
+/// WCAG AA `>= 4.5:1` across both dark and light glass substrates).
 pub fn widget_tinted_palette_rgb(dark: bool) -> ([u8; 3], [u8; 3], [u8; 3]) {
     if dark {
-        ([236, 244, 255], [164, 208, 255], [72, 160, 255])
+        ([236, 244, 255], [176, 214, 255], [96, 174, 255])
     } else {
-        ([12, 34, 68], [26, 86, 168], [0, 118, 228])
+        ([12, 34, 68], [18, 72, 148], [0, 92, 196])
     }
 }
 

@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::System::Com::StructuredStorage::{
     CreateStreamOnHGlobal, GetHGlobalFromStream, IPropertyBag2,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STATFLAG_NONAME, STATSTG};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
 use crate::icons::{IconRgba, bgra_to_premultiplied_rgba};
@@ -152,31 +152,43 @@ pub fn encode_rgba_png_wic(width: u32, height: u32, straight_rgba: &[u8]) -> Res
     unsafe { encoder.Commit() }
         .map_err(|e| ShellWin32Error::win32("IWICBitmapEncoder::Commit", e))?;
 
+    let mut stat = STATSTG::default();
+    unsafe { istream.Stat(&mut stat, STATFLAG_NONAME) }
+        .map_err(|e| ShellWin32Error::win32("IStream::Stat", e))?;
+    let stream_len = usize::try_from(stat.cbSize).unwrap_or(0);
+    if stream_len == 0 {
+        return Err(ShellWin32Error::InvalidState(
+            "IStream::Stat returned 0 bytes for encoded PNG".into(),
+        ));
+    }
+
     let hglobal = unsafe { GetHGlobalFromStream(&istream) }
         .map_err(|e| ShellWin32Error::win32("GetHGlobalFromStream", e))?;
     let raw_size = unsafe { GlobalSize(hglobal) };
-    if raw_size == 0 {
+    if raw_size == 0 || stream_len > raw_size {
         return Err(ShellWin32Error::InvalidState(
-            "GlobalSize returned 0 for encoded PNG".into(),
+            "GlobalSize smaller than IStream::Stat length for encoded PNG".into(),
         ));
     }
+
+    struct GlobalLockGuard(HGLOBAL);
+    impl Drop for GlobalLockGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = GlobalUnlock(self.0);
+            }
+        }
+    }
+
     let ptr = unsafe { GlobalLock(hglobal) } as *const u8;
     if ptr.is_null() {
         return Err(ShellWin32Error::InvalidState(
             "GlobalLock returned null for encoded PNG".into(),
         ));
     }
-    let raw_slice = unsafe { std::slice::from_raw_parts(ptr, raw_size) };
-    // Trim any HGlobal allocation slack right after the PNG IEND chunk (`IEND\xAE\x42\x60\x82`).
-    let iend_sig = [b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
-    let exact_len = raw_slice
-        .windows(iend_sig.len())
-        .rposition(|w| w == iend_sig)
-        .map(|pos| pos + iend_sig.len())
-        .unwrap_or(raw_size);
-    let out = raw_slice[..exact_len].to_vec();
-    unsafe {
-        let _ = GlobalUnlock(hglobal);
-    }
-    Ok(out)
+    let _unlock = GlobalLockGuard(hglobal);
+    // SAFETY: `0..stream_len` was explicitly written by `IWICBitmapEncoder::Commit` (`stat.cbSize`),
+    // never touching uninitialized `GlobalAlloc` geometric capacity slack beyond `stream_len`.
+    let init_slice = unsafe { std::slice::from_raw_parts(ptr, stream_len) };
+    Ok(init_slice.to_vec())
 }

@@ -165,7 +165,32 @@ impl StageSidebarWindow {
         self.visible && self.last_mode == SidebarWindowMode::Expanded
     }
 
+    #[inline]
+    pub(super) fn expanded_screen_rect_phys(&self) -> Option<(i32, i32, i32, i32)> {
+        self.is_visible_expanded().then_some((
+            self.origin_phys.0,
+            self.origin_phys.1,
+            self.origin_phys.0 + self.size_phys.0 as i32,
+            self.origin_phys.1 + self.size_phys.1 as i32,
+        ))
+    }
+
     pub(super) fn hide(&mut self) {
+        if !self.ctx_ptr.is_null() {
+            let ctx = unsafe { &*self.ctx_ptr };
+            ctx.tracking_leave.store(false, Ordering::Release);
+            ctx.is_wake_strip.store(false, Ordering::Release);
+            if let Ok(mut h) = ctx.hovered_slot.lock() {
+                *h = None;
+            }
+            if let Ok(mut press) = ctx.drag_press.lock()
+                && press.take().is_some()
+            {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+        }
         if self.visible {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -184,7 +209,7 @@ impl StageSidebarWindow {
         }
     }
 
-    pub(super) fn restore_zorder_below_shell(&self, anchors: [isize; 3]) {
+    pub(super) fn restore_zorder_below_shell(&self, anchors: &[isize]) {
         if self.visible {
             position_stage_window_below_shell_overlays(
                 self.hwnd,
@@ -218,7 +243,7 @@ impl StageSidebarWindow {
             &mut self.size_phys,
             input.origin_phys,
             input.size_phys,
-            input.shell_anchors,
+            &input.shell_anchors,
             !self.visible,
             !input.skip_zorder_and_rgn_mutation,
         )?;
@@ -326,6 +351,27 @@ impl StageSidebarWindow {
                 rgn_rects.push((rl, rt, rr, rb));
             }
         }
+        if !rgn_rects.is_empty() {
+            let min_rt = rgn_rects.iter().map(|r| r.1).min().unwrap_or(0);
+            let max_rb = if input.solid_pills.is_empty() && input.cards.len() <= input.rgn_rects_dip.len() {
+                rgn_rects.iter().map(|r| r.3).max().unwrap_or(win_h_px)
+            } else {
+                win_h_px
+            };
+            let spine_w = ((188.0 * scale).ceil() as i32).min(win_w_px);
+            let (col_l, col_r) = match input.edge {
+                SidebarEdge::Left => (0, spine_w),
+                SidebarEdge::Right => ((win_w_px - spine_w).max(0), win_w_px),
+            };
+            if col_r > col_l && max_rb > min_rt {
+                sig = sig.rotate_left(11)
+                    ^ (((col_l as u64) << 48)
+                        | ((min_rt as u64) << 32)
+                        | ((col_r as u64) << 16)
+                        | (max_rb as u64));
+                rgn_rects.push((col_l, min_rt, col_r, max_rb));
+            }
+        }
         if sig != self.last_region_sig {
             apply_window_rect_region(self.hwnd.0 as isize, Some(&rgn_rects));
             self.last_region_sig = sig;
@@ -387,7 +433,7 @@ impl OverlayHostSet {
         }
     }
 
-    pub(super) fn restore_all_zorder_below_shell(&self, anchors: [isize; 3]) {
+    pub(super) fn restore_all_zorder_below_shell(&self, anchors: &[isize]) {
         for s in self.sidebars.values() {
             s.restore_zorder_below_shell(anchors);
         }
@@ -429,6 +475,18 @@ unsafe extern "system" fn stage_sidebar_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stage_sidebar_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+fn stage_sidebar_wnd_proc_inner(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = lparam.0 as *const CREATESTRUCTW;
         if !cs.is_null() {
@@ -436,7 +494,7 @@ unsafe extern "system" fn stage_sidebar_wnd_proc(
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
             }
         }
-        return LRESULT(1);
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const SidebarWindowContext;
     if ptr.is_null() {

@@ -99,8 +99,10 @@ pub struct StageManagerHandle {
     pub(super) active_app_keys: Arc<ArcSwap<HashSet<(String, String)>>>,
     pub(super) managed_hwnds: Arc<ArcSwap<HashSet<isize>>>,
     pub(super) hwnd_to_monitor: Arc<ArcSwap<HashMap<isize, String>>>,
-    pub(super) shell_anchors: Arc<[AtomicIsize; 3]>,
+    pub(super) shell_anchors: Arc<ArcSwap<Vec<isize>>>,
+    pub(super) popover_hwnd: Arc<AtomicIsize>,
     pub(super) desktop_widgets_hwnd: Arc<AtomicIsize>,
+    pub(super) desktop_widgets_hwnds: Arc<ArcSwap<Vec<isize>>>,
 }
 
 impl StageManagerHandle {
@@ -157,6 +159,14 @@ impl StageManagerHandle {
         }
     }
 
+    pub fn unregister_own_hwnd(&self, hwnd: isize) {
+        if hwnd != 0
+            && let Ok(mut set) = self.own_hwnds.lock()
+        {
+            set.remove(&hwnd);
+        }
+    }
+
     /// Returns `true` wait-free when Stage Manager is enabled and actively manages `hwnd`.
     #[inline]
     pub fn is_enabled_and_manages(&self, hwnd: isize) -> bool {
@@ -186,17 +196,50 @@ impl StageManagerHandle {
     }
 
     pub fn set_shell_anchors(&self, menubar: isize, dock: isize, popover: isize) {
-        self.shell_anchors[0].store(menubar, Ordering::Release);
-        self.shell_anchors[1].store(dock, Ordering::Release);
-        self.shell_anchors[2].store(popover, Ordering::Release);
+        self.set_shell_overlay_anchors(vec![menubar, dock, popover], popover);
+    }
+
+    pub fn set_shell_overlay_anchors(&self, anchors: Vec<isize>, popover_hwnd: isize) {
+        self.popover_hwnd.store(popover_hwnd, Ordering::Release);
+        let mut dedup = Vec::with_capacity(anchors.len());
+        for h in anchors {
+            if h != 0 && !dedup.contains(&h) {
+                dedup.push(h);
+            }
+        }
+        self.shell_anchors.store(Arc::new(dedup));
+    }
+
+    pub fn set_reduce_motion_override(&self, enabled: bool) {
+        self.bus.set_reduce_motion_override(enabled);
+        self.bus.post(BusEvent::ThemeOrMotionChanged);
+    }
+
+    pub fn notify_theme_changed(&self) {
+        self.bus.post(BusEvent::ThemeOrMotionChanged);
     }
 
     pub fn set_desktop_widgets_hwnd(&self, hwnd: isize) {
         self.desktop_widgets_hwnd.store(hwnd, Ordering::Release);
     }
 
+    pub fn set_desktop_widgets_hwnds(&self, hwnds: Vec<isize>) {
+        let primary = hwnds.first().copied().unwrap_or(0);
+        self.desktop_widgets_hwnd.store(primary, Ordering::Release);
+        self.desktop_widgets_hwnds.store(Arc::new(hwnds));
+    }
+
     /// Asynchronously asks desktop widgets to verify Z-order after wallpaper clicks or Stage Manager reveal-desktop.
     pub fn notify_desktop_revealed(&self) {
+        let hwnds = self.desktop_widgets_hwnds.load();
+        if !hwnds.is_empty() {
+            for &hwnd in hwnds.iter() {
+                if hwnd != 0 {
+                    let _ = shell_compositor::post_desktop_widgets_zorder_sync(hwnd);
+                }
+            }
+            return;
+        }
         let hwnd = self.desktop_widgets_hwnd.load(Ordering::Acquire);
         if hwnd != 0 {
             let _ = shell_compositor::post_desktop_widgets_zorder_sync(hwnd);
@@ -218,12 +261,13 @@ impl StageManagerHandle {
     }
 
     #[inline]
-    pub(super) fn shell_anchors(&self) -> [isize; 3] {
-        [
-            self.shell_anchors[0].load(Ordering::Acquire),
-            self.shell_anchors[1].load(Ordering::Acquire),
-            self.shell_anchors[2].load(Ordering::Acquire),
-        ]
+    pub(super) fn shell_anchors(&self) -> Arc<Vec<isize>> {
+        self.shell_anchors.load_full()
+    }
+
+    #[inline]
+    pub(super) fn popover_hwnd(&self) -> isize {
+        self.popover_hwnd.load(Ordering::Acquire)
     }
 }
 
@@ -248,8 +292,10 @@ impl StageManagerService {
         let active_app_keys = Arc::new(ArcSwap::from_pointee(HashSet::new()));
         let managed_hwnds = Arc::new(ArcSwap::from_pointee(HashSet::new()));
         let hwnd_to_monitor = Arc::new(ArcSwap::from_pointee(HashMap::new()));
-        let shell_anchors = Arc::new([AtomicIsize::new(0), AtomicIsize::new(0), AtomicIsize::new(0)]);
+        let shell_anchors = Arc::new(ArcSwap::from_pointee(Vec::new()));
+        let popover_hwnd = Arc::new(AtomicIsize::new(0));
         let desktop_widgets_hwnd = Arc::new(AtomicIsize::new(0));
+        let desktop_widgets_hwnds = Arc::new(ArcSwap::from_pointee(Vec::new()));
 
         let handle = StageManagerHandle {
             bus: Arc::clone(&bus),
@@ -260,7 +306,9 @@ impl StageManagerService {
             managed_hwnds,
             hwnd_to_monitor,
             shell_anchors,
+            popover_hwnd,
             desktop_widgets_hwnd,
+            desktop_widgets_hwnds,
         };
         let t4_handle = handle.clone();
         let t4_join = thread::Builder::new()
@@ -336,6 +384,11 @@ impl OrchestratorState {
         for m in &self.topo {
             self.dirty_monitors.insert(m.device.clone());
         }
+    }
+
+    #[inline]
+    pub(super) fn effective_reduce_motion(&self) -> bool {
+        self.handle.bus.is_reduce_motion_override() || query_system_reduce_motion()
     }
 }
 
@@ -522,6 +575,9 @@ fn run_t4_event_loop(st: &mut OrchestratorState) {
         }
 
         process_wake_collapse_deadlines(st, now);
+        if !in_move_size_now {
+            super::service_sidebar_input::reconcile_stale_sidebar_hover(st);
+        }
         if !in_move_size_now && st.wgc_resume_after.is_some_and(|dl| now >= dl) {
             st.wgc_resume_after = None;
             let refresh_hwnd = st.pending_post_drag_wgc_hwnd.take();
@@ -539,7 +595,7 @@ fn run_t4_event_loop(st: &mut OrchestratorState) {
             }
         }
 
-        let reduce_motion = query_system_reduce_motion();
+        let reduce_motion = st.effective_reduce_motion();
         let (arrived_in_by_mon, arrived_out) = st.flights.tick(dt, reduce_motion, &st.wgc, now);
         process_flight_arrivals(st, arrived_in_by_mon, arrived_out);
 
@@ -636,11 +692,17 @@ fn process_flight_arrivals(
     let now_ms = now_epoch_ms();
     for (mon, in_hwnds) in arrived_in_by_mon {
         if !in_hwnds.is_empty() {
-            st.engine.on_flight_landing(&mon, &in_hwnds, now_ms);
-            let focus = in_hwnds.first().copied();
-            reveal_incoming_group_atomically(&in_hwnds, focus, &mut st.cloaks, st.wal.as_ref());
+            let (ordered_hwnds, focus) =
+                super::flight_ctrl::resolve_landing_zorder_and_focus(&st.engine, &mon, &in_hwnds);
+            st.engine.on_flight_landing(&mon, &ordered_hwnds, now_ms);
+            reveal_incoming_group_atomically(
+                &ordered_hwnds,
+                focus,
+                &mut st.cloaks,
+                st.wal.as_ref(),
+            );
             if let Some(topo) = st.topo.iter().find(|t| t.device == mon).cloned() {
-                for &h in &in_hwnds {
+                for &h in &ordered_hwnds {
                     if let Some(rec) = st.engine.windows.get_mut(&h) {
                         let mut rc = RECT::default();
                         if unsafe { GetWindowRect(HWND(h as *mut std::ffi::c_void), &mut rc) }.is_ok() {
@@ -674,7 +736,7 @@ fn process_flight_arrivals(
                     }
                 }
             }
-            for &h in &in_hwnds {
+            for &h in &ordered_hwnds {
                 st.wgc.unfreeze_thumbnail(h);
             }
             st.mark_monitor_dirty(&mon);
@@ -814,8 +876,9 @@ pub(super) fn handle_overlay_yield_changed(
     st.fullscreen_monitor_rects = fullscreen_monitor_rects;
 
     if screenshot_yielded {
-        for hov in st.hovered_slot.values_mut() {
-            *hov = None;
+        let mons: Vec<String> = st.topo.iter().map(|t| t.device.clone()).collect();
+        for mon in mons {
+            super::service_sidebar_input::clear_monitor_sidebar_hover_state(st, &mon);
         }
         if !was_yielded || prev_target != non_topmost_target_hwnd {
             st.overlays.demote_all_below_screenshot(non_topmost_target_hwnd);
@@ -824,8 +887,8 @@ pub(super) fn handle_overlay_yield_changed(
             st.mark_all_monitors_dirty();
         }
     } else if was_yielded {
-        st.overlays
-            .restore_all_zorder_below_shell(st.handle.shell_anchors());
+        let anchors = st.handle.shell_anchors();
+        st.overlays.restore_all_zorder_below_shell(&anchors);
         st.mark_all_monitors_dirty();
     } else if fs_changed {
         st.mark_all_monitors_dirty();

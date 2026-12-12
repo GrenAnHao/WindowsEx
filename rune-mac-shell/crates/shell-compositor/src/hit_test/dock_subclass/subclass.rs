@@ -1,15 +1,18 @@
 //! [`ClickThroughSubclass`] RAII wrapper and thin [`subclass_proc`] dispatcher.
 
+use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, DragAcceptFiles, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, KillTimer, MA_NOACTIVATE, SetTimer, WM_CANCELMODE, WM_CAPTURECHANGED,
+    IsWindow, KillTimer, MA_NOACTIVATE, PostMessageW, SetTimer, WM_CANCELMODE, WM_CAPTURECHANGED,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY,
     WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WM_TIMER,
@@ -17,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::timer::HighResTimerPeriodGuard;
-use crate::window_style::get_hwnd_dpi_scale;
+use crate::window_style::{get_hwnd_dpi_scale, subclass_detach_msg};
 use crate::{CompositorError, Result};
 
 use super::super::geometry::{InteractiveHitRegions, RectPx};
@@ -47,6 +50,7 @@ use super::state::SubclassState;
 /// detaches cleanly on `Drop` if the window is still alive.
 pub struct ClickThroughSubclass {
     hwnd: HWND,
+    owner_tid: u32,
     subclass_id: usize,
     state: Arc<SubclassState>,
     raw_ref_ptr: *const SubclassState,
@@ -139,6 +143,7 @@ impl ClickThroughSubclass {
 
         Ok(Self {
             hwnd: hwnd_win,
+            owner_tid: unsafe { GetCurrentThreadId() },
             subclass_id,
             state,
             raw_ref_ptr,
@@ -484,13 +489,17 @@ impl ClickThroughSubclass {
 
 impl Drop for ClickThroughSubclass {
     fn drop(&mut self) {
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let on_owner = cur_tid == self.owner_tid;
         let was_capturing = self
             .state
             .pointer_drag_capturing
             .swap(false, Ordering::AcqRel);
         let cancel_cb = self.state.take_drag_cancel_hook();
         self.state.clear_hooks();
-        release_capture_if_held(self.hwnd, was_capturing);
+        if on_owner {
+            release_capture_if_held(self.hwnd, was_capturing);
+        }
         if was_capturing && let Some(cb) = cancel_cb {
             cb(DockDragCaptureCancelReason::Teardown);
         }
@@ -501,25 +510,40 @@ impl Drop for ClickThroughSubclass {
         if let Ok(mut guard) = self.state.anim_timer_period.lock() {
             *guard = None;
         }
-        // SAFETY: `RemoveWindowSubclass` is safe on a live HWND; checking `IsWindow` first avoids
-        // calling into comctl32 for an already-destroyed HWND.
-        let removed = unsafe {
-            if IsWindow(Some(self.hwnd)).as_bool() {
+        let alive = unsafe { IsWindow(Some(self.hwnd)).as_bool() };
+        if alive && !on_owner {
+            let detach_msg = subclass_detach_msg();
+            if detach_msg != 0
+                && unsafe {
+                    PostMessageW(
+                        Some(self.hwnd),
+                        detach_msg,
+                        WPARAM(self.subclass_id),
+                        LPARAM(0),
+                    )
+                }
+                .is_ok()
+            {
+                return;
+            }
+            if unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
+                return;
+            }
+        }
+        let removed = if alive {
+            unsafe {
                 let _ = KillTimer(Some(self.hwnd), DOCK_LONG_PRESS_TIMER_ID);
                 let _ = KillTimer(Some(self.hwnd), DOCK_ANIM_TIMER_ID);
                 if self.state.file_drop_enabled.load(Ordering::Acquire) {
                     DragAcceptFiles(self.hwnd, false);
                 }
                 RemoveWindowSubclass(self.hwnd, Some(subclass_proc), self.subclass_id).as_bool()
-            } else {
-                // Window already destroyed without us observing WM_NCDESTROY (e.g. abnormal teardown).
-                true
             }
+        } else {
+            true
         };
 
         if removed && !self.state.detached.swap(true, Ordering::AcqRel) {
-            // SAFETY: Subclass is now removed (or HWND destroyed), and `detached` transitioned
-            // `false -> true` exactly once, so we own the sole callback strong ref.
             unsafe {
                 drop(Arc::from_raw(self.raw_ref_ptr));
             }
@@ -530,6 +554,48 @@ impl Drop for ClickThroughSubclass {
 /// Win32 `SUBCLASSPROC` callback handling `WM_NCHITTEST`, Dock pointer/long-press tracking,
 /// `WM_DROPFILES`, and `WM_NCDESTROY`.
 pub(super) unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    dw_ref_data: usize,
+) -> LRESULT {
+    catch_unwind(AssertUnwindSafe(|| {
+        let _keepalive = (dw_ref_data != 0).then(|| {
+            let borrowed = ManuallyDrop::new(unsafe {
+                Arc::from_raw(dw_ref_data as *const SubclassState)
+            });
+            Arc::clone(&borrowed)
+        });
+        let detach_msg = subclass_detach_msg();
+        if detach_msg != 0 && umsg == detach_msg && wparam.0 == uid_subclass {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), DOCK_LONG_PRESS_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), DOCK_ANIM_TIMER_ID);
+                if let Some(ref st) = _keepalive
+                    && st.file_drop_enabled.load(Ordering::Acquire)
+                {
+                    DragAcceptFiles(hwnd, false);
+                }
+                let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), uid_subclass);
+            }
+            if dw_ref_data != 0 {
+                let ptr = dw_ref_data as *const SubclassState;
+                if !unsafe { (*ptr).detached.swap(true, Ordering::AcqRel) } {
+                    unsafe {
+                        drop(Arc::from_raw(ptr));
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        unsafe { subclass_proc_inner(hwnd, umsg, wparam, lparam, uid_subclass, dw_ref_data) }
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+unsafe fn subclass_proc_inner(
     hwnd: HWND,
     umsg: u32,
     wparam: WPARAM,

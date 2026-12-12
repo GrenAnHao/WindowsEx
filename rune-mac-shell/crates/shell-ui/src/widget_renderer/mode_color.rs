@@ -39,7 +39,13 @@ pub fn resolve_widget_palette(
     let grad_alpha = if reduce_transparency { 1.0 } else { 0.94 };
     let (bg_top, bg_bottom, bg_rgb, custom_dark_bg) = match bg {
         WidgetBackground::SystemGlass => {
-            let est = if dark { [30, 32, 40] } else { [242, 244, 248] };
+            let est = match (dark, reduce_transparency, is_clear) {
+                (true, true, _) => [28, 30, 38],
+                (true, false, true) => [92, 96, 108],
+                (true, false, false) => [78, 82, 94],
+                (false, true, _) => [242, 244, 248],
+                (false, false, _) => [226, 230, 238],
+            };
             (glass_top, glass_bot, est, dark)
         }
         WidgetBackground::Gradient {
@@ -121,7 +127,21 @@ fn custom_bg_opacity_weight(mode: WidgetRenderMode, _reduce_transparency: bool) 
 pub fn resolve_role_color(palette: &ResolvedWidgetPalette, role: SemanticRole, dark: bool) -> Color {
     match palette.mode {
         WidgetRenderMode::FullColor => {
-            widget_semantic_color(role.as_u8(), dark, palette.dark_text_polarity)
+            let base = widget_semantic_color(role.as_u8(), dark, palette.dark_text_polarity);
+            if role == SemanticRole::PlatterFill {
+                return base;
+            }
+            let base_rgb = approx_linear_to_srgb_rgb(base);
+            if wcag_contrast_ratio(base_rgb, palette.effective_bg_rgb) >= 4.5 {
+                base
+            } else {
+                let adj = ensure_min_contrast_rgb(
+                    base_rgb,
+                    palette.effective_bg_rgb,
+                    dark || palette.dark_text_polarity,
+                );
+                widget_rgb_alpha(adj, base.a)
+            }
         }
         WidgetRenderMode::Vibrant => {
             let (pri, sec, ter, platter) = widget_vibrant_monochrome_rgb(dark);
@@ -143,19 +163,37 @@ pub fn resolve_role_color(palette: &ResolvedWidgetPalette, role: SemanticRole, d
             let (pri, sec, ter, platter) = widget_vibrant_monochrome_rgb(dark);
             match role {
                 SemanticRole::PlatterFill => widget_rgb_alpha(platter, 0.24),
-                SemanticRole::Tertiary => widget_rgb_alpha(ter, 0.92),
-                SemanticRole::Secondary => widget_rgb_alpha(sec, 0.96),
-                _ => widget_rgb_alpha(pri, 1.0),
+                SemanticRole::Tertiary => {
+                    let adj = ensure_min_contrast_rgb(ter, palette.effective_bg_rgb, dark);
+                    widget_rgb_alpha(adj, 1.0)
+                }
+                SemanticRole::Secondary => {
+                    let adj = ensure_min_contrast_rgb(sec, palette.effective_bg_rgb, dark);
+                    widget_rgb_alpha(adj, 1.0)
+                }
+                _ => {
+                    let adj = ensure_min_contrast_rgb(pri, palette.effective_bg_rgb, dark);
+                    widget_rgb_alpha(adj, 1.0)
+                }
             }
         }
         WidgetRenderMode::Tinted => {
             let (pri, sec, acc) = widget_tinted_palette_rgb(dark);
             let (_, _, _, platter) = widget_vibrant_monochrome_rgb(dark);
             match role {
-                SemanticRole::Accent | SemanticRole::Positive => widget_rgb_alpha(acc, 1.0),
-                SemanticRole::Secondary | SemanticRole::Tertiary => widget_rgb_alpha(sec, 0.95),
                 SemanticRole::PlatterFill => widget_rgb_alpha(platter, 0.22),
-                _ => widget_rgb_alpha(pri, 1.0),
+                SemanticRole::Accent | SemanticRole::Positive => {
+                    let adj = ensure_min_contrast_rgb(acc, palette.effective_bg_rgb, dark);
+                    widget_rgb_alpha(adj, 1.0)
+                }
+                SemanticRole::Secondary | SemanticRole::Tertiary => {
+                    let adj = ensure_min_contrast_rgb(sec, palette.effective_bg_rgb, dark);
+                    widget_rgb_alpha(adj, 1.0)
+                }
+                _ => {
+                    let adj = ensure_min_contrast_rgb(pri, palette.effective_bg_rgb, dark);
+                    widget_rgb_alpha(adj, 1.0)
+                }
             }
         }
     }
@@ -201,11 +239,30 @@ fn ensure_min_contrast_rgb(fg: [u8; 3], bg: [u8; 3], dark: bool) -> [u8; 3] {
         return fg;
     }
     if wcag_contrast_ratio(fg, bg) >= 4.5 {
-        fg
-    } else if relative_luminance(bg) < 0.36 {
+        return fg;
+    }
+    let target = if relative_luminance(bg) < 0.36 {
         [248, 250, 254]
     } else {
         [16, 18, 24]
+    };
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut best = target;
+    for _ in 0..10 {
+        let mid = (lo + hi) * 0.5;
+        let cand = blend_rgb(fg, target, mid);
+        if wcag_contrast_ratio(cand, bg) >= 4.62 {
+            best = cand;
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    if wcag_contrast_ratio(best, bg) >= 4.55 {
+        best
+    } else {
+        target
     }
 }
 

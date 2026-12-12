@@ -112,7 +112,7 @@ fn init_motion_and_personalize(
     } else {
         fs::metadata(settings_store.path())
             .ok()
-            .and_then(|m| m.modified().ok())
+            .and_then(|m| Some((m.modified().ok()?, m.len())))
     };
     let (motion_cfg, motion_mtime) =
         load_or_init_motion_config_at(default_motion_config_path().as_deref(), !is_headless);
@@ -395,6 +395,7 @@ impl ShellRuntime {
             desktop_widgets_ctrl: Mutex::new(None),
             desktop_widgets_surface_wake: OnceLock::new(),
             desktop_widgets_handle: OnceLock::new(),
+            secondary_desktop_widgets_surfaces: RwLock::new(HashMap::new()),
         }
     }
 

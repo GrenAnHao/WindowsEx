@@ -44,111 +44,27 @@ pub const LIQUID_GLASS_RIM_BOTTOM_ALPHA: f32 = 0.07;
 pub const LIQUID_GLASS_RIM_STROKE_PX: f32 = 1.0;
 
 // ---------------------------------------------------------------------------
-// 4-Tier Optical Material Density Ladder & Input 3-State Surface Tokens
-// ---------------------------------------------------------------------------
-
-/// Tier 1 (`TransientLens` — Switch/Slider active thumbs & Optical Lab Free Lens) blur range (px).
-pub const OPTICAL_TIER1_BLUR_SIGMA_MIN_PX: f32 = 0.0;
-pub const OPTICAL_TIER1_BLUR_SIGMA_MAX_PX: f32 = 2.0;
-/// Tier 1 (`TransientLens`) crystal-clear dark tint (`rgba(255, 255, 255, 0.03)`).
-pub const OPTICAL_TIER1_TINT_DARK_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.03];
-/// Tier 1 (`TransientLens`) crystal-clear light tint (`rgba(255, 255, 255, 0.05)`).
-pub const OPTICAL_TIER1_TINT_LIGHT_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.05];
-
-/// Tier 2 (`FloatingMenuAndPopover` — `MacMenu`, `ContextMenu`, `PopUpButton` dropdown,
-/// `MacPopover`, `MacTooltip`) Gaussian blur sigma in DIPs (`28.0 px`).
-pub const OPTICAL_TIER2_BLUR_SIGMA_PX: f32 = 28.0;
-/// Tier 2 (`FloatingMenuAndPopover`) dark tint (`rgba(30, 30, 36, 0.78)`).
-pub const OPTICAL_TIER2_TINT_DARK_SRGB: [f32; 4] = [30.0 / 255.0, 30.0 / 255.0, 36.0 / 255.0, 0.78];
-/// Tier 2 (`FloatingMenuAndPopover`) light tint (`rgba(246, 246, 249, 0.84)`).
-pub const OPTICAL_TIER2_TINT_LIGHT_SRGB: [f32; 4] =
-    [246.0 / 255.0, 246.0 / 255.0, 249.0 / 255.0, 0.84];
-/// Tier 2 dark-mode vibrancy saturation multiplier (`1.5x`).
-pub const OPTICAL_TIER2_VIBRANCY_SATURATION_DARK: f32 = 1.5;
-/// Tier 2 micro bevel highlight width in DIPs (`3.0 DIP`).
-pub const OPTICAL_TIER2_MICRO_BEVEL_DIP: f32 = 3.0;
-/// Tier 2 outer dark contrast ring thickness in DIPs (`0.5 DIP`).
-pub const OPTICAL_TIER2_OUTER_RING_DIP: f32 = 0.5;
-/// Tier 2 outer dark contrast ring alpha in Dark Mode (`0.32`).
-pub const OPTICAL_TIER2_OUTER_RING_ALPHA_DARK: f32 = 0.32;
-/// Tier 2 outer dark contrast ring alpha in Light Mode (`0.14`).
-pub const OPTICAL_TIER2_OUTER_RING_ALPHA_LIGHT: f32 = 0.14;
-/// Tier 2 top inner specular highlight thickness in DIPs (`0.5 DIP`).
-pub const OPTICAL_TIER2_TOP_HIGHLIGHT_DIP: f32 = 0.5;
-/// Tier 2 top inner specular highlight alpha in Dark Mode (`0.22`).
-pub const OPTICAL_TIER2_TOP_HIGHLIGHT_ALPHA_DARK: f32 = 0.22;
-/// Tier 2 top inner specular highlight alpha in Light Mode (`0.60`).
-pub const OPTICAL_TIER2_TOP_HIGHLIGHT_ALPHA_LIGHT: f32 = 0.60;
-
-/// Tier 3 (`ModalPanelAndSheet` — `MacSaveDialog`, `MacSheet`, `NotificationBanner`, `MiniHud`)
-/// Gaussian blur sigma in DIPs (`36.0 px`).
-pub const OPTICAL_TIER3_BLUR_SIGMA_PX: f32 = 36.0;
-/// Tier 3 (`ModalPanelAndSheet`) dark tint (`rgba(36, 36, 42, 0.88)`).
-pub const OPTICAL_TIER3_TINT_DARK_SRGB: [f32; 4] = [36.0 / 255.0, 36.0 / 255.0, 42.0 / 255.0, 0.88];
-/// Tier 3 (`ModalPanelAndSheet`) light tint (`rgba(248, 248, 250, 0.91)`).
-pub const OPTICAL_TIER3_TINT_LIGHT_SRGB: [f32; 4] =
-    [248.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0, 0.91];
-
-/// Tier 4 (`SystemAlert` — `MacAlert` modal & inline alert) Gaussian blur sigma in DIPs (`42.0 px`).
-pub const OPTICAL_TIER4_BLUR_SIGMA_PX: f32 = 42.0;
-/// Tier 4 (`SystemAlert`) dark tint (`rgba(42, 42, 48, 0.94)`).
-pub const OPTICAL_TIER4_TINT_DARK_SRGB: [f32; 4] = [42.0 / 255.0, 42.0 / 255.0, 48.0 / 255.0, 0.94];
-/// Tier 4 (`SystemAlert`) light tint (`rgba(250, 250, 252, 0.96)`).
-pub const OPTICAL_TIER4_TINT_LIGHT_SRGB: [f32; 4] =
-    [250.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0, 0.96];
-
-/// Module 6 smoked frosted input surface blur sigma in DIPs (`12.0 px`).
-pub const INPUT_BLUR_SIGMA_PX: f32 = 12.0;
-/// Module 6 input `Rest` surface fill & sheen (Dark: `rgba(20,22,28,0.58)` + white `0.07`;
-/// Light: `rgba(255,255,255,0.74)` + black `0.04`).
-pub const INPUT_REST_FILL_DARK_SRGB: [f32; 4] = [20.0 / 255.0, 22.0 / 255.0, 28.0 / 255.0, 0.58];
-pub const INPUT_REST_SHEEN_DARK_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.07];
-pub const INPUT_REST_FILL_LIGHT_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.74];
-pub const INPUT_REST_SHEEN_LIGHT_SRGB: [f32; 4] = [0.0, 0.0, 0.0, 0.04];
-/// Module 6 input `Hovered` surface fill & sheen (Dark: `rgba(28,30,38,0.66)` + white `0.10`).
-pub const INPUT_HOVER_FILL_DARK_SRGB: [f32; 4] = [28.0 / 255.0, 30.0 / 255.0, 38.0 / 255.0, 0.66];
-pub const INPUT_HOVER_SHEEN_DARK_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.10];
-pub const INPUT_HOVER_FILL_LIGHT_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.84];
-pub const INPUT_HOVER_SHEEN_LIGHT_SRGB: [f32; 4] = [0.0, 0.0, 0.0, 0.05];
-/// Module 6 input `Focused` surface fill & sheen (Dark: `rgba(34,36,46,0.88)`; Light: `rgba(255,255,255,0.96)`).
-pub const INPUT_FOCUS_FILL_DARK_SRGB: [f32; 4] = [34.0 / 255.0, 36.0 / 255.0, 46.0 / 255.0, 0.88];
-pub const INPUT_FOCUS_SHEEN_DARK_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
-pub const INPUT_FOCUS_FILL_LIGHT_SRGB: [f32; 4] = [1.0, 1.0, 1.0, 0.96];
-pub const INPUT_FOCUS_SHEEN_LIGHT_SRGB: [f32; 4] = [0.0, 0.0, 0.0, 0.02];
-/// Module 6 input recessed top inner shadow & crisp border tokens.
-pub const INPUT_TOP_INNER_SHADOW_DIP: f32 = 1.0;
-pub const INPUT_TOP_INNER_SHADOW_ALPHA_DARK: f32 = 0.28;
-pub const INPUT_TOP_INNER_SHADOW_ALPHA_LIGHT: f32 = 0.08;
-pub const INPUT_BORDER_WIDTH_DIP: f32 = 0.5;
-pub const INPUT_BORDER_ALPHA_REST_DARK: f32 = 0.14;
-pub const INPUT_BORDER_ALPHA_HOVER_DARK: f32 = 0.24;
-pub const INPUT_BORDER_ALPHA_FOCUS_DARK: f32 = 0.28;
-pub const INPUT_BORDER_ALPHA_REST_LIGHT: f32 = 0.14;
-pub const INPUT_BORDER_ALPHA_HOVER_LIGHT: f32 = 0.24;
-pub const INPUT_BORDER_ALPHA_FOCUS_LIGHT: f32 = 0.26;
-
-// ---------------------------------------------------------------------------
 // MenuBar Tokens
 // ---------------------------------------------------------------------------
 
 /// Total height of the top macOS-style MenuBar in DIPs.
 pub const MENUBAR_HEIGHT_DIP: f32 = 28.0;
 /// Left & right safe horizontal margin inside the MenuBar in DIPs.
-pub const MENUBAR_SAFE_MARGIN_X_DIP: f32 = 12.0;
-/// Height of inner MenuBar interactive trigger & tray capsules in DIPs (`2.0 DIP` vertical inset
-/// inside the `28.0 DIP` non-notch desktop MenuBar, matching Figma's `24.0pt` MenuBar item row).
-pub const MENUBAR_CAPSULE_HEIGHT_DIP: f32 = 24.0;
-/// Official macOS 27 `Selection` capsule height in Figma's `45pt` notch template (`552:10835`).
-pub const MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP: f32 = 25.0;
-/// Vertical inset above/below inner `24 DIP` capsules inside the `28 DIP` MenuBar (`2.0 DIP`).
+pub const MENUBAR_SAFE_MARGIN_X_DIP: f32 = 10.0;
+/// Height of inner MenuBar interactive trigger & tray capsules in DIPs (`3.0 DIP` vertical inset
+/// inside the `28.0 DIP` desktop MenuBar, unified with `MENUBAR_TRAY_ITEM_H_DIP`).
+pub const MENUBAR_CAPSULE_HEIGHT_DIP: f32 = 22.0;
+/// Unified selection & hover capsule height across all MenuBar triggers and System Tray items.
+pub const MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP: f32 = MENUBAR_CAPSULE_HEIGHT_DIP;
+/// Vertical inset above/below inner `22 DIP` capsules inside the `28 DIP` MenuBar (`3.0 DIP`).
 pub const MENUBAR_CAPSULE_INSET_Y_DIP: f32 = (MENUBAR_HEIGHT_DIP - MENUBAR_CAPSULE_HEIGHT_DIP) * 0.5;
-/// Full Tahoe capsule highlight corner radius for MenuBar buttons and tray items (`100.0 DIP`,
-/// clamped by Rune's pill SDF to `MENUBAR_CAPSULE_HEIGHT_DIP * 0.5 = 12.0 DIP`).
-pub const MENUBAR_HIGHLIGHT_RADIUS_DIP: f32 = 100.0;
-/// Effective rendered corner radius of a `24 DIP` full-capsule MenuBar highlight (`h / 2 = 12.0 DIP`).
-pub const MENUBAR_CAPSULE_EFFECTIVE_RADIUS_DIP: f32 = MENUBAR_CAPSULE_HEIGHT_DIP * 0.5;
-/// Implied MenuBar outer corner frame radius for concentric inner `12.0 DIP` capsules (`12 + 2 = 14`).
-pub const MENUBAR_OUTER_CORNER_RADIUS_DIP: f32 = MENUBAR_HEIGHT_DIP * 0.5;
+/// Continuous squircle highlight corner radius for MenuBar buttons and tray items (`5.0 DIP`).
+pub const MENUBAR_HIGHLIGHT_RADIUS_DIP: f32 = 5.0;
+/// Effective rendered corner radius of a `22 DIP` MenuBar highlight (`5.0 DIP`).
+pub const MENUBAR_CAPSULE_EFFECTIVE_RADIUS_DIP: f32 = MENUBAR_HIGHLIGHT_RADIUS_DIP;
+/// Implied MenuBar outer corner frame radius for concentric inner `5.0 DIP` capsules (`5 + 3 = 8`).
+pub const MENUBAR_OUTER_CORNER_RADIUS_DIP: f32 =
+    MENUBAR_CAPSULE_EFFECTIVE_RADIUS_DIP + MENUBAR_CAPSULE_INSET_Y_DIP;
 /// DirectComposition `HostBackdrop` blur standard deviation in `FrostedBar` mode.
 pub const MENUBAR_BLUR_SIGMA_DIP: f32 = 20.0;
 /// Bottom `1px` hairline alpha when MenuBar renders in `FrostedBar` mode.
@@ -166,8 +82,8 @@ pub const MENUBAR_LEFT_CLUSTER_MIN_W_DIP: f32 = 214.0;
 pub const MENUBAR_STATUS_CLUSTER_W_DIP: f32 = 202.0;
 /// Right status cluster width (Network + Battery + Control Center + Clock, DIPs) with a battery indicator.
 pub const MENUBAR_STATUS_CLUSTER_WITH_BATTERY_W_DIP: f32 = 274.0;
-/// Fixed gutter (DIPs) between the tray hairline separator and the status cluster.
-pub const MENUBAR_RIGHT_GUTTER_DIP: f32 = 9.0;
+/// Fixed gutter (DIPs) occupied by the tray hairline separator (`6 + 1 + 6 = 13.0 DIP`) before the status cluster.
+pub const MENUBAR_RIGHT_GUTTER_DIP: f32 = 13.0;
 /// Width of each interactive System Tray icon slot in DIPs.
 pub const MENUBAR_TRAY_ITEM_W_DIP: f32 = 24.0;
 /// Height of each interactive System Tray icon and chevron capsule in DIPs.
@@ -243,13 +159,13 @@ pub const MENUBAR_VOLUME_SCROLL_STEP: i8 = 4;
 pub const DOCK_WINDOW_HEIGHT_DIP: f32 = 160.0;
 /// Distance between the floating Dock pill's bottom edge and the screen bottom in DIPs.
 pub const DOCK_BOTTOM_MARGIN_DIP: f32 = 6.0;
-/// Continuous squircle corner radius (`n = 4.0`) of the Dock outer glass pill in DIPs (`10 + 8 = 18`).
-pub const DOCK_CORNER_RADIUS_DIP: f32 = 18.0;
+/// Continuous squircle corner radius (`n = 4.0`) of the Dock outer glass pill in DIPs (`10 + 9 = 19`).
+pub const DOCK_CORNER_RADIUS_DIP: f32 = 19.0;
 /// Symmetric horizontal end-cap padding inside the Dock pill in DIPs.
 pub const DOCK_PAD_X_DIP: f32 = 10.0;
 /// Top inner padding inside the Dock pill in DIPs.
-pub const DOCK_PAD_TOP_DIP: f32 = 8.0;
-/// Bottom inner padding below the running dot in DIPs (`4.0 gap + 4.0 dot + 4.0 pad = 12.0`).
+pub const DOCK_PAD_TOP_DIP: f32 = 9.0;
+/// Bottom inner padding below the running dot in DIPs (`3.0 gap + 4.0 dot + 4.0 pad = 11.0`).
 pub const DOCK_PAD_BOTTOM_DIP: f32 = 4.0;
 /// Resting square icon size in DIPs.
 pub const DOCK_ICON_BASE_SIZE_DIP: f32 = 44.0;
@@ -267,10 +183,10 @@ pub const DOCK_DIVIDER_SLOT_SPAN_DIP: f32 = 13.0;
 /// `0.5 * (L_div + icon_gap - divider_width) = 0.5 * (13.0 + 6.0 - 1.0) = 9.0 DIP`.
 pub const DOCK_DIVIDER_SIDE_MARGIN_DIP: f32 = 9.0;
 /// Vertical gap between icon bottom and running indicator dot in DIPs.
-pub const DOCK_DOT_GAP_DIP: f32 = 4.0;
+pub const DOCK_DOT_GAP_DIP: f32 = 3.0;
 /// Diameter of the circular running indicator dot in DIPs.
 pub const DOCK_DOT_SIZE_DIP: f32 = 4.0;
-/// Resting Dock pill height (`8 + 44 + 4 + 4 + 4 = 64.0 DIP`).
+/// Resting Dock pill height (`9 + 44 + 3 + 4 + 4 = 64.0 DIP`).
 pub const DOCK_PILL_HEIGHT_DIP: f32 = DOCK_PAD_TOP_DIP
     + DOCK_ICON_BASE_SIZE_DIP
     + DOCK_DOT_GAP_DIP
@@ -281,7 +197,7 @@ pub const DOCK_FISHEYE_RADIUS_DIP: f32 = 168.0;
 /// Peak fisheye magnification factor `1.0 + M_max` (`1.48x` default).
 pub const DOCK_FISHEYE_MAX_SCALE: f32 = 1.48;
 /// Vertical clearance between the hovered magnified icon top edge and the `TooltipPill` bottom.
-pub const DOCK_TOOLTIP_GAP_DIP: f32 = 10.0;
+pub const DOCK_TOOLTIP_GAP_DIP: f32 = 11.0;
 /// Additional clearance reserved below the tooltip body for the unified bottom arrow tip.
 pub const DOCK_TOOLTIP_ARROW_CLEARANCE_DIP: f32 = 6.0;
 /// Tooltip capsule height in DIPs.
@@ -541,14 +457,14 @@ pub const CC_GAP_DIP: f32 = 8.0;
 pub const CC_MODULE_RADIUS_DIP: f32 = 11.0;
 /// Full-width Sound / Media module width (`320 - 10*2 = 300.0 DIP`).
 pub const CC_FULL_CARD_WIDTH_DIP: f32 = CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0;
-/// Full-width Sound / Media module height (`68.0 DIP`).
-pub const CC_FULL_CARD_HEIGHT_DIP: f32 = 68.0;
+/// Full-width Sound / Display / Media module height (`72.0 DIP`).
+pub const CC_FULL_CARD_HEIGHT_DIP: f32 = 72.0;
 /// Two-column toggle / connectivity card width (`(300 - 8) / 2 = 146.0 DIP`).
 pub const CC_BENTO_COL_W_DIP: f32 = 146.0;
 /// Two-column toggle card height (`54.0 DIP`).
 pub const CC_TOGGLE_CARD_HEIGHT_DIP: f32 = 54.0;
-/// Horizontal inner padding inside 2-column Control Center toggle cards (`8.0 DIP`).
-pub const CC_TOGGLE_PAD_X_DIP: f32 = 8.0;
+/// Horizontal inner padding inside 2-column Control Center toggle cards (`10.0 DIP`).
+pub const CC_TOGGLE_PAD_X_DIP: f32 = 10.0;
 /// Gap between the circular medallion and label column inside toggle cards (`7.0 DIP`).
 pub const CC_TOGGLE_GAP_DIP: f32 = 7.0;
 /// Primary title font size inside Control Center toggle cards (`12.0 DIP`).
@@ -564,8 +480,9 @@ pub const CC_BENTO_ROW1_HEIGHT_DIP: f32 =
 pub const CC_BENTO_ROW2_HEIGHT_DIP: f32 = CC_TOGGLE_CARD_HEIGHT_DIP;
 /// Left circular status medallion size inside Control Center toggle tiles (`28.0 x 28.0 DIP`).
 pub const CC_MEDALLION_SIZE_DIP: f32 = 28.0;
-/// Left circular interactive toggle zone size inside Connectivity rows (`32.0 x 32.0 DIP`).
-pub const CC_CONNECTIVITY_CIRCLE_SIZE_DIP: f32 = 32.0;
+/// Left circular interactive toggle zone size inside Connectivity rows (`28.0 x 28.0 DIP`,
+/// unified with `CC_MEDALLION_SIZE_DIP` so all left-column icons lock onto one vertical axis).
+pub const CC_CONNECTIVITY_CIRCLE_SIZE_DIP: f32 = CC_MEDALLION_SIZE_DIP;
 /// Inner connectivity row padding inside the `11.0 DIP` Bento module (`4.0 DIP`).
 pub const CC_CONNECTIVITY_PAD_DIP: f32 = 4.0;
 /// Vertical gap between the 3 Connectivity capsule rows (`4.0 DIP`).
@@ -604,13 +521,13 @@ pub const CC_FLOATING_SHEET_HEADER_CIRCLE_DIP: f32 = 36.0;
 pub const CC_LANG_PAD_DIP: f32 = 3.0;
 /// Active language segment corner radius (`8.0 DIP`).
 pub const CC_LANG_SEGMENT_RADIUS_DIP: f32 = 8.0;
-/// Bottom footer telemetry + language row height (`42.0 DIP`, total height = `462.0 DIP`).
-pub const CC_FOOTER_HEIGHT_DIP: f32 = 42.0;
-/// Footer telemetry pill width (`172.0 DIP`, `172 + 8 + 120 = 300.0 DIP`).
-pub const CC_TELEMETRY_PILL_W_DIP: f32 = 172.0;
-/// Footer language pill width (`120.0 DIP`).
-pub const CC_LOCALE_PILL_W_DIP: f32 = 120.0;
-/// Fixed Control Center baseline height in DIPs (`10 + 178 + 8 + 54 + 8 + 68 + 8 + 68 + 8 + 42 + 10 = 462.0`).
+/// Bottom footer telemetry + language row height (`34.0 DIP`, total height = `462.0 DIP`).
+pub const CC_FOOTER_HEIGHT_DIP: f32 = 34.0;
+/// Footer telemetry pill width (`164.0 DIP`, `164 + 8 + 128 = 300.0 DIP`).
+pub const CC_TELEMETRY_PILL_W_DIP: f32 = 164.0;
+/// Footer language pill width (`128.0 DIP`).
+pub const CC_LOCALE_PILL_W_DIP: f32 = 128.0;
+/// Fixed Control Center baseline height in DIPs (`10 + 178 + 8 + 54 + 8 + 72 + 8 + 72 + 8 + 34 + 10 = 462.0`).
 pub const CONTROL_CENTER_TOTAL_HEIGHT_DIP: f32 = CC_PAD_DIP * 2.0
     + CC_BENTO_ROW1_HEIGHT_DIP
     + CC_GAP_DIP
@@ -895,31 +812,17 @@ pub const CONCENTRIC_CORNER_SPECS: &[ConcentricCornerSpec] = &[
         r_inner: 8.0,
         padding: 14.0,
     },
+    ConcentricCornerSpec {
+        name: "notification_accessory_tile",
+        r_outer: POPOVER_CORNER_RADIUS_DIP,
+        r_inner: 10.0,
+        padding: 10.0,
+    },
 ];
 
 // Compile-time invariants enforced unconditionally during `cargo check` / compilation:
 const _: () = {
     assert!(SQUIRCLE_EXPONENT == 4.0);
-    assert!(OPTICAL_TIER1_BLUR_SIGMA_MAX_PX <= 2.0);
-    assert!(OPTICAL_TIER1_TINT_DARK_SRGB[3] <= 0.05);
-    assert!(OPTICAL_TIER1_TINT_LIGHT_SRGB[3] <= 0.05);
-
-    // 4-tier optical density monotonicity (blur sigma and light/dark opacity).
-    assert!(OPTICAL_TIER1_BLUR_SIGMA_MAX_PX < OPTICAL_TIER2_BLUR_SIGMA_PX);
-    assert!(OPTICAL_TIER2_BLUR_SIGMA_PX < OPTICAL_TIER3_BLUR_SIGMA_PX);
-    assert!(OPTICAL_TIER3_BLUR_SIGMA_PX < OPTICAL_TIER4_BLUR_SIGMA_PX);
-    assert!(OPTICAL_TIER1_TINT_DARK_SRGB[3] < OPTICAL_TIER2_TINT_DARK_SRGB[3]);
-    assert!(OPTICAL_TIER2_TINT_DARK_SRGB[3] < OPTICAL_TIER3_TINT_DARK_SRGB[3]);
-    assert!(OPTICAL_TIER3_TINT_DARK_SRGB[3] < OPTICAL_TIER4_TINT_DARK_SRGB[3]);
-    assert!(OPTICAL_TIER1_TINT_LIGHT_SRGB[3] < OPTICAL_TIER2_TINT_LIGHT_SRGB[3]);
-    assert!(OPTICAL_TIER2_TINT_LIGHT_SRGB[3] < OPTICAL_TIER3_TINT_LIGHT_SRGB[3]);
-    assert!(OPTICAL_TIER3_TINT_LIGHT_SRGB[3] < OPTICAL_TIER4_TINT_LIGHT_SRGB[3]);
-
-    // Input 3-state smoked surface opacity monotonicity (Rest < Hover < Focused).
-    assert!(INPUT_REST_FILL_DARK_SRGB[3] < INPUT_HOVER_FILL_DARK_SRGB[3]);
-    assert!(INPUT_HOVER_FILL_DARK_SRGB[3] < INPUT_FOCUS_FILL_DARK_SRGB[3]);
-    assert!(INPUT_REST_FILL_LIGHT_SRGB[3] < INPUT_HOVER_FILL_LIGHT_SRGB[3]);
-    assert!(INPUT_HOVER_FILL_LIGHT_SRGB[3] < INPUT_FOCUS_FILL_LIGHT_SRGB[3]);
 
     // Shadow margin must stay >= 2.5 * max(blur_radius) so Gaussians decay to < 1 LSB before clip.
     assert!(POPOVER_SHADOW_MARGIN_DIP >= 2.5 * POPOVER_SHADOW_BLUR_DIP);

@@ -1110,3 +1110,37 @@ fn extract_icon_for_app_handles_non_ascii_launch_paths_crossing_byte_17() {
         assert_eq!((icon.width, icon.height), (DOCK_ICON_SIZE, DOCK_ICON_SIZE));
     }
 }
+
+#[test]
+fn shell_item_bgra_to_premultiplied_rgba_preserves_pargb32_and_interior_black() {
+    // 1. Already-premultiplied PARGB32 (`b, g, r <= a` with partial alpha) must NOT be
+    //    double-premultiplied (`100` at `a = 128` stays `100`, not darkened to `50`).
+    let pargb = [
+        20u8, 60, 100, 128, // premultiplied (R=100, G=60, B=20, A=128)
+        40, 80, 200, 255, // opaque
+    ];
+    let out_pargb = shell_item_bgra_to_premultiplied_rgba(2, 1, 32, &pargb);
+    assert_eq!(out_pargb, vec![100, 60, 20, 128, 200, 80, 40, 255]);
+
+    // 2. Legacy 32bpp all-zero-alpha 3x3 icon with pure-black `[0,0,0,0]` border AND an enclosed
+    //    pure-black `[0,0,0,0]` center inside an opaque colored ring: border stays transparent
+    //    (`a = 0`), while the enclosed interior black pixel stays opaque black (`[0,0,0,255]`)!
+    let mut legacy_3x3 = vec![0u8; 9 * 4];
+    for &(x, y) in &[(1usize, 0usize), (0, 1), (2, 1), (1, 2)] {
+        let i = (y * 3 + x) * 4;
+        legacy_3x3[i..i + 4].copy_from_slice(&[30, 140, 240, 0]);
+    }
+    let out_legacy = shell_item_bgra_to_premultiplied_rgba(3, 3, 32, &legacy_3x3);
+    assert_eq!(&out_legacy[0..4], &[0, 0, 0, 0], "outer corner transparent");
+    let center = 4 * 4;
+    assert_eq!(
+        &out_legacy[center..center + 4],
+        &[0, 0, 0, 255],
+        "enclosed interior black pixel must remain opaque"
+    );
+
+    // 3. True 24bpp bitmap promoted via GetDIBits keeps every pixel opaque, even pure black.
+    let bpp24 = [0u8, 0, 0, 0, 10, 20, 30, 0];
+    let out_24 = shell_item_bgra_to_premultiplied_rgba(2, 1, 24, &bpp24);
+    assert_eq!(out_24, vec![0, 0, 0, 255, 30, 20, 10, 255]);
+}

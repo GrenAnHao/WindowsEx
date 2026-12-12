@@ -269,7 +269,7 @@ impl GlobalHotkeyGuard {
                     }
 
                     while !stopped_clone.load(Ordering::Acquire)
-                        && GetMessageW(&mut msg, None, 0, 0).as_bool()
+                        && GetMessageW(&mut msg, None, 0, 0).0 > 0
                     {
                         if msg.message == WM_QUIT || stopped_clone.load(Ordering::Acquire) {
                             break;

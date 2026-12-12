@@ -9,7 +9,7 @@ use shell_ui::{
     MonitorStageLayoutHint, Rect2D, STAGE_DOCK_SNAP_BAND_DIP,
     STAGE_GROUP_MAX_VISIBLE_CARDS, STAGE_SIDEBAR_MAX_VISIBLE_GROUPS,
     STAGE_SPRING_TARGET_DEADZONE_PX, SidebarEdge, SidebarWindowBoundsDip, SidebarWindowMode,
-    Spring1D, StageBadgeInput, StageCardInput, StageId, compute_physical_swapchain_size,
+    Spring1D, StageBadgeInput, StageCardInput, compute_physical_swapchain_size,
     compute_sidebar_local_slot_rects, compute_sidebar_window_bounds_dip,
     evaluate_flight_frame_physical_with_motion, hit_test_sidebar_slot_px,
 };
@@ -339,36 +339,32 @@ pub(super) fn tick_springs(st: &mut OrchestratorState, dt: f32, reduce_motion: b
     dirty.into_iter().collect()
 }
 
-pub(super) fn collect_in_flight_stage_ids(st: &OrchestratorState, monitor: &str) -> HashSet<StageId> {
-    let mut out = HashSet::new();
-    let Some(ws) = st.engine.workspaces.get(monitor) else {
-        return out;
-    };
+pub(super) fn collect_hidden_sidebar_card_hwnds(
+    st: &OrchestratorState,
+    monitor: &str,
+) -> HashSet<isize> {
     let mut hwnds = st.flights.flying_hwnds();
     for (mon, out_list, _) in &st.pending_cloak_after_frame0 {
         if mon == monitor {
             hwnds.extend(out_list.iter().copied());
         }
     }
-    for &sid in &ws.sidebar_lru {
-        if let Some(g) = ws.groups.get(&sid)
-            && g.windows.iter().any(|h| hwnds.contains(h))
-        {
-            out.insert(sid);
-        }
-    }
     if let Some(ref sd) = st.drag_visuals.sidebar
         && sd.detached
         && sd.monitor == monitor
     {
-        out.insert(sd.src_sid);
+        hwnds.extend(sd.win_ids.iter().copied());
     }
-    out
+    hwnds
 }
 
 pub(super) fn render_all_monitors(st: &mut OrchestratorState) {
     publish_sidebar_app_keys(st);
     if !st.engine.config.enabled {
+        let mons: Vec<String> = st.topo.iter().map(|t| t.device.clone()).collect();
+        for mon in mons {
+            super::service_sidebar_input::clear_monitor_sidebar_hover_state(st, &mon);
+        }
         if st.overlays.hide_all() {
             st.gpu.commit_dcomp();
         }
@@ -412,11 +408,23 @@ pub(super) fn render_all_monitors(st: &mut OrchestratorState) {
             continue;
         }
 
-        if render_monitor_sidebar(st, &m, dark, reduce_transparency, shell_anchors) {
+        if render_monitor_sidebar(
+            st,
+            &m,
+            dark,
+            reduce_transparency,
+            Arc::clone(&shell_anchors),
+        ) {
             any_gpu_updated = true;
         }
         if (!in_external_drag || has_flights)
-            && render_monitor_flight(st, &m, dark, reduce_transparency, shell_anchors)
+            && render_monitor_flight(
+                st,
+                &m,
+                dark,
+                reduce_transparency,
+                Arc::clone(&shell_anchors),
+            )
         {
             any_gpu_updated = true;
         }
@@ -432,9 +440,10 @@ pub(super) fn render_monitor_sidebar(
     m: &MonitorStageTopology,
     dark: bool,
     reduce_transparency: bool,
-    shell_anchors: [isize; 3],
+    shell_anchors: Arc<Vec<isize>>,
 ) -> bool {
     if !st.screenshot_yielded && st.fullscreen_monitor_rects.contains(&m.monitor_rect_phys) {
+        super::service_sidebar_input::clear_monitor_sidebar_hover_state(st, &m.device);
         if let Some(sidebar) = st.overlays.sidebars.get_mut(&m.device) {
             sidebar.hide();
         }
@@ -468,6 +477,7 @@ pub(super) fn render_monitor_sidebar(
         expanded_sidebar_bounds_dip(st, m, &vis_ids, occluded, wake_open, in_external_drag);
 
     if bounds.mode == SidebarWindowMode::Hidden {
+        super::service_sidebar_input::clear_monitor_sidebar_hover_state(st, &m.device);
         if let Some(sidebar) = st.overlays.sidebars.get_mut(&m.device) {
             sidebar.hide();
         }
@@ -517,7 +527,7 @@ pub(super) fn render_monitor_sidebar(
 
     let local_slots = compute_sidebar_local_slot_rects(view_dip.0, view_dip.1, m.edge, vis_ids.len());
     let animated_slots = update_animated_slot_rects(st, &m.device, &local_slots);
-    let in_flight_sids = collect_in_flight_stage_ids(st, &m.device);
+    let hidden_card_hwnds = collect_hidden_sidebar_card_hwnds(st, &m.device);
     let drag_target_slot = if drag_force_open { ext_target_slot } else { None };
     let fan_out = build_fan_sidebar_slot_draws(
         st,
@@ -525,7 +535,7 @@ pub(super) fn render_monitor_sidebar(
         bounds.rect_dip,
         &vis_ids,
         &animated_slots,
-        &in_flight_sids,
+        &hidden_card_hwnds,
         drag_target_slot,
         in_external_drag,
         dark,
@@ -636,7 +646,7 @@ pub(super) fn render_monitor_flight(
     m: &MonitorStageTopology,
     dark: bool,
     reduce_transparency: bool,
-    shell_anchors: [isize; 3],
+    shell_anchors: Arc<Vec<isize>>,
 ) -> bool {
     let solid_pills = Vec::new();
     let mut cards_cmd = Vec::new();

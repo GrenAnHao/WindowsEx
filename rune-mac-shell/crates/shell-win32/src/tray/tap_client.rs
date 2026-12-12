@@ -81,7 +81,10 @@ use pipe_io::{
 };
 #[cfg(test)]
 pub(in crate::tray) use pipe_io::{
-    PipeWaitOutcome as TestPipeWaitOutcome, create_manual_reset_event as test_create_manual_reset_event,
+    OverlappedIoGuard as TestOverlappedIoGuard, PipeWaitOutcome as TestPipeWaitOutcome,
+    create_manual_reset_event as test_create_manual_reset_event,
+    create_tap_named_pipe as test_create_tap_named_pipe,
+    start_overlapped_connect as test_start_overlapped_connect,
     wait_for_overlapped_connect as test_wait_for_overlapped_connect,
 };
 use shm_and_owners::{OwnedHModule, OwnedHook, OwnedSharedStruct, OwnerProcessTracker};
@@ -370,57 +373,71 @@ fn install_tap_getmessage_hook(
 #[allow(clippy::too_many_arguments)]
 fn await_tap_hello_handshake(
     io_handles: PipeIoHandles,
-    connect_ov: &OVERLAPPED,
+    connect_ov: &mut OVERLAPPED,
     already_connected: bool,
     explorer_pid: u32,
     handshake_deadline: Instant,
     one_shot_hook: OwnedHook,
     host_hmod: OwnedHModule,
 ) -> Result<(PipeFrameReader, TapHello), AttachAttemptResult> {
-    if !already_connected {
-        match wait_for_overlapped_connect(
-            io_handles.pipe,
-            io_handles.io_event,
-            io_handles.stop_event,
-            connect_ov,
-            handshake_deadline,
-        ) {
-            PipeWaitOutcome::Ready => {}
-            PipeWaitOutcome::Stopped => {
-                drop(one_shot_hook);
-                drop(host_hmod);
-                return Err(AttachAttemptResult::Stopped);
-            }
-            PipeWaitOutcome::TimedOut => {
-                drop(one_shot_hook);
-                drop(host_hmod);
-                return Err(AttachAttemptResult::HardDegrade(
-                    "1500 ms handshake timed out waiting for pipe connect",
-                ));
-            }
-            PipeWaitOutcome::Failed => {
-                drop(one_shot_hook);
-                drop(host_hmod);
-                return Err(AttachAttemptResult::HardDegrade(
-                    "overlapped ConnectNamedPipe failed",
-                ));
+    let mut connected = already_connected;
+    let mut pid_ok = false;
+    for _ in 0..4 {
+        if !connected {
+            match wait_for_overlapped_connect(
+                io_handles.pipe,
+                io_handles.io_event,
+                io_handles.stop_event,
+                connect_ov,
+                handshake_deadline,
+            ) {
+                PipeWaitOutcome::Ready => {}
+                PipeWaitOutcome::Stopped => {
+                    drop(one_shot_hook);
+                    drop(host_hmod);
+                    return Err(AttachAttemptResult::Stopped);
+                }
+                PipeWaitOutcome::TimedOut => {
+                    drop(one_shot_hook);
+                    drop(host_hmod);
+                    return Err(AttachAttemptResult::HardDegrade(
+                        "1500 ms handshake timed out waiting for pipe connect",
+                    ));
+                }
+                PipeWaitOutcome::Failed => {
+                    drop(one_shot_hook);
+                    drop(host_hmod);
+                    return Err(AttachAttemptResult::HardDegrade(
+                        "overlapped ConnectNamedPipe failed",
+                    ));
+                }
             }
         }
-    }
 
-    // Mandatory peer PID authentication BEFORE reading byte 0!
-    let mut client_pid: u32 = 0;
-    let pid_ok = unsafe { GetNamedPipeClientProcessId(io_handles.pipe, &mut client_pid) }.is_ok()
-        && verify_pipe_client_pid(client_pid, explorer_pid);
-    if !pid_ok {
+        // Mandatory peer PID authentication BEFORE reading byte 0! If an unrelated process
+        // opportunistically connected to our single-instance pipe, disconnect it and re-arm
+        // `ConnectNamedPipe` within the handshake budget instead of permanently hard-degrading.
+        let mut client_pid: u32 = 0;
+        if unsafe { GetNamedPipeClientProcessId(io_handles.pipe, &mut client_pid) }.is_ok()
+            && verify_pipe_client_pid(client_pid, explorer_pid)
+        {
+            pid_ok = true;
+            break;
+        }
         unsafe {
             let _ = DisconnectNamedPipe(io_handles.pipe);
         }
+        crate::logger::log_warn(format!(
+            "tray-tap: disconnected unauthorized pipe client pid={client_pid} (expected explorer_pid={explorer_pid}); re-arming"
+        ));
+        match start_overlapped_connect(io_handles.pipe, io_handles.io_event, connect_ov) {
+            Ok(imm) => connected = imm,
+            Err(_) => break,
+        }
+    }
+    if !pid_ok {
         drop(one_shot_hook);
         drop(host_hmod);
-        crate::logger::log_warn(format!(
-            "tray-tap: rejected unauthorized pipe client pid={client_pid} (expected explorer_pid={explorer_pid})"
-        ));
         return Err(AttachAttemptResult::HardDegrade(
             "unauthorized pipe client PID rejected",
         ));
@@ -502,8 +519,9 @@ fn stream_tap_session_events(
             Some(&mut owner_tracker),
             Some(&mut emit_owner_exit),
         ) {
-            Ok((_, TapFrame::NotifyIcon(ev))) => {
-                let hwnd = ev.owner_hwnd as isize;
+            Ok((_, TapFrame::NotifyIcon(mut ev))) => {
+                let hwnd = super::core::normalize_tray_owner_hwnd(ev.owner_hwnd as u64);
+                ev.owner_hwnd = hwnd as i64;
                 if ev.dw_message == super::tap_protocol::TAP_NIM_DELETE {
                     owner_tracker.untrack_icon(hwnd, ev.uid);
                 } else {
@@ -604,7 +622,7 @@ fn run_single_tap_session(
     };
     let (mut pipe_reader, hello) = match await_tap_hello_handshake(
         io_handles,
-        &connect_ov,
+        &mut connect_ov,
         already_connected,
         explorer_pid,
         handshake_deadline,

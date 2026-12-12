@@ -7,10 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use rune::wgpu;
 
 use crate::dxbc;
-use crate::spec::{
-    BACKDROP_BLUR_WGSL, MARK_LIQUID_GLASS, MARK_PROGRESSIVE_BLUR, lookup_liquid_glass,
-    lookup_progressive_blur,
-};
+use crate::spec::{BACKDROP_BLUR_WGSL, LiquidGlassSpec, ProgressiveBlurSpec};
 
 pub(crate) const MAX_BACKDROP_BLURS: usize = 4;
 pub(crate) const MIPS: u32 = 7;
@@ -137,41 +134,39 @@ pub(crate) fn level_scissor(
     (x, y, r.max(x + 1), b.max(y + 1))
 }
 
-/// Returns `(expanded_rect_px, sigma_px, down_only)` when a rendered `EffectSite` needs the shared
-/// 7-level blur pyramid.
-pub(crate) fn site_pyramid_request(
-    mark: u32,
-    handle: u32,
+#[inline]
+pub(crate) fn pyramid_request_for_liquid_glass(
+    spec: &LiquidGlassSpec,
     rect: [f32; 4],
     scale: f32,
 ) -> Option<([f32; 4], f32, bool)> {
-    let scale = scale.max(0.5);
-    match mark {
-        MARK_LIQUID_GLASS => {
-            let spec = lookup_liquid_glass(handle)?;
-            if !spec.needs_pyramid() {
-                return None;
-            }
-            let bleed = spec.glass_bleed_pt() * scale;
-            let expanded = [
-                rect[0] - bleed,
-                rect[1] - bleed,
-                rect[2] + bleed * 2.0,
-                rect[3] + bleed * 2.0,
-            ];
-            let sigma = (0.5 * spec.frost_radius * scale).max(0.5);
-            Some((expanded, sigma, false))
-        }
-        MARK_PROGRESSIVE_BLUR => {
-            let spec = lookup_progressive_blur(handle)?;
-            if !spec.needs_pyramid() {
-                return None;
-            }
-            let sigma = (spec.max_sigma_pt() * scale).max(1.58);
-            Some((rect, sigma, true))
-        }
-        _ => None,
+    if !spec.needs_pyramid() {
+        return None;
     }
+    let scale = scale.max(0.5);
+    let bleed = spec.glass_bleed_pt() * scale;
+    let expanded = [
+        rect[0] - bleed,
+        rect[1] - bleed,
+        rect[2] + bleed * 2.0,
+        rect[3] + bleed * 2.0,
+    ];
+    let sigma = (0.5 * spec.frost_radius * scale).max(0.5);
+    Some((expanded, sigma, false))
+}
+
+#[inline]
+pub(crate) fn pyramid_request_for_progressive_blur(
+    spec: &ProgressiveBlurSpec,
+    rect: [f32; 4],
+    scale: f32,
+) -> Option<([f32; 4], f32, bool)> {
+    if !spec.needs_pyramid() {
+        return None;
+    }
+    let scale = scale.max(0.5);
+    let sigma = (spec.max_sigma_pt() * scale).max(1.58);
+    Some((rect, sigma, true))
 }
 
 /// Shared immutable pyramid pipelines, bind layout, and sampler cached per GPU device.
@@ -629,7 +624,10 @@ impl PyramidPass {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        // `level_scissor` pads `u.region` by ±2 texels on every mip while
+                        // `backdrop_blur.wgsl` clamps bilinear UVs strictly inside `u.region`,
+                        // avoiding full-attachment `LoadOp::Clear` bandwidth across 7..11 passes.
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],

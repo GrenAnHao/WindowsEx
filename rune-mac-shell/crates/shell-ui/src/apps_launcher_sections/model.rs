@@ -92,6 +92,7 @@ pub struct AppsLauncherItem {
     pub icon: Pixels,
     pub gpu_icon: MipmapIconHandle,
     pub has_icon: bool,
+    pub(super) search_blob_lower: String,
 }
 
 impl AppsLauncherItem {
@@ -101,7 +102,7 @@ impl AppsLauncherItem {
         title: impl Into<String>,
         category: AppsLauncherCategory,
     ) -> Self {
-        Self {
+        let mut item = Self {
             id: id.into(),
             title: title.into(),
             subtitle: String::new(),
@@ -111,19 +112,58 @@ impl AppsLauncherItem {
             icon: Pixels::new(),
             gpu_icon: MipmapIconHandle::new(),
             has_icon: false,
-        }
+            search_blob_lower: String::new(),
+        };
+        item.rebuild_search_blob();
+        item
     }
 
     /// Attaches an optional subtitle label.
     pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = subtitle.into();
+        self.rebuild_search_blob();
         self
     }
 
     /// Attaches optional search keywords / Pinyin initials for local filtering.
     pub fn with_keywords(mut self, keywords: impl Into<String>) -> Self {
         self.search_keywords = keywords.into();
+        self.rebuild_search_blob();
         self
+    }
+
+    /// Recomputes the pre-lowercased search key (`title`, `subtitle`, `id`, `search_keywords`).
+    pub(super) fn rebuild_search_blob(&mut self) {
+        let cap = self.title.len()
+            + self.subtitle.len()
+            + self.id.len()
+            + self.search_keywords.len()
+            + 3;
+        let mut blob = String::with_capacity(cap);
+        blob.push_str(&self.title.to_ascii_lowercase());
+        blob.push('\n');
+        if !self.subtitle.is_empty() {
+            blob.push_str(&self.subtitle.to_ascii_lowercase());
+            blob.push('\n');
+        }
+        blob.push_str(&self.id.to_ascii_lowercase());
+        if !self.search_keywords.is_empty() {
+            blob.push('\n');
+            blob.push_str(&self.search_keywords.to_ascii_lowercase());
+        }
+        self.search_blob_lower = blob;
+    }
+
+    #[inline]
+    pub(super) fn matches_lowercase_query(&self, q_lower: &str) -> bool {
+        if !self.search_blob_lower.is_empty() {
+            self.search_blob_lower.contains(q_lower)
+        } else {
+            self.title.to_ascii_lowercase().contains(q_lower)
+                || self.subtitle.to_ascii_lowercase().contains(q_lower)
+                || self.id.to_ascii_lowercase().contains(q_lower)
+                || self.search_keywords.to_ascii_lowercase().contains(q_lower)
+        }
     }
 
     /// Sets whether this application is currently pinned to the Dock.

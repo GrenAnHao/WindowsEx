@@ -312,6 +312,13 @@ unsafe fn handle_geometry_message(hwnd: HWND, event: u32, target_raw: isize) {
                 PENDING_GENIE_RECAPTURE_HWND.store(target_raw, Ordering::Release);
             }
         } else if target_raw != 0 && event == EVENT_SYSTEM_MOVESIZEEND {
+            let target = HWND(target_raw as *mut c_void);
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(target, &mut rc) }.is_ok() {
+                let rect = (rc.left, rc.top, rc.right, rc.bottom);
+                let mut inner = state.inner.borrow_mut();
+                let _ = record_geometry_rect_change(&mut inner.last_geometry_rects, target_raw, rect);
+            }
             PENDING_GENIE_RECAPTURE_HWND.store(target_raw, Ordering::Release);
         }
         unsafe { trigger_geometry_change(hwnd, &state) };
@@ -497,6 +504,18 @@ unsafe fn handle_tracker_timer(hwnd: HWND, timer_id: usize) -> bool {
 }
 
 pub(in super::super) unsafe extern "system" fn tracker_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        tracker_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+unsafe fn tracker_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

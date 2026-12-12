@@ -3,13 +3,13 @@ use super::*;
 #[test]
 fn dock_hig_capsule_constants_and_auto_hide_clearance() {
     assert_eq!(DOCK_ICON_BASE_SIZE_DIP, 44.0);
-    assert_eq!(DOCK_PAD_TOP_DIP, 8.0);
-    assert_eq!(DOCK_DOT_GAP_DIP, 4.0);
+    assert_eq!(DOCK_PAD_TOP_DIP, 9.0);
+    assert_eq!(DOCK_DOT_GAP_DIP, 3.0);
     assert_eq!(DOCK_DOT_SIZE_DIP, 4.0);
     assert_eq!(DOCK_PAD_BOTTOM_DIP, 4.0);
     const { assert!(DOCK_PAD_BOTTOM_DIP >= 4.0) };
     assert_eq!(DOCK_PAD_X_DIP, 10.0);
-    assert_eq!(DOCK_CORNER_RADIUS_DIP, 18.0);
+    assert_eq!(DOCK_CORNER_RADIUS_DIP, 19.0);
     assert_eq!(DOCK_DIVIDER_HEIGHT_DIP, 36.0);
     assert_eq!(DOCK_DIVIDER_SLOT_SPAN_DIP, 13.0);
     assert_eq!(DOCK_DIVIDER_SIDE_MARGIN_DIP, 9.0);
@@ -24,7 +24,7 @@ fn dock_hig_capsule_constants_and_auto_hide_clearance() {
     );
     assert_eq!(rest.y, 90.0);
     assert_eq!(rest.height, 64.0);
-    assert_eq!(rest.radius, 18.0);
+    assert_eq!(rest.radius, 19.0);
     assert!(
         rest.y + DOCK_AUTO_HIDE_OFFSET_Y_DIP >= DOCK_WINDOW_HEIGHT_DIP + 8.0,
         "auto-hide slide must clear window bottom and upward shadow bleed"
@@ -344,8 +344,8 @@ fn dock_liquid_glass_spec_matches_symmetric_clear_coat_and_dcomp_frost() {
         let spec = dock_liquid_glass_spec(dark);
         assert_eq!(spec.frost_radius, 0.0, "Win11 HostBackdrop supplies blur");
         assert_eq!(
-            spec.corner_smoothing, 0.0,
-            "Dock capsule uses exact Euclidean sdRoundBox (|∇d| == 1.0)"
+            spec.corner_smoothing, 0.6,
+            "Dock capsule uses continuous squircle smoothing (0.6)"
         );
         assert!(spec.directional_specular_rim);
         assert!(spec.inside_stroke.is_some());

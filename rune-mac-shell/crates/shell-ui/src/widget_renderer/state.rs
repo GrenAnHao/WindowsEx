@@ -50,18 +50,56 @@ pub struct DesktopWidgetCardView {
 }
 
 impl DesktopWidgetCardView {
-    /// Returns the currently visible widget entry in this card or Smart Stack.
-    pub fn active_entry(&self) -> Option<&DesktopWidgetItemView> {
+    /// Returns indices of enabled entries in this card/stack (falling back to `[0]` if all were disabled).
+    pub fn enabled_entry_indices(&self) -> Vec<usize> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        let enabled: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.enabled.then_some(i))
+            .collect();
+        if enabled.is_empty() {
+            vec![0]
+        } else {
+            enabled
+        }
+    }
+
+    /// Resolves the effective visible entry index, skipping disabled entries whenever another entry is enabled.
+    pub fn effective_active_index(&self) -> Option<usize> {
         if self.entries.is_empty() {
             return None;
         }
-        let idx = self.active_index % self.entries.len();
-        self.entries.get(idx)
+        let enabled = self.enabled_entry_indices();
+        let raw = self.active_index % self.entries.len();
+        if enabled.contains(&raw) {
+            Some(raw)
+        } else {
+            enabled
+                .iter()
+                .copied()
+                .find(|&idx| idx > raw)
+                .or_else(|| enabled.first().copied())
+        }
+    }
+
+    /// Returns the currently visible widget entry in this card or Smart Stack.
+    pub fn active_entry(&self) -> Option<&DesktopWidgetItemView> {
+        self.effective_active_index()
+            .and_then(|idx| self.entries.get(idx))
     }
 
     /// True when two or more widgets share this card slot as a Smart Stack.
     pub fn is_stack(&self) -> bool {
         self.entries.len() > 1
+    }
+
+    /// True when two or more enabled pages can be flipped through on the desktop.
+    pub fn has_multiple_enabled_pages(&self) -> bool {
+        self.enabled_entry_indices().len() > 1
     }
 }
 
@@ -86,10 +124,17 @@ pub struct WidgetDragSession {
     pub live_x: f32,
     pub live_y: f32,
     pub merge_target_card_id: Option<u64>,
+    pub cross_monitor_hidden: bool,
 }
 
 /// Callback emitted when a pointer drag commits a snapped move or same-size merge.
 pub type WidgetMoveCommitCallback = Arc<dyn Fn(u64, f32, f32, Option<u64>) + Send + Sync>;
+/// Callback emitted during pointer drag move (`(card_id, screen_px) -> crossed_to_other_monitor`).
+pub type WidgetCardDragMoveCallback =
+    Arc<dyn Fn(u64, Option<(i32, i32)>) -> bool + Send + Sync>;
+/// Callback emitted when pointer drag ends (`(card_id, screen_px, cancelled) -> handled_cross_monitor`).
+pub type WidgetCardDragEndCallback =
+    Arc<dyn Fn(u64, Option<(i32, i32)>, bool) -> bool + Send + Sync>;
 /// Callback emitted when a user secondary-clicks (right-clicks) a desktop widget card.
 pub type WidgetContextMenuCallback = Arc<dyn Fn(u64, f32, f32) + Send + Sync>;
 
@@ -99,6 +144,8 @@ pub struct DesktopWidgetsCallbacks {
     pub on_node_action: Option<WidgetNodeActionCallback>,
     pub on_select_stack_page: Option<Arc<dyn Fn(u64, usize) + Send + Sync>>,
     pub on_commit_card_move: Option<WidgetMoveCommitCallback>,
+    pub on_card_drag_move: Option<WidgetCardDragMoveCallback>,
+    pub on_card_drag_end: Option<WidgetCardDragEndCallback>,
     pub on_open_context_menu: Option<WidgetContextMenuCallback>,
     pub on_open_inspector: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     pub on_retry_instance: Option<Arc<dyn Fn(u64) + Send + Sync>>,
@@ -336,7 +383,7 @@ impl DesktopWidgetsState {
 
     /// Returns whether Smart Stack `card_id` should currently reveal its floating dots.
     pub fn should_show_stack_dots(&self, card: &DesktopWidgetCardView) -> bool {
-        if !card.is_stack() {
+        if !card.has_multiple_enabled_pages() {
             return false;
         }
         self.hovered_card_id == Some(card.card_id)
@@ -350,7 +397,7 @@ impl DesktopWidgetsState {
 
     /// Current interpolated opacity `[0.0..=1.0]` for Smart Stack floating dots beside `card`.
     pub fn stack_dots_alpha(&self, card: &DesktopWidgetCardView) -> f32 {
-        if !card.is_stack() {
+        if !card.has_multiple_enabled_pages() {
             return 0.0;
         }
         if let Some(sp) = self.stack_dots_opacity.get(&card.card_id) {
@@ -364,7 +411,7 @@ impl DesktopWidgetsState {
 
     /// Returns whether Smart Stack floating page dots should currently appear beside `card`.
     pub fn dots_visible_for(&self, card: &DesktopWidgetCardView) -> bool {
-        card.is_stack() && self.stack_dots_alpha(card) > 0.02
+        card.has_multiple_enabled_pages() && self.stack_dots_alpha(card) > 0.02
     }
 
     /// Triggers a 2Hz diagnostic flash box on `instance_id` for `2.5s`.
@@ -405,7 +452,8 @@ impl DesktopWidgetsState {
                     .map(|c| self.card_rect_dip(c))
                     .collect();
                 let dot_cx = compute_stack_dot_center_x(r, &others, work_right);
-                let total_h = (card.entries.len() as f32) * 10.0;
+                let enabled_len = card.enabled_entry_indices().len();
+                let total_h = (enabled_len as f32) * 10.0;
                 let dot_y = r.y + (r.h - total_h) * 0.5;
                 let dot_left = (dot_cx - 7.0).min(r.x + r.w);
                 let dot_right = dot_cx + 7.0;
@@ -421,10 +469,17 @@ impl DesktopWidgetsState {
     }
 
     /// Returns DComp glass backdrop geometry `(rect_dip, corner_radius_dip, skip_glass)` for each
-    /// visible card slot.
+    /// visible card slot (plus any active cross-window external drag preview).
     pub fn compute_backdrop_regions(&self) -> Vec<([f32; 4], f32, bool)> {
-        self.cards
+        let mut out: Vec<([f32; 4], f32, bool)> = self
+            .cards
             .iter()
+            .filter(|card| {
+                !self
+                    .drag_session
+                    .as_ref()
+                    .is_some_and(|d| d.card_id == card.card_id && d.cross_monitor_hidden)
+            })
             .map(|card| {
                 let r = self.card_rect_dip(card);
                 let mode = card
@@ -443,7 +498,21 @@ impl DesktopWidgetsState {
                     self.reduce_transparency || has_custom_solid,
                 )
             })
-            .collect()
+            .collect();
+        if let Some(preview) = &self.external_drag_preview {
+            let (pw, ph) = preview.size.dimensions_dip();
+            let mode = self.appearance_policy.resolve(self.desktop_focused);
+            let has_custom_solid = mode == WidgetRenderMode::FullColor
+                && preview.tree.as_ref().is_some_and(|t| {
+                    !matches!(t.background, shell_widget_ir::WidgetBackground::SystemGlass)
+                });
+            out.push((
+                [preview.live_x, preview.live_y, pw, ph],
+                preview.size.outer_radius_dip(),
+                self.reduce_transparency || has_custom_solid,
+            ));
+        }
+        out
     }
 }
 

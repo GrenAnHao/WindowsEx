@@ -101,16 +101,16 @@ pub fn glass_surface_gradient(
             srgb_rgba(240, 241, 246, 0.32),
         ),
         (GlassMaterialVariant::Regular, true) => (
-            srgb_rgba(46, 48, 60, 0.58),
-            srgb_rgba(34, 36, 46, 0.52),
+            srgb_rgba(38, 40, 50, 0.78),
+            srgb_rgba(28, 30, 38, 0.74),
         ),
         (GlassMaterialVariant::Regular, false) => (
             srgb_rgba(252, 253, 255, 0.86),
             srgb_rgba(244, 246, 251, 0.80),
         ),
         (GlassMaterialVariant::Spotlight, true) => (
-            srgb_rgba(40, 42, 54, 0.68),
-            srgb_rgba(30, 32, 42, 0.62),
+            srgb_rgba(36, 38, 48, 0.80),
+            srgb_rgba(28, 30, 40, 0.76),
         ),
         (GlassMaterialVariant::Spotlight, false) => (
             srgb_rgba(252, 253, 255, 0.88),
@@ -153,7 +153,7 @@ pub fn glass_fill(dark: bool) -> Color {
 /// DWM `HostBackdrop` in dark mode.
 pub fn popover_fill(dark: bool) -> Color {
     if dark {
-        srgb_rgba(38, 40, 50, 0.54)
+        srgb_rgba(36, 38, 48, 0.76)
     } else {
         srgb_rgba(248, 249, 253, 0.82)
     }
@@ -347,9 +347,9 @@ pub fn apply_bento_card_border(
         let a_bot = if active { 0.08 } else { 0.05 };
         (Color::WHITE.alpha(a_top), Color::WHITE.alpha(a_bot))
     } else {
-        let a_top = if active { 0.45 } else { 0.38 };
-        let a_bot = if active { 0.14 } else { 0.10 };
-        (Color::WHITE.alpha(a_top), srgb_rgba(0, 0, 0, a_bot))
+        let a_top = if active { 0.08 } else { 0.055 };
+        let a_bot = if active { 0.12 } else { 0.085 };
+        (srgb_rgba(0, 0, 0, a_top), srgb_rgba(0, 0, 0, a_bot))
     };
     el.border_gradient(1.0, top, bottom)
 }

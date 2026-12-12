@@ -426,7 +426,8 @@ impl PendingDpiSlot {
             std::hint::spin_loop();
         }
         let s = self.dpi_seq.load(Ordering::Relaxed);
-        self.dpi_seq.store(s.wrapping_add(1), Ordering::Release);
+        self.dpi_seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
         self.dpi_x.store(pending.dpi_x, Ordering::Relaxed);
         self.dpi_y.store(pending.dpi_y, Ordering::Relaxed);
         match pending.suggested_rect {
@@ -435,10 +436,10 @@ impl PendingDpiSlot {
                 self.rect_top.store(r.top, Ordering::Relaxed);
                 self.rect_right.store(r.right, Ordering::Relaxed);
                 self.rect_bottom.store(r.bottom, Ordering::Relaxed);
-                self.has_suggested_rect.store(true, Ordering::Release);
+                self.has_suggested_rect.store(true, Ordering::Relaxed);
             }
             None => {
-                self.has_suggested_rect.store(false, Ordering::Release);
+                self.has_suggested_rect.store(false, Ordering::Relaxed);
             }
         }
         self.dpi_dirty.store(true, Ordering::Release);
@@ -451,15 +452,21 @@ impl PendingDpiSlot {
         if !self.dpi_dirty.swap(false, Ordering::AcqRel) {
             return None;
         }
-        for _ in 0..16 {
+        let mut spins = 0u32;
+        loop {
             let s1 = self.dpi_seq.load(Ordering::Acquire);
             if (s1 & 1) != 0 {
-                std::hint::spin_loop();
+                spins = spins.saturating_add(1);
+                if spins <= 32 {
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::yield_now();
+                }
                 continue;
             }
             let dpi_x = self.dpi_x.load(Ordering::Relaxed);
             let dpi_y = self.dpi_y.load(Ordering::Relaxed);
-            let suggested_rect = if self.has_suggested_rect.load(Ordering::Acquire) {
+            let suggested_rect = if self.has_suggested_rect.load(Ordering::Relaxed) {
                 Some(RectPx::new(
                     self.rect_left.load(Ordering::Relaxed),
                     self.rect_top.load(Ordering::Relaxed),
@@ -469,7 +476,8 @@ impl PendingDpiSlot {
             } else {
                 None
             };
-            let s2 = self.dpi_seq.load(Ordering::Acquire);
+            std::sync::atomic::fence(Ordering::Acquire);
+            let s2 = self.dpi_seq.load(Ordering::Relaxed);
             if s1 == s2 {
                 return Some(PendingDpiReposition {
                     dpi_x,
@@ -477,21 +485,13 @@ impl PendingDpiSlot {
                     suggested_rect,
                 });
             }
-        }
-        Some(PendingDpiReposition {
-            dpi_x: self.dpi_x.load(Ordering::Relaxed),
-            dpi_y: self.dpi_y.load(Ordering::Relaxed),
-            suggested_rect: if self.has_suggested_rect.load(Ordering::Acquire) {
-                Some(RectPx::new(
-                    self.rect_left.load(Ordering::Relaxed),
-                    self.rect_top.load(Ordering::Relaxed),
-                    self.rect_right.load(Ordering::Relaxed),
-                    self.rect_bottom.load(Ordering::Relaxed),
-                ))
+            spins = spins.saturating_add(1);
+            if spins <= 32 {
+                std::hint::spin_loop();
             } else {
-                None
-            },
-        })
+                std::thread::yield_now();
+            }
+        }
     }
 
     /// Returns `true` if an unconsumed `WM_DPICHANGED` payload is waiting in this slot.
@@ -511,7 +511,8 @@ impl PendingDpiSlot {
             std::hint::spin_loop();
         }
         let s = self.geom_seq.load(Ordering::Relaxed);
-        self.geom_seq.store(s.wrapping_add(1), Ordering::Release);
+        self.geom_seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
         let already_dirty = self.geom_dirty.load(Ordering::Acquire);
         if !already_dirty {
             self.has_pos.store(false, Ordering::Relaxed);
@@ -520,12 +521,12 @@ impl PendingDpiSlot {
         if let Some((x, y)) = pos_px {
             self.pos_x.store(x, Ordering::Relaxed);
             self.pos_y.store(y, Ordering::Relaxed);
-            self.has_pos.store(true, Ordering::Release);
+            self.has_pos.store(true, Ordering::Relaxed);
         }
         if let Some((w, h)) = size_px {
             self.size_w.store(w, Ordering::Relaxed);
             self.size_h.store(h, Ordering::Relaxed);
-            self.has_size.store(true, Ordering::Release);
+            self.has_size.store(true, Ordering::Relaxed);
         }
         self.geom_dirty.store(true, Ordering::Release);
         self.geom_seq.store(s.wrapping_add(2), Ordering::Release);
@@ -537,13 +538,19 @@ impl PendingDpiSlot {
         if !self.geom_dirty.swap(false, Ordering::AcqRel) {
             return None;
         }
-        for _ in 0..16 {
+        let mut spins = 0u32;
+        loop {
             let s1 = self.geom_seq.load(Ordering::Acquire);
             if (s1 & 1) != 0 {
-                std::hint::spin_loop();
+                spins = spins.saturating_add(1);
+                if spins <= 32 {
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::yield_now();
+                }
                 continue;
             }
-            let pos_px = if self.has_pos.load(Ordering::Acquire) {
+            let pos_px = if self.has_pos.load(Ordering::Relaxed) {
                 Some((
                     self.pos_x.load(Ordering::Relaxed),
                     self.pos_y.load(Ordering::Relaxed),
@@ -551,7 +558,7 @@ impl PendingDpiSlot {
             } else {
                 None
             };
-            let size_px = if self.has_size.load(Ordering::Acquire) {
+            let size_px = if self.has_size.load(Ordering::Relaxed) {
                 Some((
                     self.size_w.load(Ordering::Relaxed),
                     self.size_h.load(Ordering::Relaxed),
@@ -559,29 +566,18 @@ impl PendingDpiSlot {
             } else {
                 None
             };
-            let s2 = self.geom_seq.load(Ordering::Acquire);
+            std::sync::atomic::fence(Ordering::Acquire);
+            let s2 = self.geom_seq.load(Ordering::Relaxed);
             if s1 == s2 {
                 return Some(PendingGeometryChange { pos_px, size_px });
             }
+            spins = spins.saturating_add(1);
+            if spins <= 32 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
         }
-        Some(PendingGeometryChange {
-            pos_px: if self.has_pos.load(Ordering::Acquire) {
-                Some((
-                    self.pos_x.load(Ordering::Relaxed),
-                    self.pos_y.load(Ordering::Relaxed),
-                ))
-            } else {
-                None
-            },
-            size_px: if self.has_size.load(Ordering::Acquire) {
-                Some((
-                    self.size_w.load(Ordering::Relaxed),
-                    self.size_h.load(Ordering::Relaxed),
-                ))
-            } else {
-                None
-            },
-        })
     }
 
     /// Returns `true` if an unconsumed geometry update is waiting in this slot.
@@ -624,17 +620,18 @@ impl AtomicOptionalRectPx {
             std::hint::spin_loop();
         }
         let s = self.seq.load(Ordering::Relaxed);
-        self.seq.store(s.wrapping_add(1), Ordering::Release);
+        self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
         match rect {
             Some(r) => {
                 self.left.store(r.left, Ordering::Relaxed);
                 self.top.store(r.top, Ordering::Relaxed);
                 self.right.store(r.right, Ordering::Relaxed);
                 self.bottom.store(r.bottom, Ordering::Relaxed);
-                self.valid.store(true, Ordering::Release);
+                self.valid.store(true, Ordering::Relaxed);
             }
             None => {
-                self.valid.store(false, Ordering::Release);
+                self.valid.store(false, Ordering::Relaxed);
             }
         }
         self.seq.store(s.wrapping_add(2), Ordering::Release);
@@ -643,13 +640,19 @@ impl AtomicOptionalRectPx {
 
     #[inline]
     pub(super) fn load(&self) -> Option<RectPx> {
-        for _ in 0..8 {
+        let mut spins = 0u32;
+        loop {
             let s1 = self.seq.load(Ordering::Acquire);
             if (s1 & 1) != 0 {
-                std::hint::spin_loop();
+                spins = spins.saturating_add(1);
+                if spins <= 32 {
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::yield_now();
+                }
                 continue;
             }
-            let rect = if self.valid.load(Ordering::Acquire) {
+            let rect = if self.valid.load(Ordering::Relaxed) {
                 Some(RectPx::new(
                     self.left.load(Ordering::Relaxed),
                     self.top.load(Ordering::Relaxed),
@@ -659,20 +662,17 @@ impl AtomicOptionalRectPx {
             } else {
                 None
             };
-            let s2 = self.seq.load(Ordering::Acquire);
+            std::sync::atomic::fence(Ordering::Acquire);
+            let s2 = self.seq.load(Ordering::Relaxed);
             if s1 == s2 {
                 return rect;
             }
-        }
-        if self.valid.load(Ordering::Acquire) {
-            Some(RectPx::new(
-                self.left.load(Ordering::Relaxed),
-                self.top.load(Ordering::Relaxed),
-                self.right.load(Ordering::Relaxed),
-                self.bottom.load(Ordering::Relaxed),
-            ))
-        } else {
-            None
+            spins = spins.saturating_add(1);
+            if spins <= 32 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
         }
     }
 }
@@ -755,6 +755,68 @@ pub(super) fn normalize_client_rect_for_hwnd(hwnd: HWND, rect: RectPx) -> RectPx
         shifted
     } else {
         rect
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn pending_dpi_slot_and_atomic_rect_seqlock_never_yield_torn_snapshots() {
+        let slot = Arc::new(PendingDpiSlot::new());
+        let rect_slot = Arc::new(AtomicOptionalRectPx::new());
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let writer_slot = Arc::clone(&slot);
+        let writer_rect = Arc::clone(&rect_slot);
+        let writer_stop = Arc::clone(&stop);
+        let writer = std::thread::spawn(move || {
+            for i in 1..=20_000_i32 {
+                let dpi = if i % 2 == 0 { 96_u32 } else { 144_u32 };
+                let r = RectPx::new(i, i + 10, i + 200, i + 300);
+                writer_slot.record_dpi_change(PendingDpiReposition {
+                    dpi_x: dpi,
+                    dpi_y: dpi,
+                    suggested_rect: Some(r),
+                });
+                writer_slot.record_geometry_change(Some((i, i * 2)), Some((i + 50, i + 80)));
+                writer_rect.store(Some(r));
+            }
+            writer_stop.store(true, Ordering::Release);
+        });
+
+        let mut observed_dpi = 0usize;
+        let mut observed_rect = 0usize;
+        while !stop.load(Ordering::Acquire) || observed_dpi == 0 {
+            if let Some(snap) = slot.take_pending_dpi_change() {
+                assert_eq!(snap.dpi_x, snap.dpi_y);
+                assert!(snap.dpi_x == 96 || snap.dpi_x == 144);
+                let rc = snap.suggested_rect.expect("rect present");
+                assert_eq!(rc.top - rc.left, 10);
+                assert_eq!(rc.right - rc.left, 200);
+                assert_eq!(rc.bottom - rc.left, 300);
+                let expected_dpi = if rc.left % 2 == 0 { 96 } else { 144 };
+                assert_eq!(snap.dpi_x, expected_dpi, "torn DPI vs rect snapshot");
+                observed_dpi += 1;
+            }
+            if let Some(geom) = slot.take_pending_geometry_change()
+                && let (Some((px, py)), Some((sx, sy))) = (geom.pos_px, geom.size_px)
+            {
+                assert_eq!(py, px * 2);
+                assert_eq!(sy - sx, 30);
+            }
+            if let Some(rc) = rect_slot.load() {
+                assert_eq!(rc.top - rc.left, 10);
+                assert_eq!(rc.right - rc.left, 200);
+                assert_eq!(rc.bottom - rc.left, 300);
+                observed_rect += 1;
+            }
+        }
+        writer.join().expect("writer thread");
+        assert!(observed_dpi > 0 && observed_rect > 0);
     }
 }
 

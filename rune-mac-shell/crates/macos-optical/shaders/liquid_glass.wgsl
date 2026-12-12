@@ -162,7 +162,10 @@ fn set_sat(c_in: vec3<f32>, s: f32) -> vec3<f32> {
     if (span <= 1e-6) {
         return vec3<f32>(0.0);
     }
-    return (c_in - vec3<f32>(mn)) * (s / span);
+    // Attenuate W3C saturation boost on near-neutral pixels (`1/255 ≈ 0.0039`) so 1-LSB dark-gray
+    // quantization deltas never explode 255x into royal-blue/purple chroma noise.
+    let eff_s = mix(span, s, smoothstep(0.004, 0.06, span));
+    return (c_in - vec3<f32>(mn)) * (eff_s / span);
 }
 
 fn blend_overlay_ch(b: f32, s: f32) -> f32 {
@@ -415,11 +418,10 @@ fn glass_sdf(p_screen: vec2<f32>) -> f32 {
         let tip_r = 2.5 * s;
         let neck_k = 5.0 * s;
 
-        // Safe edge inset enforced directly against laid-out `half` so Start/End NEVER intrude into
-        // `[0, corner_r * 1.25]` even when body height is dynamically auto-sized (HUG).
+        // Safe edge inset enforced directly against laid-out `half` so Start/End blend smoothly
+        // into the `r = 20pt` continuous corner (`33pt` tip inset) without crowding toward center.
         let edge_half = select(half.x, half.y, edge >= 2u);
-        let tangent_reach = corner_r * 1.25;
-        let min_edge_inset = tangent_reach + arrow_w * 0.5 + neck_k + 2.0 * s;
+        let min_edge_inset = corner_r + arrow_w * 0.5 + 2.0 * s;
         let safe_inset = min(min_edge_inset, edge_half);
         let max_off = max(edge_half - safe_inset, 0.0);
         let raw_off = u.stroke_cartouche.w * s;
@@ -555,10 +557,11 @@ fn phys_eval_surface_profile(mode: u32, u_in: f32, lip_mix: f32) -> vec2<f32> {
         default: { // Lip (4u)
             let sq = phys_eval_convex_squircle(t);
             let sd = phys_smootherstep_deriv(t);
-            let k = 0.40 * lip_mix;
+            let k = 0.12 * lip_mix;
             let g = 1.0 - k * sd.x;
             let dg = -k * sd.y;
-            return vec2<f32>(sq.x * g, sq.y * g + sq.x * dg);
+            let dz_lip = max(sq.y * g + sq.x * dg, -0.04);
+            return vec2<f32>(sq.x * g, dz_lip);
         }
     }
 }
@@ -569,7 +572,9 @@ fn phys_eval_snell_shift(n_out: vec2<f32>, z: f32, dz_du: f32, bezel_px: f32, th
     let i_vec = vec3<f32>(0.0, 0.0, -1.0);
     let eta = 1.0 / max(ch_ior, 1.0);
     let r_vec = refract(i_vec, n_3d, eta);
-    let z_h = thick_px * z;
+    // Preserve finite base slab optical path near the outer rim (`z -> 0`) so overhanging lenses
+    // (`MacSwitch` / `MacSlider`) pull underlying track colors cleanly out to ~1.5px of the bezel.
+    let z_h = thick_px * (0.78 + 0.36 * z);
     return (r_vec.xy / max(-r_vec.z, 1e-4)) * z_h;
 }
 
@@ -659,13 +664,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let default_matte = select(vec3<f32>(0.96, 0.96, 0.97), vec3<f32>(0.16, 0.16, 0.18), dark_mode);
         var matte = select(default_matte, u.base_fill0_rgba.rgb, u.base_fill0_rgba.a >= 0.95);
         let matte_a = max(u.base_fill0_rgba.a, 0.96);
-        let sw = max(u.stroke_cartouche.x, select(1.0, 1.5, high_contrast)) * s;
-        let ring = smooth_inner_ring(d, sw);
-        let matte_luma = dot(matte, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let light_surface = matte_luma > 0.65;
-        let rim_col = select(vec3<f32>(1.0), vec3<f32>(0.0), light_surface);
-        let rim_a = select(select(0.28, 0.18, light_surface), select(0.72, 0.55, light_surface), high_contrast);
-        matte = mix(matte, rim_col, rim_a * ring);
+        if (u.stroke_cartouche.y > 0.0) {
+            let sw = max(u.stroke_cartouche.x, select(1.0, 1.5, high_contrast)) * s;
+            let ring = smooth_inner_ring(d, sw);
+            let matte_luma = dot(matte, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let light_surface = matte_luma > 0.65;
+            let rim_col = select(vec3<f32>(1.0), vec3<f32>(0.0), light_surface);
+            let rim_a = select(select(0.28, 0.18, light_surface), select(0.72, 0.55, light_surface), high_contrast)
+                * clamp(u.stroke_cartouche.y, 0.0, 1.0);
+            matte = mix(matte, rim_col, rim_a * ring);
+        }
         let out_rgb = select(to_lin3(matte), matte, u.viewport_flags.z > 0.5);
         let a = matte_a * cov;
         return vec4<f32>(out_rgb * a * clip_a, (a + hollow_a) * clip_a);
@@ -855,7 +863,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let blur_b = sample_backdrop_srgba(p_b, true);
         let sharp_col = vec4<f32>(sharp_r.r, sharp_g.g, sharp_b.b, sharp_g.a);
         let blur_col = vec4<f32>(blur_r.r, blur_g.g, blur_b.b, blur_g.a);
-        let blur_mix = mix(1.0 - 0.72 * clamp(refr, 0.0, 1.0), 1.0, smoothstep(0.0, 0.80, u_bevel));
+        let blur_mix = mix(1.0 - 0.68 * clamp(refr, 0.0, 1.0), 1.0, smoothstep(0.0, 0.45, u_bevel));
         glass = mix(sharp_col, blur_col, blur_mix);
     } else {
         let bd_r = sample_backdrop_srgba(p_r, false);

@@ -11,7 +11,7 @@ use shell_ui::widget_renderer::{
 };
 use shell_ui::i18n::build_widget_card_context_menu;
 use shell_ui::{
-    MENUBAR_HEIGHT_DIP, PopoverContent, StackEditorAction, StackEditorEntryView, StackEditorState,
+    PopoverContent, StackEditorAction, StackEditorEntryView, StackEditorState,
     UiLocale, WIDGET_GALLERY_WIDTH_DIP, WidgetGalleryMode, WidgetGallerySizeFilter,
     WidgetGalleryState, stack_editor_size_dip,
 };
@@ -19,10 +19,7 @@ use shell_widget_ir::{
     WidgetAppearancePolicy, WidgetDevAction, WidgetDevSnapshot, WidgetRenderMode, WidgetSize,
     WidgetTree,
 };
-use shell_widgets::{
-    SandboxEvalRequest, WidgetCommand, WidgetMountSpec, builtin_widgets, compile_widget_source,
-    eval_widget_sandboxed, find_builtin_source,
-};
+use shell_widgets::{WidgetCommand, WidgetMountSpec};
 use shell_win32::{open_path_safely, open_settings_uri, open_task_manager};
 
 use crate::popovers::{ActivePopoverSource, PopoverController};
@@ -33,10 +30,15 @@ use super::dev_mode::build_widget_inspector_content;
 use super::layout_store::{
     PersistedWidgetCard, PersistedWidgetItem, ensure_builtin_scripts_seeded, script_path_for,
 };
+use super::popover_routing::{
+    resolve_effective_trigger_monitor_id, show_popover_content_on_monitor,
+};
+use super::smart_stack::{collect_cached_builtin_templates, evaluate_cached_preview_tree};
 
 impl DesktopWidgetsController {
     /// Updates active visible page of Smart Stack `card_id`.
     pub fn select_stack_page(&mut self, card_id: u64, page_idx: usize) {
+        self.record_manual_stack_selection(card_id);
         if let Some(pcard) = self.layout.cards.iter_mut().find(|c| c.card_id == card_id)
             && !pcard.entries.is_empty()
         {
@@ -127,7 +129,9 @@ impl DesktopWidgetsController {
                     });
             }
         } else if let Some((sx, sy)) = drop_screen_px {
-            let placement = self.compute_external_drop_target(sx, sy, size, None);
+            let target = self.monitor_target_at_screen_px(sx, sy, runtime);
+            self.last_active_widget_monitor_id = target.monitor_id;
+            let placement = self.compute_external_drop_target_on_monitor(&target, sx, sy, size, None);
             if let Some(target_id) = placement.merge_target_card_id
                 && let Some(dst) = self.layout.cards.iter_mut().find(|c| c.card_id == target_id)
             {
@@ -146,6 +150,7 @@ impl DesktopWidgetsController {
                     x_dip: placement.snapped_x,
                     y_dip: placement.snapped_y,
                     size,
+                    monitor_key: target.monitor_key,
                     mode_override: None,
                     smart_rotate_enabled: false,
                     active_index: 0,
@@ -159,8 +164,10 @@ impl DesktopWidgetsController {
             }
             self.layout.show_desktop_widgets = true;
         } else {
+            let target = self.monitor_target_for_id(Some(self.last_active_widget_monitor_id));
+            let displays = self.active_displays();
             let occupied: Vec<CardRectDip> = self
-                .cards
+                .cards_for_monitor(target.monitor_id, &displays)
                 .iter()
                 .map(|c| {
                     let (w, h) = c.size.dimensions_dip();
@@ -172,14 +179,20 @@ impl DesktopWidgetsController {
                     }
                 })
                 .collect();
-            let (nx, ny) =
-                resolve_non_overlapping_position(24.0, 44.0, size, &occupied, self.work_area_dip);
+            let (nx, ny) = resolve_non_overlapping_position(
+                24.0,
+                44.0,
+                size,
+                &occupied,
+                target.work_area_dip,
+            );
             let card_id = self.alloc_id();
             self.layout.cards.push(PersistedWidgetCard {
                 card_id,
                 x_dip: nx,
                 y_dip: ny,
                 size,
+                monitor_key: target.monitor_key,
                 mode_override: None,
                 smart_rotate_enabled: false,
                 active_index: 0,
@@ -249,6 +262,9 @@ impl DesktopWidgetsController {
         else {
             return false;
         };
+        let src_mon_id = self
+            .card_monitor_id(card_id)
+            .unwrap_or(self.primary_monitor_id);
         let (item, src_size, src_x, src_y, remaining) = {
             let src = &mut self.layout.cards[src_pos];
             let Some(item_pos) = src.entries.iter().position(|e| e.instance_id == instance_id) else {
@@ -260,7 +276,14 @@ impl DesktopWidgetsController {
         };
 
         if let Some((sx, sy)) = drop_screen_px {
-            let place = self.compute_external_drop_target(sx, sy, src_size, Some(card_id));
+            let target = self.monitor_target_at_screen_px(sx, sy, runtime);
+            let place = self.compute_external_drop_target_on_monitor(
+                &target,
+                sx,
+                sy,
+                src_size,
+                Some(card_id),
+            );
             if let Some(target_id) = place.merge_target_card_id
                 && let Some(dst) = self.layout.cards.iter_mut().find(|c| c.card_id == target_id)
             {
@@ -274,6 +297,7 @@ impl DesktopWidgetsController {
                     x_dip: place.snapped_x,
                     y_dip: place.snapped_y,
                     size: src_size,
+                    monitor_key: target.monitor_key,
                     mode_override: None,
                     smart_rotate_enabled: false,
                     active_index: 0,
@@ -281,9 +305,10 @@ impl DesktopWidgetsController {
                 });
             }
         } else {
+            let target = self.monitor_target_for_id(Some(src_mon_id));
+            let displays = self.active_displays();
             let occupied: Vec<CardRectDip> = self
-                .layout
-                .cards
+                .cards_for_monitor(target.monitor_id, &displays)
                 .iter()
                 .map(|c| {
                     let (w, h) = c.size.dimensions_dip();
@@ -301,7 +326,7 @@ impl DesktopWidgetsController {
                 src_y,
                 src_size,
                 &occupied,
-                self.work_area_dip,
+                target.work_area_dip,
             );
             let new_card_id = self.alloc_id();
             self.layout.cards.push(PersistedWidgetCard {
@@ -309,6 +334,7 @@ impl DesktopWidgetsController {
                 x_dip: nx,
                 y_dip: ny,
                 size: src_size,
+                monitor_key: target.monitor_key,
                 mode_override: None,
                 smart_rotate_enabled: false,
                 active_index: 0,
@@ -337,6 +363,7 @@ impl DesktopWidgetsController {
                 }
             }
             StackEditorAction::SelectActive { card_id, index } => {
+                self.record_manual_stack_selection(card_id);
                 if let Some(c) = self.layout.cards.iter_mut().find(|c| c.card_id == card_id)
                     && !c.entries.is_empty()
                 {
@@ -348,10 +375,29 @@ impl DesktopWidgetsController {
                 instance_id,
                 enabled,
             } => {
-                if let Some(c) = self.layout.cards.iter_mut().find(|c| c.card_id == card_id)
-                    && let Some(e) = c.entries.iter_mut().find(|e| e.instance_id == instance_id)
-                {
-                    e.enabled = enabled;
+                if let Some(c) = self.layout.cards.iter_mut().find(|c| c.card_id == card_id) {
+                    let other_enabled = c
+                        .entries
+                        .iter()
+                        .any(|e| e.instance_id != instance_id && e.enabled);
+                    if (enabled || other_enabled)
+                        && let Some(e) = c.entries.iter_mut().find(|e| e.instance_id == instance_id)
+                    {
+                        e.enabled = enabled;
+                    }
+                    if !c.entries.is_empty() {
+                        let cur = c.active_index % c.entries.len();
+                        if !c.entries[cur].enabled
+                            && let Some(next_idx) = c
+                                .entries
+                                .iter()
+                                .enumerate()
+                                .find_map(|(i, e)| (i > cur && e.enabled).then_some(i))
+                                .or_else(|| c.entries.iter().position(|e| e.enabled))
+                        {
+                            c.active_index = next_idx;
+                        }
+                    }
                 }
             }
             StackEditorAction::RemoveEntry {
@@ -470,7 +516,11 @@ impl DesktopWidgetsController {
                 instance_id,
                 rect_dip,
             } => {
-                if let Some(h) = &self.app_handle {
+                let mon_id = self.instance_monitor_id(instance_id);
+                let target_handle = mon_id
+                    .and_then(|id| self.secondary_surfaces.get(&id).map(|s| s.app_handle.clone()))
+                    .or_else(|| self.app_handle.clone());
+                if let Some(h) = target_handle {
                     h.update(move |st, _| {
                         st.trigger_flash(instance_id, rect_dip);
                     });
@@ -480,51 +530,9 @@ impl DesktopWidgetsController {
         self.sync_runtime_summary(runtime);
     }
 
-    /// Collects available built-in widget templates localized for `locale`.
+    /// Collects available built-in widget templates localized for `locale` from the precompiled cache.
     pub fn collect_templates(&self, locale: UiLocale) -> Vec<WidgetGalleryTemplate> {
-        let loc_tag = locale.code();
-        builtin_widgets()
-            .iter()
-            .map(|spec| {
-                if let Ok(compiled) =
-                    compile_widget_source(spec.filename, spec.id, spec.source, false, None)
-                {
-                    let supported = if compiled.manifest.supported_sizes.is_empty() {
-                        vec![spec.default_size]
-                    } else {
-                        compiled.manifest.supported_sizes.clone()
-                    };
-                    let default_sz = supported.first().copied().unwrap_or(spec.default_size);
-                    let (display_name, description) =
-                        match shell_widgets::localize_builtin_widget_meta(spec.id, loc_tag) {
-                            Some((n, d)) => (n.to_string(), d.to_string()),
-                            None => (
-                                compiled.manifest.name.clone(),
-                                compiled.manifest.description.clone(),
-                            ),
-                        };
-                    WidgetGalleryTemplate {
-                        widget_id: spec.id.to_string(),
-                        display_name,
-                        description,
-                        category: compiled.manifest.category,
-                        supported_sizes: supported,
-                        default_size: default_sz,
-                        builtin: true,
-                    }
-                } else {
-                    WidgetGalleryTemplate {
-                        widget_id: spec.id.to_string(),
-                        display_name: spec.id.to_string(),
-                        description: String::new(),
-                        category: shell_widget_ir::WidgetCategory::Utilities,
-                        supported_sizes: vec![spec.default_size],
-                        default_size: spec.default_size,
-                        builtin: true,
-                    }
-                }
-            })
-            .collect()
+        collect_cached_builtin_templates(locale)
     }
 
     /// Evaluates a live preview tree synchronously for Widget Gallery / drag preview.
@@ -534,37 +542,16 @@ impl DesktopWidgetsController {
         size: WidgetSize,
         locale: UiLocale,
     ) -> Option<WidgetTree> {
-        Self::evaluate_preview_tree_standalone(widget_id, size, locale)
+        evaluate_cached_preview_tree(widget_id, size, locale)
     }
 
-    /// Evaluates a built-in widget script synchronously without holding controller locks.
+    /// Evaluates a built-in widget script synchronously against precompiled bytecode without holding controller locks.
     pub fn evaluate_preview_tree_standalone(
         widget_id: &str,
         size: WidgetSize,
         locale: UiLocale,
     ) -> Option<WidgetTree> {
-        let src = find_builtin_source(widget_id)?;
-        let log_buf = shell_widgets::HostLogBuffer::new(false);
-        let compiled =
-            compile_widget_source(widget_id, widget_id, src, false, Some(&log_buf)).ok()?;
-        let kv = Arc::new(shell_widgets::WidgetKvStore::in_memory());
-        let net = Arc::new(shell_widgets::SwrNetService::new_headless());
-        let tel = Arc::new(super::window_wire::sample_scene_telemetry_for_locale(locale));
-        eval_widget_sandboxed(SandboxEvalRequest {
-            compiled: &compiled,
-            instance_id: 99_999,
-            generation: 1,
-            size,
-            dev_mode: false,
-            stress_once: None,
-            telemetry: tel,
-            settings: Arc::new(BTreeMap::new()),
-            kv_store: kv,
-            net_service: net,
-            logs: log_buf,
-            action_slot: None,
-        })
-        .tree
+        evaluate_cached_preview_tree(widget_id, size, locale)
     }
 
     /// Builds [`WidgetGalleryState`] for [`PopoverContent::WidgetGallery`].
@@ -683,19 +670,35 @@ impl DesktopWidgetsController {
     }
 
     /// Handles `"widgets:*"` MenuBar & gallery commands, returning `true` if handled.
+    #[allow(dead_code)]
     pub fn handle_widgets_menu_action(
         &mut self,
         action_id: &str,
         runtime: &Arc<ShellRuntime>,
         popovers: &Arc<Mutex<PopoverController>>,
     ) -> bool {
+        self.handle_widgets_menu_action_on_monitor(action_id, None, runtime, popovers)
+    }
+
+    /// Handles `"widgets:*"` MenuBar & gallery commands on `trigger_monitor_id`.
+    pub fn handle_widgets_menu_action_on_monitor(
+        &mut self,
+        action_id: &str,
+        trigger_monitor_id: Option<isize>,
+        runtime: &Arc<ShellRuntime>,
+        popovers: &Arc<Mutex<PopoverController>>,
+    ) -> bool {
+        let mon_id = resolve_effective_trigger_monitor_id(trigger_monitor_id, runtime, popovers);
         match action_id {
             "widgets:gallery" => {
+                let target = self.monitor_target_for_id(mon_id);
+                self.last_active_widget_monitor_id = target.monitor_id;
                 let content = PopoverContent::WidgetGallery(self.build_gallery_state(runtime.locale()));
-                let anchor = self.centered_anchor_for(WIDGET_GALLERY_WIDTH_DIP);
-                show_popover_content_safe(
+                let anchor = self.centered_anchor_for_monitor(mon_id, WIDGET_GALLERY_WIDTH_DIP);
+                show_popover_content_on_monitor(
                     ActivePopoverSource::WidgetGallery,
                     anchor,
+                    mon_id,
                     content,
                     runtime,
                     popovers,
@@ -751,7 +754,12 @@ impl DesktopWidgetsController {
                 let widget_id = action_id.strip_prefix("widgets:nc_tap:").unwrap_or("");
                 match widget_id {
                     "weather_air" => {
-                        self.open_accessory_settings("weather_air", runtime, popovers);
+                        self.open_accessory_settings_on_monitor(
+                            "weather_air",
+                            mon_id,
+                            runtime,
+                            popovers,
+                        );
                     }
                     "batteries_devices" => {
                         if let Ok(mut p) = popovers.lock() {
@@ -778,8 +786,9 @@ impl DesktopWidgetsController {
                         });
                     }
                     _ => {
-                        return self.handle_widgets_menu_action(
+                        return self.handle_widgets_menu_action_on_monitor(
                             "widgets:gallery",
+                            mon_id,
                             runtime,
                             popovers,
                         );
@@ -792,9 +801,21 @@ impl DesktopWidgetsController {
     }
 
     /// Handles `"wcard:<card_id>:<cmd>"` desktop card context menu actions.
+    #[allow(dead_code)]
     pub fn handle_card_menu_action(
         &mut self,
         action_id: &str,
+        runtime: &Arc<ShellRuntime>,
+        popovers: &Arc<Mutex<PopoverController>>,
+    ) -> bool {
+        self.handle_card_menu_action_on_monitor(action_id, None, runtime, popovers)
+    }
+
+    /// Handles `"wcard:<card_id>:<cmd>"` desktop card context menu actions on `trigger_monitor_id`.
+    pub fn handle_card_menu_action_on_monitor(
+        &mut self,
+        action_id: &str,
+        trigger_monitor_id: Option<isize>,
         runtime: &Arc<ShellRuntime>,
         popovers: &Arc<Mutex<PopoverController>>,
     ) -> bool {
@@ -805,18 +826,22 @@ impl DesktopWidgetsController {
         let Some(card_id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
             return false;
         };
+        let card_mon = self
+            .card_monitor_id(card_id)
+            .or_else(|| resolve_effective_trigger_monitor_id(trigger_monitor_id, runtime, popovers));
         let cmd = parts.next().unwrap_or("");
         match cmd {
             "edit_settings" => {
-                self.open_widget_settings_for_card(card_id, runtime, popovers);
+                self.open_widget_settings_for_card_on_monitor(card_id, card_mon, runtime, popovers);
                 true
             }
             "edit_stack" => {
                 if let Some(ed) = self.build_stack_editor_state(card_id, runtime.locale()) {
-                    let anchor = self.centered_anchor_for(stack_editor_size_dip(&ed).0);
-                    show_popover_content_safe(
+                    let anchor = self.centered_anchor_for_monitor(card_mon, stack_editor_size_dip(&ed).0);
+                    show_popover_content_on_monitor(
                         ActivePopoverSource::WidgetStackEditor(card_id),
                         anchor,
+                        card_mon,
                         PopoverContent::StackEditor(ed),
                         runtime,
                         popovers,
@@ -855,10 +880,11 @@ impl DesktopWidgetsController {
                 if let Some(id) = inst_id
                     && let Some(snap) = self.dev_snapshot_for(id)
                 {
-                    let anchor = self.centered_anchor_for(440.0);
-                    show_popover_content_safe(
+                    let anchor = self.centered_anchor_for_monitor(card_mon, 440.0);
+                    show_popover_content_on_monitor(
                         ActivePopoverSource::WidgetInspector(id),
                         anchor,
+                        card_mon,
                         build_widget_inspector_content(snap, self.wireframe_on, runtime.locale()),
                         runtime,
                         popovers,
@@ -898,15 +924,13 @@ impl DesktopWidgetsController {
         }
     }
 
+    #[allow(dead_code)]
     pub fn centered_anchor_for(&self, panel_w: f32) -> PopoverAnchor {
-        let cx = ((self.work_area_dip[2] - panel_w) * 0.5).max(16.0);
-        PopoverAnchor::BelowMenuBar {
-            anchor_x_dip: cx,
-            menubar_height_dip: MENUBAR_HEIGHT_DIP + 24.0,
-        }
+        self.centered_anchor_for_monitor(None, panel_w)
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn show_popover_content_safe(
     source: ActivePopoverSource,
     anchor: PopoverAnchor,
@@ -914,7 +938,5 @@ pub(crate) fn show_popover_content_safe(
     runtime: &Arc<ShellRuntime>,
     popovers: &Arc<Mutex<PopoverController>>,
 ) {
-    if let Ok(mut pop) = popovers.try_lock() {
-        pop.open_or_toggle_on_monitor(source, anchor, None, content, runtime, popovers);
-    }
+    show_popover_content_on_monitor(source, anchor, None, content, runtime, popovers);
 }

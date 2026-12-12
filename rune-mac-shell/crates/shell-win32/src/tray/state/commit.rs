@@ -722,6 +722,31 @@ impl TrayState {
         Some(list)
     }
 
+    /// Advances `tray_tap` visual timers & pending local/blink overrides in O(K) memory without
+    /// running `ToolbarWindow32` cross-process memory scans; commits only when state changed.
+    pub(in crate::tray) fn tick_tap_visual_timers_and_commit(
+        &mut self,
+        now_ms: u64,
+    ) -> Option<Vec<TrayIconEntry>> {
+        let mut dirty = self.absorb_pending_local_override();
+        dirty |= self.absorb_pending_blink_clears();
+        dirty |= self.advance_proxy_visual_timers(now_ms);
+        if !dirty {
+            return None;
+        }
+        let empty_keys = HashSet::new();
+        let mut merged_rows = self.merge_all_source_rows(&empty_keys);
+        self.sync_proxy_identities(&merged_rows);
+        merged_rows.retain(|(e, _, _)| e.is_visible);
+        let mut seen_ids = HashSet::with_capacity(merged_rows.len());
+        merged_rows.retain(|(e, _, _)| seen_ids.insert(e.id.clone()));
+        merged_rows.sort_by_key(|(entry, ui_ord, _)| {
+            (entry.is_promoted, ui_ord.unwrap_or(usize::MAX))
+        });
+        let list: Vec<TrayIconEntry> = merged_rows.into_iter().map(|(e, _, _)| e).collect();
+        self.commit_snapshot_if_changed(list)
+    }
+
     pub(in crate::tray) fn rebuild_and_commit(
         &mut self,
         toolbar_only_mode: bool,
@@ -731,30 +756,40 @@ impl TrayState {
         let _ = self.absorb_pending_local_override();
         let _ = self.absorb_pending_blink_clears();
         let now_ms = monotonic_ms_now();
-        let toolbar_poll = self.toolbar_scanner.poll_live(now_ms);
-        for entry in &toolbar_poll.entries {
-            if entry.callback_message != 0 {
-                record_verified_tray_callback(
-                    &entry.id,
-                    entry.hwnd,
-                    entry.uid,
-                    entry.callback_message,
-                    entry.version,
-                    true,
-                );
-            }
-        }
+        let toolbar_updated_keys: HashSet<TrayRuntimeKey> =
+            if !self.tap_active || toolbar_only_mode {
+                let toolbar_poll = self.toolbar_scanner.poll_live(now_ms);
+                for entry in &toolbar_poll.entries {
+                    if entry.callback_message != 0 {
+                        record_verified_tray_callback(
+                            &entry.id,
+                            entry.hwnd,
+                            entry.uid,
+                            entry.callback_message,
+                            entry.version,
+                            true,
+                        );
+                    }
+                }
+                let keys: HashSet<TrayRuntimeKey> = toolbar_poll
+                    .changed_revisions
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .chain(toolbar_poll.blinking_changes.iter().map(|(k, _)| *k))
+                    .collect();
+                let explorer_reachable = find_explorer_primary_tray_hwnd().is_some();
+                self.prune_dead_source_records(explorer_reachable);
+                self.sync_toolbar_com_items(toolbar_only_mode, toolbar_poll);
+                keys
+            } else {
+                let explorer_reachable = find_explorer_primary_tray_hwnd().is_some();
+                self.prune_dead_source_records(explorer_reachable);
+                HashSet::new()
+            };
 
         // Advance `1200 ms` Ghost Hold expiration & `2.2 s` blink idle auto-clear for Win11
         // `Shell_TrayWnd` proxy items on every `120 ms` tick.
-        self.advance_proxy_visual_timers(now_ms);
-
-        let toolbar_updated_keys: HashSet<TrayRuntimeKey> = toolbar_poll
-            .changed_revisions
-            .iter()
-            .map(|(k, _)| *k)
-            .chain(toolbar_poll.blinking_changes.iter().map(|(k, _)| *k))
-            .collect();
+        let _ = self.advance_proxy_visual_timers(now_ms);
 
         let mut check_explorer_rects = false;
         let mut check_explorer_uia_only = false;
@@ -768,8 +803,6 @@ impl TrayState {
 
         let explorer_reachable = find_explorer_primary_tray_hwnd().is_some();
         self.update_proxy_explorer_sync_ticks(explorer_reachable, check_explorer_rects);
-        self.prune_dead_source_records(explorer_reachable);
-        self.sync_toolbar_com_items(toolbar_only_mode, toolbar_poll);
 
         // Always prune tombstones for destroyed `!IsWindow` HWNDs on every commit so transient
         // tray helper windows never accumulate in `deleted_identities`.

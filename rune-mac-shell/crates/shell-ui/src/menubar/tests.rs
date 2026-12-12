@@ -543,7 +543,7 @@ fn menubar_macos27_capsule_height_zero_gap_and_clock_8pt_separation() {
         .0;
     assert!(
         (win_rect[3] - MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP).abs() < 0.1,
-        "selection capsule height must be 25.0 DIP, got {}",
+        "selection capsule height must match MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP, got {}",
         win_rect[3]
     );
     assert!(

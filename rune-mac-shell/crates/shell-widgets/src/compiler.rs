@@ -81,7 +81,9 @@ pub fn compile_widget_source(
 
     let manifest = eval_manifest(&unit, &runtime, fallback_id, log_buf)
         .map_err(|msg| vec![fallback_compile_err(script_name, source_text, msg)])?;
-    let has_on_action = source_text.contains("fn on_action");
+    let has_on_action = Vm::new(Arc::clone(&runtime), Arc::clone(&unit))
+        .lookup_function(["on_action"])
+        .is_ok();
 
     Ok(CompiledWidget {
         script_name: script_name.to_string(),
@@ -117,7 +119,8 @@ fn build_sandbox_context(
         ctx.install(capture_io::module(cap).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     }
-    install_log_and_noop_io_modules(&mut ctx, log_buf, dev_mode).map_err(|e| e.to_string())?;
+    install_log_and_noop_io_modules(&mut ctx, exec_slot.clone(), log_buf, dev_mode)
+        .map_err(|e| e.to_string())?;
     install_telemetry_modules(&mut ctx, exec_slot.clone()).map_err(|e| e.to_string())?;
     install_action_modules(&mut ctx, exec_slot.clone()).map_err(|e| e.to_string())?;
     install_clipboard_module(&mut ctx, exec_slot.clone()).map_err(|e| e.to_string())?;

@@ -61,6 +61,7 @@ pub struct AppsLauncherState {
     pub(super) scrollbar_thumb_fill: Live<Color>,
     pub(super) scrollbar_track_fill: Live<Color>,
     pub(super) scrollbar_opacity: Live<f32>,
+    pub(super) visible_row_range: (usize, usize),
 }
 
 impl Default for AppsLauncherState {
@@ -107,6 +108,7 @@ impl AppsLauncherState {
             scrollbar_thumb_fill: Live::new(scrollbar_thumb_color(true, false, false)),
             scrollbar_track_fill: Live::new(Color::TRANSPARENT),
             scrollbar_opacity: Live::new(0.0),
+            visible_row_range: (0, 6),
         }
     }
 
@@ -166,14 +168,20 @@ impl AppsLauncherState {
     }
 
     /// Replaces the full application catalog snapshot (from `SpotlightIndexer::list_apps_snapshot`).
-    pub fn set_all_apps(&mut self, apps: Vec<AppsLauncherItem>) {
+    pub fn set_all_apps(&mut self, mut apps: Vec<AppsLauncherItem>) {
+        for item in &mut apps {
+            item.rebuild_search_blob();
+        }
         self.all_apps = apps;
         self.clamp_selection_and_scroll();
     }
 
     /// Replaces the externally ranked filtered application list (from `SpotlightIndexer::search_apps_localized`)
     /// and switches [`Self::external_filtering`] to `true`.
-    pub fn set_filtered_apps(&mut self, apps: Vec<AppsLauncherItem>) {
+    pub fn set_filtered_apps(&mut self, mut apps: Vec<AppsLauncherItem>) {
+        for item in &mut apps {
+            item.rebuild_search_blob();
+        }
         self.external_filtering = true;
         self.filtered_apps = Some(apps);
         self.clamp_selection_and_scroll();
@@ -306,6 +314,7 @@ impl AppsLauncherState {
 
     pub(super) fn reset_scroll_tracking(&mut self) {
         self.scroll_offset_y = 0.0;
+        self.visible_row_range = (0, 6);
         self.keyboard_nav_active = false;
         self.scrollbar_hovered.store(false, Ordering::Relaxed);
         self.scrollbar_dragging.store(false, Ordering::Relaxed);
@@ -469,10 +478,7 @@ impl AppsLauncherState {
             .iter()
             .filter(|item| {
                 if !q.is_empty() {
-                    item.title.to_ascii_lowercase().contains(&q)
-                        || item.subtitle.to_ascii_lowercase().contains(&q)
-                        || item.id.to_ascii_lowercase().contains(&q)
-                        || item.search_keywords.to_ascii_lowercase().contains(&q)
+                    item.matches_lowercase_query(&q)
                 } else {
                     self.selected_category == AppsLauncherCategory::All
                         || item.category == self.selected_category
@@ -498,13 +504,66 @@ impl AppsLauncherState {
 
     /// Total logical content height (DIPs) of the visible multi-column application grid.
     pub fn grid_content_height_dip(&self) -> f32 {
-        let count = self.visible_apps().len();
+        let count = self.visible_apps_count();
         if count == 0 {
             return 0.0;
         }
         let rows = count.div_ceil(APPS_LAUNCHER_GRID_COLUMNS);
         (rows as f32) * APPS_LAUNCHER_TILE_HEIGHT_DIP
             + (rows.saturating_sub(1) as f32) * APPS_LAUNCHER_TILE_GAP_DIP
+    }
+
+    #[inline]
+    pub(super) fn visible_apps_count(&self) -> usize {
+        if self.external_filtering
+            && let Some(ref filtered) = self.filtered_apps
+        {
+            return filtered.len();
+        }
+        let q = self.query.text.trim().to_ascii_lowercase();
+        if q.is_empty() && self.selected_category == AppsLauncherCategory::All {
+            return self.all_apps.len();
+        }
+        self.all_apps
+            .iter()
+            .filter(|item| {
+                if !q.is_empty() {
+                    item.matches_lowercase_query(&q)
+                } else {
+                    item.category == self.selected_category
+                }
+            })
+            .count()
+    }
+
+    pub(super) fn compute_virtual_row_window(&self, total_rows: usize) -> (usize, usize) {
+        if total_rows == 0 {
+            return (0, 0);
+        }
+        let stride = (APPS_LAUNCHER_TILE_HEIGHT_DIP + APPS_LAUNCHER_TILE_GAP_DIP).max(1.0);
+        let scroll_y = self.current_scroll_offset_y();
+        let vp_h = self.grid_viewport_height_dip();
+        let mut first = (scroll_y / stride).floor().max(0.0) as usize;
+        first = first.saturating_sub(2).min(total_rows - 1);
+        let mut last = ((scroll_y + vp_h) / stride).ceil().max(0.0) as usize;
+        last = (last + 2).min(total_rows - 1).max(first);
+        if self.keyboard_nav_active {
+            let sel_row = (self.selected_index / APPS_LAUNCHER_GRID_COLUMNS).min(total_rows - 1);
+            first = first.min(sel_row);
+            last = last.max(sel_row);
+        }
+        (first, last)
+    }
+
+    pub(super) fn sync_virtual_row_window(&mut self) -> bool {
+        let total_rows = self.visible_apps_count().div_ceil(APPS_LAUNCHER_GRID_COLUMNS);
+        let next = self.compute_virtual_row_window(total_rows);
+        if next != self.visible_row_range {
+            self.visible_row_range = next;
+            true
+        } else {
+            false
+        }
     }
 
     /// Maximum valid vertical scroll offset (DIPs) for the application grid (`>= 0.0`).
@@ -675,13 +734,14 @@ impl AppsLauncherState {
     }
 
     fn clamp_selection_and_scroll(&mut self) {
-        let count = self.visible_apps().len();
+        let count = self.visible_apps_count();
         if count == 0 {
             self.selected_index = 0;
         } else if self.selected_index >= count {
             self.selected_index = count - 1;
         }
         self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.max_scroll_offset_y());
+        let _ = self.sync_virtual_row_window();
         self.sync_scrollbar_visuals(true);
     }
 }

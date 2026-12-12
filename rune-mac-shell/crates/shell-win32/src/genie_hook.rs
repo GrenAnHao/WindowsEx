@@ -18,26 +18,24 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, CHILDID_SELF, CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART,
-    GA_ROOT, GetAncestor, GetMessageW, GetWindowThreadProcessId, HHOOK, HOOKPROC, HTMINBUTTON, IsIconic,
-    IsWindow, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PostThreadMessageW, SMTO_ABORTIFHUNG,
-    SPI_GETANIMATION, SPI_SETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
-    SetWindowsHookExW, SystemParametersInfoW, UnhookWindowsHookEx, WH_MOUSE_LL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST,
-    WM_QUIT, WindowFromPoint,
+    GA_ROOT, GetAncestor, GetMessageW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HOOKPROC,
+    HTMINBUTTON, IsIconic, IsWindow, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
+    PostThreadMessageW, SMTO_ABORTIFHUNG, SPI_GETANIMATION, SPI_SETANIMATION,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW, SetWindowsHookExW,
+    SystemParametersInfoW, UnhookWindowsHookEx, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_QUIT, WindowFromPoint,
 };
 
 #[cfg(test)]
-use windows::Win32::Foundation::RECT;
-#[cfg(test)]
 use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS};
 
-use crate::explorer_guard::{find_desktop_listview_hwnd, find_explorer_primary_tray_hwnd};
+use crate::explorer_guard::find_explorer_primary_tray_hwnd;
 pub use crate::genie_guards::{
     MinAnimateGuard, MinAnimateOps, MinAnimateState, MinAnimateSuppressor, Win32MinAnimateOps,
 };
@@ -175,23 +173,25 @@ unsafe extern "system" fn genie_mouse_ll_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code >= 0 && lparam.0 != 0 {
-        let msg = wparam.0 as u32;
-        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
-            let ms = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            let ev = if msg == WM_LBUTTONDOWN {
-                HookMouseEvent::Down(ms.pt.x, ms.pt.y)
-            } else {
-                HookMouseEvent::Up(ms.pt.x, ms.pt.y)
-            };
-            if let Ok(guard) = hook_tx_slot().try_lock()
-                && let Some((tx, animations_disabled)) = guard.as_ref()
-                && !animations_disabled.load(Ordering::Acquire)
-            {
-                let _ = tx.try_send(ev);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if code >= 0 && lparam.0 != 0 {
+            let msg = wparam.0 as u32;
+            if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
+                let ms = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                let ev = if msg == WM_LBUTTONDOWN {
+                    HookMouseEvent::Down(ms.pt.x, ms.pt.y)
+                } else {
+                    HookMouseEvent::Up(ms.pt.x, ms.pt.y)
+                };
+                if let Ok(guard) = hook_tx_slot().try_lock()
+                    && let Some((tx, animations_disabled)) = guard.as_ref()
+                    && !animations_disabled.load(Ordering::Acquire)
+                {
+                    let _ = tx.try_send(ev);
+                }
             }
         }
-    }
+    }));
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
@@ -207,25 +207,27 @@ unsafe extern "system" fn genie_minimize_winevent_proc(
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
         return;
     }
-    if event != EVENT_SYSTEM_MINIMIZESTART {
-        return;
-    }
-    let mut pid: u32 = 0;
-    unsafe {
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    }
-    if pid == 0 || pid == crate::window_tracker::current_process_id_cached() {
-        return;
-    }
-    if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
-        return;
-    }
-    if let Ok(guard) = hook_tx_slot().try_lock()
-        && let Some((tx, animations_disabled)) = guard.as_ref()
-        && !animations_disabled.load(Ordering::Acquire)
-    {
-        let _ = tx.try_send(HookMouseEvent::WinEventMinimizeStart(hwnd.0 as isize));
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if event != EVENT_SYSTEM_MINIMIZESTART {
+            return;
+        }
+        let mut pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid == 0 || pid == crate::window_tracker::current_process_id_cached() {
+            return;
+        }
+        if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+            return;
+        }
+        if let Ok(guard) = hook_tx_slot().try_lock()
+            && let Some((tx, animations_disabled)) = guard.as_ref()
+            && !animations_disabled.load(Ordering::Acquire)
+        {
+            let _ = tx.try_send(HookMouseEvent::WinEventMinimizeStart(hwnd.0 as isize));
+        }
+    }));
 }
 
 fn query_nchittest_at(hwnd: HWND, x: i32, y: i32) -> Option<isize> {
@@ -263,9 +265,7 @@ fn is_eligible_root_window(root: HWND, self_pid: u32) -> bool {
     if root.0.is_null() || !unsafe { IsWindow(Some(root)) }.as_bool() {
         return false;
     }
-    if find_desktop_listview_hwnd() == Some(root.0 as isize)
-        || find_explorer_primary_tray_hwnd() == Some(root)
-    {
+    if find_explorer_primary_tray_hwnd() == Some(root) {
         return false;
     }
     let class = root_window_class_name(root);
@@ -287,6 +287,14 @@ fn is_eligible_min_button_target(x: i32, y: i32, self_pid: u32) -> Option<HWND> 
     let root = unsafe { GetAncestor(hit_hwnd, GA_ROOT) };
     if !is_eligible_root_window(root, self_pid) {
         return None;
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(root, &mut rc) }.is_ok() {
+        let height = (rc.bottom - rc.top).max(0);
+        let caption_band_max_y = rc.top.saturating_add((height / 3).max(96));
+        if x < rc.left || x >= rc.right || y < rc.top.saturating_sub(8) || y > caption_band_max_y {
+            return None;
+        }
     }
     if query_nchittest_at(root, x, y) == Some(HTMINBUTTON as isize) {
         Some(root)
@@ -514,57 +522,20 @@ impl GenieMinimizeHook {
             .map_err(|e| ShellWin32Error::InvalidState(format!("spawn genie worker: {e}")))?;
 
         let pump_tid = Arc::new(AtomicU32::new(0));
-        let pump_tid_clone = Arc::clone(&pump_tid);
-        let pump_thread = std::thread::Builder::new()
-            .name(
-                if install_mouse_ll {
-                    "rune-genie-mouse-ll"
-                } else {
-                    "rune-genie-winevent"
+        let pump_thread = match spawn_genie_pump_thread(install_mouse_ll, Arc::clone(&pump_tid)) {
+            Ok(handle) => handle,
+            Err(err) => {
+                if ACTIVE_HOOK_INSTANCES.fetch_sub(1, Ordering::AcqRel) <= 1
+                    && let Ok(mut slot) = hook_tx_slot().lock()
+                {
+                    *slot = None;
                 }
-                .to_string(),
-            )
-            .spawn(move || {
-                let tid = unsafe { GetCurrentThreadId() };
-                pump_tid_clone.store(tid, Ordering::Release);
-                let hmod = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
-                let hook: Option<windows::core::Result<HHOOK>> = install_mouse_ll.then(|| unsafe {
-                    SetWindowsHookExW(
-                        WH_MOUSE_LL,
-                        Some(genie_mouse_ll_proc),
-                        Some(HINSTANCE(hmod.0)),
-                        0,
-                    )
-                });
-                let win_hook = unsafe {
-                    SetWinEventHook(
-                        EVENT_SYSTEM_MINIMIZESTART,
-                        EVENT_SYSTEM_MINIMIZESTART,
-                        None,
-                        Some(genie_minimize_winevent_proc),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    )
-                };
-                let mut msg = MSG::default();
-                while unsafe { GetMessageW(&mut msg, Some(HWND::default()), 0, 0) }.as_bool() {
-                    unsafe {
-                        let _ = DispatchMessageW(&msg);
-                    }
-                }
-                if !win_hook.is_invalid() {
-                    unsafe {
-                        let _ = UnhookWinEvent(win_hook);
-                    }
-                }
-                if let Some(Ok(h)) = hook {
-                    unsafe {
-                        let _ = UnhookWindowsHookEx(h);
-                    }
-                }
-            })
-            .map_err(|e| ShellWin32Error::InvalidState(format!("spawn genie mouse hook: {e}")))?;
+                let _ = tx.try_send(HookMouseEvent::Shutdown);
+                let h = worker_thread;
+                let _ = h.join();
+                return Err(err);
+            }
+        };
 
         let feed = GenieRawMouseFeed {
             tx: tx.clone(),
@@ -621,6 +592,81 @@ impl Drop for GenieMinimizeHook {
             let _ = h.join();
         }
     }
+}
+
+fn spawn_genie_pump_thread(
+    install_mouse_ll: bool,
+    pump_tid: Arc<AtomicU32>,
+) -> Result<JoinHandle<()>> {
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(1);
+    let thread_name = if install_mouse_ll {
+        "rune-genie-mouse-ll"
+    } else {
+        "rune-genie-winevent"
+    };
+    let handle = std::thread::Builder::new()
+        .name(thread_name.to_string())
+        .spawn(move || {
+            struct PumpTidGuard(Arc<AtomicU32>);
+            impl Drop for PumpTidGuard {
+                fn drop(&mut self) {
+                    self.0.store(0, Ordering::Release);
+                }
+            }
+            let mut msg = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            }
+            let tid = unsafe { GetCurrentThreadId() };
+            pump_tid.store(tid, Ordering::Release);
+            let _tid_guard = PumpTidGuard(pump_tid);
+            let _ = ready_tx.send(());
+
+            let hmod = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+            let hook: Option<windows::core::Result<HHOOK>> = install_mouse_ll.then(|| unsafe {
+                SetWindowsHookExW(
+                    WH_MOUSE_LL,
+                    Some(genie_mouse_ll_proc),
+                    Some(HINSTANCE(hmod.0)),
+                    0,
+                )
+            });
+            let win_hook = unsafe {
+                SetWinEventHook(
+                    EVENT_SYSTEM_MINIMIZESTART,
+                    EVENT_SYSTEM_MINIMIZESTART,
+                    None,
+                    Some(genie_minimize_winevent_proc),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            while unsafe { GetMessageW(&mut msg, Some(HWND::default()), 0, 0) }.0 > 0 {
+                unsafe {
+                    let _ = DispatchMessageW(&msg);
+                }
+            }
+            if !win_hook.is_invalid() {
+                unsafe {
+                    let _ = UnhookWinEvent(win_hook);
+                }
+            }
+            if let Some(Ok(h)) = hook {
+                unsafe {
+                    let _ = UnhookWindowsHookEx(h);
+                }
+            }
+        })
+        .map_err(|e| ShellWin32Error::InvalidState(format!("spawn genie mouse hook: {e}")))?;
+
+    if ready_rx.recv().is_err() {
+        let _ = handle.join();
+        return Err(ShellWin32Error::InvalidState(
+            "genie pump thread terminated before initializing message queue".into(),
+        ));
+    }
+    Ok(handle)
 }
 
 /// Minimal RAII wrapper for a Win32 `WH_MOUSE_LL` low-level mouse hook handle installed and

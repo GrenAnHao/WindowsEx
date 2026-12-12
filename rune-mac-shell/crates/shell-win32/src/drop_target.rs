@@ -167,6 +167,9 @@ fn extract_dropped_files(data: Option<&IDataObject>) -> Vec<PathBuf> {
             return out;
         };
         let medium = OwnedStgMedium(medium);
+        if medium.0.tymed != TYMED_HGLOBAL.0 as u32 {
+            return out;
+        }
         let hdrop = HDROP(medium.0.u.hGlobal.0);
         if !hdrop.0.is_null() {
             let count = DragQueryFileW(hdrop, u32::MAX, None);
@@ -217,18 +220,21 @@ impl IDropTarget_Impl for DockOleDropTarget_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let has_files = has_hdrop_data(data.as_ref());
-        self.has_files.store(has_files, Ordering::Release);
-        let mapped = if has_files {
-            let (client_x_px, client_y_px) = screen_point_to_client_px(self.hwnd, pt);
-            (self.handler)(DropTargetEvent::DragEnter {
-                client_x_px,
-                client_y_px,
-            })
-        } else {
-            let _ = (self.handler)(DropTargetEvent::DragLeave);
-            DropZoneEffect::None
-        };
+        let mapped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let has_files = has_hdrop_data(data.as_ref());
+            self.has_files.store(has_files, Ordering::Release);
+            if has_files {
+                let (client_x_px, client_y_px) = screen_point_to_client_px(self.hwnd, pt);
+                (self.handler)(DropTargetEvent::DragEnter {
+                    client_x_px,
+                    client_y_px,
+                })
+            } else {
+                let _ = (self.handler)(DropTargetEvent::DragLeave);
+                DropZoneEffect::None
+            }
+        }))
+        .unwrap_or(DropZoneEffect::None);
         if !effect.is_null() {
             unsafe {
                 *effect = mapped.to_dropeffect();
@@ -243,16 +249,19 @@ impl IDropTarget_Impl for DockOleDropTarget_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let has_files = self.has_files.load(Ordering::Acquire);
-        let mapped = if has_files {
-            let (client_x_px, client_y_px) = screen_point_to_client_px(self.hwnd, pt);
-            (self.handler)(DropTargetEvent::DragOver {
-                client_x_px,
-                client_y_px,
-            })
-        } else {
-            DropZoneEffect::None
-        };
+        let mapped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let has_files = self.has_files.load(Ordering::Acquire);
+            if has_files {
+                let (client_x_px, client_y_px) = screen_point_to_client_px(self.hwnd, pt);
+                (self.handler)(DropTargetEvent::DragOver {
+                    client_x_px,
+                    client_y_px,
+                })
+            } else {
+                DropZoneEffect::None
+            }
+        }))
+        .unwrap_or(DropZoneEffect::None);
         if !effect.is_null() {
             unsafe {
                 *effect = mapped.to_dropeffect();
@@ -262,8 +271,10 @@ impl IDropTarget_Impl for DockOleDropTarget_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        self.has_files.store(false, Ordering::Release);
-        let _ = (self.handler)(DropTargetEvent::DragLeave);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.has_files.store(false, Ordering::Release);
+            let _ = (self.handler)(DropTargetEvent::DragLeave);
+        }));
         Ok(())
     }
 
@@ -274,26 +285,30 @@ impl IDropTarget_Impl for DockOleDropTarget_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let was_files = self.has_files.swap(false, Ordering::AcqRel);
-        let files = if was_files || has_hdrop_data(data.as_ref()) {
-            extract_dropped_files(data.as_ref())
-        } else {
-            Vec::new()
-        };
-        let mapped = if !files.is_empty() {
-            let (client_x_px, client_y_px) = screen_point_to_client_px(self.hwnd, pt);
-            (self.handler)(DropTargetEvent::Drop {
-                client_x_px,
-                client_y_px,
-                files,
-            })
-        } else {
-            let _ = (self.handler)(DropTargetEvent::DragLeave);
-            DropZoneEffect::None
-        };
-        if mapped == DropZoneEffect::RecycleBin {
-            mark_optimized_move_performed(data.as_ref());
-        }
+        let mapped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let was_files = self.has_files.swap(false, Ordering::AcqRel);
+            let files = if was_files || has_hdrop_data(data.as_ref()) {
+                extract_dropped_files(data.as_ref())
+            } else {
+                Vec::new()
+            };
+            let mapped = if !files.is_empty() {
+                let (client_x_px, client_y_px) = screen_point_to_client_px(self.hwnd, pt);
+                (self.handler)(DropTargetEvent::Drop {
+                    client_x_px,
+                    client_y_px,
+                    files,
+                })
+            } else {
+                let _ = (self.handler)(DropTargetEvent::DragLeave);
+                DropZoneEffect::None
+            };
+            if mapped == DropZoneEffect::RecycleBin {
+                mark_optimized_move_performed(data.as_ref());
+            }
+            mapped
+        }))
+        .unwrap_or(DropZoneEffect::None);
         if !effect.is_null() {
             unsafe {
                 *effect = mapped.to_drop_completion_effect();

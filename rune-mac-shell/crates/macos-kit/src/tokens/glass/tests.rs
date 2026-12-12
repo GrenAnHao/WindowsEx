@@ -92,13 +92,14 @@ fn four_tier_optical_density_ladder_and_input_three_state_specs_match_contract()
     assert_eq!(t2_d.blur_sigma_px, 28.0);
     assert_eq!(t2_d.frost_radius_pt, 56.0);
     assert_eq!(t2_d.frost_mix, 1.0);
-    assert!((t2_d.base_tint_srgb[3] - 0.78).abs() < 1e-6);
-    assert!((t2_d.vibrancy_saturation - 1.5).abs() < 1e-6);
-    assert!((t2_l.base_tint_srgb[3] - 0.84).abs() < 1e-6);
-    assert_eq!(t2_d.micro_bevel_dip, 3.0);
+    assert!((t2_d.base_tint_srgb[3] - 0.72).abs() < 1e-6);
+    assert!((t2_d.vibrancy_saturation - 1.45).abs() < 1e-6);
+    assert!((t2_l.base_tint_srgb[3] - 0.74).abs() < 1e-6);
+    assert!((t2_l.vibrancy_saturation - 1.18).abs() < 1e-6);
+    assert_eq!(t2_d.micro_bevel_dip, 6.0);
     assert_eq!(t2_d.outer_dark_ring_dip, 0.5);
     assert!((t2_d.outer_dark_ring_alpha - 0.32).abs() < 1e-6);
-    assert!((t2_l.outer_dark_ring_alpha - 0.14).abs() < 1e-6);
+    assert!((t2_l.outer_dark_ring_alpha - 0.12).abs() < 1e-6);
     assert_eq!(t2_d.top_inner_highlight_dip, 0.5);
 
     // Tier 3: ModalPanelAndSheet
@@ -106,16 +107,16 @@ fn four_tier_optical_density_ladder_and_input_three_state_specs_match_contract()
     let t3_l = OpticalDensityTier::ModalPanelAndSheet.spec(false);
     assert_eq!(t3_d.blur_sigma_px, 36.0);
     assert_eq!(t3_d.frost_radius_pt, 72.0);
-    assert!((t3_d.base_tint_srgb[3] - 0.88).abs() < 1e-6);
-    assert!((t3_l.base_tint_srgb[3] - 0.91).abs() < 1e-6);
+    assert!((t3_d.base_tint_srgb[3] - 0.82).abs() < 1e-6);
+    assert!((t3_l.base_tint_srgb[3] - 0.80).abs() < 1e-6);
 
     // Tier 4: SystemAlert
     let t4_d = OpticalDensityTier::SystemAlert.spec(true);
     let t4_l = OpticalDensityTier::SystemAlert.spec(false);
     assert_eq!(t4_d.blur_sigma_px, 42.0);
     assert_eq!(t4_d.frost_radius_pt, 84.0);
-    assert!((t4_d.base_tint_srgb[3] - 0.94).abs() < 1e-6);
-    assert!((t4_l.base_tint_srgb[3] - 0.96).abs() < 1e-6);
+    assert!((t4_d.base_tint_srgb[3] - 0.88).abs() < 1e-6);
+    assert!((t4_l.base_tint_srgb[3] - 0.86).abs() < 1e-6);
 
     // Module 6 Input 3-state smoked frosted surfaces
     let in_rest_d = input_surface_spec(InputSurfaceState::Rest, true, false, false);

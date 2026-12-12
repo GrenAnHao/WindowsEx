@@ -8,14 +8,12 @@ use shell_ui::{
     GroupPose3D, Rect2D, STAGE_CARD_CORNER_RADIUS_SIDE_DIP, STAGE_CARD_SHADOW_MARGIN_DIP,
     STAGE_GROUP_MAX_VISIBLE_CARDS, STAGE_PERSPECTIVE_D_DIP, STAGE_SIDEBAR_GAP_DIVIDER_W_DIP,
     STAGE_SIDEBAR_MAX_VISIBLE_GROUPS, STAGE_SIDEBAR_WINDOW_WIDTH_DIP, SidebarEdge,
-    SidebarWindowBoundsDip, SidebarWindowMode, Spring1D, StageBadgeInput, StageBadgeLayout,
-    StageCardInput, StageCardLayout, StageFanCardInput, StageFanGroupParams, StageFanGroupSolved,
-    StageFanHitSlotPx, StageFanWindowHitPx, StageId, StageSpringPreset,
-    compute_expanded_sidebar_width_dip, compute_sidebar_local_slot_rects,
+    SidebarWindowBoundsDip, SidebarWindowMode, Spring1D, StageBadgeInput, StageCardInput,
+    StageFanCardInput, StageFanGroupParams, StageFanGroupSolved, StageFanHitSlotPx,
+    StageFanWindowHitPx, StageId, StageSpringPreset, compute_expanded_sidebar_width_dip,
     sidebar_base_center_x_dip, solve_stage_fan_group,
 };
 
-use super::cloak::FlightLaunchStyle;
 use super::drag_overlay::push_pill_draw_cmd;
 use super::overlay_scene::{
     StageBadgeDrawItem, StageBadgeGroupDrawCmd, StageCardDrawCmd,
@@ -39,6 +37,11 @@ pub(super) struct CardPoseSnapshotDip {
     pub(super) rot_rad: f32,
     pub(super) pose: GroupPose3D,
     pub(super) center_rel_pivot: [f32; 3],
+    pub(super) dim_alpha: f32,
+    pub(super) icon_slice_idx: u32,
+    pub(super) icon_rel_pivot: [f32; 3],
+    pub(super) icon_size_dip: f32,
+    pub(super) icon_opacity: f32,
 }
 
 pub(super) struct MonitorSidebarAnimState {
@@ -206,7 +209,7 @@ pub(super) fn build_fan_sidebar_slot_draws(
     bounds_rect_dip: Rect2D,
     vis_ids: &[StageId],
     local_slots: &[Rect2D],
-    in_flight_sids: &HashSet<StageId>,
+    hidden_card_hwnds: &HashSet<isize>,
     drag_target_slot: Option<usize>,
     in_external_drag: bool,
     dark: bool,
@@ -224,13 +227,6 @@ pub(super) fn build_fan_sidebar_slot_draws(
         .anim_states
         .get(&m.device)
         .and_then(|a| a.hovered_hwnd);
-    let dragged_sidebar_hwnds: HashSet<isize> = st
-        .drag_visuals
-        .sidebar
-        .as_ref()
-        .filter(|sd| sd.detached && sd.monitor == m.device)
-        .map(|sd| sd.win_ids.iter().copied().collect())
-        .unwrap_or_default();
     let sd_moved = st
         .drag_visuals
         .sidebar
@@ -318,9 +314,6 @@ pub(super) fn build_fan_sidebar_slot_draws(
         out.hit_slots_px
             .push(build_hit_slot_px(&solved, scale));
 
-        if in_flight_sids.contains(&sid) {
-            continue;
-        }
         emit_slot_draw_cmds(
             st,
             m,
@@ -328,7 +321,7 @@ pub(super) fn build_fan_sidebar_slot_draws(
             hwnds_back.len(),
             &solved,
             hov_hwnd.filter(|_| solved.is_fan_active && is_hovered),
-            &dragged_sidebar_hwnds,
+            hidden_card_hwnds,
             shadow_alpha,
             dark,
             reduce_transparency,
@@ -506,6 +499,11 @@ fn record_solved_poses(
                 rot_rad: c.pose.theta_y_rad,
                 pose: c.pose,
                 center_rel_pivot: c.center_rel_pivot,
+                dim_alpha: c.dim_alpha,
+                icon_slice_idx: c.icon.slice_idx,
+                icon_rel_pivot: c.icon.center_rel_pivot,
+                icon_size_dip: c.icon.size_dip,
+                icon_opacity: c.icon.opacity,
             },
         );
     }
@@ -545,13 +543,18 @@ fn emit_slot_draw_cmds(
     total_hwnds: usize,
     solved: &shell_ui::StageFanGroupSolved,
     picked_top_hwnd: Option<isize>,
-    dragged_hwnds: &HashSet<isize>,
+    hidden_hwnds: &HashSet<isize>,
     shadow_alpha: f32,
     dark: bool,
     reduce_transparency: bool,
     out: &mut SidebarSlotDrawsOutput,
 ) {
-    let mut order: Vec<usize> = (0..solved.cards.len()).collect();
+    let mut order: Vec<usize> = (0..solved.cards.len())
+        .filter(|&i| !hidden_hwnds.contains(&solved.cards[i].hwnd))
+        .collect();
+    if order.is_empty() {
+        return;
+    }
     if let Some(ph) = picked_top_hwnd
         && let Some(pos) = order.iter().position(|&i| solved.cards[i].hwnd == ph)
     {
@@ -559,16 +562,18 @@ fn emit_slot_draw_cmds(
         order.push(idx);
     }
 
+    let front_vis_idx = *order.last().unwrap_or(&order[0]);
     let mut top_card_corner: Option<(f32, f32)> = None;
     for &idx in &order {
         let c = &solved.cards[idx];
-        if dragged_hwnds.contains(&c.hwnd) {
-            continue;
-        }
-        if c.stack_idx == 0 {
+        let is_front_vis = idx == front_vis_idx;
+        if is_front_vis {
             let lcx = c.pose.pivot[0] + c.center_rel_pivot[0];
             let lcy = c.pose.pivot[1] + c.center_rel_pivot[1];
-            top_card_corner = Some((lcx + c.width_dip * 0.5 - 16.0, lcy - c.height_dip * 0.5 + 12.0));
+            top_card_corner = Some((
+                lcx + m.edge.dir() * (c.width_dip * 0.5 - 16.0),
+                lcy - c.height_dip * 0.5 + 12.0,
+            ));
         }
         let thumb_opt = st.wgc.thumbnail_srv(c.hwnd);
         let has_thumbnail = thumb_opt.is_some();
@@ -593,7 +598,7 @@ fn emit_slot_draw_cmds(
             perspective_d_override: None,
             shadow_margin_override: None,
         });
-        if !has_thumbnail && c.stack_idx == 0 {
+        if !has_thumbnail && is_front_vis {
             out.badge_groups.push(StageBadgeGroupDrawCmd {
                 pose: c.pose,
                 edge_sign: m.edge.dir(),
@@ -612,14 +617,25 @@ fn emit_slot_draw_cmds(
         }
     }
 
-    let mut icons: Vec<&shell_ui::StageFanIconSolved> = solved
+    // Ensure every visible app cluster still displays at least one badge even if its frontmost
+    // card is currently suppressed in flight or detached drag.
+    let mut visible_clusters_with_icon: HashSet<usize> = solved
         .cards
         .iter()
-        .filter(|c| !dragged_hwnds.contains(&c.hwnd) && c.icon.opacity > 0.01)
-        .map(|c| &c.icon)
+        .filter(|c| !hidden_hwnds.contains(&c.hwnd) && c.icon.opacity > 0.01)
+        .map(|c| c.icon.cluster_idx)
         .collect();
-    icons.sort_by(|a, b| a.painter_key.total_cmp(&b.painter_key));
-    for ic in icons {
+    let mut icons: Vec<(&shell_ui::StageFanIconSolved, f32)> = Vec::with_capacity(order.len());
+    for &idx in order.iter().rev() {
+        let c = &solved.cards[idx];
+        if c.icon.opacity > 0.01 {
+            icons.push((&c.icon, c.icon.opacity));
+        } else if visible_clusters_with_icon.insert(c.icon.cluster_idx) {
+            icons.push((&c.icon, 1.0));
+        }
+    }
+    icons.sort_by(|(a, _), (b, _)| a.painter_key.total_cmp(&b.painter_key));
+    for (ic, opacity) in icons {
         out.badge_groups.push(StageBadgeGroupDrawCmd {
             pose: ic.pose,
             edge_sign: m.edge.dir(),
@@ -628,7 +644,7 @@ fn emit_slot_draw_cmds(
                 center_rel_pivot: ic.center_rel_pivot,
                 size_dip: ic.size_dip,
                 slice_idx: ic.slice_idx,
-                opacity: ic.opacity,
+                opacity,
             }],
         });
     }
@@ -739,6 +755,11 @@ pub(super) fn append_fan_drag_preview_draws(
                     group_tx: 0.0,
                 },
                 center_rel_pivot: [0.0; 3],
+                dim_alpha: 0.0,
+                icon_slice_idx: 0,
+                icon_rel_pivot: [0.0; 3],
+                icon_size_dip: 30.0,
+                icon_opacity: 1.0,
             });
             entry.mon_cx = cx_dip;
             entry.mon_cy = cy_dip;
@@ -793,169 +814,5 @@ pub(super) fn append_fan_drag_preview_draws(
                 }],
             });
         }
-    }
-}
-
-/// Launches incoming/outgoing 3D flights using exact expanded fan poses & per-HWND routed slots.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn launch_routed_flights(
-    st: &mut OrchestratorState,
-    monitor: &str,
-    topo: &MonitorStageTopology,
-    incoming_slot: Option<usize>,
-    incoming_hwnds: &[isize],
-    outgoing_hwnds: &[isize],
-    policies: &HashMap<isize, super::cloak::FlightHandoffPolicy>,
-    build_cards: fn(&OrchestratorState, &MonitorStageTopology, &[isize]) -> Vec<StageCardInput>,
-    reduce_motion: bool,
-) {
-    let vis_ids = st
-        .engine
-        .workspaces
-        .get(monitor)
-        .map(|ws| ws.visible_sidebar_ids())
-        .unwrap_or_default();
-    let vis_count = vis_ids.len().max(incoming_slot.unwrap_or(0) + 1);
-    let bounds = sidebar_bounds_for_monitor_with_count(st, topo, vis_count, false, true);
-    let local_slots = compute_sidebar_local_slot_rects(
-        bounds.rect_dip.width(),
-        bounds.rect_dip.height(),
-        topo.edge,
-        vis_count,
-    );
-    let mut srv_map = HashMap::new();
-    for &h in incoming_hwnds.iter().chain(outgoing_hwnds.iter()) {
-        if let Some((s, _)) = st.wgc.flight_srv(h) {
-            srv_map.insert(h, s);
-        }
-    }
-
-    let cfg = st.engine.config.clone();
-    let is_single_extract = incoming_hwnds.len() == 1
-        && st
-            .engine
-            .windows
-            .get(&incoming_hwnds[0])
-            .is_some_and(|r| r.origin_stage_id.is_some());
-
-    // Group outgoing HWNDs by their destination slot inside updated `visible_sidebar_ids()`.
-    let mut outgoing_by_slot: HashMap<usize, Vec<isize>> = HashMap::new();
-    for &h in outgoing_hwnds {
-        let slot = st
-            .engine
-            .workspaces
-            .get(monitor)
-            .and_then(|ws| {
-                vis_ids.iter().position(|sid| {
-                    ws.groups.get(sid).is_some_and(|g| g.contains_hwnd(h))
-                })
-            })
-            .unwrap_or(0);
-        outgoing_by_slot.entry(slot).or_default().push(h);
-    }
-
-    let style = FlightLaunchStyle {
-        spring_preset: cfg.spring_preset,
-        arc_amp: cfg.anim_mode.flight_arc_amp(),
-        is_single_extract,
-    };
-
-    for (dst_slot, hwnds) in outgoing_by_slot {
-        let local_slot = local_slots
-            .get(dst_slot)
-            .copied()
-            .unwrap_or_else(|| Rect2D::from_xywh(16.0, 12.0, 150.0, 110.0));
-        let slot_rect = Rect2D::from_xywh(
-            bounds.rect_dip.left + local_slot.left,
-            bounds.rect_dip.top + local_slot.top,
-            local_slot.width(),
-            local_slot.height(),
-        );
-        let cards = build_cards(st, topo, &hwnds);
-        let badges = build_badge_inputs(st, &hwnds);
-        st.flights.launch_group_flight(
-            monitor,
-            slot_rect,
-            topo.edge,
-            0.0,
-            false,
-            &cards,
-            &hwnds,
-            &badges,
-            &srv_map,
-            policies,
-            &st.gpu.fallback_card_srv,
-            style,
-            reduce_motion,
-            None,
-        );
-    }
-
-    if !incoming_hwnds.is_empty() {
-        let inc_slot = incoming_slot.unwrap_or(0);
-        let local_slot = local_slots
-            .get(inc_slot)
-            .copied()
-            .unwrap_or_else(|| Rect2D::from_xywh(16.0, 12.0, 150.0, 110.0));
-        let slot_rect = Rect2D::from_xywh(
-            bounds.rect_dip.left + local_slot.left,
-            bounds.rect_dip.top + local_slot.top,
-            local_slot.width(),
-            local_slot.height(),
-        );
-        let cards = build_cards(st, topo, incoming_hwnds);
-        let badges = build_badge_inputs(st, incoming_hwnds);
-        let hover_t = st
-            .hover_springs
-            .get(monitor)
-            .and_then(|arr| arr.get(inc_slot))
-            .map_or(0.0, |s| s.value);
-        let custom_start = if incoming_hwnds.len() == 1 {
-            st.anim_states
-                .get(monitor)
-                .and_then(|a| a.last_card_poses.get(&incoming_hwnds[0]).copied())
-                .map(|snap| {
-                    let badge = badges.first().map(|b| StageBadgeLayout {
-                        slice_idx: b.slice_idx,
-                        badge_rank: 0,
-                        center_rel_pivot: [
-                            snap.center_rel_pivot[0] - topo.edge.dir() * snap.w * 0.46,
-                            snap.center_rel_pivot[1] + snap.h * 0.42,
-                            snap.center_rel_pivot[2] + 22.0,
-                        ],
-                        size_dip: 30.0,
-                    });
-                    let mut pose = snap.pose;
-                    pose.pivot[0] += snap.mon_cx - snap.local_cx;
-                    pose.pivot[1] += snap.mon_cy - snap.local_cy;
-                    let card_layout = StageCardLayout {
-                        hwnd: incoming_hwnds[0],
-                        card_index: 0,
-                        center_rel_pivot: snap.center_rel_pivot,
-                        width_dip: snap.w,
-                        height_dip: snap.h,
-                        dim_alpha: 0.0,
-                    };
-                    (pose, card_layout, badge.into_iter().collect())
-                })
-        } else {
-            None
-        };
-        st.flights.launch_group_flight(
-            monitor,
-            slot_rect,
-            topo.edge,
-            hover_t,
-            true,
-            &cards,
-            incoming_hwnds,
-            &badges,
-            &srv_map,
-            policies,
-            &st.gpu.fallback_card_srv,
-            style,
-            reduce_motion,
-            custom_start,
-        );
     }
 }

@@ -10,9 +10,9 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOP, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
-    SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos, ShowWindowAsync,
+    HWND_TOP, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -47,7 +47,8 @@ pub struct Win32WindowActionOps;
 
 impl WindowActionOps for Win32WindowActionOps {
     fn launch_app(&mut self, path: &Path) -> Result<()> {
-        launch_path_shell_execute(path, None)
+        crate::window_tracker::launch_path_deelevated(path)
+            .or_else(|_| launch_path_shell_execute(path, None))
     }
 
     fn reveal_in_explorer(&mut self, path: &Path) -> Result<()> {
@@ -55,6 +56,7 @@ impl WindowActionOps for Win32WindowActionOps {
     }
 
     fn unhide_windows(&mut self, hwnds: &[isize]) -> Result<()> {
+        let mut pending_visible = Vec::with_capacity(hwnds.len());
         for &raw in hwnds {
             if raw == 0 {
                 continue;
@@ -67,8 +69,22 @@ impl WindowActionOps for Win32WindowActionOps {
                     unsafe {
                         let _ = ShowWindowAsync(hwnd, SW_SHOW);
                     }
+                    if !unsafe { IsHungAppWindow(hwnd) }.as_bool() {
+                        pending_visible.push(hwnd);
+                    }
                 }
             }
+        }
+        for _ in 0..4 {
+            pending_visible.retain(|&h| {
+                unsafe { IsWindow(Some(h)) }.as_bool()
+                    && !unsafe { IsHungAppWindow(h) }.as_bool()
+                    && !unsafe { IsWindowVisible(h) }.as_bool()
+            });
+            if pending_visible.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
         }
         clear_app_hidden_hwnds(hwnds);
         Ok(())
@@ -343,13 +359,36 @@ pub fn collect_dock_windows_for_app(
     out
 }
 
-/// Formats dropped file paths into safely quoted Windows command-line arguments.
+/// Formats dropped file paths into safely quoted Windows `CommandLineToArgvW` arguments.
 pub fn format_launch_file_arguments(files: &[PathBuf]) -> String {
     let mut parts = Vec::with_capacity(files.len());
     for f in files {
         let s = f.to_string_lossy();
-        let escaped = s.replace('"', "\\\"");
-        parts.push(format!("\"{escaped}\""));
+        let mut out = String::with_capacity(s.len() + 4);
+        out.push('"');
+        let mut backslashes = 0usize;
+        for ch in s.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else if ch == '"' {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            } else {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+        for _ in 0..(backslashes * 2) {
+            out.push('\\');
+        }
+        out.push('"');
+        parts.push(out);
     }
     parts.join(" ")
 }
@@ -488,4 +527,44 @@ pub fn open_files_with_app(exe_or_shortcut: &Path, files: &[PathBuf]) -> Result<
     }
     let args = format_launch_file_arguments(files);
     launch_path_shell_execute(exe_or_shortcut, Some(&args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_launch_file_arguments_roundtrips_trailing_backslashes_and_quotes_via_argv() {
+        use windows::Win32::UI::Shell::CommandLineToArgvW;
+
+        let inputs = vec![
+            PathBuf::from(r"D:\"),
+            PathBuf::from(r"C:\Folder With Spaces\"),
+            PathBuf::from(r#"E:\work\report "final".txt"#),
+        ];
+        let formatted = format_launch_file_arguments(&inputs);
+        assert!(formatted.starts_with(r#""D:\\" ""#), "got {formatted}");
+
+        let cmd = HSTRING::from(format!(r#""C:\app.exe" {formatted}"#));
+        let mut argc = 0i32;
+        let argv = unsafe { CommandLineToArgvW(PCWSTR(cmd.as_ptr()), &mut argc) };
+        assert!(!argv.is_null());
+        assert_eq!(argc, 4);
+        let parsed: Vec<String> = (1..argc as usize)
+            .map(|idx| unsafe { (*argv.add(idx)).to_string().expect("utf16 arg") })
+            .collect();
+        unsafe {
+            let _ = windows::Win32::Foundation::LocalFree(Some(
+                windows::Win32::Foundation::HLOCAL(argv.cast()),
+            ));
+        }
+        assert_eq!(
+            parsed,
+            vec![
+                r"D:\".to_string(),
+                r"C:\Folder With Spaces\".to_string(),
+                r#"E:\work\report "final".txt"#.to_string(),
+            ]
+        );
+    }
 }

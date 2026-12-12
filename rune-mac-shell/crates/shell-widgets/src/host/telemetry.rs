@@ -60,10 +60,18 @@ pub struct HostTelemetrySnapshot {
     pub location_name: String,
     #[serde(default = "default_locale_zh_cn")]
     pub locale: String,
+    #[serde(default = "default_dark_true")]
+    pub dark_mode: bool,
+    #[serde(default)]
+    pub reduce_transparency: bool,
 }
 
 fn default_locale_zh_cn() -> String {
     "zh-CN".to_string()
+}
+
+fn default_dark_true() -> bool {
+    true
 }
 
 impl Default for HostTelemetrySnapshot {
@@ -130,6 +138,8 @@ impl Default for HostTelemetrySnapshot {
             desktop_focused: true,
             location_name: "上海".to_string(),
             locale: "zh-CN".to_string(),
+            dark_mode: true,
+            reduce_transparency: false,
         }
     }
 }

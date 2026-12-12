@@ -286,7 +286,7 @@ pub fn force_grant_window_foreground(hwnd: isize, target_pid: u32) -> bool {
         return false;
     }
     let h = HWND(hwnd as *mut c_void);
-    if !unsafe { IsWindow(Some(h)) }.as_bool() {
+    if !unsafe { IsWindow(Some(h)) }.as_bool() || unsafe { IsHungAppWindow(h) }.as_bool() {
         return false;
     }
     let mut owner_pid = target_pid;
@@ -305,7 +305,7 @@ pub fn force_grant_window_foreground(hwnd: isize, target_pid: u32) -> bool {
 
     let fg = unsafe { GetForegroundWindow() };
     let cur_tid = unsafe { GetCurrentThreadId() };
-    let fg_tid = if !fg.0.is_null() {
+    let fg_tid = if !fg.0.is_null() && !unsafe { IsHungAppWindow(fg) }.as_bool() {
         unsafe { GetWindowThreadProcessId(fg, None) }
     } else {
         0

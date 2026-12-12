@@ -1,19 +1,23 @@
+use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, RwLock, TryLockError};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, GCL_STYLE, GetClassLongPtrW, IsWindow, SetClassLongPtrW, WM_CANCELMODE,
-    WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_WINDOWPOSCHANGED,
+    CS_DBLCLKS, GCL_STYLE, GetClassLongPtrW, IsWindow, PostMessageW, SetClassLongPtrW,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_WINDOWPOSCHANGED,
 };
 
+use crate::window_style::subclass_detach_msg;
 use crate::{CompositorError, Result};
 
 use super::dock_subclass::decode_utf16_ptr_bounded;
@@ -159,6 +163,7 @@ impl MenuSurfaceState {
 /// forwarding (without triggering WorkArea layout loops).
 pub struct MenuSurfaceSubclass {
     hwnd: HWND,
+    owner_tid: u32,
     subclass_id: usize,
     state: Arc<MenuSurfaceState>,
     raw_ref_ptr: *const MenuSurfaceState,
@@ -251,6 +256,7 @@ impl MenuSurfaceSubclass {
 
         Ok(Self {
             hwnd: hwnd_win,
+            owner_tid: unsafe { GetCurrentThreadId() },
             subclass_id,
             state,
             raw_ref_ptr,
@@ -496,22 +502,44 @@ impl Drop for MenuSurfaceSubclass {
         if self.state.detached.load(Ordering::Acquire) {
             return;
         }
-        if self.state.drag_capturing.swap(false, Ordering::AcqRel) {
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let on_owner = cur_tid == self.owner_tid;
+        if on_owner && self.state.drag_capturing.swap(false, Ordering::AcqRel) {
             unsafe {
                 let _ = ReleaseCapture();
             }
         }
-        let removed = unsafe {
-            if IsWindow(Some(self.hwnd)).as_bool() {
+        let alive = unsafe { IsWindow(Some(self.hwnd)).as_bool() };
+        if alive && !on_owner {
+            let detach_msg = subclass_detach_msg();
+            if detach_msg != 0
+                && unsafe {
+                    PostMessageW(
+                        Some(self.hwnd),
+                        detach_msg,
+                        WPARAM(self.subclass_id),
+                        LPARAM(0),
+                    )
+                }
+                .is_ok()
+            {
+                return;
+            }
+            if unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
+                return;
+            }
+        }
+        let removed = if alive {
+            unsafe {
                 RemoveWindowSubclass(
                     self.hwnd,
                     Some(menu_surface_subclass_proc),
                     self.subclass_id,
                 )
                 .as_bool()
-            } else {
-                true
             }
+        } else {
+            true
         };
         if removed && !self.state.detached.swap(true, Ordering::AcqRel) {
             unsafe {
@@ -531,8 +559,51 @@ pub(super) fn decode_setting_change_area(lparam: LPARAM) -> Option<String> {
     unsafe { decode_utf16_ptr_bounded(lparam.0 as *const u16, MAX_AREA_CHARS) }
 }
 
-
 unsafe extern "system" fn menu_surface_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    dw_ref_data: usize,
+) -> LRESULT {
+    catch_unwind(AssertUnwindSafe(|| {
+        let _keepalive = (dw_ref_data != 0).then(|| {
+            let borrowed = ManuallyDrop::new(unsafe {
+                Arc::from_raw(dw_ref_data as *const MenuSurfaceState)
+            });
+            Arc::clone(&borrowed)
+        });
+        let detach_msg = subclass_detach_msg();
+        if detach_msg != 0 && umsg == detach_msg && wparam.0 == uid_subclass {
+            if let Some(ref st) = _keepalive
+                && st.drag_capturing.swap(false, Ordering::AcqRel)
+            {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(menu_surface_subclass_proc), uid_subclass);
+            }
+            if dw_ref_data != 0 {
+                let state_ptr = dw_ref_data as *const MenuSurfaceState;
+                if !unsafe { (*state_ptr).detached.swap(true, Ordering::AcqRel) } {
+                    unsafe {
+                        drop(Arc::from_raw(state_ptr));
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        unsafe {
+            menu_surface_subclass_proc_inner(hwnd, umsg, wparam, lparam, uid_subclass, dw_ref_data)
+        }
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+unsafe fn menu_surface_subclass_proc_inner(
     hwnd: HWND,
     umsg: u32,
     wparam: WPARAM,

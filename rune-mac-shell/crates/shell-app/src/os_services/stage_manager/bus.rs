@@ -86,6 +86,7 @@ pub enum BusEvent {
         non_topmost_target_hwnd: Option<isize>,
         fullscreen_monitor_rects: Vec<(i32, i32, i32, i32)>,
     },
+    ThemeOrMotionChanged,
     Shutdown,
 }
 
@@ -96,6 +97,7 @@ pub struct LockFreeShellBus {
     stage_enabled: AtomicBool,
     wgc_drag_paused: AtomicBool,
     screenshot_yielded: AtomicBool,
+    reduce_motion_override: AtomicBool,
     shutdown: AtomicBool,
     tx: Sender<BusEvent>,
     rx: Receiver<BusEvent>,
@@ -122,6 +124,7 @@ impl LockFreeShellBus {
             stage_enabled: AtomicBool::new(false),
             wgc_drag_paused: AtomicBool::new(false),
             screenshot_yielded: AtomicBool::new(false),
+            reduce_motion_override: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             tx,
             rx,
@@ -213,6 +216,18 @@ impl LockFreeShellBus {
     #[inline]
     pub fn is_screenshot_yielded(&self) -> bool {
         self.screenshot_yielded.load(Ordering::Acquire)
+    }
+
+    /// Updates lock-free shell `Reduce Motion` override read by `T4` spring/flight loops.
+    #[inline]
+    pub fn set_reduce_motion_override(&self, enabled: bool) {
+        self.reduce_motion_override.store(enabled, Ordering::Release);
+    }
+
+    /// Returns `true` when shell Control Center `Reduce Motion` override is active.
+    #[inline]
+    pub fn is_reduce_motion_override(&self) -> bool {
+        self.reduce_motion_override.load(Ordering::Acquire)
     }
 
     /// Atomically drains all pending dirty WGC slot bits on `T4`.

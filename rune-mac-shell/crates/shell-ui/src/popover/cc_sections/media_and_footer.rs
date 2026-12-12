@@ -1,6 +1,6 @@
 use rune::{Color, El, Icon, Spring, TextStyle, col, el, icon, memo, row, spacer, text};
 
-use crate::colors::{cc_music_gradient, cc_telemetry_green};
+use crate::colors::{cc_music_gradient, cc_telemetry_divider_color, cc_telemetry_green};
 use crate::i18n::UiLocale;
 use crate::motion::{GLASS_PRESS_PILL_SCALE, GLASS_PRESS_ROW_SCALE};
 use crate::tokens::{
@@ -166,7 +166,7 @@ pub(super) fn build_media_card(cc: &ControlCenterState, ctx: &CcThemeContext) ->
                     .key("cc-media-card")
                     .w_full()
                     .h(CC_FULL_CARD_HEIGHT_DIP)
-                    .px(12.0)
+                    .px(10.0)
                     .gap(10.0)
                     .center_y()
                     .radius(CC_MODULE_RADIUS_DIP)
@@ -222,29 +222,29 @@ fn render_telemetry_metric(
     col()
         .key(key)
         .w(mini_bar_w)
-        .gap(4.5)
+        .gap(3.0)
         .child(
             row()
                 .w_full()
                 .center_y()
                 .child(
                     text(label)
-                        .font(TextStyle::new(10.5, 580.0))
+                        .font(TextStyle::new(10.0, 580.0))
                         .color(ctx.muted),
                 )
                 .child(spacer())
                 .child(
                     text(format!("{clamped}%"))
-                        .font(TextStyle::new(11.0, 640.0).features("'tnum' 1"))
+                        .font(TextStyle::new(10.5, 640.0).features("'tnum' 1"))
                         .color(ctx.primary),
                 ),
         )
         .child(
             el().w(mini_bar_w)
-                .h(4.0)
-                .radius(2.0)
+                .h(3.5)
+                .radius(1.75)
                 .fill(palette::telemetry_bar_trough(ctx.dark))
-                .child(el().size(fill_w, 4.0).radius(2.0).fill(bar_color)),
+                .child(el().size(fill_w, 3.5).radius(1.75).fill(bar_color)),
         )
 }
 
@@ -336,8 +336,8 @@ pub(super) fn build_footer_row(cc: &ControlCenterState, ctx: &CcThemeContext) ->
                 ctx,
             ))
             .child(
-                el().size(1.0, 20.0)
-                    .fill(Color::WHITE.alpha(if ctx.dark { 0.10 } else { 0.16 })),
+                el().size(1.0, 16.0)
+                    .fill(cc_telemetry_divider_color(ctx.dark)),
             )
             .child(render_telemetry_metric(
                 "cc-mem-badge",

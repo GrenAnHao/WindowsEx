@@ -90,7 +90,7 @@ pub fn is_cursor_at_bottom_wake_edge(
     cursor_px.0 >= monitor_left
         && cursor_px.0 < monitor_right
         && cursor_px.1 >= monitor_bottom.saturating_sub(strip_px)
-        && cursor_px.1 <= monitor_bottom
+        && cursor_px.1 < monitor_bottom
 }
 
 /// Returns `true` when physical cursor `cursor_px` lies inside the half-open covered vertical

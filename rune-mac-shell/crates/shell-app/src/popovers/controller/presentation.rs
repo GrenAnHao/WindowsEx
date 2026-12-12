@@ -61,8 +61,13 @@ fn push_popover_state_content(
     let active_rm = runtime.effective_reduce_motion();
     let active_rt = runtime.effective_reduce_transparency();
     let active_cfg = runtime.current_motion_config();
+    let is_headless = runtime.is_headless;
+    let active_dark = runtime.effective_dark_theme();
     if let Some(state) = state {
         state.set_locale(active_locale);
+        if !is_headless {
+            state.dark = active_dark;
+        }
         state.set_motion_config(active_cfg);
         state.set_reduce_motion(active_rm);
         state.set_reduce_transparency(active_rt);
@@ -77,6 +82,9 @@ fn push_popover_state_content(
     } else {
         runtime.popover_handle.update(move |state, _| {
             state.set_locale(active_locale);
+            if !is_headless {
+                state.dark = active_dark;
+            }
             state.set_motion_config(active_cfg);
             state.set_reduce_motion(active_rm);
             state.set_reduce_transparency(active_rt);
@@ -665,6 +673,13 @@ impl PopoverController {
             pending.size_dip.1,
             self.dpi_scale
         ));
+        let wants_keyboard_focus = matches!(
+            pending.source,
+            ActivePopoverSource::WidgetGallery | ActivePopoverSource::WidgetSettings(_)
+        );
+        if !wants_keyboard_focus {
+            self.set_keyboard_focusable(false);
+        }
         let mut hidden_backdrop = None;
         let hide_dcomp_backdrop =
             runtime.effective_reduce_transparency() || pending.source.is_window_fan();
@@ -686,25 +701,11 @@ impl PopoverController {
             self.dpi_scale,
         ) {
             eprintln!("[shell-app] show_popover_window_with_margin failed: {err}");
-            self.active_card_rect_px = None;
-            self.active_parent_card_rect_px = None;
-            self.active_submenu_card_rect_px = None;
-            self.active_open_submenu = None;
-            self.active_dismiss_target = None;
-            runtime.set_popover_open(false, false);
-            runtime.set_menubar_popover_open(false);
-            runtime.set_control_center_open(false);
-            runtime.set_network_menu_open(false);
-            runtime.set_notification_center_open(false);
-            runtime.set_battery_popover_open(false);
-            runtime.set_window_fan_open(false);
+            self.close_inner(runtime, false, true);
             return;
         }
 
-        if matches!(
-            pending.source,
-            ActivePopoverSource::WidgetGallery | ActivePopoverSource::WidgetSettings(_)
-        ) {
+        if wants_keyboard_focus {
             self.set_keyboard_focusable(true);
         }
 
@@ -715,6 +716,60 @@ impl PopoverController {
             expected_gen,
             runtime,
             self_arc,
+        );
+    }
+
+    /// Synchronizes an open Popover window's `HostBackdropController` immediately when OS
+    /// `Reduce Transparency` toggles on or off.
+    pub fn sync_reduce_transparency_backdrop(
+        &mut self,
+        reduce_transparency: bool,
+        runtime: &ShellRuntime,
+    ) {
+        if self.hwnd == 0 || self.active_source.is_none() {
+            return;
+        }
+        if self.active_open_submenu.is_some() {
+            self.sync_submenu_geometry(self.active_open_submenu, runtime);
+            return;
+        }
+        let is_fan = self
+            .active_source
+            .as_ref()
+            .is_some_and(ActivePopoverSource::is_window_fan);
+        if reduce_transparency || is_fan {
+            if let Some(bd) = self.backdrop.as_mut() {
+                let _ = bd.hide();
+            }
+            return;
+        }
+        let (Some(card_rect_px), Some(content)) =
+            (self.active_card_rect_px, self.active_content.as_ref())
+        else {
+            return;
+        };
+        let scale = self.dpi_scale.max(0.5);
+        let shadow_margin = if self.release_on_close {
+            POPOVER_SHADOW_MARGIN_DIP
+        } else {
+            0.0
+        };
+        let (outer_rect_px, inner_card_client) =
+            expand_card_rect_with_shadow_margin_px(card_rect_px, shadow_margin, scale);
+        let card_offset_dip = (
+            inner_card_client.left as f32 / scale,
+            inner_card_client.top as f32 / scale,
+        );
+        let size_dip = compute_popover_size_dip(content);
+        let radius_dip = popover_corner_radius_dip(content);
+        let _ = show_popover_window_with_margin(
+            self.hwnd,
+            &mut self.backdrop,
+            outer_rect_px,
+            card_offset_dip,
+            size_dip,
+            radius_dip,
+            scale,
         );
     }
 }

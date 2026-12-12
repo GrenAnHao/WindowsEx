@@ -26,8 +26,16 @@ pub(super) fn render_progress_ring(
     palette: &ResolvedWidgetPalette,
     dark: bool,
 ) -> El {
-    let d = spec.diameter_dip.max(20.0);
-    let sw = spec.stroke_dip.clamp(2.0, d * 0.28);
+    let d = if spec.diameter_dip.is_finite() {
+        spec.diameter_dip.clamp(20.0, 400.0)
+    } else {
+        44.0
+    };
+    let sw = if spec.stroke_dip.is_finite() {
+        spec.stroke_dip.clamp(2.0, d * 0.28)
+    } else {
+        (d * 0.12).clamp(2.0, d * 0.28)
+    };
     let c = d * 0.5;
     let r = (c - sw * 0.5).max(2.0);
     let clamped = if spec.value_01.is_finite() {
@@ -74,16 +82,17 @@ pub(super) fn render_progress_ring(
         let ink = resolve_role_color(palette, SemanticRole::Primary, dark);
         let mut center = col().key(format!("{key}-ctr")).size(d, d).center().gap(1.0);
         if let Some(sym) = spec.center_icon {
-            let ico_sz = (d * 0.28).clamp(11.0, 20.0);
-            center = center.child(icon(icon_for_sf_symbol(sym), ico_sz).color(fg_col));
+            let ico_sz = (d * 0.34).clamp(12.0, 22.0);
+            center = center.child(icon(icon_for_sf_symbol(sym), ico_sz).color(ink));
         }
         if let Some(lbl) = spec.center_label
             && !lbl.is_empty()
         {
+            let inner_d = (d - sw * 2.0).max(16.0);
             let (font_sz, weight) = if d >= 72.0 && spec.center_icon.is_none() {
-                ((d * 0.25).clamp(16.0, 22.0), 700.0)
+                ((inner_d * 0.235).clamp(14.5, 19.0), 700.0)
             } else {
-                ((d * 0.20).clamp(11.0, 14.0), 600.0)
+                ((inner_d * 0.225).clamp(10.5, 13.5), 600.0)
             };
             center = center.child(
                 text(lbl.to_string())
@@ -105,7 +114,11 @@ pub(super) fn render_linear_gauge(
     palette: &ResolvedWidgetPalette,
     dark: bool,
 ) -> El {
-    let h = height_dip.clamp(4.0, 14.0);
+    let h = if height_dip.is_finite() {
+        height_dip.clamp(4.0, 14.0)
+    } else {
+        6.0
+    };
     let rad = h * 0.5;
     let clamped = if value_01.is_finite() {
         value_01.clamp(0.0, 1.0)
@@ -152,26 +165,45 @@ pub(super) fn render_sparkline(
     palette: &ResolvedWidgetPalette,
     dark: bool,
 ) -> El {
-    let h = height_dip.clamp(16.0, 88.0);
+    let h = if height_dip.is_finite() {
+        height_dip.clamp(16.0, 88.0)
+    } else {
+        36.0
+    };
     let line_col = resolve_role_color(palette, role, dark);
-    if points.len() < 2 {
+    let clean_pts: Vec<f32> = points.iter().copied().filter(|v| v.is_finite()).collect();
+    if clean_pts.len() < 2 {
         return el().key(key).w_full().h(h);
     }
 
-    let min_v = points.iter().copied().fold(f32::INFINITY, f32::min);
-    let max_v = points.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let span = (max_v - min_v).max(4.0);
+    let min_v = clean_pts.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_v = clean_pts.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let raw_span = max_v - min_v;
+    let span = if raw_span.is_finite() {
+        raw_span.max(4.0)
+    } else {
+        4.0
+    };
     let pad_y = 4.0_f32;
     let vb_w = 160.0_f32;
     let vb_h = h.max(20.0);
-    let denom = (points.len() - 1) as f32;
+    let denom = (clean_pts.len() - 1) as f32;
 
-    let anchors: Vec<[f32; 2]> = points
+    let anchors: Vec<[f32; 2]> = clean_pts
         .iter()
         .enumerate()
         .map(|(i, v)| {
             let x = (i as f32 / denom) * (vb_w - 3.0) + 1.5;
-            let norm = ((v - min_v) / span).clamp(0.0, 1.0);
+            let ratio = if raw_span.is_finite() {
+                (*v - min_v) / span
+            } else {
+                0.5
+            };
+            let norm = if ratio.is_finite() {
+                ratio.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
             let y = vb_h - pad_y - norm * (vb_h - pad_y * 2.0);
             [x, y]
         })
@@ -208,7 +240,11 @@ pub(super) fn render_bar_chart(
     palette: &ResolvedWidgetPalette,
     dark: bool,
 ) -> El {
-    let h = height_dip.clamp(20.0, 96.0);
+    let h = if height_dip.is_finite() {
+        height_dip.clamp(20.0, 96.0)
+    } else {
+        48.0
+    };
     let bar_col = resolve_role_color(palette, role, dark);
     let track_col = resolve_role_color(palette, SemanticRole::PlatterFill, dark);
     let label_role = if role == SemanticRole::OnColor {
@@ -218,15 +254,39 @@ pub(super) fn render_bar_chart(
     };
     let label_col = resolve_role_color(palette, label_role, dark);
 
-    let min_v = values.iter().copied().fold(f32::INFINITY, f32::min);
-    let max_v = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let span = (max_v - min_v).max(0.001);
-    let baseline = (min_v - span * 0.30).max(0.0);
-    let range = (max_v - baseline).max(0.001);
+    let finite_vals: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite_vals.is_empty() {
+        return row().key(key).w_full().h(h);
+    }
+    let min_v = finite_vals.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_v = finite_vals.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let raw_span = max_v - min_v;
+    let span = if raw_span.is_finite() {
+        raw_span.max(0.001)
+    } else {
+        1.0
+    };
+    let baseline = if (min_v - span * 0.30).is_finite() {
+        (min_v - span * 0.30).max(0.0)
+    } else {
+        0.0
+    };
+    let raw_range = max_v - baseline;
+    let range = if raw_range.is_finite() && raw_range > 0.001 {
+        raw_range
+    } else {
+        1.0
+    };
 
     let mut bars = row().key(key).w_full().gap(4.0).items_end();
     for (idx, val) in values.iter().enumerate() {
-        let norm = ((val - baseline) / range).clamp(0.18, 1.0);
+        let safe_val = if val.is_finite() { *val } else { baseline };
+        let ratio = (safe_val - baseline) / range;
+        let norm = if ratio.is_finite() {
+            ratio.clamp(0.18, 1.0)
+        } else {
+            0.18
+        };
         let fill_h = (h * norm).max(6.0);
         let bar_w = 10.0_f32;
         let bar_r = bar_w * 0.5;
@@ -282,7 +342,11 @@ pub(super) fn render_analog_clock(
     palette: &ResolvedWidgetPalette,
     dark: bool,
 ) -> El {
-    let d = spec.diameter_dip.max(36.0);
+    let d = if spec.diameter_dip.is_finite() {
+        spec.diameter_dip.clamp(36.0, 400.0)
+    } else {
+        108.0
+    };
     let c = d * 0.5;
     let r = (c - 2.0).max(8.0);
     let is_vibrant = palette.mode == WidgetRenderMode::Vibrant;
@@ -315,9 +379,9 @@ pub(super) fn render_analog_clock(
         );
 
     if d >= 74.0 {
-        let num_r = r * 0.72;
-        let num_font = (d * 0.125).clamp(11.0, 14.5);
-        let box_sz = (num_font * 1.55).ceil();
+        let num_r = r * 0.65;
+        let num_font = (d * 0.112).clamp(10.0, 13.5);
+        let box_sz = (num_font * 1.65).ceil();
         for num in 1u8..=12 {
             let ang = (f32::from(num) / 12.0) * std::f32::consts::TAU - FRAC_PI_2;
             let nx = c + num_r * ang.cos() - box_sz * 0.5;
@@ -342,7 +406,7 @@ pub(super) fn render_analog_clock(
 
 fn resolve_clock_angles(spec: &AnalogClockSpec<'_>) -> (f32, f32, f32) {
     if spec.live
-        && let Some(sod) = spec.live_secs_of_day
+        && let Some(sod) = spec.live_secs_of_day.filter(|v| v.is_finite())
     {
         let raw_sec = sod.rem_euclid(60.0) as f32;
         let sec_f = if spec.sweep_seconds {
@@ -384,13 +448,13 @@ fn build_clock_face_shape(
         let major = tick % 5 == 0;
         let cardinal = tick % 15 == 0;
         let inner = if cardinal {
-            r * 0.84
+            r * 0.865
         } else if major {
-            r * 0.86
+            r * 0.88
         } else {
-            r * 0.90
+            r * 0.91
         };
-        let outer = r * 0.945;
+        let outer = r * 0.95;
         let tick_w = if cardinal {
             (d * 0.022).clamp(1.3, 2.2)
         } else if major {
@@ -412,8 +476,8 @@ fn build_clock_face_shape(
     let tail = r * 0.12;
 
     let has_numerals = d >= 74.0;
-    let hr_tip = if has_numerals { 0.41 } else { 0.52 };
-    let min_tip = if has_numerals { 0.54 } else { 0.78 };
+    let hr_tip = if has_numerals { 0.38 } else { 0.52 };
+    let min_tip = if has_numerals { 0.52 } else { 0.78 };
 
     // Apple Clock tapered hand silhouette (slim neck + bold capsule blade).
     shape = shape

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use rune::AppHandle;
@@ -16,14 +17,15 @@ use shell_widgets::{
 };
 use shell_ui::widget_renderer::{
     DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsState, audit_widget_elements,
-    resolve_widget_palette, snap_card_to_grid,
+    resolve_widget_palette,
 };
 
 use crate::state::{ShellRuntime, WidgetRuntimeSummary};
 
 use super::layout_store::{
     WidgetsLayoutFile, default_first_boot_layout, ensure_builtin_scripts_seeded,
-    load_or_init_layout, resolve_widget_data_dirs, save_layout_atomic, script_path_for,
+    load_or_init_layout_for_work_area, reconcile_layout_cards_for_work_area,
+    resolve_widget_data_dirs, save_layout_atomic, script_path_for,
 };
 use super::telemetry_bridge::{
     OsTelemetrySample, assemble_telemetry_snapshot, build_telemetry_snapshot, dispatch_host_action,
@@ -82,11 +84,22 @@ pub struct DesktopWidgetsController {
     pub(crate) runtime_handle: Option<WidgetRuntimeHandle>,
     pub(crate) app_handle: Option<AppHandle<DesktopWidgetsState>>,
     pub(crate) surface_wake: DesktopWidgetsSurfaceWakeHandle,
+    pub(crate) primary_monitor_id: isize,
+    pub(crate) last_active_widget_monitor_id: isize,
+    pub(crate) active_preview_monitor_id: Option<isize>,
+    pub(crate) secondary_surfaces:
+        HashMap<isize, super::monitor_surfaces::SecondaryWidgetSurfaceEntry>,
+    pub(crate) last_active_worker_instances: std::collections::HashSet<u64>,
+    pub(crate) last_nc_open_for_worker: bool,
+    pub(crate) stack_manual_hold_until: HashMap<u64, std::time::Instant>,
+    pub(crate) stack_last_auto_rotate_at: HashMap<u64, std::time::Instant>,
     pub(crate) next_id: u64,
     pub(crate) clipboard_seq: u64,
     pub(crate) last_hw_clip_seq: u32,
     pub(crate) last_clip: String,
     pub(crate) cpu_history: Vec<u8>,
+    pub(crate) weather_loc_gen: Arc<AtomicU64>,
+    pub(crate) weather_search_gen: Arc<AtomicU64>,
 }
 
 impl DesktopWidgetsController {
@@ -101,30 +114,12 @@ impl DesktopWidgetsController {
         reduce_transparency: bool,
     ) -> Self {
         let (layout_path, scripts_dir, kv_dir) = resolve_widget_data_dirs();
-        let mut layout = if is_headless {
+        let layout = if is_headless {
             default_first_boot_layout()
         } else {
             ensure_builtin_scripts_seeded(&scripts_dir);
-            load_or_init_layout(&layout_path)
+            load_or_init_layout_for_work_area(&layout_path, work_area_dip)
         };
-        if !is_headless && let Some(first_id) = layout.cards.first().map(|c| c.card_id) {
-            let mut rects: Vec<(u64, f32, f32, shell_widget_ir::WidgetSize)> = layout
-                .cards
-                .iter()
-                .map(|c| (c.card_id, c.x_dip, c.y_dip, c.size))
-                .collect();
-            shell_ui::widget_renderer::reflow_cards_after_resize(
-                &mut rects,
-                first_id,
-                work_area_dip,
-            );
-            for (cid, nx, ny, _) in rects {
-                if let Some(p) = layout.cards.iter_mut().find(|c| c.card_id == cid) {
-                    p.x_dip = nx;
-                    p.y_dip = ny;
-                }
-            }
-        }
         let mut ctrl = Self {
             is_headless,
             layout_path,
@@ -150,11 +145,21 @@ impl DesktopWidgetsController {
             runtime_handle: None,
             app_handle: None,
             surface_wake: DesktopWidgetsSurfaceWakeHandle::new(dpi_scale),
+            primary_monitor_id: 0,
+            last_active_widget_monitor_id: 0,
+            active_preview_monitor_id: None,
+            secondary_surfaces: HashMap::new(),
+            last_active_worker_instances: std::collections::HashSet::new(),
+            last_nc_open_for_worker: false,
+            stack_manual_hold_until: HashMap::new(),
+            stack_last_auto_rotate_at: HashMap::new(),
             next_id: 500,
             clipboard_seq: 1,
             last_hw_clip_seq: 0,
             last_clip: String::new(),
             cpu_history: Vec::new(),
+            weather_loc_gen: Arc::new(AtomicU64::new(0)),
+            weather_search_gen: Arc::new(AtomicU64::new(0)),
         };
         ctrl.rebuild_views_from_layout();
         ctrl
@@ -241,7 +246,7 @@ impl DesktopWidgetsController {
         WidgetRuntimeSummary {
             appearance_policy: self.layout.appearance_policy,
             show_desktop_widgets: self.layout.show_desktop_widgets,
-            has_visible_desktop_widgets: !self.cards.is_empty(),
+            has_visible_desktop_widgets: self.has_any_active_visible_cards(),
             dev_mode: self.dev_mode,
             aod_mode: self.layout.aod_mode,
             accessory_items: self.accessory_items.clone(),
@@ -316,6 +321,7 @@ impl DesktopWidgetsController {
         }
 
         self.runtime_handle = Some(handle);
+        self.sync_active_worker_instances(runtime.is_notification_center_open());
         self.sync_runtime_summary(&runtime);
         self.sync_ui_and_surface();
     }
@@ -333,27 +339,18 @@ impl DesktopWidgetsController {
         work_area_origin_px: (i32, i32),
         dpi_scale: f32,
     ) {
+        let prev_work_area = self.work_area_dip;
         self.work_area_dip = work_area_dip;
         self.work_area_origin_px = work_area_origin_px;
         self.dpi_scale = dpi_scale.max(0.5);
-        let min_x = work_area_dip[0] + 8.0;
-        let min_y = work_area_dip[1] + 8.0;
-        let max_r = work_area_dip[0] + work_area_dip[2] - 8.0;
-        let max_b = work_area_dip[1] + work_area_dip[3] - 8.0;
-        let mut adjusted = false;
-        for card in &mut self.layout.cards {
-            let (w, h) = card.size.dimensions_dip();
-            if card.x_dip < min_x || card.y_dip < min_y || card.x_dip + w > max_r || card.y_dip + h > max_b {
-                let (nx, ny) = snap_card_to_grid(card.x_dip, card.y_dip, card.size, work_area_dip);
-                if (nx - card.x_dip).abs() > 0.5 || (ny - card.y_dip).abs() > 0.5 {
-                    card.x_dip = nx;
-                    card.y_dip = ny;
-                    adjusted = true;
-                }
-            }
-        }
-        if adjusted {
+        if reconcile_layout_cards_for_work_area(
+            &mut self.layout,
+            Some(prev_work_area),
+            work_area_dip,
+            false,
+        ) {
             self.rebuild_views_from_layout();
+            self.persist_layout();
         }
         self.sync_ui_and_surface_with_zorder();
     }
@@ -375,33 +372,28 @@ impl DesktopWidgetsController {
         let disp_name = upd.manifest.as_ref().map(|m| {
             localized_widget_display_name(&m.id, Some(&m.name), self.locale)
         });
-        let mut touched_desktop = false;
-        for card in &mut self.cards {
-            for entry in &mut card.entries {
-                if entry.instance_id == upd.instance_id {
-                    if let Some(name) = &disp_name {
-                        entry.display_name = name.clone();
-                    }
-                    entry.tree = upd.tree.clone();
-                    entry.health = upd.health.clone();
-                    touched_desktop = true;
+        let (dirty_cards, touched_accessory) = self.diff_worker_update_into_views(
+            upd.instance_id,
+            disp_name.as_ref(),
+            &upd.tree,
+            &upd.health,
+        );
+
+        if touched_accessory {
+            self.sync_runtime_summary(runtime);
+        }
+        if !dirty_cards.is_empty() {
+            let mut dirty_monitors: Vec<isize> = Vec::new();
+            for cid in dirty_cards {
+                if let Some(mon_id) = self.card_monitor_id(cid)
+                    && !dirty_monitors.contains(&mon_id)
+                {
+                    dirty_monitors.push(mon_id);
                 }
             }
-        }
-        let mut touched_accessory = false;
-        for acc in &mut self.accessory_items {
-            if acc.instance_id == upd.instance_id {
-                if let Some(name) = &disp_name {
-                    acc.display_name = name.clone();
-                }
-                acc.tree = upd.tree.clone();
-                acc.health = upd.health.clone();
-                touched_accessory = true;
+            for mon_id in dirty_monitors {
+                self.sync_single_monitor_surface(mon_id);
             }
-        }
-        self.sync_runtime_summary(runtime);
-        if touched_desktop {
-            self.sync_ui_and_surface();
         }
         if touched_accessory && runtime.is_notification_center_open() {
             let next_nc = crate::popovers::build_notification_center_state(runtime);
@@ -438,20 +430,60 @@ impl DesktopWidgetsController {
     }
 
     /// Samples OS telemetry OUTSIDE any controller lock and applies updates non-blockingly (`try_lock`).
+    /// Skips kernel/network/clipboard syscalls completely while widgets are hidden and Notification Center is closed.
     pub fn push_telemetry_from_background(ctrl_arc: &Arc<Mutex<Self>>, runtime: &ShellRuntime) {
-        let clip_hint = {
-            let Ok(ctrl) = ctrl_arc.try_lock() else {
+        let nc_open = runtime.is_notification_center_open();
+        let (should_sample_telemetry, clip_hint) = {
+            let Ok(mut ctrl) = ctrl_arc.try_lock() else {
                 return;
             };
-            (ctrl.last_hw_clip_seq != 0)
-                .then(|| (ctrl.last_hw_clip_seq, ctrl.last_clip.clone()))
+            ctrl.sync_active_worker_instances(nc_open);
+            let active_any = (ctrl.layout.show_desktop_widgets && ctrl.has_any_active_visible_cards())
+                || nc_open;
+            if !active_any {
+                ctrl.sync_appearance_flags_when_idle(runtime);
+                return;
+            }
+            let hint = (ctrl.last_hw_clip_seq != 0)
+                .then(|| (ctrl.last_hw_clip_seq, ctrl.last_clip.clone()));
+            (true, hint)
         };
+        if !should_sample_telemetry {
+            return;
+        }
         let sample = sample_os_telemetry_background(
             runtime,
             clip_hint.as_ref().map(|(seq, text)| (*seq, text.as_str())),
         );
         if let Ok(mut ctrl) = ctrl_arc.try_lock() {
             ctrl.apply_telemetry_sample(sample, false);
+        }
+    }
+
+    fn sync_appearance_flags_when_idle(&mut self, runtime: &ShellRuntime) {
+        let dark_now = runtime.effective_dark_theme();
+        let rt_now = runtime.effective_reduce_transparency();
+        let rm_now = runtime.effective_reduce_motion();
+        let loc_now = runtime.locale();
+        let focused_now =
+            runtime.active_foreground_hwnd.load(std::sync::atomic::Ordering::Acquire) == 0;
+        let loc_changed = self.locale != loc_now;
+        let ui_changed = self.dark != dark_now
+            || self.reduce_transparency != rt_now
+            || self.reduce_motion != rm_now
+            || loc_changed
+            || self.desktop_focused != focused_now;
+        self.dark = dark_now;
+        self.reduce_transparency = rt_now;
+        self.reduce_motion = rm_now;
+        self.desktop_focused = focused_now;
+        if loc_changed {
+            self.locale = loc_now;
+            self.drag_preview_cache.clear();
+            self.refresh_display_names(loc_now);
+        }
+        if ui_changed {
+            self.sync_ui_and_surface();
         }
     }
 
@@ -516,7 +548,6 @@ impl DesktopWidgetsController {
             self.decoded_photo_paths.clear();
         }
         let path_owned = path.clone();
-        let app_handle = self.app_handle.clone();
         let rt_bg = Arc::clone(runtime);
         let _ = std::thread::Builder::new()
             .name("photo-wic-decode".into())
@@ -530,18 +561,18 @@ impl DesktopWidgetsController {
                     if ok {
                         ctrl.decoded_photo_paths.insert(path_owned.clone());
                     }
+                    if let Ok(ref dec) = res {
+                        ctrl.broadcast_decoded_photo(
+                            path_owned.clone(),
+                            dec.width,
+                            dec.height,
+                            dec.rgba.clone(),
+                        );
+                    }
                 }
                 if let Ok(dec) = res {
-                    let rgba_pop = dec.rgba.clone();
-                    let p_pop = path_owned.clone();
-                    if let Some(app) = app_handle {
-                        app.update(move |st, tx| {
-                            st.set_photo_rgba(path_owned, dec.width, dec.height, dec.rgba);
-                            tx.wake_after(std::time::Duration::ZERO);
-                        });
-                    }
                     rt_bg.popover_handle.update(move |st, tx| {
-                        st.set_photo_rgba(p_pop, dec.width, dec.height, rgba_pop);
+                        st.set_photo_rgba(path_owned, dec.width, dec.height, dec.rgba);
                         if st.is_open {
                             tx.wake_after(std::time::Duration::ZERO);
                         }
@@ -566,6 +597,9 @@ impl DesktopWidgetsController {
         let els = rt.elements();
         let mut changed_issues = false;
         for card in &mut self.cards {
+            if !state_snap.cards.iter().any(|sc| sc.card_id == card.card_id) {
+                continue;
+            }
             let rect = state_snap.card_rect_dip(card);
             let mode = card
                 .mode_override
@@ -604,11 +638,8 @@ impl DesktopWidgetsController {
                 }
             }
         }
-        if changed_issues && let Some(handle) = &self.app_handle {
-            let cards_copy = self.cards.clone();
-            handle.update(move |st, _| {
-                st.cards = cards_copy;
-            });
+        if changed_issues {
+            self.sync_all_monitor_surfaces(false);
         }
     }
 
@@ -626,12 +657,13 @@ impl DesktopWidgetsController {
             ctrl.audit_dev_mode_frame(rt);
         }
         let show_cards = !rt.state.cards.is_empty();
+        let has_preview = rt.state.external_drag_preview.is_some();
         let hit_rects = if show_cards {
             rt.state.compute_hit_rects_dip()
         } else {
             Vec::new()
         };
-        let backdrop_specs = if show_cards {
+        let backdrop_specs = if show_cards || has_preview {
             rt.state.compute_backdrop_regions()
         } else {
             Vec::new()
@@ -723,73 +755,11 @@ impl DesktopWidgetsController {
     }
 
     pub(crate) fn sync_ui_and_surface(&mut self) {
-        self.sync_ui_and_surface_impl(false);
+        self.sync_all_monitor_surfaces(false);
     }
 
     pub(crate) fn sync_ui_and_surface_with_zorder(&mut self) {
-        self.sync_ui_and_surface_impl(true);
-    }
-
-    fn sync_ui_and_surface_impl(&mut self, force_zorder_check: bool) {
-        let visible_cards = if self.layout.show_desktop_widgets {
-            self.cards.clone()
-        } else {
-            Vec::new()
-        };
-        let policy = self.layout.appearance_policy;
-        let dark = self.dark;
-        let rt_trans = self.reduce_transparency;
-        let r_motion = self.reduce_motion;
-        let focused = self.desktop_focused;
-        let dev = self.dev_mode;
-        let wire = self.wireframe_on;
-        let locale = self.locale;
-        let work_area = self.work_area_dip;
-        let aod = self.layout.aod_mode;
-        let utc_off = shell_win32::local_utc_offset_secs();
-
-        if let Some(handle) = &self.app_handle {
-            handle.update(move |st, tx| {
-                st.reduce_motion = r_motion;
-                st.local_utc_offset_secs = utc_off;
-                st.clock_live_enabled = true;
-                st.locale = locale;
-                st.sync_cards_preserving_motion(visible_cards);
-                st.appearance_policy = policy;
-                st.dark = dark;
-                st.reduce_transparency = rt_trans;
-                st.desktop_focused = focused;
-                st.dev_mode = dev;
-                st.wireframe_on = wire;
-                st.work_area = work_area;
-                st.aod_mode = aod;
-                tx.wake_after(std::time::Duration::ZERO);
-            });
-        }
-
-        let hit_rects = if self.layout.show_desktop_widgets {
-            self.compute_current_hit_rects()
-        } else {
-            Vec::new()
-        };
-        let win_rect = self.work_area_window_rect_px();
-        self.surface_wake.publish_target(DesktopWidgetsSurfaceTarget {
-            visible: self.layout.show_desktop_widgets && !hit_rects.is_empty(),
-            rect_px: win_rect,
-            hit_rects_dip: hit_rects,
-            reduce_transparency: self.reduce_transparency,
-            force_zorder_check,
-        });
-    }
-
-    fn compute_current_hit_rects(&self) -> Vec<[f32; 4]> {
-        self.cards
-            .iter()
-            .map(|c| {
-                let (w, h) = c.size.dimensions_dip();
-                [c.x_dip, c.y_dip, w, h]
-            })
-            .collect()
+        self.sync_all_monitor_surfaces(true);
     }
 
     pub fn is_dev_mode(&self) -> bool {
@@ -823,6 +793,22 @@ impl DesktopWidgetsController {
             reduce_transparency: self.reduce_transparency,
             force_zorder_check: false,
         });
+        for sec in self.secondary_surfaces.values() {
+            let w = (sec.work_area_dip[2] * sec.dpi_scale).round().max(1.0) as i32;
+            let h = (sec.work_area_dip[3] * sec.dpi_scale).round().max(1.0) as i32;
+            sec.surface_wake.publish_target(DesktopWidgetsSurfaceTarget {
+                visible: false,
+                rect_px: RectPx::new(
+                    sec.work_area_origin_px.0,
+                    sec.work_area_origin_px.1,
+                    sec.work_area_origin_px.0 + w,
+                    sec.work_area_origin_px.1 + h,
+                ),
+                hit_rects_dip: Vec::new(),
+                reduce_transparency: self.reduce_transparency,
+                force_zorder_check: false,
+            });
+        }
     }
 
     /// Evaluates initial built-in cards & Accessory items on an 8 MiB stack for `--desktop`.

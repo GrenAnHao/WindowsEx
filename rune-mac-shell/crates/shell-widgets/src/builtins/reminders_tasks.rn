@@ -2,7 +2,7 @@ pub fn manifest() {
     #{
         id: "reminders_tasks",
         name: "待办事项",
-        description: "自定义待办清单、即时勾选完成与 KV 持久化",
+        description: "自定义待办清单、即时勾选完成与进度自动保存",
         category: "productivity",
         icon: "list.bullet",
         accent_rgb: [0, 122, 255],
@@ -102,6 +102,9 @@ pub fn render(ctx) {
         i += 1;
     }
 
+    let rel_desktop = if remaining > 0 { 0.86 } else { 0.66 };
+    let rel_acc = if remaining > 0 { 0.78 } else { 0.62 };
+
     if ctx.size == "acc_rect" {
         let hint = if first_pending.len() > 0 {
             first_pending
@@ -111,7 +114,7 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             120,
-            0.74,
+            rel_acc,
             ui::col("ar", 5.0, 9.0, "stretch", [
                 ui::spacer("sp_t", 0.0),
                 ui::row("h", 5.0, 0.0, "center", [
@@ -147,7 +150,7 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             120,
-            0.80,
+            rel_desktop,
             ui::col("sm", 5.0, 14.0, "stretch", items),
         );
     }
@@ -200,8 +203,8 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             120,
-            0.86,
-            ui::col("lg", 8.0, 16.0, "stretch", items),
+            rel_desktop,
+            ui::col("lg", 8.0, 14.0, "stretch", items),
         );
     }
 
@@ -226,7 +229,7 @@ pub fn render(ctx) {
     ui::tree(
         ui::glass_bg(),
         120,
-        0.84,
+        rel_desktop,
         ui::col("med", 5.0, 14.0, "stretch", med_items),
     )
 }

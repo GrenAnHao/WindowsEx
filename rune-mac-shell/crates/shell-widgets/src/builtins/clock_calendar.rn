@@ -151,7 +151,7 @@ pub fn render(ctx) {
             ui::glass_bg(),
             60,
             0.88,
-            ui::col("lg", 10.0, 16.0, "stretch", [
+            ui::col("lg", 10.0, 14.0, "stretch", [
                 ui::row("top", 14.0, 0.0, "center", [
                     ui::clock("clk", now.hour, now.minute, now.second, clock_opts_large),
                     ui::col("meta", 4.0, 0.0, "start", [

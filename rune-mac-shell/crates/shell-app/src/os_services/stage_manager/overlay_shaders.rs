@@ -131,28 +131,42 @@ float4 ps_main(VSOut i) : SV_TARGET {
 
     float grad_y = saturate(i.local_pos.y / max(card_size.y, 1.0) + 0.5);
     float dark_mode = step(0.5, alpha_flags.w);
-    float3 glass_top = lerp(float3(0.92, 0.94, 0.98), float3(0.24, 0.27, 0.34), dark_mode);
-    float3 glass_bot = lerp(float3(0.82, 0.85, 0.91), float3(0.15, 0.17, 0.23), dark_mode);
+    float reduce_tp = saturate(extra_flags.x);
+    float3 glass_top = lerp(
+        lerp(float3(0.92, 0.94, 0.98), float3(0.95, 0.96, 0.98), reduce_tp),
+        lerp(float3(0.24, 0.27, 0.34), float3(0.21, 0.23, 0.29), reduce_tp),
+        dark_mode
+    );
+    float3 glass_bot = lerp(
+        lerp(float3(0.82, 0.85, 0.91), float3(0.88, 0.90, 0.93), reduce_tp),
+        lerp(float3(0.15, 0.17, 0.23), float3(0.16, 0.18, 0.23), reduce_tp),
+        dark_mode
+    );
     float3 glass_fallback = lerp(glass_top, glass_bot, grad_y);
 
     float has_thumb = step(0.5, alpha_flags.z);
-    float3 base_under = float3(0.06, 0.08, 0.12);
-    float3 thumb_rgb = tex_col.rgb + base_under * (1.0 - tex_col.a);
+    float3 thumb_rgb = tex_col.rgb + glass_fallback * (1.0 - tex_col.a);
     float3 rgb = lerp(glass_fallback, thumb_rgb, has_thumb);
     rgb = lerp(rgb, float3(0.02, 0.03, 0.06), saturate(card_size_look.z));
 
-    float rt_alpha = lerp(lerp(0.88, 0.96, extra_flags.x), 1.0, has_thumb);
+    float rt_alpha = lerp(lerp(0.88, 0.98, reduce_tp), 1.0, has_thumb);
     float card_mask = hard_mask * rt_alpha;
-    float inner_band = smoothstep(-aa * 1.55, -aa * 0.35, dist) * card_mask;
+    float inner_band = smoothstep(-aa * 2.1, -aa * 0.75, dist)
+        * (1.0 - smoothstep(-aa * 0.75, 0.0, dist))
+        * card_mask;
+    float outer_hairline = smoothstep(-aa * 1.15, -aa * 0.15, dist) * card_mask;
     float edge_sign = view_persp.w;
-    float border_alpha = card_size_look.w;
+    float border_alpha = max(card_size_look.w, reduce_tp * 0.72);
     float light_dir = clamp(
         0.68 - 0.35 * (i.local_pos.y / max(half_card.y, 1.0))
             - 0.15 * edge_sign * (i.local_pos.x / max(half_card.x, 1.0)),
         0.18,
         1.0
     );
-    rgb = lerp(rgb, float3(1.0, 1.0, 1.0), inner_band * border_alpha * light_dir);
+    float spec_weight = inner_band * border_alpha * light_dir * lerp(0.55, 1.0, dark_mode);
+    rgb = lerp(rgb, float3(1.0, 1.0, 1.0), spec_weight);
+    float dark_rim_weight = outer_hairline * lerp(0.28 + 0.14 * reduce_tp, 0.18 * reduce_tp, dark_mode);
+    rgb = lerp(rgb, float3(0.11, 0.14, 0.20), saturate(dark_rim_weight));
 
     float4 card_premul = float4(rgb * card_mask, card_mask);
     float4 shadow_premul = float4(0.0, 0.0, 0.0, shadow_a) * (1.0 - hard_mask);
@@ -595,4 +609,25 @@ pub(super) fn create_fallback_card_srv(
     unsafe { device.CreateShaderResourceView(&tex, None, Some(&mut srv_opt)) }
         .map_err(|e| format!("CreateSRV(fallback): {e}"))?;
     srv_opt.ok_or_else(|| "null fallback srv".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_stage_manager_hlsl_shaders_compile_cleanly() {
+        for (src, tag) in [
+            (CARD_3D_HLSL, "card_3d"),
+            (BADGE_ICON_HLSL, "badge_icon"),
+            (DOWNSAMPLE_BLIT_HLSL, "downsample_blit"),
+            (SOLID_RECT_HLSL, "solid_rect"),
+        ] {
+            let vs = compile_hlsl(src, s!("vs_main"), s!("vs_5_0"), tag)
+                .unwrap_or_else(|e| panic!("{tag} VS failed: {e}"));
+            let ps = compile_hlsl(src, s!("ps_main"), s!("ps_5_0"), tag)
+                .unwrap_or_else(|e| panic!("{tag} PS failed: {e}"));
+            assert!(!vs.is_empty() && !ps.is_empty());
+        }
+    }
 }

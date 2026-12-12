@@ -14,9 +14,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_LMENU, VK_MENU,
     VK_RMENU,
 };
-use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEMOUSE,
-};
 use windows::Win32::UI::Shell::DefSubclassProc;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, HTCLIENT, HTTRANSPARENT, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
@@ -211,27 +208,16 @@ pub(super) fn handle_raw_input(
 ) -> LRESULT {
     if dw_ref_data != 0 {
         let state = unsafe { &*(dw_ref_data as *const MenuSurfaceState) };
-        if state.raw_input_registered.load(Ordering::Acquire) {
-            let mut raw = RAWINPUT::default();
-            let mut size = size_of::<RAWINPUT>() as u32;
-            let header_size = size_of::<RAWINPUTHEADER>() as u32;
-            let bytes = unsafe {
-                GetRawInputData(
-                    HRAWINPUT(lparam.0 as *mut _),
-                    RID_INPUT,
-                    Some((&mut raw as *mut RAWINPUT).cast()),
-                    &mut size,
-                    header_size,
-                )
-            };
-            if bytes != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
-                // SAFETY: `header.dwType == RIM_TYPEMOUSE` guarantees the `mouse` union field is active.
-                let mouse = unsafe { raw.data.mouse };
-                let is_abs = (mouse.usFlags.0 & RAW_MOUSE_MOVE_ABSOLUTE_FLAG) != 0;
-                state.raw_mouse_is_absolute.store(is_abs, Ordering::Release);
-                if !is_abs && mouse.lLastY > 0 {
-                    state.raw_mouse_dy_px.fetch_add(mouse.lLastY, Ordering::Relaxed);
-                }
+        if state.raw_input_registered.load(Ordering::Acquire)
+            && let Some(mouse) = crate::raw_mouse_hub::read_raw_mouse_input(lparam)
+        {
+            let is_abs = (mouse.usFlags.0 & RAW_MOUSE_MOVE_ABSOLUTE_FLAG) != 0;
+            state.raw_mouse_is_absolute.store(is_abs, Ordering::Release);
+            if !is_abs && mouse.lLastY > 0 {
+                crate::raw_mouse_hub::accumulate_raw_dy_saturating(
+                    &state.raw_mouse_dy_px,
+                    mouse.lLastY,
+                );
             }
         }
     }

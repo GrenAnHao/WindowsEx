@@ -581,13 +581,17 @@ fn sync_dock_snapshot_layout_and_ui(
         }
     }
     let ui_items = rt_tracker.build_dock_items_for_entries(&annotated_apps);
-    rt_tracker.store_pending_dock_items(resized_layout, ui_items, recent_ids);
-    if !stop_bounce_app_ids.is_empty()
-        || active_app_id.is_some()
-        || rt_tracker
-            .dock_ui_pending
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+    rt_tracker.store_pending_dock_items(
+        resized_layout,
+        ui_items,
+        recent_ids,
+        stop_bounce_app_ids,
+        active_app_id,
+    );
+    if rt_tracker
+        .dock_ui_pending
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
     {
         let rt_ui = Arc::clone(rt_tracker);
         let dc_resize = Arc::clone(dock_comp_for_tracker);
@@ -595,8 +599,13 @@ fn sync_dock_snapshot_layout_and_ui(
             let _tick_probe = startup_metrics::MainThreadTickProbe::enter();
             let _stage = enter_ui_stage(UiStage::DockSync);
             rt_ui.dock_ui_pending.store(false, Ordering::Release);
-            if let Some((pending_layout, pending_items, pending_recent_ids)) =
-                rt_ui.take_pending_dock_items()
+            if let Some((
+                pending_layout,
+                pending_items,
+                pending_recent_ids,
+                pending_stops,
+                pending_active_id,
+            )) = rt_ui.take_pending_dock_items()
             {
                 if let Some(next_layout) = pending_layout {
                     state.set_monitor_width_dip(next_layout.monitor_width_dip());
@@ -614,14 +623,14 @@ fn sync_dock_snapshot_layout_and_ui(
                 state.set_recent_app_ids(pending_recent_ids);
                 state.set_items(pending_items);
                 rt_ui.sync_dock_live_hit_snapshot(state);
-            }
-            for app_id in stop_bounce_app_ids {
-                if let Some(live_idx) = state.find_live_app_index(&app_id) {
-                    state.stop_bounce(live_idx);
+                for app_id in pending_stops {
+                    if let Some(live_idx) = state.find_live_app_index(&app_id) {
+                        state.stop_bounce(live_idx);
+                    }
                 }
-            }
-            if let Some(ref fg_id) = active_app_id {
-                state.finish_bounce_after_current_hop_for_app(fg_id);
+                if let Some(ref fg_id) = pending_active_id {
+                    state.finish_bounce_after_current_hop_for_app(fg_id);
+                }
             }
         });
     }
@@ -890,10 +899,15 @@ fn start_genie_services(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
                     }
                 }
             }
-            if !ctx.stop_boot.load(Ordering::Acquire)
-                && let Ok(mut svc) = services_arc.lock()
-            {
+            if ctx.stop_boot.load(Ordering::Acquire) {
+                ctx.rt_boot.set_genie_client(None);
+                return;
+            }
+            if let Ok(mut svc) = services_arc.lock() {
                 svc._genie_actor = Some(guard);
+            } else {
+                ctx.rt_boot.set_genie_client(None);
+                return;
             }
             let rt_genie = Arc::clone(&ctx.rt_boot);
             match GenieMinimizeHook::start_without_mouse_ll(

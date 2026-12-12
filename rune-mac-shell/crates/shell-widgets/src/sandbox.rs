@@ -50,6 +50,8 @@ pub fn eval_widget_sandboxed(req: SandboxEvalRequest<'_>) -> SandboxEvalResult {
     let start = Instant::now();
     let actions_out = Arc::new(Mutex::new(Vec::new()));
     let locale = req.telemetry.locale.clone();
+    let dark_mode = req.telemetry.dark_mode;
+    let reduce_transparency = req.telemetry.reduce_transparency;
     let exec_ctx = HostExecContext {
         instance_id: req.instance_id,
         generation: req.generation,
@@ -63,6 +65,9 @@ pub fn eval_widget_sandboxed(req: SandboxEvalRequest<'_>) -> SandboxEvalResult {
         net_service: req.net_service,
     };
 
+    if let Some(cap) = &req.compiled.capture_io {
+        let _ = cap.drain_utf8();
+    }
     if let Ok(mut guard) = req.compiled.exec_slot.lock() {
         *guard = Some(exec_ctx);
     }
@@ -76,6 +81,8 @@ pub fn eval_widget_sandboxed(req: SandboxEvalRequest<'_>) -> SandboxEvalResult {
             req.instance_id,
             req.generation,
             &locale,
+            dark_mode,
+            reduce_transparency,
             req.action_slot,
         )
     };
@@ -136,12 +143,15 @@ pub fn eval_widget_sandboxed(req: SandboxEvalRequest<'_>) -> SandboxEvalResult {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_widget_entry(
     compiled: &CompiledWidget,
     size: WidgetSize,
     instance_id: u64,
     generation: u64,
     locale: &str,
+    dark_mode: bool,
+    reduce_transparency: bool,
     action_slot: Option<&str>,
 ) -> Result<Value, WidgetRuntimeTrap> {
     let ctx_action = build_script_ctx_object(
@@ -150,6 +160,8 @@ fn execute_widget_entry(
         generation,
         compiled.debug_info_enabled,
         locale,
+        dark_mode,
+        reduce_transparency,
     );
     let ctx_render = build_script_ctx_object(
         size,
@@ -157,6 +169,8 @@ fn execute_widget_entry(
         generation,
         compiled.debug_info_enabled,
         locale,
+        dark_mode,
+        reduce_transparency,
     );
 
     let mut heap_used = 0usize;
@@ -233,6 +247,8 @@ fn build_script_ctx_object(
     generation: u64,
     dev_mode: bool,
     locale: &str,
+    dark_mode: bool,
+    reduce_transparency: bool,
 ) -> Object {
     let (w, h) = size.dimensions_dip();
     let mut obj = Object::new();
@@ -252,6 +268,11 @@ fn build_script_ctx_object(
     );
     let _ = obj.insert("dev_mode".try_into().unwrap(), dev_mode.to_value().unwrap());
     let _ = obj.insert("locale".try_into().unwrap(), locale.to_value().unwrap());
+    let _ = obj.insert("dark_mode".try_into().unwrap(), dark_mode.to_value().unwrap());
+    let _ = obj.insert(
+        "reduce_transparency".try_into().unwrap(),
+        reduce_transparency.to_value().unwrap(),
+    );
     obj
 }
 

@@ -45,10 +45,10 @@ pub const POPOVER_ARROW_TIP_RADIUS_DIP: f32 = 2.5;
 pub const POPOVER_ARROW_NECK_FILLET_DIP: f32 = 5.0;
 
 /// Minimum safe distance from either outer corner to the arrow center along a `r = 20pt`
-/// superellipse edge (`tangent_reach = 20 * 1.25 = 25pt` + `arrow_w/2 = 11pt` + `neck_k = 5pt` +
-/// `2pt` clearance = `43.0pt`), guaranteeing zero corner-arc collision or hanging wings.
+/// superellipse edge (`corner_r = 20pt` + `arrow_w/2 = 11pt` + `2pt` clearance = `33.0pt`),
+/// letting corner-anchored cartouches wrap smoothly into the corner arc without crowding inward.
 pub const POPOVER_ARROW_MIN_EDGE_INSET_DIP: f32 =
-    POPOVER_CORNER_RADIUS_DIP * 1.25 + POPOVER_ARROW_WIDTH_DIP * 0.5 + POPOVER_ARROW_NECK_FILLET_DIP + 2.0;
+    POPOVER_CORNER_RADIUS_DIP + POPOVER_ARROW_WIDTH_DIP * 0.5 + 2.0;
 
 /// Minimum body height (`>= 2 * min_edge_inset = 88.0pt`) enforced for `Leading` / `Trailing`
 /// side-arrow popovers so side arrows NEVER intrude into the top/bottom `r = 20pt` superellipse corners.

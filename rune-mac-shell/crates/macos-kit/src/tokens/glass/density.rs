@@ -124,16 +124,16 @@ impl OpticalDensityTier {
                 frost_radius_pt: OPTICAL_TIER2_BLUR_SIGMA_PX * 2.0,
                 frost_mix: 1.0,
                 base_tint_srgb: if dark {
-                    [30.0 / 255.0, 30.0 / 255.0, 36.0 / 255.0, 0.78]
+                    [30.0 / 255.0, 30.0 / 255.0, 36.0 / 255.0, 0.72]
                 } else {
-                    [246.0 / 255.0, 246.0 / 255.0, 249.0 / 255.0, 0.84]
+                    [246.0 / 255.0, 246.0 / 255.0, 249.0 / 255.0, 0.74]
                 },
-                vibrancy_saturation: if dark { 1.5 } else { 1.0 },
-                micro_bevel_dip: 3.0,
+                vibrancy_saturation: if dark { 1.45 } else { 1.18 },
+                micro_bevel_dip: 6.0,
                 outer_dark_ring_dip: 0.5,
-                outer_dark_ring_alpha: if dark { 0.32 } else { 0.14 },
+                outer_dark_ring_alpha: if dark { 0.32 } else { 0.12 },
                 top_inner_highlight_dip: 0.5,
-                top_inner_highlight_alpha: if dark { 0.22 } else { 0.60 },
+                top_inner_highlight_alpha: if dark { 0.24 } else { 0.62 },
             },
             Self::ModalPanelAndSheet => OpticalDensitySpec {
                 tier: self,
@@ -141,16 +141,16 @@ impl OpticalDensityTier {
                 frost_radius_pt: OPTICAL_TIER3_BLUR_SIGMA_PX * 2.0,
                 frost_mix: 1.0,
                 base_tint_srgb: if dark {
-                    [36.0 / 255.0, 36.0 / 255.0, 42.0 / 255.0, 0.88]
+                    [36.0 / 255.0, 36.0 / 255.0, 42.0 / 255.0, 0.82]
                 } else {
-                    [248.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0, 0.91]
+                    [248.0 / 255.0, 248.0 / 255.0, 251.0 / 255.0, 0.80]
                 },
-                vibrancy_saturation: if dark { 1.25 } else { 1.0 },
-                micro_bevel_dip: 3.0,
+                vibrancy_saturation: if dark { 1.25 } else { 1.15 },
+                micro_bevel_dip: 6.0,
                 outer_dark_ring_dip: 0.5,
-                outer_dark_ring_alpha: if dark { 0.32 } else { 0.14 },
+                outer_dark_ring_alpha: if dark { 0.32 } else { 0.13 },
                 top_inner_highlight_dip: 0.5,
-                top_inner_highlight_alpha: if dark { 0.22 } else { 0.60 },
+                top_inner_highlight_alpha: if dark { 0.22 } else { 0.62 },
             },
             Self::SystemAlert => OpticalDensitySpec {
                 tier: self,
@@ -158,16 +158,16 @@ impl OpticalDensityTier {
                 frost_radius_pt: OPTICAL_TIER4_BLUR_SIGMA_PX * 2.0,
                 frost_mix: 1.0,
                 base_tint_srgb: if dark {
-                    [42.0 / 255.0, 42.0 / 255.0, 48.0 / 255.0, 0.94]
+                    [40.0 / 255.0, 40.0 / 255.0, 46.0 / 255.0, 0.88]
                 } else {
-                    [250.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0, 0.96]
+                    [250.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0, 0.86]
                 },
-                vibrancy_saturation: 1.0,
-                micro_bevel_dip: 3.0,
+                vibrancy_saturation: if dark { 1.16 } else { 1.12 },
+                micro_bevel_dip: 5.5,
                 outer_dark_ring_dip: 0.5,
-                outer_dark_ring_alpha: if dark { 0.36 } else { 0.16 },
+                outer_dark_ring_alpha: if dark { 0.36 } else { 0.14 },
                 top_inner_highlight_dip: 0.5,
-                top_inner_highlight_alpha: if dark { 0.24 } else { 0.65 },
+                top_inner_highlight_alpha: if dark { 0.24 } else { 0.66 },
             },
         }
     }

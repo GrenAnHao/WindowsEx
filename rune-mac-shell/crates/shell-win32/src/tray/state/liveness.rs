@@ -146,7 +146,8 @@ impl TrayState {
         }
     }
 
-    pub(in crate::tray) fn advance_proxy_visual_timers(&mut self, now_ms: u64) {
+    pub(in crate::tray) fn advance_proxy_visual_timers(&mut self, now_ms: u64) -> bool {
+        let mut changed = false;
         for (tap_key, rec) in &mut self.tap_items {
             if let Some(vis) = self.tap_visuals.get_mut(tap_key) {
                 if let Some(since) = vis.ghost_hold_since_ms
@@ -154,11 +155,15 @@ impl TrayState {
                 {
                     vis.ghost_hold_since_ms = None;
                     let _ = vis.blink.clear_on_click();
-                    rec.entry.is_visible = false;
-                    rec.entry.is_blinking = false;
+                    if rec.entry.is_visible || rec.entry.is_blinking {
+                        rec.entry.is_visible = false;
+                        rec.entry.is_blinking = false;
+                        changed = true;
+                    }
                 }
-                if vis.blink.sweep_idle(now_ms) == Some(false) {
+                if vis.blink.sweep_idle(now_ms) == Some(false) && rec.entry.is_blinking {
                     rec.entry.is_blinking = false;
+                    changed = true;
                 }
             }
         }
@@ -169,14 +174,19 @@ impl TrayState {
                 {
                     vis.ghost_hold_since_ms = None;
                     let _ = vis.blink.clear_on_click();
-                    rec.entry.is_visible = false;
-                    rec.entry.is_blinking = false;
+                    if rec.entry.is_visible || rec.entry.is_blinking {
+                        rec.entry.is_visible = false;
+                        rec.entry.is_blinking = false;
+                        changed = true;
+                    }
                 }
-                if vis.blink.sweep_idle(now_ms) == Some(false) {
+                if vis.blink.sweep_idle(now_ms) == Some(false) && rec.entry.is_blinking {
                     rec.entry.is_blinking = false;
+                    changed = true;
                 }
             }
         }
+        changed
     }
 
     pub(in crate::tray) fn absorb_pending_blink_clears(&mut self) -> bool {

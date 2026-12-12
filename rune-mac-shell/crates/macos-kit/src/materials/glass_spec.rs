@@ -133,6 +133,13 @@ pub fn physical_params_for_component(
 ) -> PhysicalOpticalParams {
     let opt = theme.resolve_component_tuning(kind).optical;
     let mut phys = opt.to_physical_params(jelly_deform);
+    if kind == OpticalComponentKind::Switch {
+        let ch = crate::tokens::sizes::SwitchSizeMetrics::for_size(theme.control_size)
+            .knob_clicked_height;
+        let size_scale = (ch / 30.0).clamp(0.72, 1.50);
+        phys.bezel_width_pt *= size_scale;
+        phys.glass_thickness_pt *= size_scale;
+    }
     if theme.backdrop_mode == GlassBackdropMode::ExternalHostBackdrop {
         phys.frost_mix = 0.0;
     }

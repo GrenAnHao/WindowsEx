@@ -345,7 +345,7 @@ impl<O: LayeredWindowOps + Send + Sync + 'static> LayeredCloakLedger<O> {
                 hwnd,
                 saved.color_key,
                 CLOAK_LAYERED_ALPHA,
-                LWA_ALPHA_FLAG,
+                (saved.flags & LWA_COLORKEY_FLAG) | LWA_ALPHA_FLAG,
             ) {
                 return None;
             }

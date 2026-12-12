@@ -38,12 +38,13 @@ pub fn render(ctx) {
     };
     let vol_icon = if audio.muted { "speaker.slash" } else { "speaker.wave.2" };
     let card_bg = ui::gradient([58, 24, 68], [22, 16, 36], 148.0);
+    let rel_score = if m.playing { 0.96 } else { 0.75 };
 
     if ctx.size == "small" {
         return ui::tree(
             card_bg,
             5,
-            0.86,
+            rel_score,
             ui::col("sm", 6.0, 14.0, "stretch", [
                 ui::row("hdr", 9.0, 0.0, "center", [
                     ui::section("art_sm", 8.0, 8.0, "platter",
@@ -68,7 +69,7 @@ pub fn render(ctx) {
         );
     }
 
-    let art_platter = ui::section("art_pl", 10.0, 10.0, "platter",
+    let art_platter = ui::section("art_pl", 8.0, 10.0, "platter",
         ui::icon("ico", "music.note", 20.0, "on_color")
     );
 
@@ -100,7 +101,7 @@ pub fn render(ctx) {
                 ui::button("b_next", ::host::i18n::tr("下一首", "下一首", "Next"), "next", "on_color", #{ symbol: "forward.fill", min_h: 32.0 }),
             ]),
             ui::spacer("sp_bot", 0.0),
-            ui::section("vol_sec", 10.0, 9.0, "platter",
+            ui::section("vol_sec", 8.0, 9.0, "platter",
                 ui::col("vol_col", 5.0, 0.0, "stretch", [
                     ui::row("vol_row", 6.0, 0.0, "center", [
                         ui::icon("v_ico", `${vol_icon}`, 13.5, "on_color"),
@@ -137,8 +138,8 @@ pub fn render(ctx) {
         return ui::tree(
             card_bg,
             5,
-            0.90,
-            ui::col("lg", 8.0, 16.0, "stretch", items),
+            rel_score,
+            ui::col("lg", 8.0, 14.0, "stretch", items),
         );
     }
 
@@ -184,7 +185,7 @@ pub fn render(ctx) {
     ui::tree(
         card_bg,
         5,
-        0.88,
+        rel_score,
         ui::col("med", 6.0, 14.0, "stretch", med_items),
     )
 }

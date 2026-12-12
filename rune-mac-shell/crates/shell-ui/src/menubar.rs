@@ -247,7 +247,7 @@ fn build_menubar_root(
     let bar_content = row()
         .key("menubar-content")
         .w_full()
-        .h(MENUBAR_HEIGHT_DIP - 1.0)
+        .h(MENUBAR_HEIGHT_DIP)
         .center_y()
         .child(left)
         .child(spacer())
@@ -256,9 +256,11 @@ fn build_menubar_root(
     let (bg_top, bg_bot, hairline_color) = menubar_backdrop_surface_colors(s);
     let bottom_line = el()
         .key("menubar-hairline")
+        .absolute(0.0, MENUBAR_HEIGHT_DIP - 1.0)
         .w_full()
         .h(1.0)
-        .fill(hairline_color);
+        .fill(hairline_color)
+        .inert();
 
     col()
         .key("menubar-root")

@@ -19,7 +19,7 @@ use std::thread;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE, RID_INPUT,
     RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -194,7 +194,7 @@ fn run_raw_mouse_hub_thread(hub: Arc<RawMouseHubInner>, ready_tx: mpsc::SyncSend
 
     let _ = ready_tx.send(true);
     let mut msg = MSG::default();
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         unsafe {
             let _ = TranslateMessage(&msg);
             let _ = DispatchMessageW(&msg);
@@ -212,38 +212,91 @@ unsafe extern "system" fn raw_hub_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_INPUT {
-        handle_raw_input_packet(lparam);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if msg == WM_INPUT {
+            handle_raw_input_packet(lparam);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+/// Reads a `WM_INPUT` `RIM_TYPEMOUSE` packet even when WOW64 or extended gaming-mouse HID reports
+/// exceed `size_of::<RAWINPUT>()`.
+pub(crate) fn read_raw_mouse_input(lparam: LPARAM) -> Option<RAWMOUSE> {
+    let handle = HRAWINPUT(lparam.0 as *mut _);
+    let header_size = size_of::<RAWINPUTHEADER>() as u32;
+    let mut stack_buf = [0u64; 32]; // 256-byte 8-byte-aligned stack buffer
+    let mut size = size_of::<[u64; 32]>() as u32;
+    let copied = unsafe {
+        GetRawInputData(
+            handle,
+            RID_INPUT,
+            Some(stack_buf.as_mut_ptr().cast()),
+            &mut size,
+            header_size,
+        )
+    };
+    if copied != u32::MAX {
+        if (copied as usize) < size_of::<RAWINPUT>() {
+            return None;
+        }
+        let raw = unsafe { &*(stack_buf.as_ptr().cast::<RAWINPUT>()) };
+        return (raw.header.dwType == RIM_TYPEMOUSE.0).then_some(unsafe { raw.data.mouse });
     }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    let mut needed = 0u32;
+    if unsafe { GetRawInputData(handle, RID_INPUT, None, &mut needed, header_size) } != 0
+        || !(size_of::<RAWINPUT>()..=4096).contains(&(needed as usize))
+    {
+        return None;
+    }
+    let words = (needed as usize).div_ceil(size_of::<u64>());
+    let mut heap_buf = vec![0u64; words];
+    let copied_heap = unsafe {
+        GetRawInputData(
+            handle,
+            RID_INPUT,
+            Some(heap_buf.as_mut_ptr().cast()),
+            &mut needed,
+            header_size,
+        )
+    };
+    if copied_heap == u32::MAX || (copied_heap as usize) < size_of::<RAWINPUT>() {
+        return None;
+    }
+    let raw = unsafe { &*(heap_buf.as_ptr().cast::<RAWINPUT>()) };
+    (raw.header.dwType == RIM_TYPEMOUSE.0).then_some(unsafe { raw.data.mouse })
+}
+
+#[inline]
+pub(crate) fn accumulate_raw_dy_saturating(slot: &AtomicI32, delta_y: i32) {
+    const MAX_RAW_DY_ACCUM: i32 = 32_768;
+    let mut cur = slot.load(Ordering::Relaxed);
+    loop {
+        let next = cur
+            .saturating_add(delta_y)
+            .clamp(-MAX_RAW_DY_ACCUM, MAX_RAW_DY_ACCUM);
+        match slot.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
 }
 
 fn handle_raw_input_packet(lparam: LPARAM) {
-    let mut raw = RAWINPUT::default();
-    let mut size = size_of::<RAWINPUT>() as u32;
-    let copied = unsafe {
-        GetRawInputData(
-            HRAWINPUT(lparam.0 as *mut _),
-            RID_INPUT,
-            Some((&mut raw as *mut RAWINPUT).cast()),
-            &mut size,
-            size_of::<RAWINPUTHEADER>() as u32,
-        )
-    };
-    if copied == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE.0 {
+    let Some(mouse) = read_raw_mouse_input(lparam) else {
         return;
-    }
+    };
 
     let Some(hub) = HUB_THREAD_INNER.with(|cell| cell.borrow().clone()) else {
         return;
     };
-    let mouse = unsafe { raw.data.mouse };
     let is_abs = (mouse.usFlags.0 & RAW_MOUSE_MOVE_ABSOLUTE_FLAG) != 0;
     if hub.is_absolute.load(Ordering::Relaxed) != is_abs {
         hub.is_absolute.store(is_abs, Ordering::Release);
     }
     if !is_abs && mouse.lLastY > 0 {
-        hub.dy_px.fetch_add(mouse.lLastY, Ordering::Relaxed);
+        accumulate_raw_dy_saturating(&hub.dy_px, mouse.lLastY);
     }
 
     let btn_flags = unsafe { mouse.Anonymous.Anonymous.usButtonFlags };

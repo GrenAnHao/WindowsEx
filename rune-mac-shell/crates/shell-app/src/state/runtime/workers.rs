@@ -42,6 +42,7 @@ impl ShellRuntime {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(monitor_id, hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     /// Unregisters a per-monitor `HomeIndicator` overlay `HWND` from tracking and `own_hwnds`.
@@ -58,6 +59,7 @@ impl ShellRuntime {
         if hwnd != 0 {
             self.unregister_own_hwnd(hwnd);
         }
+        self.sync_stage_manager_anchors();
     }
 
     /// Returns a snapshot of `(monitor_id, hwnd)` for all mounted `HomeIndicator` windows.

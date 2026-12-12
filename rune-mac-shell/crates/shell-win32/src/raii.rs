@@ -845,26 +845,29 @@ pub fn enumerate_wts_processes() -> Option<Vec<WtsProcessEntry>> {
 /// Used before spawning new external application instances so an elevated shell delegates launch
 /// back to the Medium-IL desktop shell (`explorer.exe`) rather than elevating child apps.
 pub fn is_current_process_elevated() -> bool {
-    let mut raw_token = HANDLE::default();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }.is_err() {
-        return false;
-    }
-    let Some(token) = OwnedHandle::from_raw(raw_token) else {
-        return false;
-    };
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut return_len: u32 = 0;
-    let ok = unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenElevation,
-            Some((&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>()),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut return_len,
-        )
-    }
-    .is_ok();
-    ok && elevation.TokenIsElevated != 0
+    static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ELEVATED.get_or_init(|| {
+        let mut raw_token = HANDLE::default();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }.is_err() {
+            return false;
+        }
+        let Some(token) = OwnedHandle::from_raw(raw_token) else {
+            return false;
+        };
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut return_len: u32 = 0;
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevation,
+                Some((&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>()),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut return_len,
+            )
+        }
+        .is_ok();
+        ok && elevation.TokenIsElevated != 0
+    })
 }
 
 /// Returns `true` when `hwnd_raw` belongs to another process running at higher privilege/UIPI

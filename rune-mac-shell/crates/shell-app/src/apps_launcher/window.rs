@@ -272,4 +272,23 @@ impl AppsLauncherController {
         }
         runtime.hide_apps_launcher_window();
     }
+
+    pub fn sync_reduce_transparency_backdrop(
+        &mut self,
+        reduce_transparency: bool,
+        runtime: &ShellRuntime,
+    ) {
+        self.reduce_transparency = reduce_transparency;
+        if !self.is_open || self.hwnd == 0 {
+            return;
+        }
+        if reduce_transparency {
+            if let Some(bd) = self.backdrop.as_mut() {
+                let _ = bd.hide();
+            }
+        } else {
+            let mon = self.resolved_monitor(runtime);
+            self.show_on_monitor(mon, runtime.current_dock_pill_height_dip());
+        }
+    }
 }

@@ -192,20 +192,32 @@ pub fn capture_original_workarea_once() -> Option<RECT> {
         .map(|(_, _, work, _)| *work)
         .or_else(query_primary_workarea);
     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-    for (hmon, mon_rc, work, _) in sanitized_monitors {
+    let mut primary_mon_changed = false;
+    for (hmon, mon_rc, work, is_primary) in sanitized_monitors {
         if work.right > work.left && work.bottom > work.top {
-            reg.original_monitor_workareas.entry(hmon).or_insert(work);
-            reg.original_monitor_rects.entry(hmon).or_insert(mon_rc);
+            let mon_changed = reg.original_monitor_rects.get(&hmon).copied() != Some(mon_rc);
+            if mon_changed {
+                reg.original_monitor_rects.insert(hmon, mon_rc);
+                reg.original_monitor_workareas.insert(hmon, work);
+                if is_primary {
+                    primary_mon_changed = true;
+                }
+            } else {
+                reg.original_monitor_workareas.entry(hmon).or_insert(work);
+                reg.original_monitor_rects.entry(hmon).or_insert(mon_rc);
+            }
         }
     }
-    if let Some(existing) = reg.original_workarea {
+    if !primary_mon_changed
+        && let Some(existing) = reg.original_workarea
+    {
         return Some(existing);
     }
     if let Some(rc) = live_primary {
         reg.original_workarea = Some(rc);
         Some(rc)
     } else {
-        None
+        reg.original_workarea
     }
 }
 

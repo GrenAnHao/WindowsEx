@@ -1,12 +1,14 @@
 use std::cmp::Reverse;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use shell_widget_ir::{
     CallbackToken, WidgetCompileError, WidgetDevOverride, WidgetDevSnapshot, WidgetHealthState,
     WidgetManifest, WidgetSize, WidgetStressKind, WidgetTree,
@@ -18,7 +20,10 @@ use crate::host::{HostAction, HostLogBuffer, HostTelemetrySnapshot, SwrNetServic
 use crate::sandbox::{SandboxEvalRequest, eval_widget_sandboxed};
 
 const HOT_RELOAD_DEBOUNCE: Duration = Duration::from_millis(100);
-const KV_FLUSH_POLL: Duration = Duration::from_millis(250);
+const MAX_COMPILED_CACHE_ENTRIES: usize = 64;
+
+type CompiledCacheKey = (String, PathBuf, u64, bool);
+type CompiledCache = HashMap<CompiledCacheKey, Arc<CompiledWidget>>;
 
 /// Registration spec for mounting one widget instance on `widget-worker`.
 #[derive(Clone, Debug)]
@@ -42,6 +47,7 @@ pub enum WidgetCommand {
     InvokeCallback(CallbackToken),
     UpdateTelemetry(Arc<HostTelemetrySnapshot>),
     ForceReloadAll,
+    ReloadPaths(Vec<PathBuf>),
     ForceReloadInstance(u64),
     SingleStepTick(u64),
     ClearKv(String),
@@ -54,6 +60,9 @@ pub enum WidgetCommand {
         instance_id: u64,
         kind: WidgetStressKind,
     },
+    /// Updates the set of currently visible/active instance IDs so hidden background pages and
+    /// closed Notification Center slots hibernate at 0 Hz until revealed.
+    SetActiveInstances(HashSet<u64>),
     Shutdown,
 }
 
@@ -82,8 +91,9 @@ struct InstanceSlot {
     settings_arc: Arc<BTreeMap<String, String>>,
     generation: u64,
     wake_seq: u64,
-    compiled: Option<CompiledWidget>,
+    compiled: Option<Arc<CompiledWidget>>,
     compile_errors: Vec<WidgetCompileError>,
+    dirty_reload: bool,
     logs: HostLogBuffer,
     dev_override: WidgetDevOverride,
     last_health: WidgetHealthState,
@@ -164,20 +174,46 @@ fn start_scripts_watcher(
     scripts_dir: &PathBuf,
     tx: mpsc::Sender<WidgetCommand>,
 ) -> Option<RecommendedWatcher> {
-    let _ = fs::create_dir_all(scripts_dir);
+    if let Err(err) = fs::create_dir_all(scripts_dir) {
+        eprintln!(
+            "[shell-widgets] failed to create scripts dir `{}`: {err}",
+            scripts_dir.display()
+        );
+    }
     let pending_tx = tx;
-    let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+    let mut watcher = match notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(event) = res
-            && event
-                .paths
-                .iter()
-                .any(|p| p.extension().is_some_and(|e| e == "rn"))
+            && matches!(
+                event.kind,
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+            )
         {
-            let _ = pending_tx.send(WidgetCommand::ForceReloadAll);
+            let rn_paths: Vec<PathBuf> = event
+                .paths
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rn")))
+                .collect();
+            if !rn_paths.is_empty() {
+                let _ = pending_tx.send(WidgetCommand::ReloadPaths(rn_paths));
+            }
         }
-    })
-    .ok()?;
-    let _ = watcher.watch(scripts_dir, RecursiveMode::NonRecursive);
+    }) {
+        Ok(w) => w,
+        Err(err) => {
+            eprintln!(
+                "[shell-widgets] failed to initialize notify watcher for `{}`: {err}",
+                scripts_dir.display()
+            );
+            return None;
+        }
+    };
+    if let Err(err) = watcher.watch(scripts_dir, RecursiveMode::NonRecursive) {
+        eprintln!(
+            "[shell-widgets] failed to watch scripts dir `{}`: {err}",
+            scripts_dir.display()
+        );
+        return None;
+    }
     Some(watcher)
 }
 
@@ -186,10 +222,13 @@ struct WorkerState {
     telemetry: Arc<HostTelemetrySnapshot>,
     kv_store: Arc<WidgetKvStore>,
     net_service: Arc<SwrNetService>,
+    compiled_cache: CompiledCache,
     instances: HashMap<u64, InstanceSlot>,
+    active_instances: Option<HashSet<u64>>,
     wake_heap: BinaryHeap<Reverse<ScheduledWake>>,
     next_wake_seq: u64,
     last_reload_at: Option<Instant>,
+    pending_reload_all: bool,
     pending_reload_paths: HashSet<PathBuf>,
     on_update: Arc<dyn Fn(Vec<WidgetInstanceUpdate>) + Send + Sync>,
 }
@@ -206,10 +245,13 @@ fn run_worker_loop(
         telemetry: Arc::new(HostTelemetrySnapshot::default()),
         kv_store,
         net_service,
+        compiled_cache: HashMap::new(),
         instances: HashMap::new(),
+        active_instances: None,
         wake_heap: BinaryHeap::new(),
         next_wake_seq: 1,
         last_reload_at: None,
+        pending_reload_all: false,
         pending_reload_paths: HashSet::new(),
         on_update,
     };
@@ -244,8 +286,15 @@ fn run_worker_loop(
             && ts.elapsed() >= HOT_RELOAD_DEBOUNCE
         {
             state.last_reload_at = None;
-            let _ = state.pending_reload_paths.drain();
-            reload_all_instances(&mut state, &mut batch);
+            let reload_all = std::mem::take(&mut state.pending_reload_all);
+            let changed_paths: Vec<PathBuf> = state.pending_reload_paths.drain().collect();
+            if reload_all {
+                state.compiled_cache.clear();
+                reload_matching_instances(&mut state, None, &mut batch);
+            } else if !changed_paths.is_empty() {
+                invalidate_cache_for_paths(&mut state.compiled_cache, &changed_paths);
+                reload_matching_instances(&mut state, Some(&changed_paths), &mut batch);
+            }
         }
 
         drain_due_wakes(&mut state, &mut batch);
@@ -274,7 +323,7 @@ fn next_sleep_duration(state: &WorkerState) -> Option<Duration> {
     if let Some(delay) = state.kv_store.pending_flush_delay() {
         earliest = Some(earliest.map_or(delay, |d| d.min(delay)));
     }
-    earliest.map(|d| d.min(KV_FLUSH_POLL))
+    earliest
 }
 
 fn process_command(
@@ -284,9 +333,7 @@ fn process_command(
 ) -> bool {
     match cmd {
         WidgetCommand::Shutdown => return true,
-        WidgetCommand::Mount(spec) => {
-            mount_instance(state, spec, batch);
-        }
+        WidgetCommand::Mount(spec) => mount_instance(state, spec, batch),
         WidgetCommand::Unmount(id) => {
             state.instances.remove(&id);
         }
@@ -299,69 +346,27 @@ fn process_command(
         } => {
             resize_or_update_slot_settings(state, instance_id, None, Some(settings), batch);
         }
-        WidgetCommand::InvokeCallback(token) => {
-            handle_callback(state, &token, batch);
-        }
-        WidgetCommand::UpdateTelemetry(tel) => {
-            handle_update_telemetry_tick(state, tel, batch);
-        }
+        WidgetCommand::InvokeCallback(token) => handle_callback(state, &token, batch),
+        WidgetCommand::UpdateTelemetry(tel) => handle_update_telemetry_tick(state, tel, batch),
         WidgetCommand::ForceReloadAll => {
+            state.pending_reload_all = true;
             state.last_reload_at = Some(Instant::now());
         }
-        WidgetCommand::ForceReloadInstance(id) => {
-            reload_single_instance(state, id, batch);
+        WidgetCommand::ReloadPaths(paths) => {
+            state.pending_reload_paths.extend(paths);
+            state.last_reload_at = Some(Instant::now());
         }
-        WidgetCommand::SingleStepTick(id) => {
-            if let Some(slot) = state.instances.get_mut(&id) {
-                let upd = evaluate_slot(
-                    id,
-                    slot,
-                    state.dev_mode,
-                    None,
-                    None,
-                    &state.telemetry,
-                    &state.kv_store,
-                    &state.net_service,
-                    &mut state.wake_heap,
-                    &mut state.next_wake_seq,
-                );
-                batch.push(upd);
-            }
-        }
-        WidgetCommand::ClearKv(widget_id) => {
-            state.kv_store.clear_widget(&widget_id);
-            let ids: Vec<u64> = state
-                .instances
-                .iter()
-                .filter(|(_, s)| s.spec.widget_id == widget_id)
-                .map(|(id, _)| *id)
-                .collect();
-            for id in ids {
-                if let Some(slot) = state.instances.get_mut(&id) {
-                    slot.logs.push_info("dev", format!("KV cleared for `{widget_id}`"));
-                    let upd = evaluate_slot(
-                        id,
-                        slot,
-                        state.dev_mode,
-                        None,
-                        None,
-                        &state.telemetry,
-                        &state.kv_store,
-                        &state.net_service,
-                        &mut state.wake_heap,
-                        &mut state.next_wake_seq,
-                    );
-                    batch.push(upd);
-                }
-            }
-        }
+        WidgetCommand::ForceReloadInstance(id) => reload_single_instance(state, id, true, batch),
+        WidgetCommand::SingleStepTick(id) => eval_and_push_slot(state, id, None, None, batch),
+        WidgetCommand::ClearKv(widget_id) => handle_clear_kv(state, &widget_id, batch),
         WidgetCommand::SetDevMode(enabled) => {
             if state.dev_mode != enabled {
                 state.dev_mode = enabled;
+                state.compiled_cache.clear();
                 for slot in state.instances.values_mut() {
                     slot.logs.set_enabled(enabled);
                 }
-                reload_all_instances(state, batch);
+                reload_matching_instances(state, None, batch);
             }
         }
         WidgetCommand::ApplyOverride {
@@ -370,40 +375,88 @@ fn process_command(
         } => {
             if let Some(slot) = state.instances.get_mut(&instance_id) {
                 slot.dev_override = override_cfg;
-                let upd = evaluate_slot(
-                    instance_id,
-                    slot,
-                    state.dev_mode,
-                    None,
-                    None,
-                    &state.telemetry,
-                    &state.kv_store,
-                    &state.net_service,
-                    &mut state.wake_heap,
-                    &mut state.next_wake_seq,
-                );
-                batch.push(upd);
+                eval_and_push_slot(state, instance_id, None, None, batch);
             }
         }
         WidgetCommand::InjectStress { instance_id, kind } => {
-            if let Some(slot) = state.instances.get_mut(&instance_id) {
-                let upd = evaluate_slot(
-                    instance_id,
-                    slot,
-                    state.dev_mode,
-                    None,
-                    Some(kind),
-                    &state.telemetry,
-                    &state.kv_store,
-                    &state.net_service,
-                    &mut state.wake_heap,
-                    &mut state.next_wake_seq,
-                );
-                batch.push(upd);
+            eval_and_push_slot(state, instance_id, None, Some(kind), batch);
+        }
+        WidgetCommand::SetActiveInstances(next_active) => {
+            let newly_activated: Vec<u64> = match &state.active_instances {
+                Some(prev) => next_active
+                    .iter()
+                    .copied()
+                    .filter(|id| !prev.contains(id) && state.instances.contains_key(id))
+                    .collect(),
+                None => Vec::new(),
+            };
+            state.active_instances = Some(next_active);
+            for id in newly_activated {
+                eval_and_push_slot(state, id, None, None, batch);
             }
         }
     }
     false
+}
+
+fn handle_clear_kv(
+    state: &mut WorkerState,
+    widget_id: &str,
+    batch: &mut Vec<WidgetInstanceUpdate>,
+) {
+    state.kv_store.clear_widget(widget_id);
+    let ids: Vec<u64> = state
+        .instances
+        .iter()
+        .filter(|(_, s)| s.spec.widget_id == widget_id)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        if let Some(slot) = state.instances.get_mut(&id) {
+            slot.logs
+                .push_info("dev", format!("KV cleared for `{widget_id}`"));
+        }
+        eval_and_push_slot(state, id, None, None, batch);
+    }
+}
+
+fn eval_and_push_slot(
+    state: &mut WorkerState,
+    instance_id: u64,
+    action_slot: Option<&str>,
+    stress_once: Option<WidgetStressKind>,
+    batch: &mut Vec<WidgetInstanceUpdate>,
+) {
+    let Some(slot) = state.instances.get_mut(&instance_id) else {
+        return;
+    };
+    if slot.dirty_reload {
+        slot.dirty_reload = false;
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.logs.push_info(
+            "reload",
+            format!("recompiled `{}` (gen {})", slot.spec.widget_id, slot.generation),
+        );
+        compile_slot(slot, state.dev_mode, &mut state.compiled_cache);
+    }
+    let upd = evaluate_slot(
+        instance_id,
+        slot,
+        state.dev_mode,
+        action_slot,
+        stress_once,
+        &state.telemetry,
+        &state.kv_store,
+        &state.net_service,
+        &mut state.wake_heap,
+        &mut state.next_wake_seq,
+    );
+    batch.push(upd);
+}
+
+#[inline]
+fn is_instance_active(active: &Option<HashSet<u64>>, id: u64) -> bool {
+    active.as_ref().is_none_or(|set| set.contains(&id))
 }
 
 fn resize_or_update_slot_settings(
@@ -423,19 +476,7 @@ fn resize_or_update_slot_settings(
         slot.spec.settings = cfg.clone();
         slot.settings_arc = Arc::new(cfg);
     }
-    let upd = evaluate_slot(
-        instance_id,
-        slot,
-        state.dev_mode,
-        None,
-        None,
-        &state.telemetry,
-        &state.kv_store,
-        &state.net_service,
-        &mut state.wake_heap,
-        &mut state.next_wake_seq,
-    );
-    batch.push(upd);
+    eval_and_push_slot(state, instance_id, None, None, batch);
 }
 
 fn handle_update_telemetry_tick(
@@ -443,42 +484,51 @@ fn handle_update_telemetry_tick(
     tel: Arc<HostTelemetrySnapshot>,
     batch: &mut Vec<WidgetInstanceUpdate>,
 ) {
-    let locale_changed = state.telemetry.locale != tel.locale;
+    let prev = &state.telemetry;
+    let locale_or_appearance_changed = prev.locale != tel.locale
+        || prev.dark_mode != tel.dark_mode
+        || prev.reduce_transparency != tel.reduce_transparency;
+    let media_changed = prev.media_title != tel.media_title
+        || prev.media_artist != tel.media_artist
+        || prev.media_playing != tel.media_playing;
+    let audio_changed = prev.audio_volume_percent != tel.audio_volume_percent
+        || prev.audio_muted != tel.audio_muted;
+    let clip_changed = prev.clipboard_seq != tel.clipboard_seq;
     state.telemetry = tel;
     let now = Instant::now();
     let ids_to_tick: Vec<u64> = state
         .instances
         .iter()
         .filter_map(|(&id, slot)| {
-            if locale_changed {
+            if locale_or_appearance_changed {
                 return Some(id);
             }
+            if !is_instance_active(&state.active_instances, id) {
+                return None;
+            }
             let compiled = slot.compiled.as_ref()?;
-            let wants_live_tel = compiled.manifest.permissions.iter().any(|p| {
-                p == "sys.metrics" || p == "media.playback" || p == "clipboard.summary"
-            }) || (slot.last_refresh_secs <= 2
-                && compiled.manifest.permissions.iter().any(|p| p == "time"));
+            let perms = &compiled.manifest.permissions;
+            let has_media = perms.iter().any(|p| p == "media.control");
+            let has_audio = perms.iter().any(|p| p == "audio.control");
+            let has_clip = perms.iter().any(|p| p == "clipboard.summary");
+            if (media_changed && has_media)
+                || (audio_changed && has_audio)
+                || (clip_changed && has_clip)
+            {
+                return Some(id);
+            }
+            let wants_live_tel = has_media
+                || has_audio
+                || has_clip
+                || perms.iter().any(|p| p == "sys.metrics")
+                || (slot.last_refresh_secs <= 2 && perms.iter().any(|p| p == "time"));
             let cadence = Duration::from_secs(slot.last_refresh_secs.clamp(1, 5))
                 .saturating_sub(Duration::from_millis(120));
             (wants_live_tel && now.duration_since(slot.last_eval_at) >= cadence).then_some(id)
         })
         .collect();
     for id in ids_to_tick {
-        if let Some(slot) = state.instances.get_mut(&id) {
-            let upd = evaluate_slot(
-                id,
-                slot,
-                state.dev_mode,
-                None,
-                None,
-                &state.telemetry,
-                &state.kv_store,
-                &state.net_service,
-                &mut state.wake_heap,
-                &mut state.next_wake_seq,
-            );
-            batch.push(upd);
-        }
+        eval_and_push_slot(state, id, None, None, batch);
     }
 }
 
@@ -496,13 +546,14 @@ fn mount_instance(
         wake_seq: 0,
         compiled: None,
         compile_errors: Vec::new(),
+        dirty_reload: false,
         logs,
         dev_override: WidgetDevOverride::default(),
         last_health: WidgetHealthState::Ok { render_us: 0 },
         last_eval_at: Instant::now() - Duration::from_secs(60),
         last_refresh_secs: 60,
     };
-    compile_slot(&mut slot, state.dev_mode);
+    compile_slot(&mut slot, state.dev_mode, &mut state.compiled_cache);
     let id = slot.spec.instance_id;
     let upd = evaluate_slot(
         id,
@@ -540,55 +591,63 @@ fn handle_callback(
     }
     slot.logs
         .push_info("callback", format!("on_action(`{}`)", token.slot_id));
-    let upd = evaluate_slot(
-        token.instance_id,
-        slot,
-        state.dev_mode,
-        Some(token.slot_id.as_str()),
-        None,
-        &state.telemetry,
-        &state.kv_store,
-        &state.net_service,
-        &mut state.wake_heap,
-        &mut state.next_wake_seq,
-    );
-    batch.push(upd);
+    eval_and_push_slot(state, token.instance_id, Some(token.slot_id.as_str()), None, batch);
 }
 
-fn reload_all_instances(state: &mut WorkerState, batch: &mut Vec<WidgetInstanceUpdate>) {
-    let ids: Vec<u64> = state.instances.keys().copied().collect();
+fn paths_match(slot_path: &Path, changed: &Path) -> bool {
+    slot_path == changed
+        || slot_path
+            .file_name()
+            .zip(changed.file_name())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+fn invalidate_cache_for_paths(cache: &mut CompiledCache, changed_paths: &[PathBuf]) {
+    cache.retain(|(_, cached_path, _, _), _| {
+        !changed_paths.iter().any(|p| paths_match(cached_path, p))
+    });
+}
+
+fn reload_matching_instances(
+    state: &mut WorkerState,
+    changed_paths: Option<&[PathBuf]>,
+    batch: &mut Vec<WidgetInstanceUpdate>,
+) {
+    let ids: Vec<u64> = state
+        .instances
+        .iter()
+        .filter_map(|(&id, slot)| {
+            let matches = changed_paths.is_none_or(|paths| {
+                paths
+                    .iter()
+                    .any(|p| paths_match(&slot.spec.script_path, p))
+            });
+            matches.then_some(id)
+        })
+        .collect();
     for id in ids {
-        reload_single_instance(state, id, batch);
+        reload_single_instance(state, id, false, batch);
     }
 }
 
 fn reload_single_instance(
     state: &mut WorkerState,
     instance_id: u64,
+    force_even_if_inactive: bool,
     batch: &mut Vec<WidgetInstanceUpdate>,
 ) {
+    let is_active = is_instance_active(&state.active_instances, instance_id);
     let Some(slot) = state.instances.get_mut(&instance_id) else {
         return;
     };
-    slot.generation = slot.generation.wrapping_add(1);
-    slot.logs.push_info(
-        "reload",
-        format!("recompiled `{}` (gen {})", slot.spec.widget_id, slot.generation),
-    );
-    compile_slot(slot, state.dev_mode);
-    let upd = evaluate_slot(
-        instance_id,
-        slot,
-        state.dev_mode,
-        None,
-        None,
-        &state.telemetry,
-        &state.kv_store,
-        &state.net_service,
-        &mut state.wake_heap,
-        &mut state.next_wake_seq,
-    );
-    batch.push(upd);
+    if force_even_if_inactive {
+        let slot_path = slot.spec.script_path.clone();
+        invalidate_cache_for_paths(&mut state.compiled_cache, &[slot_path]);
+    }
+    slot.dirty_reload = true;
+    if is_active || force_even_if_inactive {
+        eval_and_push_slot(state, instance_id, None, None, batch);
+    }
 }
 
 fn drain_due_wakes(state: &mut WorkerState, batch: &mut Vec<WidgetInstanceUpdate>) {
@@ -598,29 +657,26 @@ fn drain_due_wakes(state: &mut WorkerState, batch: &mut Vec<WidgetInstanceUpdate
             break;
         }
         let item = state.wake_heap.pop().unwrap().0;
-        let Some(slot) = state.instances.get_mut(&item.instance_id) else {
+        let Some(slot) = state.instances.get(&item.instance_id) else {
             continue;
         };
         if slot.wake_seq != item.seq {
             continue;
         }
-        let upd = evaluate_slot(
-            item.instance_id,
-            slot,
-            state.dev_mode,
-            None,
-            None,
-            &state.telemetry,
-            &state.kv_store,
-            &state.net_service,
-            &mut state.wake_heap,
-            &mut state.next_wake_seq,
-        );
-        batch.push(upd);
+        if !is_instance_active(&state.active_instances, item.instance_id) {
+            continue;
+        }
+        eval_and_push_slot(state, item.instance_id, None, None, batch);
     }
 }
 
-fn compile_slot(slot: &mut InstanceSlot, dev_mode: bool) {
+fn hash_source_text(src: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    src.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn compile_slot(slot: &mut InstanceSlot, dev_mode: bool, cache: &mut CompiledCache) {
     let source_text = fs::read_to_string(&slot.spec.script_path)
         .ok()
         .or_else(|| find_builtin_source(&slot.spec.widget_id).map(str::to_string));
@@ -637,6 +693,18 @@ fn compile_slot(slot: &mut InstanceSlot, dev_mode: bool) {
         return;
     };
 
+    let cache_key = (
+        slot.spec.widget_id.clone(),
+        slot.spec.script_path.clone(),
+        hash_source_text(&src),
+        dev_mode,
+    );
+    if let Some(cached) = cache.get(&cache_key) {
+        slot.compiled = Some(Arc::clone(cached));
+        slot.compile_errors.clear();
+        return;
+    }
+
     let name = slot
         .spec
         .script_path
@@ -646,7 +714,12 @@ fn compile_slot(slot: &mut InstanceSlot, dev_mode: bool) {
         .to_string();
     match compile_widget_source(&name, &slot.spec.widget_id, &src, dev_mode, Some(&slot.logs)) {
         Ok(compiled) => {
-            slot.compiled = Some(compiled);
+            let shared = Arc::new(compiled);
+            if cache.len() >= MAX_COMPILED_CACHE_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(cache_key, Arc::clone(&shared));
+            slot.compiled = Some(shared);
             slot.compile_errors.clear();
         }
         Err(errs) => {
@@ -703,13 +776,21 @@ fn evaluate_slot(
         };
         slot.last_health = health.clone();
 
-        if let Some(ref t) = tree {
-            slot.last_refresh_secs = t.next_refresh_secs.max(1);
+        let refresh_secs = if let Some(ref t) = tree {
+            let secs = t.next_refresh_secs.max(1);
+            slot.last_refresh_secs = secs;
+            Some(secs)
+        } else if eval.trap.is_some() {
+            Some(slot.last_refresh_secs.clamp(15, 300))
+        } else {
+            None
+        };
+        if let Some(secs) = refresh_secs {
             *next_wake_seq = next_wake_seq.wrapping_add(1);
             let seq = *next_wake_seq;
             slot.wake_seq = seq;
             wake_heap.push(Reverse(ScheduledWake {
-                deadline: Instant::now() + Duration::from_secs(t.next_refresh_secs.max(1)),
+                deadline: Instant::now() + Duration::from_secs(secs),
                 instance_id,
                 seq,
             }));

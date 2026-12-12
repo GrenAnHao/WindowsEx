@@ -133,7 +133,8 @@ fn build_popover_card_chrome(
         .key(format!("{key}-clip"))
         .w_full()
         .h_full()
-        .radius(radius);
+        .radius(radius)
+        .continuous_corners();
     if needs_card_clip {
         clip_body = clip_body.clip_rounded(radius);
     }
@@ -145,7 +146,7 @@ fn build_popover_card_chrome(
     };
 
     let card_shell = apply_glass_surface(
-        col().key(key).radius(radius),
+        col().key(key).radius(radius).continuous_corners(),
         glass_variant,
         dark,
         s.reduce_transparency,

@@ -109,23 +109,38 @@ impl ShellRuntime {
         None
     }
 
-    /// Stores the latest Dock UI items, non-running recent app IDs, and optional resize layout
-    /// for coalesced UI-thread drain.
+    /// Stores the latest Dock UI items, non-running recent app IDs, optional resize layout, and
+    /// coalesced bounce-stop / active-app signals for UI-thread drain.
     pub fn store_pending_dock_items(
         &self,
         resized_layout: Option<ShellWindowLayout>,
         items: Vec<DockItemState>,
         recent_ids: Vec<String>,
+        stop_bounce_app_ids: Vec<String>,
+        active_app_id: Option<String>,
     ) {
         let mut guard = self
             .pending_ui_dock_items
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let merged_layout = match guard.take() {
-            Some((prev_layout, _, _)) => resized_layout.or(prev_layout),
-            None => resized_layout,
+        let (merged_layout, mut merged_stops, prev_active) = match guard.take() {
+            Some((prev_layout, _, _, prev_stops, prev_active)) => {
+                (resized_layout.or(prev_layout), prev_stops, prev_active)
+            }
+            None => (resized_layout, Vec::new(), None),
         };
-        *guard = Some((merged_layout, items, recent_ids));
+        for id in stop_bounce_app_ids {
+            if !merged_stops.contains(&id) {
+                merged_stops.push(id);
+            }
+        }
+        *guard = Some((
+            merged_layout,
+            items,
+            recent_ids,
+            merged_stops,
+            active_app_id.or(prev_active),
+        ));
     }
 
     pub fn take_pending_dock_items(&self) -> Option<PendingDockUiItems> {

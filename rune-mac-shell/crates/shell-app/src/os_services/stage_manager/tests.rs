@@ -947,3 +947,67 @@ fn dcomp_chromium_windows_route_to_minimized_cloak_and_non_prewarmable_hold() {
         FlightHandoffPolicy::PreWarmedStandard
     );
 }
+
+#[test]
+fn filter_admits_stage_cloaked_layered_alpha_fullscreen_windows() {
+    let mut cloaked_max = base_filter_input();
+    cloaked_max.ex_style = (WS_EX_TRANSPARENT.0 as isize | WS_EX_LAYERED_BIT) as u32;
+    cloaked_max.is_fullscreen_transparent_mask = true;
+    cloaked_max.is_stage_cloaked = false;
+    assert_eq!(
+        classify_window_eligibility(&cloaked_max),
+        WindowEligibility::Excluded("fullscreen_transparent_mask")
+    );
+
+    cloaked_max.is_stage_cloaked = true;
+    assert_eq!(
+        classify_window_eligibility(&cloaked_max),
+        WindowEligibility::ManagedTopLevel,
+        "LayeredAlpha-cloaked maximized windows must never be dropped as external transparent masks"
+    );
+}
+
+#[test]
+fn resolve_landing_zorder_preserves_back_to_front_stack_and_frontmost_focus() {
+    let r = Rect2D::from_xywh(140.0, 70.0, 1000.0, 680.0);
+    let rec = |hwnd: isize| StageWindowRecord {
+        hwnd,
+        owner_pid: 900,
+        monitor_device: "MON1".into(),
+        app_key: "chrome".into(),
+        desktop_rect_dip: r,
+        dpi_scale: 1.0,
+        is_minimized: false,
+        owned_popups: Vec::new(),
+        pre_drag_rect_dip: None,
+        origin_stage_id: None,
+    };
+    let mut eng = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        group_same_app_windows_together: true,
+        ..Default::default()
+    });
+    eng.upsert_window(rec(10)); // backmost
+    eng.upsert_window(rec(20)); // middle
+    eng.upsert_window(rec(30)); // frontmost leader
+    eng.windows.get_mut(&20).unwrap().owned_popups.push(201);
+
+    // Even if springs finished in scrambled order `[30, 10, 20]`, landing order MUST be back-to-front
+    // `[10, 20, 201, 30]` and `focus_hwnd` MUST be `Some(30)` (frontmost leader, never `10`).
+    let (ordered, focus) =
+        super::flight_ctrl::resolve_landing_zorder_and_focus(&eng, "MON1", &[30, 10, 20]);
+    assert_eq!(ordered, vec![10, 20, 201, 30]);
+    assert_eq!(focus, Some(30));
+}
+
+#[test]
+fn bus_reduce_motion_override_and_theme_event_roundtrip() {
+    let bus = LockFreeShellBus::new().expect("bus");
+    assert!(!bus.is_reduce_motion_override());
+    bus.set_reduce_motion_override(true);
+    assert!(bus.is_reduce_motion_override());
+    bus.post(BusEvent::ThemeOrMotionChanged);
+    assert!(matches!(bus.try_pop_event(), Some(BusEvent::ThemeOrMotionChanged)));
+    bus.set_reduce_motion_override(false);
+    assert!(!bus.is_reduce_motion_override());
+}

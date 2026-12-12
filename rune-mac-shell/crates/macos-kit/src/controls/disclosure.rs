@@ -114,7 +114,7 @@ impl MacDisclosureButton {
         let motion = MacMotion::resolve(SPRING_DISCLOSURE, eff_theme.reduce_motion);
 
         let mut base = if self.label.is_some() {
-            row().h(h).px(8.0).gap(5.0).center_y()
+            row().w_fit().h(h).px(8.0).gap(5.0).center_y()
         } else {
             el().size(h, h).center()
         };
@@ -276,6 +276,7 @@ impl MacDisclosureButton {
 pub struct MacDisclosureGroup {
     title: String,
     expanded: bool,
+    fill_width: bool,
     trailing: Option<El>,
     children: Vec<El>,
     size: Option<ControlSize>,
@@ -292,6 +293,7 @@ impl MacDisclosureGroup {
         Self {
             title: title.into(),
             expanded,
+            fill_width: true,
             trailing: None,
             children: Vec::new(),
             size: None,
@@ -302,6 +304,13 @@ impl MacDisclosureGroup {
             key: None,
             acts: ControlActs::default(),
         }
+    }
+
+    /// Controls whether the disclosure group stretches across its parent (`true`, default) or hugs
+    /// its header/content width (`false`).
+    pub fn fill_width(mut self, fill: bool) -> Self {
+        self.fill_width = fill;
+        self
     }
 
     pub fn trailing(mut self, el: El) -> Self {
@@ -384,25 +393,33 @@ impl MacDisclosureGroup {
 
         let mut header = row()
             .key("header")
-            .w_full()
             .gap(8.0)
-            .center_y()
-            .child(btn.build(&eff_theme))
-            .child(
-                text(self.title.clone())
-                    .key("title")
-                    .font(title_style)
-                    .color(title_fg)
-                    .grow(1.0)
-                    .shrink()
-                    .truncate(),
-            );
+            .center_y();
+        header = if self.fill_width {
+            header.w_full()
+        } else {
+            header.w_fit()
+        };
+        let mut title_el = text(self.title.clone())
+            .key("title")
+            .font(title_style)
+            .color(title_fg)
+            .truncate();
+        if self.fill_width {
+            title_el = title_el.grow(1.0).shrink();
+        }
+        header = header.child(btn.build(&eff_theme)).child(title_el);
 
         if let Some(tr) = self.trailing {
             header = header.child(tr);
         }
 
-        let mut root = col().role("group").w_full().gap(8.0).child(header);
+        let mut root = col().role("group").gap(8.0).child(header);
+        root = if self.fill_width {
+            root.w_full()
+        } else {
+            root.w_fit()
+        };
         if let Some(k) = self.key {
             root = root.key(k);
         }

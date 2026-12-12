@@ -372,7 +372,11 @@ impl DockState {
                 self.hovered_index = None;
             }
         }
-        self.tooltip_opacity.snap(0.0);
+        if self.reduce_motion || self.is_dragging() {
+            self.tooltip_opacity.snap(0.0);
+        } else {
+            self.tooltip_opacity.set(0.0);
+        }
         self.tooltip_visible = false;
         self.current_tooltip_rect = None;
         self.current_tooltip_cx = None;

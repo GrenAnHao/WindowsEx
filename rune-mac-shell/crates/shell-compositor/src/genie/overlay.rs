@@ -64,7 +64,7 @@ impl GpuGenieOverlay {
     }
 
     pub(super) fn pump_messages(&self) {
-        self.pipeline.pump_messages();
+        self.pipeline.pump_hwnd_messages(self.surface.hwnd);
     }
 
     pub(super) fn reveal_overlay_frame0(&self, insert_after_hwnd: isize) {

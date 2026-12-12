@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
@@ -522,6 +522,329 @@ fn all_11_builtins_render_localized_en_us_and_zh_tw_and_worker_refreshes_on_loca
     let saw_en = list.iter().any(|u| format!("{:?}", u.tree).contains("Quick Notes"));
     assert!(saw_cn && saw_en, "worker updates count={} cn={saw_cn} en={saw_en}", list.len());
     drop(list);
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn ir_decode_clamps_sub_minimum_font_and_button_hit_targets_with_dev_warnings() {
+    let src = r#"
+        pub fn manifest() {
+            #{ id: "clamp_test", name: "Clamp", sizes: ["small"], permissions: [] }
+        }
+        pub fn render(_ctx) {
+            ui::tree(
+                ui::glass_bg(),
+                60,
+                0.8,
+                ui::col("root", 4.0, 14.0, "start", [
+                    ui::text("tiny", "tiny", "micro", 8.5, "primary"),
+                    ui::button("btn", "", "tap", "accent", #{ symbol: "play.fill", min_w: 14.0, min_h: 16.0 }),
+                ]),
+            )
+        }
+    "#;
+    let logs = HostLogBuffer::new(true);
+    let compiled = compile_widget_source("clamp_test.rn", "clamp_test", src, true, Some(&logs)).unwrap();
+    let res = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &compiled,
+        instance_id: 901,
+        generation: 1,
+        size: WidgetSize::Small,
+        dev_mode: true,
+        stress_once: None,
+        telemetry: Arc::new(HostTelemetrySnapshot::default()),
+        settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::new(WidgetKvStore::in_memory()),
+        net_service: Arc::new(SwrNetService::new_headless()),
+        logs: logs.clone(),
+        action_slot: None,
+    });
+    let tree = res.tree.expect("decoded tree");
+    let shell_widget_ir::WidgetNode::Column { children, .. } = &tree.root.node else {
+        panic!("expected root Column");
+    };
+    match &children[0].node {
+        shell_widget_ir::WidgetNode::Text { size_dip, .. } => assert_eq!(*size_dip, 11.0),
+        other => panic!("expected Text node, got {other:?}"),
+    }
+    match &children[1].node {
+        shell_widget_ir::WidgetNode::Button {
+            min_width_dip,
+            min_height_dip,
+            ..
+        } => {
+            assert_eq!(*min_width_dip, 24.0);
+            assert_eq!(*min_height_dip, 24.0);
+        }
+        other => panic!("expected Button node, got {other:?}"),
+    }
+    let log_dump = format!("{:?}", logs.snapshot());
+    assert!(log_dump.contains("11.0 DIP"), "logs={log_dump}");
+    assert!(log_dump.contains("24x24 DIP"), "logs={log_dump}");
+}
+
+#[test]
+fn worker_set_active_instances_hibernates_hidden_widgets_and_hot_wakes_media() {
+    let tmp = std::env::temp_dir().join(format!("widget_active_hib_{}", std::process::id()));
+    let scripts_dir = tmp.join("scripts");
+    let kv_dir = tmp.join("kv");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&scripts_dir).unwrap();
+    let script_path = scripts_dir.join("media_probe.rn");
+    fs::write(
+        &script_path,
+        r#"
+            pub fn manifest() {
+                #{ id: "media_probe", name: "Probe", sizes: ["small"], permissions: ["media.control"], default_refresh_secs: 60 }
+            }
+            pub fn render(_ctx) {
+                let m = ::host::media::now_playing();
+                ui::tree(ui::glass_bg(), 60, 0.8, ui::text("t", `${m.playing}:${m.title}`, "body", 12.0, "primary"))
+            }
+        "#,
+    )
+    .unwrap();
+
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let updates_cb = Arc::clone(&updates);
+    let handle = WidgetRuntimeHandle::start(
+        scripts_dir,
+        kv_dir,
+        false,
+        Arc::new(move |batch| updates_cb.lock().unwrap().extend(batch)),
+    );
+    handle.send(WidgetCommand::Mount(WidgetMountSpec {
+        instance_id: 501,
+        widget_id: "media_probe".to_string(),
+        script_path: script_path.clone(),
+        size: WidgetSize::Small,
+        settings: BTreeMap::new(),
+    }));
+    handle.send(WidgetCommand::Mount(WidgetMountSpec {
+        instance_id: 502,
+        widget_id: "media_probe".to_string(),
+        script_path,
+        size: WidgetSize::Small,
+        settings: BTreeMap::new(),
+    }));
+    std::thread::sleep(Duration::from_millis(180));
+
+    // Mark only 501 active (502 hibernated in hidden stack page / closed NC).
+    handle.send(WidgetCommand::SetActiveInstances(HashSet::from([501])));
+    std::thread::sleep(Duration::from_millis(60));
+    updates.lock().unwrap().clear();
+
+    // Media play state transition hot-wakes active `media.control` widget 501 immediately, while 502 stays at 0 Hz.
+    let tel = HostTelemetrySnapshot {
+        media_playing: true,
+        media_title: "Live Track".to_string(),
+        ..HostTelemetrySnapshot::default()
+    };
+    handle.send(WidgetCommand::UpdateTelemetry(Arc::new(tel)));
+    std::thread::sleep(Duration::from_millis(180));
+    {
+        let batch = updates.lock().unwrap();
+        assert!(batch.iter().any(|u| u.instance_id == 501), "active media widget must hot-wake");
+        assert!(
+            batch.iter().all(|u| u.instance_id != 502),
+            "hibernated instance 502 must emit 0 updates while inactive"
+        );
+    }
+
+    // Revealing 502 via SetActiveInstances evaluates 502 immediately with latest telemetry.
+    updates.lock().unwrap().clear();
+    handle.send(WidgetCommand::SetActiveInstances(HashSet::from([501, 502])));
+    std::thread::sleep(Duration::from_millis(180));
+    {
+        let batch = updates.lock().unwrap();
+        assert!(
+            batch.iter().any(|u| u.instance_id == 502 && format!("{:?}", u.tree).contains("Live Track")),
+            "newly revealed instance 502 must refresh immediately"
+        );
+    }
+
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn dag_shared_reference_bomb_nan_values_and_commented_on_action_are_safe() {
+    let tel = Arc::new(HostTelemetrySnapshot::default());
+    let kv = Arc::new(WidgetKvStore::in_memory());
+    let net = Arc::new(SwrNetService::new_headless());
+    let logs = HostLogBuffer::new(true);
+
+    // 1. Shared-reference DAG bomb (4^10 > 1,000,000 logical nodes in O(10) script ops) -> InvalidIr budget trap
+    let dag_src = r#"
+        pub fn manifest() { #{ id: "dag_bomb", name: "Dag", sizes: ["small"], permissions: [] } }
+        pub fn render(_ctx) {
+            let n = ui::text("leaf", "x", "body", 12.0, "primary");
+            for i in 0..10 {
+                n = ui::col(`lvl_${i}`, 2.0, 0.0, "start", [n, n, n, n]);
+            }
+            ui::tree(ui::glass_bg(), 60, 0.5, n)
+        }
+    "#;
+    let dag_compiled = compile_widget_source("dag.rn", "dag_bomb", dag_src, true, Some(&logs)).unwrap();
+    let dag_res = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &dag_compiled,
+        instance_id: 1001,
+        generation: 1,
+        size: WidgetSize::Small,
+        dev_mode: true,
+        stress_once: None,
+        telemetry: Arc::clone(&tel),
+        settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::clone(&kv),
+        net_service: Arc::clone(&net),
+        logs: logs.clone(),
+        action_slot: None,
+    });
+    let dag_trap = dag_res.trap.expect("DAG expansion bomb must hit node budget");
+    assert_eq!(dag_trap.kind, TrapKind::InvalidIr);
+    assert!(dag_trap.message.contains("node budget"));
+
+    // 2. NaN / +-Infinity floats in temp_bar, ring, sparkline & commented `// fn on_action`
+    let nan_src = r#"
+        // Note: // fn on_action(ctx, slot) is intentionally commented out!
+        pub fn manifest() { #{ id: "nan_safe", name: "NaN", sizes: ["small"], permissions: [] } }
+        pub fn render(_ctx) {
+            let nan = 0.0 / 0.0;
+            let inf = 1.0 / 0.0;
+            let ninf = -1.0 / 0.0;
+            ui::tree(
+                ui::gradient([10, 20, 30], [5, 10, 15], nan),
+                60,
+                inf,
+                ui::col("root", nan, inf, "start", [
+                    ui::temp_bar("tb", nan, ninf, inf),
+                    ui::ring("rg", nan, inf, "accent", #{ stroke: nan }),
+                    ui::sparkline("sp", [1.0, nan, inf, 2.0], nan, "accent", true),
+                ]),
+            )
+        }
+    "#;
+    let nan_compiled = compile_widget_source("nan.rn", "nan_safe", nan_src, true, Some(&logs)).unwrap();
+    assert!(
+        !nan_compiled.has_on_action,
+        "commented `fn on_action` must not set has_on_action"
+    );
+
+    let nan_res = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &nan_compiled,
+        instance_id: 1002,
+        generation: 1,
+        size: WidgetSize::Small,
+        dev_mode: true,
+        stress_once: None,
+        telemetry: tel,
+        settings: Arc::new(BTreeMap::new()),
+        kv_store: kv,
+        net_service: net,
+        logs,
+        action_slot: Some("ignored_click"),
+    });
+    assert!(nan_res.trap.is_none(), "NaN/commented on_action trapped: {:?}", nan_res.trap);
+    let tree = nan_res.tree.expect("sanitized WidgetTree");
+    assert!(tree.smart_relevance_score.is_finite());
+    let shell_widget_ir::WidgetNode::Column { children, .. } = &tree.root.node else {
+        panic!("expected Column");
+    };
+    match &children[0].node {
+        shell_widget_ir::WidgetNode::TempRangeBar {
+            low_01,
+            high_01,
+            current_01,
+        } => {
+            assert!(low_01.is_finite() && high_01.is_finite() && *low_01 <= *high_01);
+            assert!(current_01.is_none_or(f32::is_finite));
+        }
+        other => panic!("expected TempRangeBar, got {other:?}"),
+    }
+}
+
+#[test]
+fn shared_compiled_widget_isolates_per_instance_logs_and_selective_reload_skips_unrelated() {
+    let tmp = std::env::temp_dir().join(format!("widget_shared_log_{}", std::process::id()));
+    let scripts_dir = tmp.join("scripts");
+    let kv_dir = tmp.join("kv");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&scripts_dir).unwrap();
+
+    let path_a = scripts_dir.join("alpha.rn");
+    let path_b = scripts_dir.join("beta.rn");
+    let src_a = r#"
+        pub fn manifest() { #{ id: "alpha", name: "Alpha", sizes: ["small"], permissions: [] } }
+        pub fn render(ctx) {
+            ::host::log::info(`log_from_${ctx.instance_id}`);
+            ui::tree(ui::glass_bg(), 300, 0.5, ui::text("t", "v1", "body", 12.0, "primary"))
+        }
+    "#;
+    let src_b = r#"
+        pub fn manifest() { #{ id: "beta", name: "Beta", sizes: ["small"], permissions: [] } }
+        pub fn render(_ctx) {
+            ui::tree(ui::glass_bg(), 300, 0.5, ui::text("t", "beta_v1", "body", 12.0, "primary"))
+        }
+    "#;
+    fs::write(&path_a, src_a).unwrap();
+    fs::write(&path_b, src_b).unwrap();
+
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let updates_cb = Arc::clone(&updates);
+    let handle = WidgetRuntimeHandle::start(
+        scripts_dir,
+        kv_dir,
+        true,
+        Arc::new(move |batch| updates_cb.lock().unwrap().extend(batch)),
+    );
+
+    handle.send(WidgetCommand::Mount(WidgetMountSpec {
+        instance_id: 1,
+        widget_id: "alpha".to_string(),
+        script_path: path_a.clone(),
+        size: WidgetSize::Small,
+        settings: BTreeMap::new(),
+    }));
+    handle.send(WidgetCommand::Mount(WidgetMountSpec {
+        instance_id: 2,
+        widget_id: "alpha".to_string(),
+        script_path: path_a.clone(),
+        size: WidgetSize::Small,
+        settings: BTreeMap::new(),
+    }));
+    handle.send(WidgetCommand::Mount(WidgetMountSpec {
+        instance_id: 3,
+        widget_id: "beta".to_string(),
+        script_path: path_b.clone(),
+        size: WidgetSize::Small,
+        settings: BTreeMap::new(),
+    }));
+    std::thread::sleep(Duration::from_millis(180));
+
+    {
+        let list = updates.lock().unwrap();
+        let snap1 = list.iter().find(|u| u.instance_id == 1).unwrap().dev_snapshot.as_ref().unwrap();
+        let snap2 = list.iter().find(|u| u.instance_id == 2).unwrap().dev_snapshot.as_ref().unwrap();
+        assert!(snap1.logs.iter().any(|l| l.message == "log_from_1"));
+        assert!(snap1.logs.iter().all(|l| l.message != "log_from_2"));
+        assert!(snap2.logs.iter().any(|l| l.message == "log_from_2"));
+        assert!(snap2.logs.iter().all(|l| l.message != "log_from_1"));
+    }
+
+    updates.lock().unwrap().clear();
+    handle.send(WidgetCommand::ReloadPaths(vec![path_a]));
+    std::thread::sleep(Duration::from_millis(220));
+    {
+        let list = updates.lock().unwrap();
+        assert!(list.iter().any(|u| u.instance_id == 1 && u.generation == 2));
+        assert!(list.iter().any(|u| u.instance_id == 2 && u.generation == 2));
+        assert!(
+            list.iter().all(|u| u.instance_id != 3),
+            "unrelated widget beta (instance 3) must not recompile on alpha.rn ReloadPaths"
+        );
+    }
+
     handle.shutdown();
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -50,6 +50,7 @@ pub(super) struct ShellSurfaceApps {
     pub(super) menubar_handle: AppHandle<MenuBarState>,
     pub(super) popover_app: App<PopoverState>,
     pub(super) popover_handle: AppHandle<PopoverState>,
+    pub(super) popover_size_dip: (f32, f32),
     pub(super) spotlight_app: App<SpotlightState>,
     pub(super) spotlight_handle: AppHandle<SpotlightState>,
     pub(super) apps_launcher_app: App<AppsLauncherState>,
@@ -170,6 +171,7 @@ pub(super) fn build_shell_surface_apps(
         menubar_handle,
         popover_app: overlays.popover_app,
         popover_handle: overlays.popover_handle,
+        popover_size_dip: overlays.popover_size_dip,
         spotlight_app: overlays.spotlight_app,
         spotlight_handle: overlays.spotlight_handle,
         apps_launcher_app: overlays.apps_launcher_app,
@@ -626,10 +628,13 @@ fn sync_initial_motion_and_toast_callbacks(
     let init_cfg = runtime.current_motion_config();
     let init_rm = runtime.effective_reduce_motion();
     let init_rt = runtime.effective_reduce_transparency();
+    let init_dark = runtime.effective_dark_theme();
+    runtime.set_volume_hud_handle(Some(overlays.volume_hud_handle.clone()));
     let cfg_d = init_cfg.clone();
     dock_handle.update(move |st, _| {
         st.set_motion_config(cfg_d);
         if !is_headless {
+            st.dark = init_dark;
             st.set_reduce_motion(init_rm);
             st.set_reduce_transparency(init_rt);
         }
@@ -637,6 +642,9 @@ fn sync_initial_motion_and_toast_callbacks(
     let cfg_m = init_cfg.clone();
     menubar_handle.update(move |st, _| {
         st.motion_config = cfg_m;
+        if !is_headless {
+            st.dark = init_dark;
+        }
         st.reduce_motion = init_rm;
         st.set_reduce_transparency(init_rt);
     });
@@ -644,14 +652,36 @@ fn sync_initial_motion_and_toast_callbacks(
     popover_handle.update(move |st, _| {
         st.set_motion_config(cfg_p);
         if !is_headless {
+            st.dark = init_dark;
             st.set_reduce_motion(init_rm);
             st.set_reduce_transparency(init_rt);
         }
     });
+    let cfg_sp = init_cfg.clone();
     spotlight_handle.update(move |st, _| {
-        st.set_motion_config(init_cfg);
+        st.set_motion_config(cfg_sp);
+        if !is_headless {
+            st.dark = init_dark;
+        }
         st.set_reduce_motion(init_rm);
         st.set_reduce_transparency(init_rt);
+    });
+    let cfg_apps = init_cfg.clone();
+    overlays.apps_launcher_handle.update(move |st, _| {
+        st.set_motion_config(cfg_apps);
+        if !is_headless {
+            st.dark = init_dark;
+            st.set_reduce_motion(init_rm);
+            st.set_reduce_transparency(init_rt);
+        }
+    });
+    overlays.volume_hud_handle.update(move |st, _| {
+        st.set_motion_config(init_cfg);
+        if !is_headless {
+            st.dark = init_dark;
+            st.set_reduce_motion(init_rm);
+            st.set_reduce_transparency(init_rt);
+        }
     });
     if let (Some(tb_handle), Some(tb_ctrl)) = (
         overlays.toast_banner_handle.as_ref(),

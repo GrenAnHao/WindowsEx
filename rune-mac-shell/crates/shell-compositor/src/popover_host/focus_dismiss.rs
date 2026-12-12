@@ -1,17 +1,20 @@
 //! [`FocusDismissSubclass`] (`WM_ACTIVATE` -> `WA_INACTIVE`) guard for focus-bearing overlays.
 
+use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_MOVE, WM_NCDESTROY, WM_PAINT, WM_SIZE,
-    WM_WINDOWPOSCHANGED,
+    IsWindow, PostMessageW, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_MOVE, WM_NCDESTROY,
+    WM_PAINT, WM_SIZE, WM_WINDOWPOSCHANGED,
 };
 
 use crate::hit_test::{is_repositioning_hwnd, validate_and_complete_paint};
-use crate::window_style::validate_hwnd;
+use crate::window_style::{subclass_detach_msg, validate_hwnd};
 use crate::{CompositorError, Result};
 
 /// Unique monotonically increasing subclass ID generator (`"SHFD"` base) for [`FocusDismissSubclass`].
@@ -29,6 +32,7 @@ struct FocusDismissState {
 /// Reclaims its callback `Arc` exactly once across `WM_NCDESTROY` and `Drop`.
 pub struct FocusDismissSubclass {
     hwnd: HWND,
+    owner_tid: u32,
     subclass_id: usize,
     state: Arc<FocusDismissState>,
     raw_ref_ptr: *const FocusDismissState,
@@ -74,6 +78,7 @@ impl FocusDismissSubclass {
 
         Ok(Self {
             hwnd: hwnd_win,
+            owner_tid: unsafe { GetCurrentThreadId() },
             subclass_id,
             state,
             raw_ref_ptr,
@@ -98,22 +103,41 @@ impl FocusDismissSubclass {
 
 impl Drop for FocusDismissSubclass {
     fn drop(&mut self) {
+        self.state.enabled.store(false, Ordering::Release);
         if self.state.detached.load(Ordering::Acquire) {
             return;
         }
-        // SAFETY: Checking `IsWindow` avoids calling into comctl32 on an already-destroyed HWND.
-        let removed = unsafe {
-            if IsWindow(Some(self.hwnd)).as_bool() {
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let alive = unsafe { IsWindow(Some(self.hwnd)).as_bool() };
+        if alive && cur_tid != self.owner_tid {
+            let detach_msg = subclass_detach_msg();
+            if detach_msg != 0
+                && unsafe {
+                    PostMessageW(
+                        Some(self.hwnd),
+                        detach_msg,
+                        WPARAM(self.subclass_id),
+                        LPARAM(0),
+                    )
+                }
+                .is_ok()
+            {
+                return;
+            }
+            if unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
+                return;
+            }
+        }
+        let removed = if alive {
+            unsafe {
                 RemoveWindowSubclass(self.hwnd, Some(focus_dismiss_proc), self.subclass_id)
                     .as_bool()
-            } else {
-                true
             }
+        } else {
+            true
         };
 
         if removed && !self.state.detached.swap(true, Ordering::AcqRel) {
-            // SAFETY: Subclass is removed (or window destroyed) and `detached` transitioned
-            // `false -> true` exactly once, so we own the sole callback strong ref.
             unsafe {
                 drop(Arc::from_raw(self.raw_ref_ptr));
             }
@@ -122,6 +146,43 @@ impl Drop for FocusDismissSubclass {
 }
 
 unsafe extern "system" fn focus_dismiss_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    dw_ref_data: usize,
+) -> LRESULT {
+    catch_unwind(AssertUnwindSafe(|| {
+        let _keepalive = (dw_ref_data != 0).then(|| {
+            let borrowed = ManuallyDrop::new(unsafe {
+                Arc::from_raw(dw_ref_data as *const FocusDismissState)
+            });
+            Arc::clone(&borrowed)
+        });
+        let detach_msg = subclass_detach_msg();
+        if detach_msg != 0 && umsg == detach_msg && wparam.0 == uid_subclass {
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(focus_dismiss_proc), uid_subclass);
+            }
+            if dw_ref_data != 0 {
+                let state_ptr = dw_ref_data as *const FocusDismissState;
+                if !unsafe { (*state_ptr).detached.swap(true, Ordering::AcqRel) } {
+                    unsafe {
+                        drop(Arc::from_raw(state_ptr));
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        unsafe {
+            focus_dismiss_proc_inner(hwnd, umsg, wparam, lparam, uid_subclass, dw_ref_data)
+        }
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+unsafe fn focus_dismiss_proc_inner(
     hwnd: HWND,
     umsg: u32,
     wparam: WPARAM,

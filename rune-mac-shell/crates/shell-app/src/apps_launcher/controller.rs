@@ -189,6 +189,8 @@ impl AppsLauncherController {
         let cfg = runtime.current_motion_config();
         let rm = runtime.effective_reduce_motion();
         let rt_flag = runtime.effective_reduce_transparency();
+        let is_headless = runtime.is_headless;
+        let dark = runtime.effective_dark_theme();
         self.reduce_transparency = rt_flag;
         let shadow_margin = if self.release_on_close {
             POPOVER_SHADOW_MARGIN_DIP
@@ -197,6 +199,9 @@ impl AppsLauncherController {
         };
         runtime.update_apps_launcher(move |state| {
             state.set_locale(locale);
+            if !is_headless {
+                state.dark = dark;
+            }
             state.set_motion_config(cfg);
             state.set_reduce_motion(rm);
             state.set_reduce_transparency(rt_flag);

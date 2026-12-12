@@ -87,6 +87,11 @@ impl<T> SlotPool<T> {
         self.active.values()
     }
 
+    #[inline]
+    pub(crate) fn idle_values(&self) -> impl Iterator<Item = &T> {
+        self.idle.iter()
+    }
+
     /// Ensures an active slot exists for `hwnd`:
     /// - Existing active `hwnd` -> reuses in place (`ReusedActive`).
     /// - New `hwnd` at capacity -> returns `Err(SlotAcquireError::CapacityReached)`.

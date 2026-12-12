@@ -69,6 +69,8 @@ pub fn render(ctx) {
     let ram_lbl = ::host::i18n::tr("内存", "記憶體", "RAM");
     let disk_lbl = ::host::i18n::tr("磁盘 C:", "磁碟 C:", "Disk C:");
     let mon_ttl = ::host::i18n::tr("系统遥测", "系統遙測", "System Monitor");
+    let high_load = sys.cpu >= 85 || sys.ram >= 88;
+    let rel_desktop = if high_load { 0.94 } else { 0.82 };
 
     if ctx.size == "acc_circular" || ctx.size == "acc_corner" {
         return ui::tree(
@@ -143,7 +145,7 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             refresh_secs,
-            0.82,
+            rel_desktop,
             ui::col("sm", 8.0, 14.0, "stretch", items),
         );
     }
@@ -198,16 +200,21 @@ pub fn render(ctx) {
                 ui::text("d_lbl", `C: ${sys.disk_c}%`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
             ]));
         }
+        let net_txt = if sys.net_up_kbps > 0 {
+            `↑${fmt_rate(sys.net_up_kbps)} ↓${fmt_rate(sys.net_down_kbps)}`
+        } else {
+            `↓${fmt_rate(sys.net_down_kbps)}`
+        };
         return ui::tree(
             ui::glass_bg(),
             refresh_secs,
-            0.86,
-            ui::col("lg", 10.0, 16.0, "start", [
+            rel_desktop,
+            ui::col("lg", 10.0, 14.0, "start", [
                 ui::row("hdr", 8.0, 0.0, "center", [
                     ui::icon("i", "cpu", 16.0, "accent"),
                     ui::text("ttl", ::host::i18n::tr("系统实时遥测", "系統即時遙測", "System Monitor"), "headline", 14.0, #{ role: "primary", bold: true }),
                     ui::spacer("sp", 6.0),
-                    ui::text("net", `↓${fmt_rate(sys.net_down_kbps)}`, "micro", 11.5, #{ role: "secondary", tabular: true }),
+                    ui::text("net", net_txt, "micro", 11.5, #{ role: "secondary", tabular: true }),
                 ]),
                 ui::row("rings", 14.0, 0.0, "center", rings_row),
                 ui::divider("div"),
@@ -233,7 +240,7 @@ pub fn render(ctx) {
     ui::tree(
         ui::glass_bg(),
         refresh_secs,
-        0.84,
+        rel_desktop,
         ui::col("med", 8.0, 14.0, "start", [
             ui::row("hdr", 6.0, 0.0, "center", [
                 ui::icon("i", "cpu", 15.0, "accent"),

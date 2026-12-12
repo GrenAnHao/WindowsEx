@@ -27,7 +27,7 @@ pub fn resolve_shortcut_target_meta(launch_path: &Path) -> ShortcutTargetMeta {
     }
 }
 
-pub(super) fn resolve_lnk_if_existing(launch_path: &Path) -> LnkResolvedMeta {
+pub(in crate::window_tracker) fn resolve_lnk_if_existing(launch_path: &Path) -> LnkResolvedMeta {
     let is_lnk = launch_path
         .extension()
         .and_then(|e| e.to_str())

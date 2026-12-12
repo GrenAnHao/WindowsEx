@@ -13,6 +13,7 @@ use crate::popovers::PopoverController;
 use crate::state::ShellRuntime;
 
 use super::controller::DesktopWidgetsController;
+use super::monitor_surfaces::WidgetMonitorTarget;
 
 pub(crate) struct ExternalDropPlacement {
     pub(crate) live_x: f32,
@@ -23,6 +24,7 @@ pub(crate) struct ExternalDropPlacement {
 }
 
 impl DesktopWidgetsController {
+    #[allow(dead_code)]
     pub(crate) fn compute_external_drop_target(
         &self,
         sx: i32,
@@ -30,14 +32,26 @@ impl DesktopWidgetsController {
         size: WidgetSize,
         exclude_card_id: Option<u64>,
     ) -> ExternalDropPlacement {
-        let scale = self.dpi_scale.max(0.5);
+        let target = self.primary_monitor_target();
+        self.compute_external_drop_target_on_monitor(&target, sx, sy, size, exclude_card_id)
+    }
+
+    pub(crate) fn compute_external_drop_target_on_monitor(
+        &self,
+        target: &WidgetMonitorTarget,
+        sx: i32,
+        sy: i32,
+        size: WidgetSize,
+        exclude_card_id: Option<u64>,
+    ) -> ExternalDropPlacement {
+        let scale = target.dpi_scale.max(0.5);
         let (w, h) = size.dimensions_dip();
-        let wx = (sx - self.work_area_origin_px.0) as f32 / scale;
-        let wy = (sy - self.work_area_origin_px.1) as f32 / scale;
-        let min_x = self.work_area_dip[0] + 8.0;
-        let min_y = self.work_area_dip[1] + 8.0;
-        let max_x = (self.work_area_dip[0] + self.work_area_dip[2] - w - 8.0).max(min_x);
-        let max_y = (self.work_area_dip[1] + self.work_area_dip[3] - h - 8.0).max(min_y);
+        let wx = (sx - target.work_area_origin_px.0) as f32 / scale;
+        let wy = (sy - target.work_area_origin_px.1) as f32 / scale;
+        let min_x = target.work_area_dip[0] + 8.0;
+        let min_y = target.work_area_dip[1] + 8.0;
+        let max_x = (target.work_area_dip[0] + target.work_area_dip[2] - w - 8.0).max(min_x);
+        let max_y = (target.work_area_dip[1] + target.work_area_dip[3] - h - 8.0).max(min_y);
         let live_x = (wx - w * 0.5).clamp(min_x, max_x);
         let live_y = (wy - h * 0.5).clamp(min_y, max_y);
 
@@ -47,8 +61,9 @@ impl DesktopWidgetsController {
             w,
             h,
         };
-        let merge_candidates: Vec<(u64, WidgetSize, CardRectDip)> = self
-            .cards
+        let displays = self.active_displays();
+        let monitor_cards = self.cards_for_monitor(target.monitor_id, &displays);
+        let merge_candidates: Vec<(u64, WidgetSize, CardRectDip)> = monitor_cards
             .iter()
             .filter(|c| exclude_card_id != Some(c.card_id))
             .map(|c| {
@@ -68,9 +83,9 @@ impl DesktopWidgetsController {
         let merge_target_card_id =
             find_merge_target_card(u64::MAX, dragged_rect, size, &merge_candidates);
 
-        let occupied: Vec<CardRectDip> = self
-            .cards
+        let occupied: Vec<CardRectDip> = monitor_cards
             .iter()
+            .filter(|c| exclude_card_id != Some(c.card_id))
             .map(|c| {
                 let (cw, ch) = c.size.dimensions_dip();
                 CardRectDip {
@@ -84,7 +99,13 @@ impl DesktopWidgetsController {
         let (snapped_x, snapped_y) = if size.is_accessory() {
             (live_x, live_y)
         } else {
-            resolve_non_overlapping_position(live_x, live_y, size, &occupied, self.work_area_dip)
+            resolve_non_overlapping_position(
+                live_x,
+                live_y,
+                size,
+                &occupied,
+                target.work_area_dip,
+            )
         };
 
         ExternalDropPlacement {
@@ -169,10 +190,9 @@ fn handle_drag_move(
 
     if inside {
         if let Some(ctrl_arc) = super::resolve_widgets_controller(runtime)
-            && let Ok(ctrl) = ctrl_arc.lock()
-            && let Some(app) = &ctrl.app_handle
+            && let Ok(mut ctrl) = ctrl_arc.lock()
         {
-            app.update_if(|st, _| st.external_drag_preview.take().is_some());
+            ctrl.set_active_external_preview(None, None);
         }
         return;
     }
@@ -209,24 +229,26 @@ fn handle_drag_move(
                 }
             }
         });
-        let place = ctrl.compute_external_drop_target(screen_px.0, screen_px.1, size, exclude_card);
-        if let Some(app) = &ctrl.app_handle {
-            let preview = ExternalWidgetDragPreview {
-                widget_id,
-                display_name,
-                size,
-                tree: resolved_tree,
-                live_x: place.live_x,
-                live_y: place.live_y,
-                snapped_x: place.snapped_x,
-                snapped_y: place.snapped_y,
-                merge_target_card_id: place.merge_target_card_id,
-            };
-            app.update(move |st, tx| {
-                st.external_drag_preview = Some(preview);
-                tx.wake_after(std::time::Duration::ZERO);
-            });
-        }
+        let target = ctrl.monitor_target_at_screen_px(screen_px.0, screen_px.1, runtime);
+        let place = ctrl.compute_external_drop_target_on_monitor(
+            &target,
+            screen_px.0,
+            screen_px.1,
+            size,
+            exclude_card,
+        );
+        let preview = ExternalWidgetDragPreview {
+            widget_id,
+            display_name,
+            size,
+            tree: resolved_tree,
+            live_x: place.live_x,
+            live_y: place.live_y,
+            snapped_x: place.snapped_x,
+            snapped_y: place.snapped_y,
+            merge_target_card_id: place.merge_target_card_id,
+        };
+        ctrl.set_active_external_preview(Some(target.monitor_id), Some(preview));
     }
 }
 
@@ -259,12 +281,9 @@ fn handle_drag_drop(
     });
 
     if let Some(ctrl_arc) = super::resolve_widgets_controller(runtime)
-        && let Ok(ctrl) = ctrl_arc.lock()
-        && let Some(app) = &ctrl.app_handle
+        && let Ok(mut ctrl) = ctrl_arc.lock()
     {
-        app.update(|st, _| {
-            st.external_drag_preview = None;
-        });
+        ctrl.set_active_external_preview(None, None);
     }
 
     if inside {
@@ -334,9 +353,8 @@ fn handle_drag_cancel(runtime: &Arc<ShellRuntime>, popovers: &Arc<Mutex<PopoverC
         }
     });
     if let Some(ctrl_arc) = super::resolve_widgets_controller(runtime)
-        && let Ok(ctrl) = ctrl_arc.lock()
-        && let Some(app) = &ctrl.app_handle
+        && let Ok(mut ctrl) = ctrl_arc.lock()
     {
-        app.update_if(|st, _| st.external_drag_preview.take().is_some());
+        ctrl.set_active_external_preview(None, None);
     }
 }

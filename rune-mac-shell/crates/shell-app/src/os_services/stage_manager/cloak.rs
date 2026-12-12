@@ -795,7 +795,7 @@ pub fn reveal_incoming_group_atomically(
     batch_commit_zorder(&live);
     restore_styles_and_wal(&live, table, wal);
 
-    if let Some(fh) = focus_hwnd.or_else(|| live.first().copied()) {
+    if let Some(fh) = focus_hwnd.filter(|h| live.contains(h)) {
         force_activate_stage_leader(fh);
     }
 }
@@ -842,7 +842,7 @@ fn restore_cloaked_or_iconic_states(live: &[isize], table: &WindowCloakTable) {
 fn batch_commit_zorder(live: &[isize]) {
     if let Ok(mut hdwp) = unsafe { BeginDeferWindowPos(live.len() as i32) } {
         let mut insert_after = HWND_TOP;
-        for &raw in live {
+        for &raw in live.iter().rev() {
             let hwnd = HWND(raw as *mut c_void);
             if let Ok(next_hdwp) = unsafe {
                 DeferWindowPos(

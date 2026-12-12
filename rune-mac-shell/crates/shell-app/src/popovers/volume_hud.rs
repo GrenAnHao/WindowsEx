@@ -121,6 +121,8 @@ impl VolumeHudController {
         let cfg = runtime.current_motion_config();
         let rm = runtime.effective_reduce_motion();
         let rt_flag = runtime.effective_reduce_transparency();
+        let is_headless = runtime.is_headless;
+        let dark = runtime.effective_dark_theme();
 
         runtime.broadcast_to_all_menubars(move |mb| {
             mb.show_volume_hud(level, muted, now_ms);
@@ -137,6 +139,9 @@ impl VolumeHudController {
         };
         self.hud_handle.update(move |state, _| {
             state.set_locale(locale);
+            if !is_headless {
+                state.dark = dark;
+            }
             state.set_shadow_margin_dip(shadow_margin);
             state.set_motion_config(cfg);
             state.set_reduce_motion(rm);
@@ -196,6 +201,12 @@ impl VolumeHudController {
         });
         if self.release_on_close {
             self.hud_handle.hide();
+        }
+    }
+
+    pub fn sync_reduce_transparency_backdrop(&mut self, reduce_transparency: bool) {
+        if self.visible && self.hwnd != 0 {
+            self.present_live(reduce_transparency);
         }
     }
 

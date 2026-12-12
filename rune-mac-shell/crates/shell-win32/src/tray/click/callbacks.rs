@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::PROCESS_QUERY_INFORMATION;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE,
     GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow, PostMessageW,
-    RegisterWindowMessageW, SetForegroundWindow, WM_MOUSEMOVE, WM_USER,
+    RegisterWindowMessageW, SetForegroundWindow, WM_MOUSEMOVE,
 };
 use windows::core::w;
 
@@ -289,7 +289,7 @@ pub(super) fn probe_uipi_tray_callback(hwnd: HWND, uid: u32) -> Option<u32> {
         SCITER_TRAY_CALLBACK_MSG,
     ];
     let mut found = None;
-    'scan: for msg in known.into_iter().chain(WM_USER..0xC000) {
+    'scan: for msg in known {
         let posted = unsafe {
             PostMessageW(Some(hwnd), msg, WPARAM(uid as usize), LPARAM(WM_MOUSEMOVE as isize))
         };

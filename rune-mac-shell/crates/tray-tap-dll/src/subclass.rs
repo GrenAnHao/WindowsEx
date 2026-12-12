@@ -120,6 +120,7 @@ pub fn clear_runtime_state() {
     if let Ok(mut guard) = ACTIVE_QUEUE.lock() {
         *guard = None;
     }
+    crate::rect_answer::clear_cached_rect_mapping();
 }
 
 /// Bounded non-blocking event queue (256 slots) bridging `Shell_TrayWnd` UI thread and sender.

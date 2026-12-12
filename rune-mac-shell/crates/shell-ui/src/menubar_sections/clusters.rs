@@ -1,4 +1,4 @@
-use macos_kit::tokens::typography::{FONT_WEIGHT_HEAVY, FONT_WEIGHT_SEMIBOLD};
+use macos_kit::tokens::typography::{FONT_WEIGHT_BOLD, FONT_WEIGHT_MEDIUM};
 use rune::{Anim, Color, El, Icon, Spring, TextStyle, Transition, Tx, el, icon, row, text};
 
 use crate::colors::lerp_color;
@@ -8,7 +8,8 @@ use crate::state::{
     MenuBarNetworkIconState, MenuBarState, MenuBarTriggerKind, TrayIconViewItem,
 };
 use crate::tokens::{
-    MENUBAR_HIGHLIGHT_RADIUS_DIP, MENUBAR_SAFE_MARGIN_X_DIP, MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP,
+    MENUBAR_HIGHLIGHT_RADIUS_DIP, MENUBAR_RIGHT_GUTTER_DIP, MENUBAR_SAFE_MARGIN_X_DIP,
+    MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP,
 };
 use crate::tray_strip::{TrayDragPreviewLayout, TrayDragSession, TrayStripGeometry};
 
@@ -24,7 +25,7 @@ use super::MENUBAR_CLOCK_DATE_TIME_GAP_DIP;
 static SHELL_GLYPH: Icon = Icon {
     name: "shell-microsoft-glyph",
     view: 16.0,
-    body: r#"<rect x="1.5" y="1.5" width="6" height="6" fill="currentColor"/><rect x="8.5" y="1.5" width="6" height="6" fill="currentColor"/><rect x="1.5" y="8.5" width="6" height="6" fill="currentColor"/><rect x="8.5" y="8.5" width="6" height="6" fill="currentColor"/>"#,
+    body: r#"<rect x="1.5" y="1.5" width="6" height="6" rx="1.2" fill="currentColor"/><rect x="8.5" y="1.5" width="6" height="6" rx="1.2" fill="currentColor"/><rect x="1.5" y="8.5" width="6" height="6" rx="1.2" fill="currentColor"/><rect x="8.5" y="8.5" width="6" height="6" rx="1.2" fill="currentColor"/>"#,
 };
 
 /// Charging lightning bolt drawn INSIDE the battery body (macOS menu bar style), bright white.
@@ -40,7 +41,7 @@ static BOLT_ICON: Icon = Icon {
 static BOLT_KNOCKOUT_ICON: Icon = Icon {
     name: "menubar-bolt-knockout",
     view: 12.0,
-    body: r#"<path d="M7.2 1L2.6 6.7h3l-.8 4.3 4.6-5.7h-3L7.2 1z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>"#,
+    body: r#"<path d="M7.2 1L2.6 6.7h3l-.8 4.3 4.6-5.7h-3L7.2 1z" fill="currentColor" stroke="currentColor" stroke-width="1.0" stroke-linejoin="round"/>"#,
 };
 
 /// Authentic macOS Sequoia Control Center dual-switch glyph.
@@ -93,9 +94,17 @@ fn menubar_label(
     transparent_mode: bool,
     shadow_color: Color,
 ) -> El {
-    let mut wrap = el().motion(Spring::NONE).transition(Transition::none());
-    if transparent_mode {
-        wrap = wrap.child(
+    let fg = text(value)
+        .motion(Spring::NONE)
+        .transition(Transition::none())
+        .font(style)
+        .color(color);
+    if !transparent_mode {
+        return fg;
+    }
+    el().motion(Spring::NONE)
+        .transition(Transition::none())
+        .child(
             text(value)
                 .key("shadow")
                 .motion(Spring::NONE)
@@ -103,16 +112,55 @@ fn menubar_label(
                 .absolute(0.0, 1.0)
                 .font(style)
                 .color(shadow_color),
-        );
+        )
+        .child(fg.key("fg"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn menubar_truncated_label(
+    key: &'static str,
+    value: &str,
+    style: TextStyle,
+    color: Color,
+    max_w: f32,
+    shrink: bool,
+    transparent_mode: bool,
+    shadow_color: Color,
+) -> El {
+    let mut fg = text(value)
+        .motion(Spring::NONE)
+        .transition(Transition::none())
+        .max_w(max_w)
+        .truncate()
+        .font(style)
+        .color(color);
+    if shrink {
+        fg = fg.shrink();
     }
-    wrap.child(
-        text(value)
-            .key("fg")
-            .motion(Spring::NONE)
-            .transition(Transition::none())
-            .font(style)
-            .color(color),
-    )
+    if !transparent_mode {
+        return fg.key(key);
+    }
+    let mut shadow = text(value)
+        .key("shadow")
+        .motion(Spring::NONE)
+        .transition(Transition::none())
+        .absolute(0.0, 1.0)
+        .max_w(max_w)
+        .truncate()
+        .font(style)
+        .color(shadow_color);
+    if shrink {
+        shadow = shadow.shrink();
+    }
+    let mut wrap = el()
+        .key(key)
+        .motion(Spring::NONE)
+        .transition(Transition::none())
+        .max_w(max_w);
+    if shrink {
+        wrap = wrap.shrink();
+    }
+    wrap.child(shadow).child(fg.key("fg"))
 }
 
 fn build_shell_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
@@ -244,7 +292,7 @@ fn build_menubar_text_trigger(
     )
     .child(menubar_label(
         label,
-        TextStyle::new(13.0, FONT_WEIGHT_SEMIBOLD),
+        TextStyle::new(13.0, FONT_WEIGHT_MEDIUM),
         if active {
             theme.primary
         } else {
@@ -262,18 +310,20 @@ pub(super) fn build_left_cluster(
     theme: &MenuBarClusterTheme,
 ) -> El {
     let shell_btn = build_shell_button(s, theme);
-    let app_name = text(if s.active_app_name.trim().is_empty() {
-        theme.strings.menubar_desktop
-    } else {
-        s.active_app_name.as_str()
-    })
-    .key("menubar-app-name")
-    .motion(Spring::NONE)
-    .transition(Transition::none())
-    .max_w(160.0)
-    .truncate()
-    .font(TextStyle::new(13.0, FONT_WEIGHT_HEAVY))
-    .color(theme.primary);
+    let app_name = menubar_truncated_label(
+        "menubar-app-name",
+        if s.active_app_name.trim().is_empty() {
+            theme.strings.menubar_desktop
+        } else {
+            s.active_app_name.as_str()
+        },
+        TextStyle::new(13.0, FONT_WEIGHT_BOLD),
+        theme.primary,
+        160.0,
+        false,
+        theme.transparent_mode,
+        theme.label_shadow_color,
+    );
 
     let window_btn = build_menubar_text_trigger(
         "menubar-item-Window",
@@ -314,8 +364,7 @@ pub(super) fn build_left_cluster(
         left = left.child(
             row()
                 .h(MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
-                .pl(11.0)
-                .pr(9.0)
+                .px(10.0)
                 .center()
                 .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
                 .continuous_corners()
@@ -340,17 +389,16 @@ pub(super) fn build_left_cluster(
                     .ml(4.0)
                     .mr(4.0),
             )
-            .child(
-                text(s.active_window_title.as_str())
-                    .key("menubar-window-title")
-                    .motion(Spring::NONE)
-                    .transition(Transition::none())
-                    .max_w(title_budget)
-                    .truncate()
-                    .shrink()
-                    .font(TextStyle::new(12.0, 450.0))
-                    .color(theme.muted),
-            );
+            .child(menubar_truncated_label(
+                "menubar-window-title",
+                s.active_window_title.as_str(),
+                TextStyle::new(12.0, 450.0),
+                theme.muted,
+                title_budget,
+                true,
+                theme.transparent_mode,
+                theme.label_shadow_color,
+            ));
     }
 
     left
@@ -458,7 +506,7 @@ fn build_control_center_button(s: &MenuBarState, theme: &MenuBarClusterTheme) ->
                     .key("menubar-control-center")
                     .role("button")
                     .label(theme.strings.menubar_control_center)
-                    .size(28.0, MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
+                    .size(26.0, MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP)
                     .center()
                     .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
                     .continuous_corners()
@@ -521,11 +569,11 @@ fn battery_indicator(
     } else {
         theme.primary
     };
-    let inner_w = (16.0 * (f32::from(percent) / 100.0)).clamp(2.0, 16.0);
+    let inner_w = (17.0 * (f32::from(percent) / 100.0)).clamp(2.0, 17.0);
     let outline_color = scale_color_alpha(theme.primary, 0.55);
 
     let mut body = el()
-        .size(20.0, 11.0)
+        .size(21.0, 11.5)
         .radius(3.0)
         .motion(Spring::NONE)
         .transition(Transition::none())
@@ -534,24 +582,24 @@ fn battery_indicator(
         .pr(2.0)
         .center_y()
         .child(
-            el().size(inner_w, 7.0)
+            el().size(inner_w, 7.5)
                 .radius(1.5)
                 .motion(Spring::NONE)
                 .transition(Transition::none())
                 .fill(fill_color),
         );
     if charging {
-        // Bolt centered on the 20x11 body (10x10 glyph => x 5, y 0.5): knockout first, white on top.
-        let knockout = Color::BLACK.alpha((0.6 * theme.fg_alpha).clamp(0.0, 1.0));
+        // Crisp 8.5 DIP bolt centered on the 21x11.5 body: subtle 1.0px knockout first, white on top.
+        let knockout = Color::BLACK.alpha((0.52 * theme.fg_alpha).clamp(0.0, 1.0));
         body = body.child(
-            el().size(10.0, 10.0)
+            el().size(8.5, 8.5)
                 .center()
                 .motion(Spring::NONE)
                 .transition(Transition::none())
-                .absolute(5.0, 0.5)
-                .child(icon(&BOLT_KNOCKOUT_ICON, 10.0).color(knockout))
+                .absolute(6.25, 1.5)
+                .child(icon(&BOLT_KNOCKOUT_ICON, 8.5).color(knockout))
                 .child(
-                    icon(&BOLT_ICON, 10.0)
+                    icon(&BOLT_ICON, 8.5)
                         .color(Color::WHITE)
                         .absolute(0.0, 0.0),
                 ),
@@ -687,7 +735,7 @@ fn build_clock_button(s: &MenuBarState, theme: &MenuBarClusterTheme) -> El {
         );
     }
 
-    let clock_style = TextStyle::new(13.0, FONT_WEIGHT_SEMIBOLD).features("'tnum' 1");
+    let clock_style = TextStyle::new(13.0, FONT_WEIGHT_MEDIUM).features("'tnum' 1");
     let clock_label = if let Some((date_part, time_part)) = split_clock_date_time(&s.clock_text) {
         row()
             .key("menubar-clock-text")
@@ -777,7 +825,7 @@ pub(super) fn build_right_cluster(
                     ),
                     theme.fg_alpha,
                 ))
-                .mx(4.0),
+                .mx((MENUBAR_RIGHT_GUTTER_DIP - 1.0) * 0.5),
         );
     }
 

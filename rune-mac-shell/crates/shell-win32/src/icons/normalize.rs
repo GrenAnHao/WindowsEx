@@ -11,7 +11,10 @@ pub use types_and_scaling::{
     downscale_2x2_box_rgba, downscale_icon_rgba_fast, pad_rgba_to_square,
 };
 
-pub(in crate::icons) use gdi_decode::{hicon_to_rgba_dual_bg, read_hbitmap_bgra};
+pub(in crate::icons) use gdi_decode::{
+    hicon_to_rgba_dual_bg, read_hbitmap_bgra, read_hbitmap_bgra_with_bpp,
+    shell_item_bgra_to_premultiplied_rgba,
+};
 pub(in crate::icons) use lanczos_and_upscale::{
     NORMALIZE_OPAQUE_ALPHA_THRESHOLD, PixelBBox, find_opaque_bbox,
 };

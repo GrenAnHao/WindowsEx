@@ -77,11 +77,16 @@ pub(super) use stabilize::stabilize_tray_popups_with_pids;
 pub(super) static ACTIVE_TRAY_POPUP_GUARD_GEN: AtomicU64 = AtomicU64::new(0);
 pub(super) static ACTIVE_TRAY_POPUP_GUARD_TID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_TRAY_POPUP_GUARD_IS_HOVER: AtomicBool = AtomicBool::new(false);
+static TRAY_POPUP_SESSION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn cancel_active_tray_popup_guard_with_kind(is_hover: bool) -> u64 {
+    let _lock = TRAY_POPUP_SESSION_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let next_gen = ACTIVE_TRAY_POPUP_GUARD_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     ACTIVE_TRAY_POPUP_GUARD_IS_HOVER.store(is_hover, Ordering::Release);
     let prev_tid = ACTIVE_TRAY_POPUP_GUARD_TID.swap(0, Ordering::AcqRel);
+    drop(_lock);
     if prev_tid != 0 {
         unsafe {
             let _ = PostThreadMessageW(prev_tid, WM_QUIT, WPARAM(0), LPARAM(0));
@@ -100,21 +105,23 @@ unsafe extern "system" fn tray_popup_mouse_ll_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if code >= 0 && lparam.0 != 0 {
-        let msg = wparam.0 as u32;
-        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
-            let tid = ACTIVE_TRAY_POPUP_GUARD_TID.load(Ordering::Acquire);
-            if tid != 0 {
-                let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-                unsafe {
-                    let _ = PostThreadMessageW(
-                        tid,
-                        WM_TRAY_POPUP_OUTSIDE_CLICK,
-                        WPARAM(info.pt.x as usize),
-                        LPARAM(info.pt.y as isize),
-                    );
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let msg = wparam.0 as u32;
+            if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+                let tid = ACTIVE_TRAY_POPUP_GUARD_TID.load(Ordering::Acquire);
+                if tid != 0 {
+                    let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                    unsafe {
+                        let _ = PostThreadMessageW(
+                            tid,
+                            WM_TRAY_POPUP_OUTSIDE_CLICK,
+                            WPARAM(info.pt.x as usize),
+                            LPARAM(info.pt.y as isize),
+                        );
+                    }
                 }
             }
-        }
+        }));
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
@@ -125,19 +132,21 @@ unsafe extern "system" fn tray_popup_kbd_ll_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if code >= 0 && lparam.0 != 0 {
-        let msg = wparam.0 as u32;
-        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
-            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            if info.vkCode == u32::from(VK_ESCAPE.0) {
-                let tid = ACTIVE_TRAY_POPUP_GUARD_TID.load(Ordering::Acquire);
-                if tid != 0 {
-                    unsafe {
-                        let _ =
-                            PostThreadMessageW(tid, WM_TRAY_POPUP_ESCAPE, WPARAM(0), LPARAM(0));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let msg = wparam.0 as u32;
+            if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+                if info.vkCode == u32::from(VK_ESCAPE.0) {
+                    let tid = ACTIVE_TRAY_POPUP_GUARD_TID.load(Ordering::Acquire);
+                    if tid != 0 {
+                        unsafe {
+                            let _ =
+                                PostThreadMessageW(tid, WM_TRAY_POPUP_ESCAPE, WPARAM(0), LPARAM(0));
+                        }
                     }
                 }
             }
-        }
+        }));
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
@@ -154,32 +163,37 @@ unsafe extern "system" fn tray_popup_win_event_proc(
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
         return;
     }
-    let mut pid: u32 = 0;
-    unsafe {
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    }
-    if pid != 0 && pid == crate::window_tracker::current_process_id_cached() {
-        return;
-    }
-    if matches!(
-        event,
-        EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY | EVENT_OBJECT_LOCATIONCHANGE
-    ) {
-        if event != EVENT_OBJECT_DESTROY && unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid != 0 && pid == crate::window_tracker::current_process_id_cached() {
             return;
         }
-        let tid = ACTIVE_TRAY_POPUP_GUARD_TID.load(Ordering::Acquire);
-        if tid != 0 {
-            unsafe {
-                let _ = PostThreadMessageW(
-                    tid,
-                    WM_TRAY_POPUP_WINEVENT,
-                    WPARAM(event as usize),
-                    LPARAM(hwnd.0 as isize),
-                );
+        if matches!(
+            event,
+            EVENT_OBJECT_SHOW
+                | EVENT_OBJECT_HIDE
+                | EVENT_OBJECT_DESTROY
+                | EVENT_OBJECT_LOCATIONCHANGE
+        ) {
+            if event != EVENT_OBJECT_DESTROY && unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+                return;
+            }
+            let tid = ACTIVE_TRAY_POPUP_GUARD_TID.load(Ordering::Acquire);
+            if tid != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        tid,
+                        WM_TRAY_POPUP_WINEVENT,
+                        WPARAM(event as usize),
+                        LPARAM(hwnd.0 as isize),
+                    );
+                }
             }
         }
-    }
+    }));
 }
 
 /// Installs `WH_MOUSE_LL` + `WH_KEYBOARD_LL` on a tiny dedicated thread that does nothing but pump
@@ -206,9 +220,12 @@ fn spawn_tray_popup_input_hooks() -> Option<u32> {
                 SetWindowsHookExW(WH_KEYBOARD_LL, Some(tray_popup_kbd_ll_proc), hinst, 0)
             }
             .unwrap_or_default();
-            let _ = tx.send(tid);
+            if tx.send(tid).is_ok() {
+                unsafe {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+                }
+            }
             unsafe {
-                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
                 if !mouse_hook.is_invalid() {
                     let _ = UnhookWindowsHookEx(mouse_hook);
                 }
@@ -374,10 +391,15 @@ pub(super) fn arm_tray_popup_session_guard(
             unsafe {
                 let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
             }
-            if ACTIVE_TRAY_POPUP_GUARD_GEN.load(Ordering::Acquire) != session_gen {
-                return;
+            {
+                let _lock = TRAY_POPUP_SESSION_LOCK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if ACTIVE_TRAY_POPUP_GUARD_GEN.load(Ordering::Acquire) != session_gen {
+                    return;
+                }
+                ACTIVE_TRAY_POPUP_GUARD_TID.store(tid, Ordering::Release);
             }
-            ACTIVE_TRAY_POPUP_GUARD_TID.store(tid, Ordering::Release);
 
             let self_pid = unsafe { GetCurrentProcessId() };
             let hook_flags = if tree_pids.contains(&self_pid) {

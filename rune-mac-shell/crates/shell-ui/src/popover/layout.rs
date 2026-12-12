@@ -65,9 +65,17 @@ pub(super) fn compute_single_menu_size_dip(
     title: Option<&str>,
     items: &[PopoverMenuItem],
 ) -> (f32, f32) {
+    let has_check_gutter = items
+        .iter()
+        .any(|it| matches!(it, PopoverMenuItem::Action { checked: true, .. }));
+    let check_w = if has_check_gutter {
+        POPOVER_MENU_ICON_SLOT_WIDTH_DIP
+    } else {
+        8.0
+    };
     let mut max_text_w = 0.0_f32;
     if let Some(t) = title {
-        max_text_w = max_text_w.max(estimate_text_width_dip(t, 12.0) + 28.0);
+        max_text_w = max_text_w.max(check_w + estimate_text_width_dip(t, 12.0) + 28.0);
     }
     for item in items {
         match item {
@@ -79,21 +87,15 @@ pub(super) fn compute_single_menu_size_dip(
                     if !s.contains('+') && s.chars().count() <= 4 {
                         (s.chars().count() as f32) * (MENU_SHORTCUT_KEYCAP_W_DIP + 1.0) + 18.0
                     } else {
-                        estimate_text_width_dip(s, POPOVER_MENU_SHORTCUT_FONT_SIZE_DIP) + 26.0
+                        estimate_text_width_dip(s, POPOVER_MENU_SHORTCUT_FONT_SIZE_DIP) + 22.0
                     }
                 });
-                // Left icon slot (20) + horizontal padding (POPOVER_MENU_PADDING_DIP*2 + row px*2 = 22) + gap (16)
-                max_text_w =
-                    max_text_w.max(POPOVER_MENU_ICON_SLOT_WIDTH_DIP + 38.0 + label_w + shortcut_w);
+                max_text_w = max_text_w.max(check_w + 38.0 + label_w + shortcut_w);
             }
             PopoverMenuItem::Submenu { label, .. } => {
                 let label_w = estimate_text_width_dip(label, POPOVER_MENU_FONT_SIZE_DIP);
-                max_text_w = max_text_w.max(
-                    POPOVER_MENU_ICON_SLOT_WIDTH_DIP
-                        + 38.0
-                        + label_w
-                        + MENU_SUBMENU_CHEVRON_RESERVE_DIP,
-                );
+                max_text_w =
+                    max_text_w.max(check_w + 38.0 + label_w + MENU_SUBMENU_CHEVRON_RESERVE_DIP);
             }
             PopoverMenuItem::Header(text) => {
                 max_text_w =

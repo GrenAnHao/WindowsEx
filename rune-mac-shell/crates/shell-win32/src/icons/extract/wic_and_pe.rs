@@ -23,7 +23,8 @@ use crate::{ComGuard, Result, ShellWin32Error};
 
 use super::super::normalize::{
     DEFAULT_ICON_SIZE, IconRgba, NORMALIZE_OPAQUE_ALPHA_THRESHOLD, bgra_to_premultiplied_rgba,
-    downscale_icon_rgba_fast, find_opaque_bbox, normalize_icon_to_square, read_hbitmap_bgra,
+    downscale_icon_rgba_fast, find_opaque_bbox, normalize_icon_to_square,
+    read_hbitmap_bgra_with_bpp, shell_item_bgra_to_premultiplied_rgba,
 };
 use super::hwnd_and_tray::hicon_to_rgba;
 use super::path_and_url::normalize_shell_parsing_path;
@@ -424,8 +425,8 @@ pub(super) fn extract_icon_from_shell_item_raw(
     }
     let _bmp_guard = OwnedHBitmap(hbitmap);
     let dc = OwnedScreenDc::acquire()?;
-    let (width, height, bgra) = read_hbitmap_bgra(dc.0, hbitmap)?;
-    let pixels = bgra_to_premultiplied_rgba(&bgra, None);
+    let (width, height, bpp, bgra) = read_hbitmap_bgra_with_bpp(dc.0, hbitmap)?;
+    let pixels = shell_item_bgra_to_premultiplied_rgba(width, height, bpp, &bgra);
     Ok(IconRgba {
         width,
         height,

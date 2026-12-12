@@ -104,6 +104,48 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
         rt_live.wake_menubar_surface();
     }));
 
+    let rt_apps_close = Arc::downgrade(runtime);
+    let apps_close_ctrl = Arc::clone(&hosts.apps_launcher_controller);
+    runtime.set_apps_launcher_close(Arc::new(move || {
+        let Some(rt_live) = rt_apps_close.upgrade() else {
+            return;
+        };
+        if let Ok(mut ctrl) = apps_close_ctrl.lock()
+            && ctrl.is_open()
+        {
+            ctrl.close(&rt_live);
+        }
+    }));
+
+    let rt_bd_sync = Arc::downgrade(runtime);
+    let pop_bd_sync = Arc::clone(&hosts.popover_controller);
+    let sp_bd_sync = Arc::clone(&hosts.spotlight_controller);
+    let apps_bd_sync = Arc::clone(&hosts.apps_launcher_controller);
+    let hud_bd_sync = Arc::clone(&surface.volume_hud_controller);
+    runtime.set_overlay_backdrop_sync_callback(Arc::new(move |reduce_tp: bool| {
+        let Some(rt_live) = rt_bd_sync.upgrade() else {
+            return;
+        };
+        let pop_ui = Arc::clone(&pop_bd_sync);
+        let sp_ui = Arc::clone(&sp_bd_sync);
+        let apps_ui = Arc::clone(&apps_bd_sync);
+        let hud_ui = Arc::clone(&hud_bd_sync);
+        let rt_ui = Arc::clone(&rt_live);
+        rt_live.menubar_handle.update(move |_, _| {
+            if let Ok(mut pop) = pop_ui.lock() {
+                pop.sync_reduce_transparency_backdrop(reduce_tp, &rt_ui);
+            }
+            SpotlightController::sync_reduce_transparency_backdrop(&sp_ui, reduce_tp, &rt_ui);
+            if let Ok(mut apps) = apps_ui.lock() {
+                apps.sync_reduce_transparency_backdrop(reduce_tp, &rt_ui);
+            }
+            if let Ok(mut hud) = hud_ui.lock() {
+                hud.sync_reduce_transparency_backdrop(reduce_tp);
+            }
+        });
+        rt_live.wake_menubar_surface();
+    }));
+
     // 1. Popover callbacks (including Window Fan card selection)
     let pop_cbs = build_popover_callbacks(
         Arc::clone(runtime),
@@ -370,6 +412,8 @@ fn register_dock_slots_and_apply_callbacks(
         let hover_rec = Arc::clone(tray_hover_session);
         let sec_rec = Arc::clone(&hosts.secondary_menubar_host);
         let hi_rec = Arc::clone(&hosts.home_indicator_host);
+        let sec_dw_rec = Arc::clone(&hosts.secondary_desktop_widgets_host);
+        let dw_ctrl_rec = Arc::clone(&surface.desktop_widgets_controller);
         *MULTI_MONITOR_RECONCILE_SLOT
             .get_or_init(|| Mutex::new(None))
             .lock()
@@ -380,6 +424,14 @@ fn register_dock_slots_and_apply_callbacks(
                 }
                 if let Ok(mut host) = hi_rec.lock() {
                     host.reconcile_on_ui_thread(&rt_rec);
+                }
+                if let Ok(mut host) = sec_dw_rec.lock() {
+                    host.reconcile_on_ui_thread(
+                        &rt_rec,
+                        &dw_ctrl_rec,
+                        &pop_rec,
+                        crate::app::bootstrap::extract_win32_hwnd,
+                    );
                 }
             }
         }));

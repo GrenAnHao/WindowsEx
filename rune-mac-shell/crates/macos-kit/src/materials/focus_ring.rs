@@ -1,7 +1,7 @@
 use rune::{Color, El};
 
 use crate::theme::MacTheme;
-use crate::tokens::colors::{MacAccent, srgb_rgba};
+use crate::tokens::colors::MacAccent;
 
 /// Focused control stroke width (`1.0 DIP`), directly replacing the resting grey-white border so
 /// no inner neutral stroke bleeds through when focused.
@@ -17,14 +17,14 @@ pub const FOCUS_RING_OUTER_SPREAD_DIP: f32 = 3.0;
 /// Outer Focus Ring offset from the control border box (`0.0 DIP` = zero gap, zero inner moat).
 pub const FOCUS_RING_OFFSET_DIP: f32 = 0.0;
 
-/// Focused border base RGB (`#007AFF`).
-pub const FOCUS_BORDER_BLUE_RGB: (u8, u8, u8) = (0x00, 0x7A, 0xFF);
+/// Focused border base RGB (`#0088FF`, aligned with macOS 27 Tahoe default Light Blue accent).
+pub const FOCUS_BORDER_BLUE_RGB: (u8, u8, u8) = (0x00, 0x88, 0xFF);
 
-/// Dark Mode outer Focus Ring halo RGBA (`rgba(10, 132, 255, 0.42)`).
-pub const FOCUS_RING_HALO_DARK_RGBA: (u8, u8, u8, f32) = (10, 132, 255, 0.42);
+/// Dark Mode outer Focus Ring halo RGBA (`rgba(0, 145, 255, 0.42)`, Tahoe Dark Blue `#0091FF`).
+pub const FOCUS_RING_HALO_DARK_RGBA: (u8, u8, u8, f32) = (0, 145, 255, 0.42);
 
-/// Light Mode outer Focus Ring halo RGBA (`rgba(0, 122, 255, 0.36)`).
-pub const FOCUS_RING_HALO_LIGHT_RGBA: (u8, u8, u8, f32) = (0, 122, 255, 0.36);
+/// Light Mode outer Focus Ring halo RGBA (`rgba(0, 136, 255, 0.36)`, Tahoe Light Blue `#0088FF`).
+pub const FOCUS_RING_HALO_LIGHT_RGBA: (u8, u8, u8, f32) = (0, 136, 255, 0.36);
 
 /// Computes the exact concentric outer corner radius (`r_ring = r_box + 3.0 DIP`) for a single-layer
 /// Focus Ring flush against a box with corner radius `box_radius_dip`.
@@ -51,13 +51,6 @@ pub fn focus_border_color(theme: &MacTheme, invalid: bool) -> Color {
         MacAccent::Red
             .color(theme.dark, theme.high_contrast)
             .alpha(alpha)
-    } else if theme.accent == MacAccent::Blue && !theme.high_contrast {
-        srgb_rgba(
-            FOCUS_BORDER_BLUE_RGB.0,
-            FOCUS_BORDER_BLUE_RGB.1,
-            FOCUS_BORDER_BLUE_RGB.2,
-            alpha,
-        )
     } else {
         theme.accent_color().alpha(alpha)
     }
@@ -81,22 +74,6 @@ pub fn focus_ring_halo_color(theme: &MacTheme, invalid: bool) -> Color {
         MacAccent::Red
             .color(theme.dark, theme.high_contrast)
             .alpha(base_alpha)
-    } else if theme.accent == MacAccent::Blue && !theme.high_contrast {
-        if theme.dark {
-            srgb_rgba(
-                FOCUS_RING_HALO_DARK_RGBA.0,
-                FOCUS_RING_HALO_DARK_RGBA.1,
-                FOCUS_RING_HALO_DARK_RGBA.2,
-                FOCUS_RING_HALO_DARK_RGBA.3,
-            )
-        } else {
-            srgb_rgba(
-                FOCUS_RING_HALO_LIGHT_RGBA.0,
-                FOCUS_RING_HALO_LIGHT_RGBA.1,
-                FOCUS_RING_HALO_LIGHT_RGBA.2,
-                FOCUS_RING_HALO_LIGHT_RGBA.3,
-            )
-        }
     } else {
         theme.accent_color().alpha(base_alpha)
     }

@@ -5,7 +5,8 @@ use std::time::Duration;
 use rune::{Env, Runtime, WheelEvent};
 use shell_ui::widget_renderer::{
     DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsState, WidgetGalleryTemplate,
-    desktop_widgets_poll, desktop_widgets_view,
+    approx_linear_to_srgb_rgb, desktop_widgets_poll, desktop_widgets_view, resolve_role_color,
+    resolve_widget_palette, wcag_contrast_ratio,
 };
 use shell_ui::{
     POPOVER_SHADOW_MARGIN_DIP, PopoverCallbacks, PopoverContent, PopoverState, StackEditorAction,
@@ -14,7 +15,7 @@ use shell_ui::{
 };
 use shell_widget_ir::{
     FontRole, KeyedWidgetNode, SemanticRole, WidgetBackground, WidgetCategory, WidgetHealthState,
-    WidgetNode, WidgetSize, WidgetTree,
+    WidgetNode, WidgetRenderMode, WidgetSize, WidgetTree,
 };
 
 fn sample_tree(widget_id: &str, size: WidgetSize, bg: WidgetBackground, label: &str) -> WidgetTree {
@@ -569,5 +570,102 @@ fn widget_gallery_live_floating_drag_ghost_tracks_pointer_inside_and_hands_off_o
         assert!(inner.active_drag.is_none());
     } else {
         panic!("expected WidgetGallery content");
+    }
+}
+
+#[test]
+fn disabled_smart_stack_entries_skipped_by_active_entry_wheel_and_dots() {
+    let mut card = sample_stack_card(1);
+    card.entries[1].enabled = false;
+    assert!(card.is_stack(), "disabled entries keep stack editor accessible");
+    assert_eq!(card.enabled_entry_indices(), vec![0, 2]);
+    assert_eq!(card.effective_active_index(), Some(2));
+    assert_eq!(card.active_entry().expect("active entry").instance_id, 103);
+
+    let mut st = DesktopWidgetsState::new([0.0, 0.0, 1280.0, 800.0], true, false);
+    st.sync_cards_preserving_motion(vec![card]);
+    let mut rt = Runtime::new(
+        st,
+        desktop_widgets_view,
+        (1280.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.poll = Some(desktop_widgets_poll);
+    rt.frame(0.0);
+
+    // Hover card to reveal stack dots: only enabled indices (0 and 2) render dots.
+    rt.pointer_move(100.0, 100.0);
+    for _ in 0..36 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.presented("w1-chrome-dot-0").is_some());
+    assert!(
+        rt.presented("w1-chrome-dot-1").is_none(),
+        "disabled page must not render dot"
+    );
+    assert!(rt.presented("w1-chrome-dot-2").is_some());
+
+    // Wheel scrolling cycles strictly across enabled pages [0, 2], skipping disabled index 1.
+    rt.wheel_event(WheelEvent::new(0.0, -120.0).at(100.0, 100.0));
+    rt.frame(0.20);
+    assert_eq!(rt.state.cards[0].effective_active_index(), Some(0));
+
+    rt.wheel_event(WheelEvent::new(0.0, -120.0).at(100.0, 100.0));
+    rt.frame(0.20);
+    assert_eq!(rt.state.cards[0].effective_active_index(), Some(2));
+
+    // When only 1 entry remains enabled, dots hide while `is_stack()` stays true.
+    rt.update(|s, _| {
+        s.cards[0].entries[2].enabled = false;
+    });
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.cards[0].is_stack());
+    assert!(!rt.state.cards[0].has_multiple_enabled_pages());
+    assert!(!rt.state.dots_visible_for(&rt.state.cards[0]));
+}
+
+#[test]
+fn four_render_modes_guarantee_wcag_aa_foreground_contrast_across_dark_and_light() {
+    let backgrounds = [
+        WidgetBackground::SystemGlass,
+        WidgetBackground::Gradient {
+            from_rgb: [26, 82, 158],
+            to_rgb: [61, 140, 224],
+            angle_deg: 135.0,
+        },
+    ];
+    let modes = [
+        WidgetRenderMode::FullColor,
+        WidgetRenderMode::Vibrant,
+        WidgetRenderMode::Clear,
+        WidgetRenderMode::Tinted,
+    ];
+    let roles = [
+        SemanticRole::Primary,
+        SemanticRole::Secondary,
+        SemanticRole::Accent,
+        SemanticRole::Positive,
+        SemanticRole::Warning,
+        SemanticRole::Critical,
+    ];
+
+    for bg in &backgrounds {
+        for mode in modes {
+            for dark in [true, false] {
+                let palette = resolve_widget_palette(bg, mode, dark, false, false, false);
+                for role in roles {
+                    let fg = resolve_role_color(&palette, role, dark);
+                    let fg_rgb = approx_linear_to_srgb_rgb(fg);
+                    let ratio = wcag_contrast_ratio(fg_rgb, palette.effective_bg_rgb);
+                    assert!(
+                        ratio >= 4.5,
+                        "mode={mode:?} dark={dark} bg={bg:?} role={role:?} fg={fg_rgb:?} bg_rgb={:?} ratio={ratio:.2}",
+                        palette.effective_bg_rgb
+                    );
+                }
+            }
+        }
     }
 }

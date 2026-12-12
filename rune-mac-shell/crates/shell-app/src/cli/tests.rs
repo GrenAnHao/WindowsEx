@@ -335,3 +335,25 @@ fn restore_flag_is_headless_attaches_console_and_skips_guards() {
     assert!(should_attach_parent_console(["shell-app.exe", "--restore"]));
     assert!(cli.rune_args.is_empty());
 }
+
+#[test]
+fn targeted_scene_parses_both_space_and_equals_forms() {
+    let cli_sub = ShellCliArgs::parse([
+        "--window",
+        "popover",
+        "--scene",
+        "apple-menu-tools",
+        "--snap",
+        "tools.png",
+    ]);
+    assert_eq!(cli_sub.targeted_window(), Some("popover"));
+    assert_eq!(cli_sub.targeted_scene(), Some("apple-menu-tools"));
+
+    let cli_gal = ShellCliArgs::parse([
+        "--window=popover",
+        "--scene=widget-gallery-dark",
+        "--snap=gal.png",
+    ]);
+    assert_eq!(cli_gal.targeted_window(), Some("popover"));
+    assert_eq!(cli_gal.targeted_scene(), Some("widget-gallery-dark"));
+}

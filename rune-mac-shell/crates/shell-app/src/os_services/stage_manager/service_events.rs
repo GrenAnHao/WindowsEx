@@ -6,12 +6,9 @@ use std::ffi::c_void;
 use std::time::Instant;
 
 use shell_ui::{
-    Rect2D, STAGE_FLIGHT_START_GUARD_MS, STAGE_SIDEBAR_DRAG_MAGNET_Y_DIP,
-    STAGE_SIDEBAR_DRAG_TO_DESKTOP_DIST_DIP, STAGE_SPRING_TARGET_DEADZONE_PX, SidebarEdge,
-    StageEffect, StageManagerConfig, StageWindowRecord, hit_test_sidebar_fan_px,
-    hit_test_sidebar_slot_px,
+    Rect2D, STAGE_FLIGHT_START_GUARD_MS, StageEffect, StageManagerConfig, StageWindowRecord,
 };
-use shell_win32::{query_system_reduce_motion, read_apps_use_light_theme};
+use shell_win32::read_apps_use_light_theme;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
@@ -21,21 +18,23 @@ use super::cloak::{
     reveal_incoming_group_atomically,
 };
 use super::drag_freeze::{handle_move_size_end, handle_move_size_start};
-use super::drag_overlay::SidebarDragSession;
 use super::filter::{
     SingleProbe, probe_single_window, query_extended_or_window_rect,
     query_reliable_desktop_rect_px,
 };
+use super::flight_launch::launch_routed_flights;
 use super::process_watch::is_managed_window_alive;
 use super::service::{
     OrchestratorState, now_epoch_ms, rebuild_topology_and_hosts, save_config_to_disk,
     snapshot_own_hwnds, sync_all_windows_initial,
 };
-use super::service_render::{
-    build_layout_hint_for_monitor, render_monitor_flight, render_monitor_sidebar,
-    sidebar_local_slots_for_monitor,
+use super::service_render::{render_monitor_flight, render_monitor_sidebar};
+use super::service_sidebar_input::{
+    handle_overlay_click_px, handle_overlay_hover_leave, handle_overlay_hover_move_px,
+    handle_overlay_right_click_px, handle_sidebar_drag_end, handle_sidebar_drag_move,
+    handle_sidebar_drag_start,
 };
-use super::sidebar_fan::{launch_routed_flights, sync_spring_preset_and_pulse};
+use super::sidebar_fan::sync_spring_preset_and_pulse;
 use super::topology::is_minimized_or_sentinel_rect;
 
 pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
@@ -113,6 +112,7 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
         }
         BusEvent::WinMoveSizeStart(hwnd) => handle_move_size_start(st, hwnd),
         BusEvent::WinMoveSizeEnd(hwnd) => handle_move_size_end(st, hwnd),
+        BusEvent::ThemeOrMotionChanged => st.mark_all_monitors_dirty(),
         BusEvent::OverlayYieldChanged {
             screenshot_yielded,
             non_topmost_target_hwnd,
@@ -212,7 +212,7 @@ fn handle_interaction_bus_event(st: &mut OrchestratorState, ev: BusEvent, now_ms
             }
         }
         BusEvent::ExternalPointerDown { pt_phys } => {
-            if !point_in_popover_rect(st.handle.shell_anchors()[2], pt_phys) {
+            if !point_in_popover_rect(st.handle.popover_hwnd(), pt_phys) {
                 dismiss_popovers_now(st);
             }
         }
@@ -279,7 +279,7 @@ pub(super) fn purge_window_completely(st: &mut OrchestratorState, hwnd: isize) {
     st.mark_all_monitors_dirty();
 }
 
-fn release_window_external_resources(
+pub(super) fn release_window_external_resources(
     st: &mut OrchestratorState,
     hwnd: isize,
     rec_opt: Option<&StageWindowRecord>,
@@ -363,389 +363,45 @@ pub(super) fn handle_win_show(st: &mut OrchestratorState, hwnd: isize) {
     if !st.engine.config.enabled {
         return;
     }
+    let now_ms = now_epoch_ms();
+    let was_in_background_sidebar = st
+        .engine
+        .windows
+        .get(&hwnd)
+        .and_then(|r| st.engine.workspaces.get(&r.monitor_device))
+        .is_some_and(|ws| {
+            ws.sidebar_lru.iter().any(|&sid| {
+                Some(sid) != ws.active_stage
+                    && ws.groups.get(&sid).is_some_and(|g| g.contains_hwnd(hwnd))
+            })
+        });
     let own = snapshot_own_hwnds(st);
     let cloaked_set: HashSet<isize> = st.cloaks.cloaked_hwnds().into_iter().collect();
     if let SingleProbe::Record(rec) =
         probe_single_window(HWND(hwnd as *mut c_void), &own, &cloaked_set)
     {
         let mon = rec.monitor_device.clone();
+        let is_unminimized = !rec.is_minimized;
         register_record_bookkeeping(st, &rec);
         let eff = st.engine.upsert_window(rec);
         apply_effects(st, eff);
+
+        // If a background window was externally restored onto the visible desktop (e.g., via tray
+        // icon or hotkey without firing `EVENT_SYSTEM_FOREGROUND`), promote its group cleanly so
+        // desktop visibility and FSM state never desynchronize.
+        let uncloaked_or_min_fallback =
+            !st.cloaks.contains(hwnd) || st.cloaks.is_minimized_fallback(hwnd);
+        if was_in_background_sidebar
+            && is_unminimized
+            && uncloaked_or_min_fallback
+            && !st.engine.is_self_mutated(hwnd, now_ms)
+            && !st.flights.flying_hwnds().contains(&hwnd)
+        {
+            let fg_eff = st.engine.on_external_foreground(hwnd, now_ms);
+            apply_effects(st, fg_eff);
+        }
         st.mark_monitor_dirty(&mon);
     }
-}
-
-fn handle_overlay_hover_move_px(st: &mut OrchestratorState, monitor: &str, client_px: (i32, i32)) {
-    if st.drag_visuals.external.is_none()
-        && st.last_liveness_sweep_at.elapsed() >= std::time::Duration::from_millis(250)
-    {
-        prune_dead_windows(st);
-    }
-    st.wake_collapse_deadline.remove(monitor);
-    let Some(m) = st.topo.iter().find(|t| t.device == monitor).cloned() else {
-        return;
-    };
-    let scale = m.scale.max(0.5);
-    let cur = st.hovered_slot.get(monitor).copied().flatten();
-    let prev_hwnd = st.anim_states.get(monitor).and_then(|a| a.hovered_hwnd);
-    let expand_on_hover = st.engine.config.anim_mode.expand_on_hover();
-    let (next, next_hwnd) = match st.anim_states.get(monitor).filter(|a| !a.hit_slots_px.is_empty()) {
-        Some(anim) => match hit_test_sidebar_fan_px(
-            &anim.hit_slots_px,
-            cur,
-            client_px.0,
-            client_px.1,
-            expand_on_hover,
-            scale,
-        ) {
-            Some((slot, hw)) => (Some(slot), hw),
-            None => (None, None),
-        },
-        None => {
-            let slots_px: Vec<(i32, i32, i32, i32)> = sidebar_local_slots_for_monitor(st, monitor)
-                .into_iter()
-                .map(|s| {
-                    (
-                        (s.left * scale).round() as i32,
-                        (s.top * scale).round() as i32,
-                        (s.right * scale).round() as i32,
-                        (s.bottom * scale).round() as i32,
-                    )
-                })
-                .collect();
-            (hit_test_sidebar_slot_px(&slots_px, cur, client_px.0, client_px.1, m.edge, scale), None)
-        }
-    };
-    if next != cur || next_hwnd != prev_hwnd {
-        st.hovered_slot.insert(monitor.to_string(), next);
-        if let Some(anim) = st.anim_states.get_mut(monitor) {
-            anim.hovered_hwnd = next_hwnd;
-        }
-        if let Some(arr) = st.hover_springs.get_mut(monitor) {
-            for (i, sp) in arr.iter_mut().enumerate() {
-                sp.set_target_with_deadzone(
-                    if next == Some(i) { 1.0 } else { 0.0 },
-                    STAGE_SPRING_TARGET_DEADZONE_PX,
-                );
-            }
-        }
-        st.mark_monitor_dirty(monitor);
-    }
-}
-
-fn handle_overlay_hover_leave(st: &mut OrchestratorState, monitor: &str) {
-    st.hovered_slot.insert(monitor.to_string(), None);
-    if let Some(anim) = st.anim_states.get_mut(monitor) {
-        anim.hovered_hwnd = None;
-        for sp in anim.pick_springs.values_mut() {
-            sp.set_target_with_deadzone(0.0, 0.001);
-        }
-    }
-    if let Some(arr) = st.hover_springs.get_mut(monitor) {
-        for sp in arr.iter_mut() {
-            sp.set_target_with_deadzone(0.0, STAGE_SPRING_TARGET_DEADZONE_PX);
-        }
-    }
-    st.rdp_peek_revealed.insert(monitor.to_string(), false);
-    if st.wake_expanded.get(monitor).copied().unwrap_or(false)
-        || !st.engine.config.show_recent_apps_sidebar
-    {
-        st.wake_collapse_deadline
-            .insert(monitor.to_string(), Instant::now() + std::time::Duration::from_millis(260));
-    }
-    st.mark_monitor_dirty(monitor);
-}
-
-fn resolve_sidebar_hit_px(
-    st: &OrchestratorState,
-    monitor: &str,
-    client_px: (i32, i32),
-) -> Option<(usize, Option<isize>, bool)> {
-    let m = st.topo.iter().find(|t| t.device == monitor)?;
-    let scale = m.scale.max(0.5);
-    let cur = st.hovered_slot.get(monitor).copied().flatten();
-    let expand_on_hover = st.engine.config.anim_mode.expand_on_hover();
-    if let Some(anim) = st.anim_states.get(monitor).filter(|a| !a.hit_slots_px.is_empty()) {
-        let (slot, hwnd) = hit_test_sidebar_fan_px(
-            &anim.hit_slots_px,
-            cur,
-            client_px.0,
-            client_px.1,
-            expand_on_hover,
-            scale,
-        )?;
-        let fan_active = anim.hit_slots_px.get(slot).is_some_and(|s| s.is_fan_active);
-        return Some((slot, hwnd, fan_active));
-    }
-    let slots_px: Vec<(i32, i32, i32, i32)> = sidebar_local_slots_for_monitor(st, monitor)
-        .into_iter()
-        .map(|s| {
-            (
-                (s.left * scale).round() as i32,
-                (s.top * scale).round() as i32,
-                (s.right * scale).round() as i32,
-                (s.bottom * scale).round() as i32,
-            )
-        })
-        .collect();
-    let slot = hit_test_sidebar_slot_px(&slots_px, cur, client_px.0, client_px.1, m.edge, scale)?;
-    Some((slot, None, false))
-}
-
-fn handle_overlay_click_px(
-    st: &mut OrchestratorState,
-    monitor: &str,
-    client_px: (i32, i32),
-    shift_held: bool,
-) {
-    let Some((slot_idx, picked_hwnd, is_fan_active)) =
-        resolve_sidebar_hit_px(st, monitor, client_px)
-    else {
-        return;
-    };
-    let dead_snap: HashMap<isize, bool> = st
-        .engine
-        .windows
-        .keys()
-        .map(|&h| (h, st.cloaks.is_our_dwm_cloak(h)))
-        .collect();
-    let (dead, eff) = if st.engine.config.anim_mode.expand_on_hover()
-        && is_fan_active
-        && let Some(target_hwnd) = picked_hwnd
-    {
-        st.engine.activate_single_window_from_stage_checked(
-            monitor,
-            slot_idx,
-            target_hwnd,
-            shift_held,
-            |h, pid| {
-                let our_dwm = dead_snap.get(&h).copied().unwrap_or(false);
-                is_managed_window_alive(HWND(h as *mut c_void), pid, our_dwm)
-            },
-        )
-    } else {
-        st.engine.activate_stage_on_monitor_checked(monitor, slot_idx, shift_held, |h, pid| {
-            let our_dwm = dead_snap.get(&h).copied().unwrap_or(false);
-            is_managed_window_alive(HWND(h as *mut c_void), pid, our_dwm)
-        })
-    };
-    for d in dead {
-        release_window_external_resources(st, d, None);
-    }
-    apply_effects(st, eff);
-    st.mark_monitor_dirty(monitor);
-}
-
-fn handle_overlay_right_click_px(
-    st: &mut OrchestratorState,
-    monitor: &str,
-    client_px: (i32, i32),
-    shift_held: bool,
-) {
-    let Some((slot_idx, _, _)) = resolve_sidebar_hit_px(st, monitor, client_px) else {
-        return;
-    };
-    let dead_snap: HashMap<isize, bool> = st
-        .engine
-        .windows
-        .keys()
-        .map(|&h| (h, st.cloaks.is_our_dwm_cloak(h)))
-        .collect();
-    let (dead, eff) =
-        st.engine.activate_stage_on_monitor_checked(monitor, slot_idx, shift_held, |h, pid| {
-            let our_dwm = dead_snap.get(&h).copied().unwrap_or(false);
-            is_managed_window_alive(HWND(h as *mut c_void), pid, our_dwm)
-        });
-    for d in dead {
-        release_window_external_resources(st, d, None);
-    }
-    apply_effects(st, eff);
-    st.mark_monitor_dirty(monitor);
-}
-
-fn handle_sidebar_drag_start(
-    st: &mut OrchestratorState,
-    monitor: &str,
-    slot_idx: usize,
-    client_px: (i32, i32),
-    screen_phys: (i32, i32),
-) {
-    let Some(topo) = st.topo.iter().find(|t| t.device == monitor).cloned() else {
-        return;
-    };
-    let scale = topo.scale.max(0.5);
-    let Some((src_sid, group_windows)) = st.engine.workspaces.get(monitor).and_then(|ws| {
-        let sid = *ws.visible_sidebar_ids().get(slot_idx)?;
-        let hwnds = ws.groups.get(&sid)?.windows.clone();
-        Some((sid, hwnds))
-    }) else {
-        return;
-    };
-    if group_windows.is_empty() {
-        return;
-    }
-
-    let picked_single = if st.engine.config.anim_mode.expand_on_hover() && group_windows.len() > 1 {
-        resolve_sidebar_hit_px(st, monitor, client_px).and_then(|(hit_s, hw, fan)| {
-            if hit_s == slot_idx && fan { hw } else { None }
-        })
-    } else {
-        None
-    };
-    let win_ids = match picked_single {
-        Some(h) => vec![h],
-        None => group_windows,
-    };
-    let primary_id = picked_single.or_else(|| win_ids.last().copied()).unwrap_or(0);
-    let ptr_mon_x_dip = (screen_phys.0 - topo.monitor_rect_phys.0) as f32 / scale;
-    let ptr_mon_y_dip = (screen_phys.1 - topo.monitor_rect_phys.1) as f32 / scale;
-    let snap_opt = st
-        .anim_states
-        .get(monitor)
-        .and_then(|a| a.last_card_poses.get(&primary_id).copied());
-    let (init_w_dip, init_h_dip, init_cx, init_cy, init_rot_rad) = match snap_opt {
-        Some(sp) => (sp.w, sp.h, sp.mon_cx, sp.mon_cy, sp.rot_rad),
-        None => (144.0, 96.0, ptr_mon_x_dip, ptr_mon_y_dip, topo.edge.dir() * 0.26),
-    };
-    let start_dist = match topo.edge {
-        SidebarEdge::Left => ptr_mon_x_dip,
-        SidebarEdge::Right => (topo.monitor_rect_dip.width() - ptr_mon_x_dip).max(0.0),
-    };
-    st.hovered_slot.insert(monitor.to_string(), None);
-    if let Some(anim) = st.anim_states.get_mut(monitor) {
-        anim.hovered_hwnd = None;
-    }
-    st.drag_visuals.sidebar = Some(SidebarDragSession {
-        monitor: monitor.to_string(),
-        src_slot: slot_idx,
-        src_sid,
-        single_hwnd: picked_single,
-        win_ids,
-        cur_phys: screen_phys,
-        init_w_dip,
-        init_h_dip,
-        init_rot_rad,
-        rel_grab_x: ((ptr_mon_x_dip - init_cx) / init_w_dip.max(1.0)).clamp(-0.48, 0.48),
-        rel_grab_y: ((ptr_mon_y_dip - init_cy) / init_h_dip.max(1.0)).clamp(-0.48, 0.48),
-        start_dist_from_edge_dip: start_dist,
-        detached: true,
-        over_desktop: false,
-        target_sidebar_slot: None,
-        gap_insert_index: None,
-    });
-    st.mark_monitor_dirty(monitor);
-}
-
-fn handle_sidebar_drag_move(st: &mut OrchestratorState, monitor: &str, screen_phys: (i32, i32)) {
-    let Some(mut sd) = st.drag_visuals.sidebar.clone() else {
-        return;
-    };
-    let Some(topo) = st.topo.iter().find(|t| t.device == monitor).cloned() else {
-        return;
-    };
-    sd.cur_phys = screen_phys;
-    let scale = topo.scale.max(0.5);
-    let mon_x_dip = (screen_phys.0 - topo.monitor_rect_phys.0) as f32 / scale;
-    let mon_y_dip = (screen_phys.1 - topo.monitor_rect_phys.1) as f32 / scale;
-    let mon_w_dip = topo.monitor_rect_dip.width();
-    let dist_from_edge = match topo.edge {
-        SidebarEdge::Left => mon_x_dip,
-        SidebarEdge::Right => (mon_w_dip - mon_x_dip).max(0.0),
-    };
-    let abs_y_dip = screen_phys.1 as f32 / scale;
-    sd.over_desktop = dist_from_edge > STAGE_SIDEBAR_DRAG_TO_DESKTOP_DIST_DIP;
-    sd.target_sidebar_slot = None;
-    sd.gap_insert_index = None;
-
-    if !sd.over_desktop
-        && let Some(hint) = build_layout_hint_for_monitor(st, monitor)
-    {
-        for (i, r) in hint.slot_rects_dip.iter().enumerate() {
-            if i == sd.src_slot {
-                continue;
-            }
-            if (abs_y_dip - r.center_y()).abs() < STAGE_SIDEBAR_DRAG_MAGNET_Y_DIP {
-                sd.target_sidebar_slot = Some(i);
-                break;
-            }
-        }
-        if sd.target_sidebar_slot.is_none() {
-            let mut insert_idx = hint.slot_rects_dip.len();
-            for (i, r) in hint.slot_rects_dip.iter().enumerate() {
-                if abs_y_dip < r.center_y() {
-                    insert_idx = i;
-                    break;
-                }
-            }
-            sd.gap_insert_index = Some(insert_idx);
-        }
-    }
-    let _ = mon_y_dip;
-    st.drag_visuals.sidebar = Some(sd);
-    st.mark_monitor_dirty(monitor);
-}
-
-fn handle_sidebar_drag_end(
-    st: &mut OrchestratorState,
-    monitor: &str,
-    _screen_phys: (i32, i32),
-    cancelled: bool,
-) {
-    let Some(sd) = st.drag_visuals.sidebar.take() else {
-        return;
-    };
-    if !cancelled {
-        let snaps: Vec<(isize, f32, f32, f32)> = sd
-            .win_ids
-            .iter()
-            .filter_map(|&wid| {
-                st.anim_states
-                    .get(monitor)
-                    .and_then(|a| a.last_card_poses.get(&wid))
-                    .map(|p| (wid, p.mon_cx, p.mon_cy, p.w))
-            })
-            .collect();
-
-        if sd.over_desktop {
-            let eff = st
-                .engine
-                .drag_sidebar_window_out_to_desktop(monitor, sd.src_slot, sd.single_hwnd);
-            apply_effects(st, eff);
-        } else if let Some(dst_slot) = sd.target_sidebar_slot {
-            if let Some(anim) = st.anim_states.get_mut(monitor) {
-                for (wid, cx, cy, w) in snaps {
-                    anim.pending_drop_visual.insert(wid, (cx, cy, w));
-                }
-            }
-            let eff = st.engine.merge_sidebar_window_into_slot(
-                monitor,
-                sd.src_slot,
-                sd.single_hwnd,
-                dst_slot,
-            );
-            apply_effects(st, eff);
-            if let Some(arr) = st.hover_springs.get_mut(monitor)
-                && dst_slot < arr.len()
-            {
-                arr[dst_slot].impulse(4.2);
-            }
-        } else if let Some(gap_idx) = sd.gap_insert_index {
-            if let Some(anim) = st.anim_states.get_mut(monitor) {
-                for (wid, cx, cy, w) in snaps {
-                    anim.pending_drop_visual.insert(wid, (cx, cy, w));
-                }
-            }
-            if let Some(single_h) = sd.single_hwnd {
-                st.engine
-                    .split_sidebar_window_to_gap(monitor, sd.src_slot, single_h, gap_idx);
-            } else {
-                st.engine
-                    .reorder_sidebar_slot_to_gap(monitor, sd.src_slot, gap_idx);
-            }
-        }
-    }
-    st.mark_monitor_dirty(monitor);
 }
 
 fn apply_config_change(st: &mut OrchestratorState, new_cfg: StageManagerConfig, now_ms: u64) {
@@ -810,7 +466,7 @@ pub(super) fn cloak_and_freeze_if_minimized(st: &mut OrchestratorState, hwnd: is
 
 pub(super) fn apply_effects(st: &mut OrchestratorState, effects: Vec<StageEffect>) {
     let now_ms = now_epoch_ms();
-    let reduce_motion = query_system_reduce_motion();
+    let reduce_motion = st.effective_reduce_motion();
     let dark = !read_apps_use_light_theme();
     let reduce_transparency = shell_win32::query_system_reduce_transparency();
 
@@ -912,7 +568,13 @@ fn execute_begin_flight(
     // Cover-then-cloak (先盖后藏): paint Frame 0 on StageFlightCanvasWindow & hide sidebar slot NOW.
     if let Some(m) = st.topo.iter().find(|t| t.device == monitor).cloned() {
         let anchors = st.handle.shell_anchors();
-        let u1 = render_monitor_flight(st, &m, dark, reduce_transparency, anchors);
+        let u1 = render_monitor_flight(
+            st,
+            &m,
+            dark,
+            reduce_transparency,
+            std::sync::Arc::clone(&anchors),
+        );
         let u2 = render_monitor_sidebar(st, &m, dark, reduce_transparency, anchors);
         if u1 || u2 {
             st.gpu.commit_dcomp();

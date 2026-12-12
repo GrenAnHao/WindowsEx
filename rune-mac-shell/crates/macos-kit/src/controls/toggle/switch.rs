@@ -19,8 +19,9 @@ use super::interaction::SwitchFrameSample;
 use super::shared::kit_knob_idle_fill;
 use super::switch_tracker::{
     BindSwitchToggleFn, SwitchDragEnv, SwitchLiveTracker, SwitchTrackColors,
-    cached_switch_tracker, resolve_switch_track_colors, scaled_switch_lens_rect,
-    step_switch_drag_live, switch_clicked_overhang_outside, switch_knob_rect_at,
+    cached_switch_tracker, resolve_switch_track_colors, rt_switch_knob_rect_at,
+    scaled_switch_lens_rect, step_switch_drag_live, switch_clicked_overhang_outside,
+    switch_knob_rect_at,
 };
 
 /// Pure macOS 27 `Off / On` liquid switch with real 3-layer WGSL `MagnifyLens` pressed expansion
@@ -243,19 +244,29 @@ impl MacSwitch {
         }
 
         if let Some(sample) = self.sample_override {
-            let rect = switch_knob_rect_at(
-                metrics,
-                sample.position,
-                sample.lens_presence,
-                sample.scale_x,
-                sample.scale_y,
-            );
             let mut track = track_base;
-            if sample.lens_presence < 0.999 {
-                track = track.child(make_switch_idle_knob(&ctx, rect).opacity(1.0 - sample.lens_presence));
-            }
-            if sample.lens_presence > 0.001 {
-                track = track.child(make_switch_lens_knob(&ctx, rect, sample.lens_presence));
+            if eff_theme.reduce_transparency {
+                let rt_rect =
+                    rt_switch_knob_rect_at(metrics, sample.position, sample.lens_presence);
+                track = track.child(make_switch_idle_knob(&ctx, rt_rect));
+            } else {
+                let rect = switch_knob_rect_at(
+                    metrics,
+                    sample.position,
+                    sample.lens_presence,
+                    sample.scale_x,
+                    sample.scale_y,
+                );
+                if sample.lens_presence < 0.999 {
+                    let u = ((sample.lens_presence - 0.42) / (0.94 - 0.42)).clamp(0.0, 1.0);
+                    let idle_alpha = 1.0 - u * u * (3.0 - 2.0 * u);
+                    if idle_alpha > 0.001 {
+                        track = track.child(make_switch_idle_knob(&ctx, rect).opacity(idle_alpha));
+                    }
+                }
+                if sample.lens_presence > 0.001 {
+                    track = track.child(make_switch_lens_knob(&ctx, rect, sample.lens_presence));
+                }
             }
             root = root.child(track);
             root = append_switch_label_children(root, self.label, self.description, self.hide_label, &ctx);
@@ -264,7 +275,16 @@ impl MacSwitch {
 
         if !use_live_tracker {
             let track = if forced_lens {
-                track_base.child(make_switch_lens_knob(&ctx, clicked_rect, 1.0))
+                if eff_theme.reduce_transparency {
+                    let rt_rect = rt_switch_knob_rect_at(
+                        metrics,
+                        if self.on { 1.0 } else { 0.0 },
+                        1.0,
+                    );
+                    track_base.child(make_switch_idle_knob(&ctx, rt_rect))
+                } else {
+                    track_base.child(make_switch_lens_knob(&ctx, clicked_rect, 1.0))
+                }
             } else {
                 track_base.child(make_switch_idle_knob(&ctx, rest_rect))
             };
@@ -281,6 +301,7 @@ impl MacSwitch {
             initial_on: self.on,
             colors,
             reduce_motion: eff_theme.reduce_motion,
+            reduce_transparency: eff_theme.reduce_transparency,
             velocity_stretch: phys.velocity_stretch,
             lens_expand_scale: phys.lens_expand_scale,
             rubber_limit: phys.rubber_limit,
@@ -542,9 +563,6 @@ fn build_live_switch_track(
     let idle_knob = make_switch_idle_knob(ctx, ctx.rest_rect)
         .live_rect(initial_tracker.idle_rect.smooth(ctx.motions.motion))
         .live_opacity(initial_tracker.idle_opacity.smooth(ctx.motions.lens_spring));
-    let lens_knob = make_switch_lens_knob(ctx, ctx.clicked_rect, 1.0)
-        .live_rect(initial_tracker.lens_rect.smooth(ctx.motions.jelly_spring))
-        .live_opacity(initial_tracker.lens_opacity.smooth(ctx.motions.lens_spring));
 
     let mut track = track_base;
     if ctx.colors.use_over_glass_blend && !on {
@@ -555,8 +573,14 @@ fn build_live_switch_track(
         };
         track = apply_vibrant_blend(track, ctx.eff_theme, ctx.static_track_fill, blend);
     }
-    track
+    track = track
         .live_fill(initial_tracker.track_fill.smooth(ctx.motions.color_spring))
-        .child(idle_knob)
-        .child(lens_knob)
+        .child(idle_knob);
+    if !ctx.eff_theme.reduce_transparency {
+        let lens_knob = make_switch_lens_knob(ctx, ctx.clicked_rect, 1.0)
+            .live_rect(initial_tracker.lens_rect.smooth(ctx.motions.jelly_spring))
+            .live_opacity(initial_tracker.lens_opacity.smooth(ctx.motions.lens_spring));
+        track = track.child(lens_knob);
+    }
+    track
 }

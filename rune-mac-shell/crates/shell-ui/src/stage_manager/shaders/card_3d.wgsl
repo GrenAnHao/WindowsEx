@@ -117,28 +117,37 @@ fn fs_card_3d(in: VsOut) -> @location(0) vec4<f32> {
 
     let grad_y = clamp(in.local_pos.y / max(card_size.y, 1.0) + 0.5, 0.0, 1.0);
     let dark_mode = step(0.5, u.alpha_flags.w);
-    let glass_top = mix(vec3<f32>(0.92, 0.94, 0.98), vec3<f32>(0.24, 0.27, 0.34), dark_mode);
-    let glass_bot = mix(vec3<f32>(0.82, 0.85, 0.91), vec3<f32>(0.15, 0.17, 0.23), dark_mode);
+    let reduce_trans = step(0.5, u.extra_flags.x);
+    let glass_top = mix(vec3<f32>(0.93, 0.95, 0.98), vec3<f32>(0.24, 0.27, 0.34), dark_mode);
+    let glass_bot = mix(vec3<f32>(0.84, 0.87, 0.92), vec3<f32>(0.15, 0.17, 0.23), dark_mode);
     let glass_fallback = mix(glass_top, glass_bot, grad_y);
 
     let has_thumb = step(0.5, u.alpha_flags.z);
-    let base_under = vec3<f32>(0.06, 0.08, 0.12);
-    let thumb_rgb = tex_col.rgb + base_under * (1.0 - tex_col.a);
-    var rgb = mix(glass_fallback, thumb_rgb, has_thumb);
+    let opaque_backing = mix(vec3<f32>(0.95, 0.96, 0.98), vec3<f32>(0.16, 0.18, 0.23), dark_mode);
+    let backing = mix(glass_fallback, opaque_backing, reduce_trans);
+    let thumb_rgb = tex_col.rgb + backing * (1.0 - tex_col.a);
+    var rgb = mix(backing, thumb_rgb, has_thumb);
     rgb = mix(rgb, vec3<f32>(0.02, 0.03, 0.06), clamp(u.card_size_look.z, 0.0, 1.0));
 
-    let rt_alpha = mix(mix(0.88, 0.96, u.extra_flags.x), 1.0, has_thumb);
+    let rt_alpha = mix(mix(0.88, 0.98, reduce_trans), 1.0, max(has_thumb, reduce_trans));
     let card_mask = hard_mask * rt_alpha;
-    let inner_band = smoothstep(-aa * 1.55, -aa * 0.35, dist) * card_mask;
+    let inner_band = smoothstep(-aa * 1.65, -aa * 0.35, dist) * card_mask;
+    let outer_hairline = smoothstep(-aa * 0.95, -aa * 0.12, dist) * card_mask;
     let edge_sign = u.view_persp.w;
-    let border_alpha = u.card_size_look.w;
+    let border_alpha = max(u.card_size_look.w, reduce_trans * 0.65);
     let light_dir = clamp(
         0.68 - 0.35 * (in.local_pos.y / max(half_card.y, 1.0))
             - 0.15 * edge_sign * (in.local_pos.x / max(half_card.x, 1.0)),
         0.18,
         1.0,
     );
-    rgb = mix(rgb, vec3<f32>(1.0), inner_band * border_alpha * light_dir);
+    let rim_col = mix(vec3<f32>(0.08, 0.10, 0.15), vec3<f32>(1.0), dark_mode);
+    let rim_strength = mix(
+        outer_hairline * max(border_alpha * 0.42, 0.16 + reduce_trans * 0.14),
+        inner_band * border_alpha * light_dir,
+        dark_mode,
+    );
+    rgb = mix(rgb, rim_col, clamp(rim_strength, 0.0, 1.0));
 
     let card_premul = vec4<f32>(rgb * card_mask, card_mask);
     let shadow_premul = vec4<f32>(0.0, 0.0, 0.0, shadow_a) * (1.0 - hard_mask);

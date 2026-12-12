@@ -66,33 +66,20 @@ fn render_menu_shortcut_grid(shortcut: &str, color: Color) -> El {
             );
         }
     } else {
-        let mut win_grid = row().key("menu-shortcut-grid").gap(0.0).center_y();
+        let mut win_grid = row().key("menu-shortcut-grid").gap(1.0).center_y().pr(2.0);
         let style = TextStyle::new(POPOVER_MENU_SHORTCUT_FONT_SIZE_DIP, FONT_WEIGHT_MEDIUM)
             .features("'tnum' 1");
         for (tok_idx, token) in shortcut.split('+').enumerate() {
             if tok_idx > 0 {
                 win_grid = win_grid.child(
-                    el().size(6.0, MENU_SHORTCUT_KEYCAP_H_DIP)
-                        .center()
-                        .child(
-                            text("+")
-                                .font(style)
-                                .color(color.alpha(color.a * 0.72))
-                                .motion(Spring::NONE),
-                        ),
+                    text("+")
+                        .font(style)
+                        .color(color.alpha(color.a * 0.72))
+                        .motion(Spring::NONE),
                 );
             }
-            let cell = if token.chars().count() <= 1 {
-                el().size(MENU_SHORTCUT_KEYCAP_W_DIP, MENU_SHORTCUT_KEYCAP_H_DIP)
-                    .center()
-            } else {
-                el().min_w(MENU_SHORTCUT_KEYCAP_W_DIP)
-                    .h(MENU_SHORTCUT_KEYCAP_H_DIP)
-                    .px(0.5)
-                    .center()
-            };
             win_grid = win_grid.child(
-                cell.child(text(token).font(style).color(color).motion(Spring::NONE)),
+                text(token).font(style).color(color).motion(Spring::NONE),
             );
         }
         return win_grid;
@@ -164,12 +151,14 @@ struct MenuListContext {
     hovered_index: Option<usize>,
     open_submenu_index: Option<usize>,
     option_alt_held: bool,
+    has_check_gutter: bool,
 }
 
 fn render_menu_header_row(
     idx: usize,
     header: &str,
     is_submenu_card: bool,
+    has_check_gutter: bool,
     secondary: Color,
 ) -> El {
     let hdr_prefix = if is_submenu_card {
@@ -177,11 +166,17 @@ fn render_menu_header_row(
     } else {
         "popover-header-"
     };
+    let lead_pad = if has_check_gutter {
+        6.0 + POPOVER_MENU_ICON_SLOT_WIDTH_DIP + 4.0
+    } else {
+        10.0
+    };
     row()
         .key(format!("{hdr_prefix}{idx}"))
         .w_full()
         .h(POPOVER_MENU_HEADER_HEIGHT_DIP)
-        .px(8.0)
+        .pl(lead_pad)
+        .pr(10.0)
         .center_y()
         .child(
             text(header)
@@ -324,13 +319,14 @@ fn render_menu_action_row(
     };
 
     let safe_key_id = id.replace('/', "_");
+    let row_px = if ctx.has_check_gutter { 6.0 } else { 10.0 };
     let mut item_row = row()
         .key(format!("{}{safe_key_id}", ctx.key_prefix))
         .role("menuitem")
         .label(effective_label.to_string())
         .w_full()
         .h(POPOVER_MENU_ROW_HEIGHT_DIP)
-        .px(6.0)
+        .px(row_px)
         .gap(4.0)
         .center_y()
         .radius(POPOVER_MENU_ROW_RADIUS_DIP)
@@ -348,18 +344,19 @@ fn render_menu_action_row(
         );
     }
 
-    // Always reserve the fixed 20.0 DIP left status/icon slot for clean macOS column alignment.
-    let check_slot = el()
-        .w(POPOVER_MENU_ICON_SLOT_WIDTH_DIP)
-        .h(14.0)
-        .center()
-        .children(checked.then(|| {
-            icon(&MacIcon::CHECKMARK, 12.0)
-                .color(ink)
-                .motion(Spring::NONE)
-        }));
+    if ctx.has_check_gutter {
+        let check_slot = el()
+            .w(POPOVER_MENU_ICON_SLOT_WIDTH_DIP)
+            .h(14.0)
+            .center()
+            .children(checked.then(|| {
+                icon(&MacIcon::CHECKMARK, 12.0)
+                    .color(ink)
+                    .motion(Spring::NONE)
+            }));
+        item_row = item_row.child(check_slot);
+    }
     item_row = item_row
-        .child(check_slot)
         .child(
             text(effective_label)
                 .font(TextStyle::new(
@@ -415,13 +412,14 @@ fn render_menu_submenu_row(
     };
 
     let safe_key_id = id.replace('/', "_");
+    let row_px = if ctx.has_check_gutter { 6.0 } else { 10.0 };
     let mut item_row = row()
         .key(format!("{}{safe_key_id}", ctx.key_prefix))
         .role("menuitem")
         .label(label.to_string())
         .w_full()
         .h(POPOVER_MENU_ROW_HEIGHT_DIP)
-        .px(6.0)
+        .px(row_px)
         .gap(4.0)
         .center_y()
         .radius(POPOVER_MENU_ROW_RADIUS_DIP)
@@ -460,9 +458,11 @@ fn render_menu_submenu_row(
             });
     }
 
-    let check_slot = el().w(POPOVER_MENU_ICON_SLOT_WIDTH_DIP).h(14.0).center();
+    if ctx.has_check_gutter {
+        let check_slot = el().w(POPOVER_MENU_ICON_SLOT_WIDTH_DIP).h(14.0).center();
+        item_row = item_row.child(check_slot);
+    }
     item_row
-        .child(check_slot)
         .child(
             text(label)
                 .font(TextStyle::new(
@@ -514,6 +514,9 @@ fn render_menu_list(
         dark,
         reduce_transparency,
     };
+    let has_check_gutter = items
+        .iter()
+        .any(|it| matches!(it, PopoverMenuItem::Action { checked: true, .. }));
     let ctx = MenuListContext {
         is_submenu_card,
         key_prefix: if is_submenu_card {
@@ -524,6 +527,7 @@ fn render_menu_list(
         hovered_index,
         open_submenu_index,
         option_alt_held,
+        has_check_gutter,
     };
 
     let mut list = col()
@@ -535,12 +539,18 @@ fn render_menu_list(
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
 
     if let Some(title_text) = title {
+        let title_pl = if has_check_gutter {
+            6.0 + POPOVER_MENU_ICON_SLOT_WIDTH_DIP + 4.0
+        } else {
+            10.0
+        };
         list = list.child(
             row()
                 .key("popover-menu-title")
                 .w_full()
                 .h(POPOVER_MENU_TITLE_HEIGHT_DIP)
-                .px(8.0)
+                .pl(title_pl)
+                .pr(10.0)
                 .center_y()
                 .child(
                     text(title_text)
@@ -552,9 +562,13 @@ fn render_menu_list(
 
     for (idx, item) in items.iter().enumerate() {
         let child = match item {
-            PopoverMenuItem::Header(header) => {
-                render_menu_header_row(idx, header.as_str(), is_submenu_card, palette.secondary)
-            }
+            PopoverMenuItem::Header(header) => render_menu_header_row(
+                idx,
+                header.as_str(),
+                is_submenu_card,
+                has_check_gutter,
+                palette.secondary,
+            ),
             PopoverMenuItem::Separator => {
                 render_menu_separator_row(idx, is_submenu_card, palette.sep_color)
             }

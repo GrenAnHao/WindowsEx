@@ -232,9 +232,10 @@ impl WindowEcologyState {
 
         let immersive_probe_due = self.cached_immersive_snap.is_none()
             || discrete_due
-            || self
-                .last_immersive_probe_ms
-                .is_none_or(|prev| now_ms.saturating_sub(prev) >= 180)
+            || ((cursor_moved || dirty)
+                && self
+                    .last_immersive_probe_ms
+                    .is_none_or(|prev| now_ms.saturating_sub(prev) >= 180))
             || (cursor_moved
                 && self
                     .cached_immersive_snap

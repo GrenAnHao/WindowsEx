@@ -576,3 +576,821 @@ fn apple_menu_cascading_submenu_snapshots_and_perimeter_invariants() {
     }
 }
 
+#[test]
+fn widget_charts_guard_nan_and_infinity_without_panicking() {
+    use shell_ui::widget_renderer::{
+        DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsState, desktop_widgets_view,
+    };
+    use shell_widget_ir::{
+        CrossAlign, KeyedWidgetNode, SemanticRole, WidgetBackground, WidgetHealthState, WidgetNode,
+        WidgetSize, WidgetTree,
+    };
+
+    let tree = WidgetTree {
+        manifest_id: "nan_guard_probe".to_string(),
+        size: WidgetSize::Large,
+        background: WidgetBackground::SystemGlass,
+        root: KeyedWidgetNode::new(
+            "root",
+            WidgetNode::Column {
+                gap_dip: 8.0,
+                padding_dip: 14.0,
+                align: CrossAlign::Stretch,
+                children: vec![
+                    KeyedWidgetNode::new(
+                        "temp",
+                        WidgetNode::TempRangeBar {
+                            low_01: f32::NAN,
+                            high_01: f32::NAN,
+                            current_01: Some(f32::NAN),
+                        },
+                    ),
+                    KeyedWidgetNode::new(
+                        "spark",
+                        WidgetNode::Sparkline {
+                            points: vec![f32::NAN, f32::NEG_INFINITY, -f32::MAX, f32::MAX],
+                            height_dip: f32::NAN,
+                            role: SemanticRole::Accent,
+                            show_area: true,
+                        },
+                    ),
+                    KeyedWidgetNode::new(
+                        "bars",
+                        WidgetNode::BarChart {
+                            values: vec![f32::NAN, f32::INFINITY, -f32::MAX, f32::MAX],
+                            labels: vec!["A".into(), "B".into(), "C".into(), "D".into()],
+                            height_dip: f32::INFINITY,
+                            role: SemanticRole::Positive,
+                        },
+                    ),
+                    KeyedWidgetNode::new(
+                        "ring",
+                        WidgetNode::ProgressRing {
+                            value_01: f32::NAN,
+                            diameter_dip: f32::NAN,
+                            stroke_dip: f32::INFINITY,
+                            role: SemanticRole::Warning,
+                            center_label: Some("25:00".into()),
+                            center_icon: None,
+                        },
+                    ),
+                    KeyedWidgetNode::new(
+                        "gauge",
+                        WidgetNode::LinearGauge {
+                            value_01: f32::INFINITY,
+                            height_dip: f32::NAN,
+                            role: SemanticRole::Critical,
+                        },
+                    ),
+                ],
+            },
+        ),
+        next_refresh_secs: 60,
+        smart_relevance_score: 0.5,
+        skeleton_loading: false,
+    };
+
+    let mut st = DesktopWidgetsState::new([0.0, 0.0, 800.0, 600.0], true, false);
+    st.cards.push(DesktopWidgetCardView {
+        card_id: 1,
+        x_dip: 24.0,
+        y_dip: 24.0,
+        size: WidgetSize::Large,
+        mode_override: None,
+        smart_rotate_enabled: false,
+        active_index: 0,
+        entries: vec![DesktopWidgetItemView {
+            instance_id: 1,
+            widget_id: "nan_guard_probe".to_string(),
+            display_name: "NaN Probe".to_string(),
+            enabled: true,
+            tree: Some(tree),
+            health: WidgetHealthState::Ok { render_us: 100 },
+            ui_issues: Vec::new(),
+        }],
+    });
+    let mut rt = Runtime::new(
+        st,
+        |s: &DesktopWidgetsState, cx: &mut Cx<DesktopWidgetsState>| desktop_widgets_view(s, cx),
+        (800.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn popover_confirm_flash_flushes_on_switch_or_close_and_apps_launcher_virtualizes_rows() {
+    use shell_ui::{
+        AppsLauncherCallbacks, AppsLauncherCategory, AppsLauncherItem, AppsLauncherState,
+        PopoverMenuItem, apps_launcher_view,
+    };
+
+    let fired = Arc::new(Mutex::new(Vec::<String>::new()));
+    let fired_cb = Arc::clone(&fired);
+    let mut pop = PopoverState::new(
+        PopoverContent::Menu {
+            title: None,
+            items: vec![PopoverMenuItem::action("cmd:one", "One")],
+        },
+        PopoverCallbacks {
+            on_menu_action: Some(Arc::new(move |id| {
+                fired_cb.lock().unwrap().push(id.to_string());
+            })),
+            ..Default::default()
+        },
+    );
+    pop.open(PopoverContent::Menu {
+        title: None,
+        items: vec![PopoverMenuItem::action("cmd:one", "One")],
+    });
+    pop.begin_menu_confirm_flash("cmd:one".to_string());
+    // Switching content mid-flash must flush `cmd:one` instead of dropping it!
+    pop.switch_content(PopoverContent::ControlCenter(ControlCenterState::default()));
+    assert_eq!(fired.lock().unwrap().as_slice(), &["cmd:one"]);
+
+    pop.begin_menu_confirm_flash("cmd:two".to_string());
+    pop.close();
+    assert_eq!(fired.lock().unwrap().as_slice(), &["cmd:one", "cmd:two"]);
+
+    // Verify AppsLauncher virtualizes 240 tiles (40 rows) to only the visible + overscan window.
+    let mut launcher = AppsLauncherState::new(AppsLauncherCallbacks::default());
+    let apps: Vec<AppsLauncherItem> = (0..240)
+        .map(|i| {
+            AppsLauncherItem::new(
+                format!("app-{i:03}"),
+                format!("Application {i:03}"),
+                AppsLauncherCategory::Utilities,
+            )
+            .with_keywords(format!("kw{i}"))
+        })
+        .collect();
+    let expected_total_h = (40.0 * shell_ui::APPS_LAUNCHER_TILE_HEIGHT_DIP)
+        + (39.0 * shell_ui::APPS_LAUNCHER_TILE_GAP_DIP);
+    launcher.set_all_apps(apps);
+    assert!((launcher.grid_content_height_dip() - expected_total_h).abs() < 0.01);
+    launcher.snap_open_settled();
+    let sz = launcher.window_size_dip();
+    let mut rt = Runtime::new(launcher, apps_launcher_view, sz, Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.presented("apps-grid-row-0").is_some());
+    assert!(
+        rt.presented("apps-grid-row-35").is_none(),
+        "far offscreen row 35 must be virtualized out of the layout tree"
+    );
+    assert!(rt.presented("apps-grid-bottom-spacer").is_some());
+}
+
+#[test]
+fn three_state_full_shell_and_widgets_polish_snapshots_and_concentric_invariants() {
+    use shell_ui::colors::srgb_rgba;
+    use shell_ui::popover::AudioOutputDeviceItem;
+    use shell_ui::tokens::CONCENTRIC_CORNER_SPECS;
+    use shell_ui::widget_renderer::{
+        DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsState, desktop_widgets_view,
+    };
+    use shell_ui::{
+        DownloadsStackViewState, MenuBarBackdropMode, MenuBarNetworkIconState, TrayIconViewItem,
+    };
+    use shell_widget_ir::{
+        CrossAlign, FontRole, KeyedWidgetNode, SemanticRole, SfSymbol, WidgetBackground,
+        WidgetHealthState, WidgetNode, WidgetSize, WidgetTree,
+    };
+
+    for spec in CONCENTRIC_CORNER_SPECS {
+        assert!(
+            spec.error_dip() <= 1.0,
+            "concentric corner spec {} violated error <= 1.0 DIP: got {}",
+            spec.name,
+            spec.error_dip()
+        );
+    }
+
+    let gpu = Gpu::headless();
+    let mut renderer = Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+
+    let lerp_rgb = |a: [u8; 3], b: [u8; 3], t: f32| -> rune::Color {
+        let k = t.clamp(0.0, 1.0);
+        let r = (a[0] as f32 + (b[0] as f32 - a[0] as f32) * k).round() as u8;
+        let g = (a[1] as f32 + (b[1] as f32 - a[1] as f32) * k).round() as u8;
+        let bl = (a[2] as f32 + (b[2] as f32 - a[2] as f32) * k).round() as u8;
+        srgb_rgba(r, g, bl, 1.0)
+    };
+
+    let blit_region = |dst: &mut [u8],
+                       dst_w: u32,
+                       dst_h: u32,
+                       src: &[u8],
+                       src_w: u32,
+                       src_h: u32,
+                       dx: i32,
+                       dy: i32| {
+        for sy in 0..src_h as i32 {
+            let ty = dy + sy;
+            if ty < 0 || ty >= dst_h as i32 {
+                continue;
+            }
+            for sx in 0..src_w as i32 {
+                let tx = dx + sx;
+                if tx < 0 || tx >= dst_w as i32 {
+                    continue;
+                }
+                let si = ((sy as u32 * src_w + sx as u32) * 4) as usize;
+                let di = ((ty as u32 * dst_w + tx as u32) * 4) as usize;
+                dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+    };
+
+    let build_widgets = |dark: bool, rt_mode: bool, offset_x: f32| -> DesktopWidgetsState {
+        let pomo_tree = WidgetTree {
+            manifest_id: "pomodoro".into(),
+            size: WidgetSize::Small,
+            background: WidgetBackground::SystemGlass,
+            root: KeyedWidgetNode::new(
+                "col",
+                WidgetNode::Column {
+                    gap_dip: 8.0,
+                    padding_dip: 14.0,
+                    align: CrossAlign::Center,
+                    children: vec![
+                        KeyedWidgetNode::new(
+                            "hdr",
+                            WidgetNode::Text {
+                                value: "专注计时".into(),
+                                font: FontRole::Caption,
+                                size_dip: 11.5,
+                                bold: true,
+                                tabular_nums: false,
+                                max_lines: 1,
+                                role: SemanticRole::Secondary,
+                            },
+                        ),
+                        KeyedWidgetNode::new(
+                            "ring",
+                            WidgetNode::ProgressRing {
+                                value_01: 0.72,
+                                diameter_dip: 92.0,
+                                stroke_dip: 8.5,
+                                role: SemanticRole::Accent,
+                                center_label: Some("25:00".into()),
+                                center_icon: None,
+                            },
+                        ),
+                    ],
+                },
+            ),
+            next_refresh_secs: 60,
+            smart_relevance_score: 0.8,
+            skeleton_loading: false,
+        };
+
+        let clock_tree = WidgetTree {
+            manifest_id: "world_clock".into(),
+            size: WidgetSize::Small,
+            background: WidgetBackground::SystemGlass,
+            root: KeyedWidgetNode::new(
+                "col",
+                WidgetNode::Column {
+                    gap_dip: 4.0,
+                    padding_dip: 12.0,
+                    align: CrossAlign::Center,
+                    children: vec![KeyedWidgetNode::new(
+                        "dial",
+                        WidgetNode::AnalogClock {
+                            hour: 10,
+                            minute: 10,
+                            second: 32,
+                            diameter_dip: 128.0,
+                            show_seconds: true,
+                            dial_style: String::new(),
+                            sweep_seconds: false,
+                            live: false,
+                        },
+                    )],
+                },
+            ),
+            next_refresh_secs: 60,
+            smart_relevance_score: 0.7,
+            skeleton_loading: false,
+        };
+
+        let status_tree = WidgetTree {
+            manifest_id: "status_mix".into(),
+            size: WidgetSize::Medium,
+            background: WidgetBackground::SystemGlass,
+            root: KeyedWidgetNode::new(
+                "row",
+                WidgetNode::Row {
+                    gap_dip: 16.0,
+                    padding_dip: 16.0,
+                    align: CrossAlign::Center,
+                    children: vec![
+                        KeyedWidgetNode::new(
+                            "bat",
+                            WidgetNode::ProgressRing {
+                                value_01: 0.86,
+                                diameter_dip: 64.0,
+                                stroke_dip: 6.5,
+                                role: SemanticRole::Positive,
+                                center_label: None,
+                                center_icon: Some(SfSymbol::Battery100),
+                            },
+                        ),
+                        KeyedWidgetNode::new(
+                            "tasks",
+                            WidgetNode::Column {
+                                gap_dip: 8.0,
+                                padding_dip: 0.0,
+                                align: CrossAlign::Start,
+                                children: vec![
+                                    KeyedWidgetNode::new(
+                                        "t0",
+                                        WidgetNode::Text {
+                                            value: "今日待办 · 86% 电量".into(),
+                                            font: FontRole::Headline,
+                                            size_dip: 13.0,
+                                            bold: true,
+                                            tabular_nums: true,
+                                            max_lines: 1,
+                                            role: SemanticRole::Primary,
+                                        },
+                                    ),
+                                    KeyedWidgetNode::new(
+                                        "r1",
+                                        WidgetNode::Row {
+                                            gap_dip: 6.0,
+                                            padding_dip: 0.0,
+                                            align: CrossAlign::Center,
+                                            children: vec![
+                                                KeyedWidgetNode::new(
+                                                    "ic1",
+                                                    WidgetNode::Icon {
+                                                        symbol: SfSymbol::CheckCircle,
+                                                        size_dip: 16.0,
+                                                        role: SemanticRole::Positive,
+                                                    },
+                                                ),
+                                                KeyedWidgetNode::new(
+                                                    "tx1",
+                                                    WidgetNode::Text {
+                                                        value: "完成三态视觉快照核验".into(),
+                                                        font: FontRole::Body,
+                                                        size_dip: 12.5,
+                                                        bold: false,
+                                                        tabular_nums: false,
+                                                        max_lines: 1,
+                                                        role: SemanticRole::Primary,
+                                                    },
+                                                ),
+                                            ],
+                                        },
+                                    ),
+                                    KeyedWidgetNode::new(
+                                        "r2",
+                                        WidgetNode::Row {
+                                            gap_dip: 6.0,
+                                            padding_dip: 0.0,
+                                            align: CrossAlign::Center,
+                                            children: vec![
+                                                KeyedWidgetNode::new(
+                                                    "ic2",
+                                                    WidgetNode::Icon {
+                                                        symbol: SfSymbol::Circle,
+                                                        size_dip: 16.0,
+                                                        role: SemanticRole::Secondary,
+                                                    },
+                                                ),
+                                                KeyedWidgetNode::new(
+                                                    "tx2",
+                                                    WidgetNode::Text {
+                                                        value: "验证 04:25 比例等宽数字".into(),
+                                                        font: FontRole::MonoTabular,
+                                                        size_dip: 12.0,
+                                                        bold: false,
+                                                        tabular_nums: true,
+                                                        max_lines: 1,
+                                                        role: SemanticRole::Secondary,
+                                                    },
+                                                ),
+                                            ],
+                                        },
+                                    ),
+                                ],
+                            },
+                        ),
+                    ],
+                },
+            ),
+            next_refresh_secs: 60,
+            smart_relevance_score: 0.9,
+            skeleton_loading: false,
+        };
+
+        let mut ws = DesktopWidgetsState::new([0.0, 0.0, 1280.0, 760.0], dark, rt_mode);
+        ws.cards.push(DesktopWidgetCardView {
+            card_id: 101,
+            x_dip: offset_x,
+            y_dip: 52.0,
+            size: WidgetSize::Small,
+            mode_override: None,
+            smart_rotate_enabled: false,
+            active_index: 0,
+            entries: vec![DesktopWidgetItemView {
+                instance_id: 101,
+                widget_id: "pomodoro".into(),
+                display_name: "专注".into(),
+                enabled: true,
+                tree: Some(pomo_tree),
+                health: WidgetHealthState::Ok { render_us: 80 },
+                ui_issues: Vec::new(),
+            }],
+        });
+        ws.cards.push(DesktopWidgetCardView {
+            card_id: 102,
+            x_dip: offset_x + 172.0,
+            y_dip: 52.0,
+            size: WidgetSize::Small,
+            mode_override: None,
+            smart_rotate_enabled: false,
+            active_index: 0,
+            entries: vec![DesktopWidgetItemView {
+                instance_id: 102,
+                widget_id: "world_clock".into(),
+                display_name: "时钟".into(),
+                enabled: true,
+                tree: Some(clock_tree),
+                health: WidgetHealthState::Ok { render_us: 90 },
+                ui_issues: Vec::new(),
+            }],
+        });
+        ws.cards.push(DesktopWidgetCardView {
+            card_id: 103,
+            x_dip: offset_x,
+            y_dip: 224.0,
+            size: WidgetSize::Medium,
+            mode_override: None,
+            smart_rotate_enabled: false,
+            active_index: 0,
+            entries: vec![DesktopWidgetItemView {
+                instance_id: 103,
+                widget_id: "status_mix".into(),
+                display_name: "今日概览".into(),
+                enabled: true,
+                tree: Some(status_tree),
+                health: WidgetHealthState::Ok { render_us: 85 },
+                ui_issues: Vec::new(),
+            }],
+        });
+        ws
+    };
+
+    struct BgRect {
+        top: rune::Color,
+        bot: rune::Color,
+        w: f32,
+        h: f32,
+    }
+
+    for (tag, dark, rt_mode) in [
+        ("showcase_light", false, false),
+        ("showcase_dark", true, false),
+        ("showcase_reduce_transparency", true, true),
+    ] {
+        let (top_rgb, bot_rgb) = if rt_mode {
+            ([44, 52, 68], [28, 34, 46])
+        } else if dark {
+            ([34, 48, 84], [16, 22, 40])
+        } else {
+            ([226, 236, 248], [194, 210, 232])
+        };
+        let scale = 1.5_f32;
+        let full_w = 1280.0_f32;
+        let full_h = 760.0_f32;
+        let (canvas_pw, canvas_ph) = (
+            (full_w * scale).round() as u32,
+            (full_h * scale).round() as u32,
+        );
+
+        // 1. Base desktop wallpaper + Desktop Widgets in center column (`x = 504..832`).
+        let bg_rect = BgRect {
+            top: lerp_rgb(top_rgb, bot_rgb, 0.0),
+            bot: lerp_rgb(top_rgb, bot_rgb, 1.0),
+            w: full_w,
+            h: full_h,
+        };
+        fn render_bg(s: &BgRect, _cx: &mut Cx<BgRect>) -> El {
+            el().size(s.w, s.h).gradient(s.top, s.bot)
+        }
+        let mut bg_rt = Runtime::new(bg_rect, render_bg, (full_w, full_h), Env::new(dark, scale));
+        bg_rt.frame(0.0);
+        let bg_tgt = Offscreen::new(&gpu.device, canvas_pw, canvas_ph);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &bg_tgt,
+            &mut bg_rt,
+        );
+        let mut canvas_px = bg_tgt.read(&gpu.device);
+
+        // Alpha-blend helper for transparent offscreen renders onto `canvas_px`.
+        let alpha_over = |dst: &mut [u8],
+                          dst_w: u32,
+                          dst_h: u32,
+                          src: &[u8],
+                          src_w: u32,
+                          src_h: u32,
+                          dx: i32,
+                          dy: i32| {
+            for sy in 0..src_h as i32 {
+                let ty = dy + sy;
+                if ty < 0 || ty >= dst_h as i32 {
+                    continue;
+                }
+                for sx in 0..src_w as i32 {
+                    let tx = dx + sx;
+                    if tx < 0 || tx >= dst_w as i32 {
+                        continue;
+                    }
+                    let si = ((sy as u32 * src_w + sx as u32) * 4) as usize;
+                    let sa = src[si + 3] as f32 / 255.0;
+                    if sa <= 0.0 {
+                        continue;
+                    }
+                    let di = ((ty as u32 * dst_w + tx as u32) * 4) as usize;
+                    // `Offscreen` outputs premultiplied sRGB RGBA8.
+                    let inv = 1.0 - sa;
+                    for c in 0..3 {
+                        let out = (src[si + c] as f32 + dst[di + c] as f32 * inv)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        dst[di + c] = out;
+                    }
+                    dst[di + 3] = 255;
+                }
+            }
+        };
+
+        // Render DesktopWidgets transparently and composite onto wallpaper (`x = 536..864`, clear of left submenu & right CC).
+        let mut ws_rt = Runtime::new(
+            build_widgets(dark, rt_mode, 536.0),
+            desktop_widgets_view,
+            (full_w, full_h),
+            Env::new(dark, scale),
+        );
+        ws_rt.set_transparent(true);
+        ws_rt.frame(0.0);
+        let ws_tgt = Offscreen::new(&gpu.device, canvas_pw, canvas_ph);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &ws_tgt,
+            &mut ws_rt,
+        );
+        let ws_px = ws_tgt.read(&gpu.device);
+        alpha_over(&mut canvas_px, canvas_pw, canvas_ph, &ws_px, canvas_pw, canvas_ph, 0, 0);
+
+        // 2. MenuBar (`1280 x 28` at top).
+        let mut tray_color = TrayIconViewItem::with_straight_rgba(
+            "wechat",
+            "WeChat",
+            32,
+            32,
+            make_solid_icon_rgba(32, [46, 198, 108]),
+        );
+        tray_color.is_promoted = true;
+        let menubar = MenuBarState {
+            active_app_name: "访达".into(),
+            active_window_title: "Macintosh HD — 桌面与小组件".into(),
+            active_trigger: Some(MenuBarTriggerKind::AppleMenu),
+            tray_items: vec![tray_color],
+            volume_percent: 68,
+            battery_percent: Some(86),
+            is_charging: true,
+            network_icon: MenuBarNetworkIconState::Wifi { bars: 3 },
+            clock_text: "12月12日 周六 17:16".into(),
+            dark,
+            backdrop_mode: if rt_mode || !dark {
+                MenuBarBackdropMode::FrostedBar
+            } else {
+                MenuBarBackdropMode::TahoeTransparent
+            },
+            light_wallpaper_top: !dark,
+            locale: UiLocale::ZhCn,
+            reduce_transparency: rt_mode,
+            window_width_dip: full_w,
+            ..Default::default()
+        };
+        let mut mb_rt = Runtime::new(
+            menubar,
+            menubar_view,
+            (full_w, MENUBAR_HEIGHT_DIP),
+            Env::new(dark, scale),
+        );
+        mb_rt.set_transparent(true);
+        mb_rt.frame(0.0);
+        let mb_ph = (MENUBAR_HEIGHT_DIP * scale).round() as u32;
+        let mb_tgt = Offscreen::new(&gpu.device, canvas_pw, mb_ph);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &mb_tgt,
+            &mut mb_rt,
+        );
+        let mb_px = mb_tgt.read(&gpu.device);
+        alpha_over(&mut canvas_px, canvas_pw, canvas_ph, &mb_px, canvas_pw, mb_ph, 0, 0);
+
+        // 3. Dock (`1280 x 160` at bottom) rendered directly over its exact wallpaper slice so
+        //    `OpticalPass` `LiquidGlass` (pill + frosted tooltip) and `VibrantBlend` (`LinearBurn` /
+        //    `LinearDodge` dividers) refract & blend against the live wallpaper!
+        let mut dock_items = vec![DockItemState::new_apps_launcher(UiLocale::ZhCn)];
+        dock_items.extend(build_ten_dock_items());
+        let mut dock = DockState::new(
+            dock_items,
+            DockCallbacks::default(),
+            (full_w, DOCK_WINDOW_HEIGHT_DIP),
+        );
+        dock.dark = dark;
+        dock.set_pixel_scale(scale);
+        dock.set_reduce_transparency(rt_mode);
+        dock.set_downloads_stack(DownloadsStackViewState::enabled(r"C:\Users\Demo\Downloads"));
+        dock.set_recycle_bin(RecycleBinViewState {
+            is_empty: false,
+            item_count: 3,
+            has_icon: false,
+            locale: UiLocale::ZhCn,
+            ..Default::default()
+        });
+        let rest = dock.current_resting_bounds();
+        let hover_x = rest.x + rest.width - 28.0;
+        let _ = dock.sample_cursor_for_frame(Some((hover_x, rest.y + 28.0)), 1.0 / 60.0, 1.0);
+        dock.snap_fisheye_envelope(1.0);
+        let _ = dock.sample_cursor_for_frame(Some((hover_x, rest.y + 28.0)), 1.0 / 60.0, 1.1);
+
+        let dock_y0 = full_h - DOCK_WINDOW_HEIGHT_DIP;
+        fn dock_with_wallpaper(s: &DockState, cx: &mut Cx<DockState>) -> El {
+            let (top, bot) = if s.reduce_transparency {
+                (srgb_rgba(31, 38, 51, 1.0), srgb_rgba(28, 34, 46, 1.0))
+            } else if s.dark {
+                (srgb_rgba(20, 27, 49, 1.0), srgb_rgba(16, 22, 40, 1.0))
+            } else {
+                (srgb_rgba(201, 215, 235, 1.0), srgb_rgba(194, 210, 232, 1.0))
+            };
+            el().size(1280.0, DOCK_WINDOW_HEIGHT_DIP)
+                .gradient(top, bot)
+                .child(dock_view(s, cx))
+        }
+        let mut dock_rt = Runtime::new(
+            dock,
+            dock_with_wallpaper,
+            (full_w, DOCK_WINDOW_HEIGHT_DIP),
+            Env::new(dark, scale),
+        );
+        dock_rt.frame(0.0);
+        let dock_ph = (DOCK_WINDOW_HEIGHT_DIP * scale).round() as u32;
+        let dock_tgt = Offscreen::new(&gpu.device, canvas_pw, dock_ph);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &dock_tgt,
+            &mut dock_rt,
+        );
+        let dock_px = dock_tgt.read(&gpu.device);
+        blit_region(
+            &mut canvas_px,
+            canvas_pw,
+            canvas_ph,
+            &dock_px,
+            canvas_pw,
+            dock_ph,
+            0,
+            (dock_y0 * scale).round() as i32,
+        );
+
+        // 4. Bento Control Center (`320 x 454` + shadow margin, top-right).
+        let cc = ControlCenterState {
+            locale: UiLocale::ZhCn,
+            wifi_adapter_present: true,
+            wifi_radio_on: true,
+            wifi_connected: true,
+            wifi_ssid: Some("Studio-5G".into()),
+            bluetooth_available: true,
+            bluetooth_enabled: true,
+            dock_auto_hide: true,
+            desktop_icons_visible: true,
+            volume_percent: 68,
+            brightness_percent: Some(82),
+            audio_output_devices: vec![
+                AudioOutputDeviceItem {
+                    id: "spk".into(),
+                    name: "MacBook Pro 扬声器".into(),
+                    is_default: true,
+                },
+                AudioOutputDeviceItem {
+                    id: "airpods".into(),
+                    name: "AirPods Pro".into(),
+                    is_default: false,
+                },
+            ],
+            media_title: Some("Liquid Glass".into()),
+            media_artist: Some("Sequoia Symphony".into()),
+            media_is_playing: true,
+            cpu_percent: 18,
+            memory_percent: 46,
+            ..Default::default()
+        };
+        let cc_content = PopoverContent::ControlCenter(cc);
+        let mut cc_pop = PopoverState::new(cc_content.clone(), PopoverCallbacks::default());
+        cc_pop.dark = dark;
+        cc_pop.set_locale(UiLocale::ZhCn);
+        cc_pop.set_reduce_transparency(rt_mode);
+        cc_pop.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
+        cc_pop.open(cc_content);
+        cc_pop.snap_open_settled();
+
+        let (cc_w, cc_h) = cc_pop.window_size_dip();
+        let mut cc_rt = Runtime::new(cc_pop, popover_view, (cc_w, cc_h), Env::new(dark, scale));
+        cc_rt.set_transparent(true);
+        cc_rt.frame(0.0);
+        let (cc_pw, cc_ph) = ((cc_w * scale).round() as u32, (cc_h * scale).round() as u32);
+        let cc_tgt = Offscreen::new(&gpu.device, cc_pw, cc_ph);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &cc_tgt,
+            &mut cc_rt,
+        );
+        let cc_px = cc_tgt.read(&gpu.device);
+        assert_outer_1px_alpha_zero(&cc_px, cc_pw, cc_ph, tag);
+        save_artifact_png(&format!("cc_{tag}_uncropped.png"), cc_pw, cc_ph, &cc_px);
+        alpha_over(
+            &mut canvas_px,
+            canvas_pw,
+            canvas_ph,
+            &cc_px,
+            cc_pw,
+            cc_ph,
+            ((full_w - cc_w + 16.0) * scale).round() as i32,
+            ((MENUBAR_HEIGHT_DIP - POPOVER_SHADOW_MARGIN_DIP + 6.0) * scale).round() as i32,
+        );
+
+        // 5. Apple Dropdown Menu + Cascading System Tools Submenu (top-left).
+        let menu_items = build_apple_menu_items(UiLocale::ZhCn, true);
+        let sub_idx = menu_items
+            .iter()
+            .position(|it| {
+                matches!(
+                    it,
+                    shell_ui::PopoverMenuItem::Submenu { id, .. } if id == "apple:sub:system_tools"
+                )
+            })
+            .expect("system tools submenu");
+        let menu_content = PopoverContent::Menu {
+            title: None,
+            items: menu_items,
+        };
+        let mut menu_pop = PopoverState::new(menu_content.clone(), PopoverCallbacks::default());
+        menu_pop.dark = dark;
+        menu_pop.set_locale(UiLocale::ZhCn);
+        menu_pop.set_reduce_transparency(rt_mode);
+        menu_pop.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
+        menu_pop.open(menu_content);
+        menu_pop.snap_open_settled();
+        menu_pop.snap_submenu_open(sub_idx);
+
+        let (m_w, m_h) = menu_pop.window_size_dip();
+        let mut m_rt = Runtime::new(menu_pop, popover_view, (m_w, m_h), Env::new(dark, scale));
+        m_rt.set_transparent(true);
+        m_rt.frame(0.0);
+        let (m_pw, m_ph) = ((m_w * scale).round() as u32, (m_h * scale).round() as u32);
+        let m_tgt = Offscreen::new(&gpu.device, m_pw, m_ph);
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &m_tgt,
+            &mut m_rt,
+        );
+        let m_px = m_tgt.read(&gpu.device);
+        assert_outer_1px_alpha_zero(&m_px, m_pw, m_ph, tag);
+        alpha_over(
+            &mut canvas_px,
+            canvas_pw,
+            canvas_ph,
+            &m_px,
+            m_pw,
+            m_ph,
+            ((10.0 - POPOVER_SHADOW_MARGIN_DIP) * scale).round() as i32,
+            ((MENUBAR_HEIGHT_DIP - POPOVER_SHADOW_MARGIN_DIP + 4.0) * scale).round() as i32,
+        );
+
+        save_artifact_png(&format!("{tag}.png"), canvas_pw, canvas_ph, &canvas_px);
+    }
+}
+
+

@@ -7,6 +7,8 @@ use rune_script::runtime::VmResult;
 use rune_script::{ContextError, Module};
 use shell_widget_ir::{WidgetDiagnosticLevel, WidgetLogEntry};
 
+use crate::host::context::{HostExecSlot, current_exec_ctx};
+
 const MAX_LOG_ENTRIES: usize = 200;
 
 /// Thread-safe 200-entry Dev Mode circular log buffer with zero allocation when inactive.
@@ -106,18 +108,44 @@ impl HostLogBuffer {
     }
 }
 
-/// Registers always-available `::host::log::{debug,info,warn,error}` and silent `::std::io`
-/// stubs when `dev_mode == false`.
+/// Registers always-available `::host::log::{debug,info,warn,error}` routed dynamically to
+/// the active per-instance [`HostExecContext`] (with compile-time fallback) and silent
+/// `::std::io` stubs when `dev_mode == false`.
 pub fn install_log_and_noop_io_modules(
     ctx: &mut rune_script::Context,
-    log_buf: Option<HostLogBuffer>,
+    exec_slot: HostExecSlot,
+    fallback_log_buf: Option<HostLogBuffer>,
     dev_mode: bool,
 ) -> Result<(), ContextError> {
     let mut log_mod = Module::with_crate_item("host", ["log"])?;
-    install_log_level(&mut log_mod, "debug", WidgetDiagnosticLevel::Debug, log_buf.clone())?;
-    install_log_level(&mut log_mod, "info", WidgetDiagnosticLevel::Info, log_buf.clone())?;
-    install_log_level(&mut log_mod, "warn", WidgetDiagnosticLevel::Warn, log_buf.clone())?;
-    install_log_level(&mut log_mod, "error", WidgetDiagnosticLevel::Error, log_buf)?;
+    install_log_level(
+        &mut log_mod,
+        "debug",
+        WidgetDiagnosticLevel::Debug,
+        exec_slot.clone(),
+        fallback_log_buf.clone(),
+    )?;
+    install_log_level(
+        &mut log_mod,
+        "info",
+        WidgetDiagnosticLevel::Info,
+        exec_slot.clone(),
+        fallback_log_buf.clone(),
+    )?;
+    install_log_level(
+        &mut log_mod,
+        "warn",
+        WidgetDiagnosticLevel::Warn,
+        exec_slot.clone(),
+        fallback_log_buf.clone(),
+    )?;
+    install_log_level(
+        &mut log_mod,
+        "error",
+        WidgetDiagnosticLevel::Error,
+        exec_slot,
+        fallback_log_buf,
+    )?;
     ctx.install(log_mod)?;
 
     if !dev_mode {
@@ -136,11 +164,14 @@ fn install_log_level(
     module: &mut Module,
     name: &'static str,
     level: WidgetDiagnosticLevel,
-    log_buf: Option<HostLogBuffer>,
+    exec_slot: HostExecSlot,
+    fallback_log_buf: Option<HostLogBuffer>,
 ) -> Result<(), ContextError> {
     module
         .function(name, move |msg: &str| {
-            if let Some(buf) = &log_buf {
+            if let Some(host) = current_exec_ctx(&exec_slot) {
+                host.logs.push(level, "script", msg);
+            } else if let Some(buf) = &fallback_log_buf {
                 buf.push(level, "script", msg);
             }
         })

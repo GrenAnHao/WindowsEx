@@ -1,9 +1,9 @@
 //! Bridges `ShellRuntime` OS telemetry & allowlisted actions with `shell-widgets` sandbox.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use shell_widgets::{
     BatteryDeviceTelemetry, HostAction, HostTelemetrySnapshot, WidgetLocale, format_date_label,
@@ -15,12 +15,149 @@ use shell_win32::{
     try_read_clipboard_text_preview,
 };
 use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-use crate::os_services::MediaPlaybackSnapshot;
+use crate::os_services::ethernet::{
+    RawEthernetAdapterCandidate, is_excluded_virtual_or_tunnel_adapter,
+};
+use crate::os_services::{BluetoothDeviceEntry, MediaPlaybackSnapshot};
 use crate::state::ShellRuntime;
 
 const MAX_CPU_HISTORY_LEN: usize = 16;
+
+struct NetThroughputMeter {
+    last_at: Instant,
+    last_rx_bytes: u64,
+    last_tx_bytes: u64,
+    cached_kbps: (u32, u32),
+}
+
+static NET_THROUGHPUT_METER: OnceLock<Mutex<Option<NetThroughputMeter>>> = OnceLock::new();
+
+fn decode_utf16_nul(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// Samples live physical network download/upload throughput `(down_kbps, up_kbps)` via
+/// `GetIfTable2`, strictly excluding loopback, tunnel, and virtual/Clash TUN interfaces so
+/// proxy traffic is never double-counted.
+pub fn sample_physical_network_kbps() -> (u32, u32) {
+    let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: `GetIfTable2` allocates a `MIB_IF_TABLE2` freed via `FreeMibTable` below.
+    let status = unsafe { GetIfTable2(&mut table_ptr) };
+    if status.is_err() || table_ptr.is_null() {
+        return (0, 0);
+    }
+    let (mut total_rx, mut total_tx) = (0u64, 0u64);
+    // SAFETY: `table_ptr` is non-null and valid until `FreeMibTable`.
+    unsafe {
+        let count = (*table_ptr).NumEntries as usize;
+        let rows: &[MIB_IF_ROW2] = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
+        for row in rows {
+            if row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            let is_hardware = (flags & 0x01) != 0;
+            let is_filter = (flags & 0x02) != 0;
+            if !is_hardware || is_filter {
+                continue;
+            }
+            let candidate = RawEthernetAdapterCandidate {
+                interface_index: row.InterfaceIndex,
+                luid: row.InterfaceLuid.Value,
+                if_type: row.Type,
+                friendly_name: decode_utf16_nul(&row.Alias),
+                description: decode_utf16_nul(&row.Description),
+                oper_up: true,
+                admin_enabled: true,
+                link_speed_bps: row.ReceiveLinkSpeed,
+                ipv4_addresses: Vec::new(),
+                default_gateway: None,
+                dns_servers: Vec::new(),
+                dhcp_enabled: false,
+            };
+            if is_excluded_virtual_or_tunnel_adapter(&candidate) {
+                continue;
+            }
+            total_rx = total_rx.wrapping_add(row.InOctets);
+            total_tx = total_tx.wrapping_add(row.OutOctets);
+        }
+        FreeMibTable(table_ptr as *const _);
+    }
+
+    let now = Instant::now();
+    let slot = NET_THROUGHPUT_METER.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(prev) = guard.as_mut() {
+        let elapsed_ms = now.duration_since(prev.last_at).as_millis() as u64;
+        if elapsed_ms < 250 {
+            return prev.cached_kbps;
+        }
+        let kbps = if total_rx >= prev.last_rx_bytes && total_tx >= prev.last_tx_bytes {
+            let down = ((total_rx - prev.last_rx_bytes).saturating_mul(1000)
+                / elapsed_ms.max(1)
+                / 1024)
+                .min(u64::from(u32::MAX)) as u32;
+            let up = ((total_tx - prev.last_tx_bytes).saturating_mul(1000)
+                / elapsed_ms.max(1)
+                / 1024)
+                .min(u64::from(u32::MAX)) as u32;
+            (down, up)
+        } else {
+            (0, 0)
+        };
+        prev.last_at = now;
+        prev.last_rx_bytes = total_rx;
+        prev.last_tx_bytes = total_tx;
+        prev.cached_kbps = kbps;
+        kbps
+    } else {
+        *guard = Some(NetThroughputMeter {
+            last_at: now,
+            last_rx_bytes: total_rx,
+            last_tx_bytes: total_tx,
+            cached_kbps: (0, 0),
+        });
+        (0, 0)
+    }
+}
+
+/// Classifies a Bluetooth peripheral display name into a widget icon category (`airpods`,
+/// `watch`, `trackpad`, `iphone`).
+pub fn classify_bt_peripheral_kind(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("watch") || lower.contains("band") || name.contains("手表") || name.contains("手环")
+    {
+        "watch"
+    } else if lower.contains("iphone")
+        || lower.contains("phone")
+        || lower.contains("pixel")
+        || lower.contains("galaxy")
+        || name.contains("手机")
+    {
+        "iphone"
+    } else if lower.contains("mouse")
+        || lower.contains("trackpad")
+        || lower.contains("mx ")
+        || lower.contains("keyboard")
+        || lower.contains("keychron")
+        || lower.contains("deathadder")
+        || lower.contains("viper")
+        || name.contains("鼠标")
+        || name.contains("键盘")
+        || name.contains("触控板")
+    {
+        "trackpad"
+    } else {
+        "airpods"
+    }
+}
 
 /// Lock-free pre-sampled OS telemetry & clipboard payload gathered outside widget controller Mutexes.
 pub struct OsTelemetrySample {
@@ -32,6 +169,9 @@ pub struct OsTelemetrySample {
     pub minute: u8,
     pub second: u8,
     pub fast: FastTelemetrySample,
+    pub net_down_kbps: u32,
+    pub net_up_kbps: u32,
+    pub bt_connected: Vec<BluetoothDeviceEntry>,
     pub sys: SystemStatus,
     pub media_rt: MediaPlaybackSnapshot,
     pub media_fallback: MediaStatus,
@@ -54,6 +194,17 @@ pub fn sample_os_telemetry_background(
     // SAFETY: `GetLocalTime` writes into stack-allocated `SYSTEMTIME`.
     let st: SYSTEMTIME = unsafe { GetLocalTime() };
     let fast = sample_fast_cpu_memory_battery();
+    let (net_down_kbps, net_up_kbps) = sample_physical_network_kbps();
+    let bt_connected: Vec<BluetoothDeviceEntry> = runtime
+        .last_bluetooth_devices
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .paired
+        .iter()
+        .filter(|d| d.connected && !d.name.trim().is_empty())
+        .take(3)
+        .cloned()
+        .collect();
     let sys = runtime
         .last_system_status
         .read()
@@ -88,6 +239,9 @@ pub fn sample_os_telemetry_background(
         minute: (st.wMinute % 60) as u8,
         second: (st.wSecond % 60) as u8,
         fast,
+        net_down_kbps,
+        net_up_kbps,
+        bt_connected,
         sys,
         media_rt,
         media_fallback,
@@ -156,6 +310,14 @@ pub fn assemble_telemetry_snapshot(
             charging: true,
         });
     }
+    for bt in sample.bt_connected {
+        batteries.push(BatteryDeviceTelemetry {
+            name: bt.name.clone(),
+            kind: classify_bt_peripheral_kind(&bt.name).to_string(),
+            percent: bt.battery_percent.unwrap_or(100).min(100),
+            charging: false,
+        });
+    }
 
     let cpu_percent = fast
         .cpu_usage_percent
@@ -212,8 +374,8 @@ pub fn assemble_telemetry_snapshot(
         disk_c_used_gb: fast.disk_c_used_gb,
         disk_c_total_gb: fast.disk_c_total_gb,
         cpu_history: cpu_history.clone(),
-        net_down_kbps: 0,
-        net_up_kbps: 0,
+        net_down_kbps: sample.net_down_kbps,
+        net_up_kbps: sample.net_up_kbps,
         batteries,
         audio_volume_percent: sys.volume_percent.unwrap_or(50),
         audio_muted: sys.is_muted,
@@ -244,6 +406,8 @@ pub fn assemble_telemetry_snapshot(
         clipboard_seq: *clipboard_seq,
         desktop_focused: sample.desktop_focused,
         location_name: localize_city_name(local_timezone_city_label(), wloc),
+        dark_mode: sample.dark,
+        reduce_transparency: sample.reduce_transparency,
     }
 }
 

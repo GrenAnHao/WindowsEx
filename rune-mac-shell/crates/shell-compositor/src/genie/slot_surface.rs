@@ -285,7 +285,7 @@ impl GenieSlotSurface {
                 pipeline.commit();
             }
         }
-        pipeline.pump_messages();
+        pipeline.pump_hwnd_messages(self.hwnd);
         Ok(())
     }
 
@@ -304,7 +304,7 @@ impl GenieSlotSurface {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
-        pipeline.pump_messages();
+        pipeline.pump_hwnd_messages(self.hwnd);
     }
 
     fn ensure_active_texture(

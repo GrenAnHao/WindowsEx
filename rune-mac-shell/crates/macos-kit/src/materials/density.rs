@@ -122,15 +122,38 @@ fn frosted_density_base_fills(
     theme: &MacTheme,
 ) -> [([f32; 4], macos_optical::FigmaBlendMode); 3] {
     let empty_fill = ([0.0; 4], macos_optical::FigmaBlendMode::Normal);
-    // Tier 2 & 3 Dark Mode inject a vibrancy saturation lift (safe for neutral grays in
-    // `liquid_glass.wgsl`) immediately before the calibrated smoked base tint.
-    if theme.dark && dspec.vibrancy_saturation > 1.01 {
-        let sat_alpha = ((dspec.vibrancy_saturation - 1.0) * 0.50).clamp(0.0, 0.40);
-        [
-            ([1.0, 0.0, 0.0, sat_alpha], macos_optical::FigmaBlendMode::Saturation),
-            (dspec.base_tint_srgb, macos_optical::FigmaBlendMode::Normal),
-            empty_fill,
-        ]
+    // Authentic macOS Sequoia/Tahoe dual-layer frosted stack:
+    // - Layer 0 (`Luminosity`) normalizes backdrop brightness toward the Dark/Light reading plane
+    //   while letting warm/cool wallpaper hues & chroma breathe softly through the frosted glass
+    //   (zero `[1, 0, 0]` W3C `Saturation` red bleed or 1-LSB dark-gray noise amplification).
+    // - Layer 1 (`Normal`) anchors frosted ink contrast, followed by a whisper-thin `Lighten` veil.
+    if dspec.vibrancy_saturation > 1.01 {
+        let lum_alpha = ((dspec.vibrancy_saturation - 1.0) * 1.10).clamp(0.16, 0.46);
+        if theme.dark {
+            [
+                (
+                    [0.15, 0.15, 0.18, lum_alpha],
+                    macos_optical::FigmaBlendMode::Luminosity,
+                ),
+                (dspec.base_tint_srgb, macos_optical::FigmaBlendMode::Normal),
+                (
+                    [1.0, 1.0, 1.0, 0.03],
+                    macos_optical::FigmaBlendMode::Screen,
+                ),
+            ]
+        } else {
+            [
+                (
+                    [0.92, 0.93, 0.95, (lum_alpha * 1.35).clamp(0.24, 0.48)],
+                    macos_optical::FigmaBlendMode::Luminosity,
+                ),
+                (dspec.base_tint_srgb, macos_optical::FigmaBlendMode::Normal),
+                (
+                    [1.0, 1.0, 1.0, 0.08],
+                    macos_optical::FigmaBlendMode::Lighten,
+                ),
+            ]
+        }
     } else {
         [
             (dspec.base_tint_srgb, macos_optical::FigmaBlendMode::Normal),
@@ -198,17 +221,28 @@ pub fn liquid_glass_spec_for_density_tier(
         Some((0.5, a, macos_optical::FigmaBlendMode::LinearBurn))
     };
 
+    let (refraction, depth, splay, base_light) = match tier {
+        OpticalDensityTier::TransientLens => (0.90, 4.0, 0.20, 0.0),
+        OpticalDensityTier::FloatingMenuAndPopover => (0.34, 20.0, 0.20, 0.19),
+        OpticalDensityTier::ModalPanelAndSheet => (0.28, 20.0, 0.20, 0.17),
+        OpticalDensityTier::SystemAlert => (0.22, 18.0, 0.18, 0.16),
+    };
+
     LiquidGlassSpec {
         corner_smoothing: 0.6,
         frost_radius,
-        // Gentle `3.0 DIP` micro-bevel refraction (`blur_mix >= 0.94..1.0` across full card ->
-        // 0% sharp text bleed while preserving crisp specular rim response).
-        refraction: 0.08,
-        depth: 6.0,
-        dispersion: 0.0,
-        splay: 0.15,
+        // Curved outer-bevel refraction (`blur_mix -> 1.0` inside `0.45 * bevel_px` ->
+        // 0% interior text bleed while restoring authentic Liquid Glass curved-edge refraction).
+        refraction,
+        depth,
+        dispersion: 0.06,
+        splay,
         light_angle_deg: -45.0,
-        light_intensity: if theme.high_contrast { 0.22 } else { 0.14 },
+        light_intensity: if theme.high_contrast {
+            base_light + 0.08
+        } else {
+            base_light
+        },
         hollow_shadow: None,
         unified_drop_shadow: None,
         base_fills: frosted_density_base_fills(dspec, theme),

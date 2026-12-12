@@ -17,7 +17,11 @@ pub use diagnostics::{
     WidgetDevAction, WidgetDevOverride, WidgetDevSnapshot, WidgetDiagnosticLevel,
     WidgetHealthState, WidgetLogEntry, WidgetRuntimeTrap, WidgetStressKind,
 };
-pub use node::{CallbackToken, KeyedWidgetNode, WidgetManifest, WidgetNode, WidgetTree};
+pub use node::{
+    CallbackToken, KeyedWidgetNode, MAX_WIDGET_CHART_ITEMS, MAX_WIDGET_CHILDREN_PER_CONTAINER,
+    MAX_WIDGET_IR_DEPTH, MAX_WIDGET_IR_TOTAL_NODES, MAX_WIDGET_STRING_BYTES, WidgetManifest,
+    WidgetNode, WidgetTree,
+};
 pub use size::{WidgetAppearancePolicy, WidgetRenderMode, WidgetSize};
 pub use style::{CrossAlign, FontRole, SemanticRole, WidgetBackground, WidgetCategory};
 pub use symbols::{SfSymbol, contains_forbidden_emoji};

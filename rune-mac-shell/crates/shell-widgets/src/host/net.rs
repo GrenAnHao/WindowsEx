@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,12 @@ use crate::host::context::{HostExecSlot, current_exec_ctx};
 
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const HTTP_TIMEOUT_SECS: u64 = 8;
+const ERROR_RETRY_BACKOFF: Duration = Duration::from_secs(8);
+const INFLIGHT_STALE_TIMEOUT: Duration = Duration::from_secs(12);
+const NET_WORKER_THREADS: usize = 2;
+
+type FetchFn = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+type InFlightMap = HashMap<String, (Instant, Vec<u64>)>;
 
 /// Checks IPv4/IPv6 against SSRF deny ranges (loopback, RFC1918, link-local, CGNAT, ULA,
 /// unspecified, multicast, and IPv4-mapped IPv6).
@@ -193,23 +199,23 @@ impl Resolver for SsrfSafeResolver {
 
 #[derive(Clone, Debug)]
 struct SwrEntry {
-    body_json: String,
+    body_json: Option<String>,
     fetched_at: Instant,
+    retry_not_before: Option<Instant>,
     last_error: Option<String>,
 }
 
 struct FetchJob {
     url: String,
-    instance_id: u64,
 }
 
-/// Single-thread non-blocking Stale-While-Revalidate (SWR) HTTPS JSON cache & fetcher.
+/// Multi-worker non-blocking Stale-While-Revalidate (SWR) HTTPS JSON cache & fetcher.
 pub struct SwrNetService {
     cache: Arc<RwLock<HashMap<String, SwrEntry>>>,
-    in_flight: Arc<Mutex<HashMap<String, Instant>>>,
-    tx: Option<mpsc::SyncSender<FetchJob>>,
+    in_flight: Arc<Mutex<InFlightMap>>,
+    tx: Mutex<Option<mpsc::SyncSender<FetchJob>>>,
     shutdown: Arc<AtomicBool>,
-    join_handle: Mutex<Option<JoinHandle<()>>>,
+    join_handles: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Default for SwrNetService {
@@ -224,39 +230,61 @@ impl SwrNetService {
         Self {
             cache: Arc::new(RwLock::new(HashMap::new())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
-            tx: None,
+            tx: Mutex::new(None),
             shutdown: Arc::new(AtomicBool::new(false)),
-            join_handle: Mutex::new(None),
+            join_handles: Mutex::new(Vec::new()),
         }
     }
 
-    /// Starts the dedicated `widget-net-io` worker thread notifying `on_complete(instance_id)`.
+    /// Starts the dedicated `widget-net-io` worker pool notifying `on_complete(instance_id)`.
     pub fn start(on_complete: Arc<dyn Fn(u64) + Send + Sync>) -> Self {
+        Self::start_with_fetcher(
+            on_complete,
+            Arc::new(|url| execute_https_json_fetch(shared_ssrf_safe_agent(), url)),
+        )
+    }
+
+    pub(crate) fn start_with_fetcher(
+        on_complete: Arc<dyn Fn(u64) + Send + Sync>,
+        fetcher: FetchFn,
+    ) -> Self {
         let cache = Arc::new(RwLock::new(HashMap::new()));
         let in_flight = Arc::new(Mutex::new(HashMap::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::sync_channel::<FetchJob>(64);
+        let shared_rx = Arc::new(Mutex::new(rx));
 
-        let cache_w = Arc::clone(&cache);
-        let inflight_w = Arc::clone(&in_flight);
-        let stop_w = Arc::clone(&shutdown);
-        let join_handle = thread::Builder::new()
-            .name("widget-net-io".to_string())
-            .spawn(move || run_net_worker(rx, stop_w, cache_w, inflight_w, on_complete))
-            .ok();
+        let mut handles = Vec::with_capacity(NET_WORKER_THREADS);
+        for idx in 0..NET_WORKER_THREADS {
+            let rx_w = Arc::clone(&shared_rx);
+            let cache_w = Arc::clone(&cache);
+            let inflight_w = Arc::clone(&in_flight);
+            let stop_w = Arc::clone(&shutdown);
+            let done_w = Arc::clone(&on_complete);
+            let fetch_w = Arc::clone(&fetcher);
+            if let Ok(h) = thread::Builder::new()
+                .name(format!("widget-net-io-{idx}"))
+                .spawn(move || {
+                    run_net_worker(rx_w, stop_w, cache_w, inflight_w, done_w, fetch_w);
+                })
+            {
+                handles.push(h);
+            }
+        }
 
         Self {
             cache,
             in_flight,
-            tx: Some(tx),
+            tx: Mutex::new(Some(tx)),
             shutdown,
-            join_handle: Mutex::new(join_handle),
+            join_handles: Mutex::new(handles),
         }
     }
 
-    /// Returns `true` when backed by a live `widget-net-io` background worker thread.
+    /// Returns `true` when backed by a live `widget-net-io` background worker pool.
     pub fn is_live(&self) -> bool {
-        self.tx.is_some()
+        !self.shutdown.load(Ordering::Acquire)
+            && self.tx.lock().ok().is_some_and(|g| g.is_some())
     }
 
     /// Seeds a deterministic cached JSON entry for offline audits and unit tests.
@@ -268,8 +296,9 @@ impl SwrNetService {
             map.insert(
                 url.to_string(),
                 SwrEntry {
-                    body_json: json_body.to_string(),
+                    body_json: Some(json_body.to_string()),
                     fetched_at,
+                    retry_not_before: None,
                     last_error: None,
                 },
             );
@@ -283,32 +312,7 @@ impl SwrNetService {
         ttl_secs: u64,
         allow_domains: &[String],
     ) -> (String, Option<String>, Option<String>) {
-        if let Err(reason) = validate_fetch_url(url, allow_domains) {
-            return ("error".to_string(), None, Some(reason));
-        }
-
-        let ttl = Duration::from_secs(ttl_secs.max(5));
-        let now = Instant::now();
-        let cached = self.cache.read().ok().and_then(|m| m.get(url).cloned());
-        match cached {
-            Some(entry) if now.duration_since(entry.fetched_at) <= ttl => (
-                "fresh".to_string(),
-                Some(entry.body_json),
-                entry.last_error,
-            ),
-            Some(entry) => {
-                self.enqueue_refresh(url, 0);
-                (
-                    "stale".to_string(),
-                    Some(entry.body_json),
-                    entry.last_error,
-                )
-            }
-            None => {
-                self.enqueue_refresh(url, 0);
-                ("loading".to_string(), None, None)
-            }
-        }
+        self.get_json_for_instance(0, url, ttl_secs, allow_domains)
     }
 
     /// Non-blocking SWR variant recording the triggering widget `instance_id` for wakeup.
@@ -327,18 +331,23 @@ impl SwrNetService {
         let now = Instant::now();
         let cached = self.cache.read().ok().and_then(|m| m.get(url).cloned());
         match cached {
-            Some(entry) if now.duration_since(entry.fetched_at) <= ttl => (
-                "fresh".to_string(),
-                Some(entry.body_json),
-                entry.last_error,
-            ),
             Some(entry) => {
-                self.enqueue_refresh(url, instance_id);
-                (
-                    "stale".to_string(),
-                    Some(entry.body_json),
-                    entry.last_error,
-                )
+                let backoff_active = entry.retry_not_before.is_some_and(|until| now < until);
+                if let Some(body) = entry.body_json {
+                    if now.duration_since(entry.fetched_at) <= ttl {
+                        ("fresh".to_string(), Some(body), entry.last_error)
+                    } else {
+                        if !backoff_active {
+                            self.enqueue_refresh(url, instance_id);
+                        }
+                        ("stale".to_string(), Some(body), entry.last_error)
+                    }
+                } else {
+                    if !backoff_active {
+                        self.enqueue_refresh(url, instance_id);
+                    }
+                    ("error".to_string(), None, entry.last_error)
+                }
             }
             None => {
                 self.enqueue_refresh(url, instance_id);
@@ -348,30 +357,45 @@ impl SwrNetService {
     }
 
     fn enqueue_refresh(&self, url: &str, instance_id: u64) {
-        let Some(tx) = &self.tx else {
+        let tx_opt = self.tx.lock().ok().and_then(|g| g.clone());
+        let Some(tx) = tx_opt else {
             return;
         };
         if let Ok(mut inflight) = self.in_flight.lock() {
-            if let Some(started) = inflight.get(url)
-                && started.elapsed() < Duration::from_secs(12)
+            if let Some((started, waiters)) = inflight.get_mut(url)
+                && started.elapsed() < INFLIGHT_STALE_TIMEOUT
             {
+                if instance_id != 0 && !waiters.contains(&instance_id) {
+                    waiters.push(instance_id);
+                }
                 return;
             }
-            inflight.insert(url.to_string(), Instant::now());
+            let mut waiters = Vec::new();
+            if instance_id != 0 {
+                waiters.push(instance_id);
+            }
+            inflight.insert(url.to_string(), (Instant::now(), waiters));
         }
-        let _ = tx.try_send(FetchJob {
-            url: url.to_string(),
-            instance_id,
-        });
+        if tx
+            .try_send(FetchJob {
+                url: url.to_string(),
+            })
+            .is_err()
+            && let Ok(mut inflight) = self.in_flight.lock()
+        {
+            inflight.remove(url);
+        }
     }
 
-    /// Stops `widget-net-io` cleanly during shutdown.
+    /// Signals `widget-net-io` threads to exit immediately via channel disconnect without
+    /// stalling the caller up to `HTTP_TIMEOUT_SECS` on in-flight socket handshakes.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
-        if let Ok(mut guard) = self.join_handle.lock()
-            && let Some(join_handle) = guard.take()
-        {
-            let _ = join_handle.join();
+        if let Ok(mut tx_guard) = self.tx.lock() {
+            let _ = tx_guard.take();
+        }
+        if let Ok(mut handles) = self.join_handles.lock() {
+            handles.clear();
         }
     }
 }
@@ -404,6 +428,12 @@ pub fn validate_fetch_url(raw_url: &str, allow_domains: &[String]) -> Result<(),
     Ok(())
 }
 
+/// Returns the process-wide shared SSRF-safe `ureq::Agent` (connection-pooled + TLS verifier cached).
+pub(crate) fn shared_ssrf_safe_agent() -> &'static ureq::Agent {
+    static SHARED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    SHARED_AGENT.get_or_init(build_ssrf_safe_agent)
+}
+
 /// Constructs a hardened `ureq::Agent` enforcing HTTPS-only, platform TLS verification,
 /// zero redirects, global timeout, and SSRF IP deny resolution.
 pub(crate) fn build_ssrf_safe_agent() -> ureq::Agent {
@@ -421,49 +451,63 @@ pub(crate) fn build_ssrf_safe_agent() -> ureq::Agent {
 }
 
 fn run_net_worker(
-    rx: mpsc::Receiver<FetchJob>,
+    rx: Arc<Mutex<mpsc::Receiver<FetchJob>>>,
     shutdown: Arc<AtomicBool>,
     cache: Arc<RwLock<HashMap<String, SwrEntry>>>,
-    in_flight: Arc<Mutex<HashMap<String, Instant>>>,
+    in_flight: Arc<Mutex<InFlightMap>>,
     on_complete: Arc<dyn Fn(u64) + Send + Sync>,
+    fetcher: FetchFn,
 ) {
-    let agent = build_ssrf_safe_agent();
-
     while !shutdown.load(Ordering::Acquire) {
-        let Ok(job) = rx.recv_timeout(Duration::from_millis(200)) else {
-            continue;
+        let recv_res = rx.lock().ok().map(|guard| guard.recv());
+        let Some(Ok(job)) = recv_res else {
+            break;
         };
-        let outcome = execute_https_json_fetch(&agent, &job.url);
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let outcome = fetcher(&job.url);
+        let now = Instant::now();
         if let Ok(mut map) = cache.write() {
             match outcome {
                 Ok(body_json) => {
                     map.insert(
                         job.url.clone(),
                         SwrEntry {
-                            body_json,
-                            fetched_at: Instant::now(),
+                            body_json: Some(body_json),
+                            fetched_at: now,
+                            retry_not_before: None,
                             last_error: None,
                         },
                     );
                 }
                 Err(err_msg) => {
+                    let retry_until = Some(now + ERROR_RETRY_BACKOFF);
                     map.entry(job.url.clone())
                         .and_modify(|e| {
+                            e.retry_not_before = retry_until;
                             e.last_error = Some(err_msg.clone());
-                            e.fetched_at = Instant::now();
                         })
                         .or_insert(SwrEntry {
-                            body_json: String::new(),
-                            fetched_at: Instant::now(),
+                            body_json: None,
+                            fetched_at: now,
+                            retry_not_before: retry_until,
                             last_error: Some(err_msg),
                         });
                 }
             }
         }
-        if let Ok(mut inflight) = in_flight.lock() {
-            inflight.remove(&job.url);
+        let mut waiters = Vec::new();
+        if let Ok(mut inflight) = in_flight.lock()
+            && let Some((_, registered)) = inflight.remove(&job.url)
+        {
+            waiters = registered;
         }
-        on_complete(job.instance_id);
+        if !shutdown.load(Ordering::Acquire) {
+            for id in waiters {
+                on_complete(id);
+            }
+        }
     }
 }
 
@@ -515,4 +559,66 @@ pub fn install_net_module(
     })
     .build()?;
     ctx.install(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn swr_error_never_pollutes_fresh_and_multi_instance_waiters_all_wake() {
+        let woke_ids = Arc::new(Mutex::new(Vec::new()));
+        let woke_cb = Arc::clone(&woke_ids);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_f = Arc::clone(&calls);
+
+        let svc = SwrNetService::start_with_fetcher(
+            Arc::new(move |id| {
+                woke_cb.lock().unwrap().push(id);
+            }),
+            Arc::new(move |url| {
+                calls_f.fetch_add(1, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(35));
+                if url.contains("fail") {
+                    Err("simulated network outage".to_string())
+                } else {
+                    Ok(r#"{"temp":21}"#.to_string())
+                }
+            }),
+        );
+
+        let allow = vec!["api.open-meteo.com".to_string()];
+        let fail_url = "https://api.open-meteo.com/v1/fail";
+        let (st0, body0, _) = svc.get_json_for_instance(11, fail_url, 60, &allow);
+        assert_eq!(st0, "loading");
+        assert!(body0.is_none());
+
+        thread::sleep(Duration::from_millis(90));
+        let (st_err, body_err, err_msg) = svc.get_json_for_instance(11, fail_url, 60, &allow);
+        assert_eq!(st_err, "error");
+        assert!(body_err.is_none());
+        assert!(err_msg.as_deref().unwrap_or("").contains("simulated network outage"));
+        // Retry backoff prevents immediate duplicate re-enqueue storm within 8s.
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Two instances concurrently requesting the same cold URL must deduplicate to 1 fetch and wake BOTH.
+        let ok_url = "https://api.open-meteo.com/v1/forecast";
+        woke_ids.lock().unwrap().clear();
+        let (s_a, _, _) = svc.get_json_for_instance(101, ok_url, 60, &allow);
+        let (s_b, _, _) = svc.get_json_for_instance(202, ok_url, 60, &allow);
+        assert_eq!(s_a, "loading");
+        assert_eq!(s_b, "loading");
+
+        thread::sleep(Duration::from_millis(90));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let woken = woke_ids.lock().unwrap().clone();
+        assert!(woken.contains(&101) && woken.contains(&202), "woken={woken:?}");
+
+        let (s_fresh, body_fresh, _) = svc.get_json_for_instance(101, ok_url, 60, &allow);
+        assert_eq!(s_fresh, "fresh");
+        assert_eq!(body_fresh.as_deref(), Some(r#"{"temp":21}"#));
+
+        svc.shutdown();
+    }
 }

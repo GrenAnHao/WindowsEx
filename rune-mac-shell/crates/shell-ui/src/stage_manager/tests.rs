@@ -1098,3 +1098,179 @@ fn portrait_sidebar_card_anchors_collapsed_badge_to_actual_card_corner() {
         c_right.side_hit_rect.right
     );
 }
+
+#[test]
+fn minimizeend_upsert_preserves_origin_stage_popups_and_normal_desktop_rect() {
+    let mut eng = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        group_same_app_windows_together: false,
+        ..Default::default()
+    });
+    let normal_rect = Rect2D::from_xywh(220.0, 90.0, 1080.0, 720.0);
+    eng.upsert_window(win_rec(10, "MON1", "chrome", normal_rect));
+    eng.upsert_window(win_rec(20, "MON1", "edge", normal_rect));
+    let _ = eng.click_sidebar_slot("MON1", 0, true); // merge [10, 20]
+    eng.upsert_window(win_rec(30, "MON1", "notes", normal_rect)); // stash [10, 20] into sidebar slot 0
+
+    let src_sid = eng.workspaces["MON1"].visible_sidebar_ids()[0];
+    let (_, _) =
+        eng.activate_single_window_from_stage_checked("MON1", 0, 10, false, |_, _| true);
+    assert_eq!(eng.windows[&10].origin_stage_id, Some(src_sid));
+
+    eng.windows.get_mut(&10).unwrap().owned_popups.push(0xBEEF);
+    let pre_drag = Rect2D::from_xywh(240.0, 100.0, 900.0, 600.0);
+    eng.on_move_size_started(10, pre_drag);
+
+    // Simulate Win32 `EVENT_SYSTEM_MINIMIZEEND` (`BusEvent::WinShow`) re-probing window 10 with fresh metadata.
+    let _ = eng.upsert_window(win_rec(10, "MON1", "chrome", normal_rect));
+    assert_eq!(
+        eng.windows[&10].origin_stage_id,
+        Some(src_sid),
+        "MINIMIZEEND upsert must preserve single-extracted origin_stage_id"
+    );
+    assert_eq!(eng.windows[&10].owned_popups, vec![0xBEEF]);
+    assert_eq!(eng.windows[&10].pre_drag_rect_dip, Some(pre_drag));
+
+    // Minimized re-probe must not clobber normal `desktop_rect_dip` with iconic sentinel bounds.
+    let mut min_rec = win_rec(10, "MON1", "chrome", Rect2D::from_xywh(-32000.0, -32000.0, 160.0, 28.0));
+    min_rec.is_minimized = true;
+    let _ = eng.upsert_window(min_rec);
+    assert_eq!(eng.windows[&10].desktop_rect_dip, normal_rect);
+    eng.windows.get_mut(&10).unwrap().is_minimized = false;
+
+    // Switching active stage reunites `10` back into `src_sid` and clears `origin_stage_id` (no self-reference).
+    let notes_slot = eng.workspaces["MON1"]
+        .visible_sidebar_ids()
+        .iter()
+        .position(|&sid| sid != src_sid)
+        .expect("notes group in sidebar");
+    let _ = eng.activate_stage_on_monitor_checked("MON1", notes_slot, false, |_, _| true);
+    assert!(eng.workspaces["MON1"].groups[&src_sid].contains_hwnd(10));
+    assert_eq!(eng.windows[&10].origin_stage_id, None);
+    assert!(eng.is_disjoint_invariant_valid("MON1"));
+}
+
+#[test]
+fn empty_desktop_upsert_and_config_toggle_coalesce_same_app_background_groups() {
+    let r = Rect2D::from_xywh(160.0, 80.0, 960.0, 640.0);
+    let mut eng = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        group_same_app_windows_together: true,
+        ..Default::default()
+    });
+    eng.upsert_window(win_rec(1, "MON1", "chrome", r));
+    eng.upsert_window(win_rec(2, "MON1", "chrome", r));
+    // Reveal desktop (`active_stage == None`, `[1, 2]` stashed in background sidebar).
+    let _ = eng.on_desktop_wallpaper_click("MON1", 0.0);
+    assert_eq!(eng.workspaces["MON1"].active_stage, None);
+
+    // Opening a 3rd window of the same app while desktop is empty must pull & coalesce `[1, 2, 3]`!
+    let _ = eng.upsert_window(win_rec(3, "MON1", "chrome", r));
+    let active_sid = eng.workspaces["MON1"].active_stage.expect("active stage");
+    assert_eq!(eng.workspaces["MON1"].groups[&active_sid].windows, vec![1, 2, 3]);
+    assert!(eng.workspaces["MON1"].visible_sidebar_ids().is_empty());
+    assert!(eng.is_disjoint_invariant_valid("MON1"));
+
+    // Now test toggling `group_same_app_windows_together: false -> true` coalescing background duplicates.
+    let mut eng2 = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        group_same_app_windows_together: false,
+        ..Default::default()
+    });
+    eng2.upsert_window(win_rec(101, "MON1", "code", r));
+    eng2.upsert_window(win_rec(102, "MON1", "code", r));
+    eng2.upsert_window(win_rec(103, "MON1", "code", r));
+    eng2.upsert_window(win_rec(200, "MON1", "terminal", r));
+    assert_eq!(eng2.workspaces["MON1"].visible_sidebar_ids().len(), 3);
+
+    let mut next_cfg = eng2.config.clone();
+    next_cfg.group_same_app_windows_together = true;
+    let _ = eng2.apply_config_update(next_cfg, 500);
+    let vis = eng2.workspaces["MON1"].visible_sidebar_ids();
+    assert_eq!(vis.len(), 1, "three separate background code groups must coalesce into one");
+    assert_eq!(eng2.workspaces["MON1"].groups[&vis[0]].windows, vec![101, 102, 103]);
+    assert!(eng2.is_disjoint_invariant_valid("MON1"));
+}
+
+#[test]
+fn dock_click_alt_pulls_remaining_background_windows_and_promotes_mixed_stage_app() {
+    let r = Rect2D::from_xywh(180.0, 90.0, 920.0, 620.0);
+    let mut eng = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        group_same_app_windows_together: false,
+        ..Default::default()
+    });
+    eng.upsert_window(win_rec(1, "MON1", "code", r));
+    eng.upsert_window(win_rec(3, "MON1", "code", r));
+    eng.upsert_window(win_rec(2, "MON1", "notes", r));
+    // Merge `code(1)` into active stage with `notes(2)`, then click `notes(2)` foreground so `notes(2)` is frontmost (`[1, 2]`).
+    let slot_code1 = eng.workspaces["MON1"]
+        .visible_sidebar_ids()
+        .iter()
+        .position(|sid| eng.workspaces["MON1"].groups[sid].contains_hwnd(1))
+        .unwrap();
+    let _ = eng.click_sidebar_slot("MON1", slot_code1, true);
+    eng.on_flight_landing("MON1", &[1], 50);
+    let _ = eng.on_external_foreground(2, 100);
+    let aid = eng.workspaces["MON1"].active_stage.unwrap();
+    assert_eq!(eng.workspaces["MON1"].groups[&aid].windows, vec![1, 2]);
+
+    // Normal Dock click on `code` promotes `code(1)` to frontmost within the mixed active stage.
+    let eff_promote = eng.on_dock_app_click("MON1", "code", false);
+    assert_eq!(eng.workspaces["MON1"].groups[&aid].windows, vec![2, 1]);
+    assert!(eff_promote.iter().any(|e| matches!(
+        e,
+        StageEffect::ShowWindowGroup { focus_hwnd: Some(1), .. }
+    )));
+
+    // `Alt+Click` on `code` pulls remaining background `code(3)` into active stage even though `code(1)` is already active!
+    let eff_pull = eng.on_dock_app_click("MON1", "code", true);
+    assert!(eng.workspaces["MON1"].groups[&aid].contains_hwnd(3));
+    assert!(eff_pull.iter().any(|e| matches!(
+        e,
+        StageEffect::BeginFlightTransition { incoming_hwnds, .. } if incoming_hwnds == &vec![3]
+    )));
+    assert!(eng.is_disjoint_invariant_valid("MON1"));
+}
+
+#[test]
+fn transition_guard_self_heals_zero_timestamp_and_cross_monitor_uncloaks_sidebar_window() {
+    let r = Rect2D::from_xywh(200.0, 100.0, 900.0, 600.0);
+    let mut eng = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        group_same_app_windows_together: false,
+        ..Default::default()
+    });
+    eng.upsert_window(win_rec(1, "MON1", "a", r));
+    eng.upsert_window(win_rec(2, "MON1", "b", r));
+
+    // Simulate legacy stuck `transition_in_progress = true` with `transition_started_ms = 0`.
+    {
+        let ws = eng.workspaces.get_mut("MON1").unwrap();
+        ws.transition_in_progress = true;
+        ws.transition_started_ms = 0;
+    }
+    let blocked = eng.on_external_foreground(1, 1_000);
+    assert!(blocked.is_empty(), "first call stamps start time while guarding active transition");
+    assert_eq!(eng.workspaces["MON1"].transition_started_ms, 1_000);
+
+    let healed = eng.on_external_foreground(1, 1_000 + STAGE_FLIGHT_START_GUARD_MS + 10);
+    assert!(!healed.is_empty(), "expired transition guard must self-heal and activate window 1");
+
+    // Finish landing so transition guard clears, leaving window 2 cloaked in MON1's background sidebar.
+    eng.on_flight_landing("MON1", &[1], 2_500);
+
+    // Invalid `single_hwnd` in manual sidebar split/merge must be rejected safely.
+    eng.split_sidebar_window_to_gap("MON1", 0, 9999, 0);
+    assert_eq!(eng.workspaces["MON1"].visible_sidebar_ids().len(), 1);
+
+    // Migrating cloaked sidebar window `2` to empty `MON2` must emit `ShowWindowGroup` so it uncloaks!
+    let mig_eff = eng.move_window_across_monitors(2, "MON1", "MON2", 1.25);
+    assert!(mig_eff.iter().any(|e| matches!(
+        e,
+        StageEffect::ShowWindowGroup { monitor, hwnds, focus_hwnd: Some(2) }
+            if monitor == "MON2" && hwnds == &vec![2]
+    )));
+    assert!(eng.is_disjoint_invariant_valid("MON1"));
+    assert!(eng.is_disjoint_invariant_valid("MON2"));
+}

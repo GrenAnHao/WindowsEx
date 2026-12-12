@@ -1,6 +1,6 @@
 //! [`MacMenuItem`] row builder and dual hover / keycap shortcut rendering.
 
-use rune::{Color, El, Icon, TextStyle, Tx, el, icon, row, spacer, text};
+use rune::{Anim, Color, El, Icon, Spring, TextStyle, Transition, Tx, el, icon, row, spacer, text};
 
 use crate::icons::MacIcon;
 use crate::theme::{ControlState, MacTheme};
@@ -301,11 +301,23 @@ impl MacMenuItem {
             node = node.expanded(submenu_open);
         }
 
+        let use_live_accent_hover = enabled
+            && flash.is_none()
+            && self.state == ControlState::Rest
+            && !self.key_selected;
+
         if enabled && flash.is_none() {
-            node = node
-                .hover(colors.neutral_hover_fill)
-                .press(colors.press_fill)
-                .hit();
+            let hover_fill = if use_live_accent_hover {
+                colors.key_highlight_fill
+            } else {
+                colors.neutral_hover_fill
+            };
+            node = node.hover(hover_fill).press(colors.press_fill).hit();
+            if use_live_accent_hover {
+                node = node
+                    .hover_group()
+                    .hover_motion(Anim::INSTANT, Anim::INSTANT);
+            }
             if let Some(on_select) = self.on_select {
                 node = on_select(node);
             }
@@ -314,71 +326,162 @@ impl MacMenuItem {
             }
         }
 
-        // Decoupled leading checkmark column (`U+100185`, fixed `10pt Bold`) AND inline item icon
-        // (`U+100241`, `MENU_SYMBOL_WIDTH`) so BOTH coexist simultaneously (`121:12600`, `T3-P0-10`).
-        if reserve_check_column {
-            node = node.child(build_menu_check_slot(
-                &safe_key,
-                row_h,
-                self.mixed,
-                self.checked,
+        let font_for_label = if eff_destructive && enabled {
+            TextStyle::new(font_style.size, 550.0)
+        } else {
+            font_style
+        };
+
+        let cell_cfg = MenuRowCellCfg {
+            safe_key: &safe_key,
+            row_h,
+            sym_w,
+            sym_font_sz,
+            menu_font_pt,
+            font_for_label,
+            reserve_check_column,
+            mixed: self.mixed,
+            checked: self.checked,
+            icon: self.icon,
+            eff_label: &eff_label,
+            eff_shortcut: eff_shortcut.as_deref(),
+            has_submenu: self.has_submenu,
+        };
+
+        if use_live_accent_hover {
+            let rest_layer = row()
+                .w_full()
+                .h(row_h)
+                .gap(4.0)
+                .center_y()
+                .group_opacity(1.0, 0.0)
+                .transition(Transition::none())
+                .motion(Spring::NONE)
+                .children(build_menu_row_cells(
+                    &cell_cfg,
+                    colors.ink,
+                    colors.shortcut_ink,
+                    true,
+                ));
+            let hover_layer = row()
+                .pin(
+                    Some(MENU_ROW_PAD_X_DIP),
+                    Some(0.0),
+                    Some(MENU_ROW_PAD_X_DIP),
+                    Some(0.0),
+                )
+                .gap(4.0)
+                .center_y()
+                .group_opacity(0.0, 1.0)
+                .transition(Transition::none())
+                .motion(Spring::NONE)
+                .a11y_hidden()
+                .children(build_menu_row_cells(
+                    &cell_cfg,
+                    colors.active_ink,
+                    colors.active_shortcut_ink,
+                    false,
+                ));
+            node = node.child(rest_layer).child(hover_layer);
+        } else {
+            node = node.children(build_menu_row_cells(
+                &cell_cfg,
                 colors.ink,
-            ));
-        }
-
-        if let Some(glyph) = self.icon {
-            let inline_icon = el()
-                .key(format!("mac-menu-item-icon-{safe_key}"))
-                .size(sym_w.max(sym_font_sz), row_h)
-                .center()
-                .child(icon(glyph, sym_font_sz).color(colors.ink))
-                .a11y_hidden();
-            node = node.child(inline_icon);
-        }
-
-        let label_el = text(eff_label)
-            .font(if eff_destructive && enabled {
-                TextStyle::new(font_style.size, 550.0)
-            } else {
-                font_style
-            })
-            .color(colors.ink)
-            .truncate()
-            .shrink();
-
-        node = node.child(label_el).child(spacer());
-
-        if let Some(sc) = eff_shortcut {
-            node = node.child(build_shortcut_keycap_grid(
-                &safe_key,
-                &sc,
-                menu_font_pt,
                 colors.shortcut_ink,
+                true,
             ));
-        }
-
-        // Official submenu chevron `U+10018A` (`240:7948`, `685:23683`, `T3-P2-02`):
-        // primary-colored `ink` (matching main label, turning white on `Hover + Key`), `12×row_h`.
-        if self.has_submenu {
-            node = node.child(
-                el().key(format!("mac-menu-item-submenu-{safe_key}"))
-                    .size(12.0, row_h)
-                    .center()
-                    .child(icon(&MacIcon::CHEVRON_RIGHT, menu_font_pt).color(colors.ink))
-                    .a11y_hidden(),
-            );
         }
 
         node
     }
 }
 
+struct MenuRowCellCfg<'a> {
+    safe_key: &'a str,
+    row_h: f32,
+    sym_w: f32,
+    sym_font_sz: f32,
+    menu_font_pt: f32,
+    font_for_label: TextStyle,
+    reserve_check_column: bool,
+    mixed: bool,
+    checked: bool,
+    icon: Option<&'static Icon>,
+    eff_label: &'a str,
+    eff_shortcut: Option<&'a str>,
+    has_submenu: bool,
+}
+
+/// Builds decoupled leading checkmark column (`U+100185`), inline item icon (`U+100241`),
+/// label, `12×16` shortcut grid, and `12×row_h` submenu chevron (`121:12600`, `T3-P0-10`).
+fn build_menu_row_cells(
+    cfg: &MenuRowCellCfg<'_>,
+    fg_ink: Color,
+    sc_ink: Color,
+    with_keys: bool,
+) -> Vec<El> {
+    let mut cells = Vec::with_capacity(5);
+    if cfg.reserve_check_column {
+        cells.push(build_menu_check_slot(
+            cfg.safe_key,
+            cfg.row_h,
+            cfg.mixed,
+            cfg.checked,
+            fg_ink,
+            with_keys,
+        ));
+    }
+    if let Some(glyph) = cfg.icon {
+        let mut inline_icon = el()
+            .size(cfg.sym_w.max(cfg.sym_font_sz), cfg.row_h)
+            .center()
+            .child(icon(glyph, cfg.sym_font_sz).color(fg_ink))
+            .a11y_hidden();
+        if with_keys {
+            inline_icon = inline_icon.key(format!("mac-menu-item-icon-{}", cfg.safe_key));
+        }
+        cells.push(inline_icon);
+    }
+    cells.push(
+        text(cfg.eff_label.to_string())
+            .font(cfg.font_for_label)
+            .color(fg_ink)
+            .truncate()
+            .shrink(),
+    );
+    cells.push(spacer());
+    if let Some(sc) = cfg.eff_shortcut {
+        cells.push(build_shortcut_keycap_grid(
+            cfg.safe_key,
+            sc,
+            cfg.menu_font_pt,
+            sc_ink,
+            with_keys,
+        ));
+    }
+    if cfg.has_submenu {
+        let mut sub_el = el()
+            .size(12.0, cfg.row_h)
+            .center()
+            .child(icon(&MacIcon::CHEVRON_RIGHT, cfg.menu_font_pt).color(fg_ink))
+            .a11y_hidden();
+        if with_keys {
+            sub_el = sub_el.key(format!("mac-menu-item-submenu-{}", cfg.safe_key));
+        }
+        cells.push(sub_el);
+    }
+    cells
+}
+
 struct MenuItemVisualColors {
     static_fill: Color,
+    key_highlight_fill: Color,
     neutral_hover_fill: Color,
     press_fill: Color,
     ink: Color,
     shortcut_ink: Color,
+    active_ink: Color,
+    active_shortcut_ink: Color,
 }
 
 fn resolve_menu_item_colors(
@@ -393,12 +496,13 @@ fn resolve_menu_item_colors(
     let palette = theme.palette();
 
     // Dual hover states (`T3-P0-09`):
-    // - `Hover` (neutral parent / pointer hover): translucent neutral pill + primary text.
-    // - `Hover + Key` (`483:7525`): solid `#0069F9` blue + crisp `#FFFFFF` foreground.
-    let key_highlight_fill = if theme.high_contrast {
-        theme.accent_color()
-    } else {
+    // - `Hover` (`submenu_open` parent): translucent neutral pill + primary text.
+    // - `Hover + Key` / live pointer hover (`483:7525`): solid system `MacAccent`
+    //   (`#0069F9` for default Blue) + crisp inverted foreground (dark charcoal on Yellow).
+    let key_highlight_fill = if theme.accent == MacAccent::Blue && !theme.high_contrast {
         srgb_hex(MENU_HOVER_KEY_BLUE_HEX, 1.0)
+    } else {
+        theme.accent_color()
     };
     let neutral_hover_fill = if theme.high_contrast {
         theme.accent_color()
@@ -433,16 +537,23 @@ fn resolve_menu_item_colors(
         None => Color::TRANSPARENT,
     };
 
-    let inverted_on_blue = is_hover_key || (theme.high_contrast && is_neutral_hover);
+    let active_ink = if theme.accent == MacAccent::Yellow {
+        srgb_rgba(20, 20, 22, 0.96)
+    } else {
+        Color::WHITE
+    };
+    let active_shortcut_ink = if theme.accent == MacAccent::Yellow {
+        srgb_rgba(20, 20, 22, 0.72)
+    } else {
+        Color::WHITE.alpha(0.92)
+    };
+
+    let inverted_on_accent = is_hover_key || (theme.high_contrast && is_neutral_hover);
     let red_ink = MacAccent::Red.color(theme.dark, theme.high_contrast);
     let ink = if !enabled {
         palette.label_tertiary
-    } else if inverted_on_blue {
-        if theme.high_contrast && theme.accent == MacAccent::Yellow {
-            srgb_rgba(20, 20, 22, 0.96)
-        } else {
-            Color::WHITE
-        }
+    } else if inverted_on_accent {
+        active_ink
     } else if eff_destructive {
         red_ink
     } else {
@@ -451,18 +562,21 @@ fn resolve_menu_item_colors(
 
     let shortcut_ink = if !enabled {
         palette.label_tertiary
-    } else if inverted_on_blue {
-        Color::WHITE
+    } else if inverted_on_accent {
+        active_shortcut_ink
     } else {
         palette.label_secondary
     };
 
     MenuItemVisualColors {
         static_fill,
+        key_highlight_fill,
         neutral_hover_fill,
         press_fill,
         ink,
         shortcut_ink,
+        active_ink,
+        active_shortcut_ink,
     }
 }
 
@@ -472,6 +586,7 @@ fn build_menu_check_slot(
     mixed: bool,
     checked: bool,
     ink: Color,
+    with_key: bool,
 ) -> El {
     let check_glyph = if mixed {
         Some(icon(&MacIcon::MINUS, 9.0).color(ink))
@@ -480,11 +595,15 @@ fn build_menu_check_slot(
     } else {
         None
     };
-    el().key(format!("mac-menu-item-check-{safe_key}"))
+    let mut slot = el()
         .size(MENU_CHECK_COLUMN_W_DIP, row_h)
         .center()
         .children(check_glyph)
-        .a11y_hidden()
+        .a11y_hidden();
+    if with_key {
+        slot = slot.key(format!("mac-menu-item-check-{safe_key}"));
+    }
+    slot
 }
 
 fn build_shortcut_keycap_grid(
@@ -492,15 +611,18 @@ fn build_shortcut_keycap_grid(
     sc: &str,
     menu_font_pt: f32,
     shortcut_ink: Color,
+    with_key: bool,
 ) -> El {
     // Official `_Shortcuts` (`483:7601`, `T3-P1-14`): fixed `12×16` per-keycap grid (`gap=1.0`),
     // `Menu/Font Size` (`10/11/13pt`) `SF Pro Medium (510)`.
     let sc_style = TextStyle::new(menu_font_pt, FONT_WEIGHT_MEDIUM);
     let mut keycap_grid = row()
-        .key(format!("mac-menu-item-shortcut-{safe_key}"))
         .gap(MENU_SHORTCUT_CELL_GAP_DIP)
         .center_y()
         .a11y_hidden();
+    if with_key {
+        keycap_grid = keycap_grid.key(format!("mac-menu-item-shortcut-{safe_key}"));
+    }
     for ch in sc.chars() {
         keycap_grid = keycap_grid.child(
             el().size(MENU_SHORTCUT_CELL_W_DIP, MENU_SHORTCUT_CELL_H_DIP)

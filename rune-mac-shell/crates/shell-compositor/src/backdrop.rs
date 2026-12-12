@@ -99,23 +99,35 @@ impl BackdropRegion {
         } else {
             1.0
         };
-        let x = if self.x.is_finite() {
+        let raw_x = if self.x.is_finite() {
             self.x * scale
         } else {
             0.0
         };
-        let y = if self.y.is_finite() {
+        let raw_y = if self.y.is_finite() {
             self.y * scale
         } else {
             0.0
         };
-        let width = if self.width.is_finite() {
+        let raw_w = if self.width.is_finite() {
             (self.width * scale).max(0.0)
         } else {
             0.0
         };
-        let height = if self.height.is_finite() {
+        let raw_h = if self.height.is_finite() {
             (self.height * scale).max(0.0)
+        } else {
+            0.0
+        };
+        let x = raw_x.round();
+        let y = raw_y.round();
+        let width = if raw_w > 0.0 {
+            ((raw_x + raw_w).round() - x).max(0.0)
+        } else {
+            0.0
+        };
+        let height = if raw_h > 0.0 {
+            ((raw_y + raw_h).round() - y).max(0.0)
         } else {
             0.0
         };

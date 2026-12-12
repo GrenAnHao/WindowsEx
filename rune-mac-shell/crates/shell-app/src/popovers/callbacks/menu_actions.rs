@@ -531,10 +531,20 @@ pub(super) fn dispatch_menu_action(
         && let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime)
         && let Ok(mut ctrl) = ctrl_arc.lock()
     {
+        let eff_mon_id = trigger_monitor_id.or_else(|| {
+            trigger_monitor.and_then(|m| {
+                let cx = m.origin_phys.0 + m.size_phys.0 / 2;
+                let cy = m.origin_phys.1 + m.size_phys.1 / 2;
+                runtime
+                    .current_monitor_topology()
+                    .monitor_at_point(cx, cy)
+                    .map(|d| d.hmonitor)
+            })
+        });
         let handled = if action_id.starts_with("widgets:") {
-            ctrl.handle_widgets_menu_action(action_id, runtime, popovers)
+            ctrl.handle_widgets_menu_action_on_monitor(action_id, eff_mon_id, runtime, popovers)
         } else {
-            ctrl.handle_card_menu_action(action_id, runtime, popovers)
+            ctrl.handle_card_menu_action_on_monitor(action_id, eff_mon_id, runtime, popovers)
         };
         if handled {
             return;

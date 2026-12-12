@@ -57,7 +57,7 @@ use extract::{
 #[allow(unused_imports)]
 use normalize::{
     NORMALIZE_OPAQUE_ALPHA_THRESHOLD, NORMALIZE_SMALL_GLYPH_MAX_PX, NORMALIZE_SQUIRCLE_BOX_PX,
-    PixelBBox, collapse_nearest_upscale, find_opaque_bbox,
+    PixelBBox, collapse_nearest_upscale, find_opaque_bbox, shell_item_bgra_to_premultiplied_rgba,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

@@ -42,6 +42,25 @@ pub(super) fn switch_clicked_overhang_outside(metrics: SwitchSizeMetrics) -> f32
     }
 }
 
+/// Computes the in-track solid knob geometry `[x, y, w, h]` used under `reduce_transparency`
+/// (where a `1.55x` opaque white lens droplet would completely cover the `24pt` switch track and
+/// hide its On/Off state): gently stretches the solid thumb horizontally by `~16%` inside the track.
+#[inline]
+pub(super) fn rt_switch_knob_rect_at(
+    metrics: SwitchSizeMetrics,
+    t: f32,
+    presence: f32,
+) -> [f32; 4] {
+    let p = presence.clamp(0.0, 1.0);
+    let inset = (metrics.track_height - metrics.knob_height) * 0.5;
+    let max_inner_w = (metrics.track_width - inset * 2.0 - 4.0).max(metrics.knob_width);
+    let w = (metrics.knob_width * (1.0 + 0.16 * p)).min(max_inner_w);
+    let off_x = inset;
+    let on_x = metrics.track_width - inset - w;
+    let x = off_x + (on_x - off_x) * t;
+    [x, inset, w, metrics.knob_height]
+}
+
 /// Interpolates the switch knob `[x, y, w, h]` continuously across normalized track position
 /// `t` (allowing rubber-band overshoot outside `[0, 1]`), `presence` (`0.0` rest -> `1.0` clicked
 /// `MagnifyLens`), and area-preserving velocity stretch `(scale_x, scale_y)`.
@@ -289,6 +308,7 @@ pub(super) struct SwitchDragEnv {
     pub(super) initial_on: bool,
     pub(super) colors: SwitchTrackColors,
     pub(super) reduce_motion: bool,
+    pub(super) reduce_transparency: bool,
     pub(super) velocity_stretch: f32,
     pub(super) lens_expand_scale: f32,
     pub(super) rubber_limit: f32,
@@ -306,6 +326,42 @@ pub(super) fn scaled_switch_lens_rect(rect: [f32; 4], expand_scale: f32) -> [f32
     let w = rect[2] * mul;
     let h = rect[3] * mul;
     [cx - w * 0.5, cy - h * 0.5, w, h]
+}
+
+fn apply_switch_down_state(tracker: &SwitchLiveTracker, env: &SwitchDragEnv, pre_t: f32) {
+    let clicked_rect = expand_switch_lens_rect(scaled_switch_lens_rect(
+        switch_knob_rect_at(env.metrics, pre_t, 1.0, 1.0, 1.0),
+        env.lens_expand_scale,
+    ));
+    let active_fill = lerp_color(
+        env.colors.off_pressed,
+        env.colors.on_pressed,
+        pre_t.clamp(0.0, 1.0),
+    );
+    if env.reduce_transparency {
+        let rt_pressed = rt_switch_knob_rect_at(env.metrics, pre_t, 1.0);
+        if env.reduce_motion {
+            tracker.idle_rect.snap(rt_pressed);
+            tracker.idle_opacity.snap(1.0);
+            tracker.lens_opacity.snap(0.0);
+            tracker.track_fill.snap(active_fill);
+        } else {
+            tracker.idle_rect.set(rt_pressed);
+            tracker.idle_opacity.set(1.0);
+            tracker.lens_opacity.set(0.0);
+            tracker.track_fill.set(active_fill);
+        }
+    } else if env.reduce_motion {
+        tracker.lens_rect.snap(clicked_rect);
+        tracker.idle_opacity.snap(0.0);
+        tracker.lens_opacity.snap(1.0);
+        tracker.track_fill.snap(active_fill);
+    } else {
+        tracker.lens_rect.set(clicked_rect);
+        tracker.idle_opacity.set(0.0);
+        tracker.lens_opacity.set(1.0);
+        tracker.track_fill.set(active_fill);
+    }
 }
 
 pub(super) fn step_switch_drag_live(
@@ -330,27 +386,7 @@ pub(super) fn step_switch_drag_live(
         Phase::Down => {
             tracker.dragging_active.store(true, Ordering::Relaxed);
             inter.pointer_down([logical_x, d.y], travel, env.initial_on, env.reduce_motion);
-            let pre_t = inter.position.target();
-            let clicked_rect = expand_switch_lens_rect(scaled_switch_lens_rect(
-                switch_knob_rect_at(env.metrics, pre_t, 1.0, 1.0, 1.0),
-                env.lens_expand_scale,
-            ));
-            let active_fill = lerp_color(
-                env.colors.off_pressed,
-                env.colors.on_pressed,
-                pre_t.clamp(0.0, 1.0),
-            );
-            if env.reduce_motion {
-                tracker.lens_rect.snap(clicked_rect);
-                tracker.idle_opacity.snap(0.0);
-                tracker.lens_opacity.snap(1.0);
-                tracker.track_fill.snap(active_fill);
-            } else {
-                tracker.lens_rect.set(clicked_rect);
-                tracker.idle_opacity.set(0.0);
-                tracker.lens_opacity.set(1.0);
-                tracker.track_fill.set(active_fill);
-            }
+            apply_switch_down_state(tracker, &env, inter.position.target());
             tx.live_only();
             None
         }
@@ -383,7 +419,11 @@ pub(super) fn step_switch_drag_live(
                 switch_knob_rect_at(env.metrics, t, 1.0, sx, sy),
                 env.lens_expand_scale,
             ));
-            let rest_rect = switch_knob_rect_at(env.metrics, t, 0.0, 1.0, 1.0);
+            let rest_rect = if env.reduce_transparency {
+                rt_switch_knob_rect_at(env.metrics, t, if engaged { 1.0 } else { 0.0 })
+            } else {
+                switch_knob_rect_at(env.metrics, t, 0.0, 1.0, 1.0)
+            };
             let fill = if engaged {
                 lerp_color(
                     env.colors.off_pressed,
@@ -406,7 +446,10 @@ pub(super) fn step_switch_drag_live(
                 tracker.idle_rect.set(rest_rect);
                 tracker.track_fill.set(fill);
             }
-            if engaged {
+            if env.reduce_transparency {
+                tracker.idle_opacity.set(1.0);
+                tracker.lens_opacity.set(0.0);
+            } else if engaged {
                 tracker.idle_opacity.set(0.0);
                 tracker.lens_opacity.set(1.0);
             } else {

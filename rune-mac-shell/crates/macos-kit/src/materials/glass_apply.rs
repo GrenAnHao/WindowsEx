@@ -177,22 +177,22 @@ pub fn apply_liquid_glass_for_component(
             // Tier 2 Popover density locked at 100% Frame-0 blur & tint while honoring live lab tuning.
             let tint_a = tuning.optical.tint_alpha.clamp(0.0, 1.0);
             let tint_srgb = if theme.dark {
-                [30.0 / 255.0, 30.0 / 255.0, 36.0 / 255.0, tint_a * p]
+                [30.0 / 255.0, 30.0 / 255.0, 36.0 / 255.0, tint_a.min(0.76) * p]
             } else {
-                [246.0 / 255.0, 246.0 / 255.0, 249.0 / 255.0, tint_a.max(0.84) * p]
+                [246.0 / 255.0, 246.0 / 255.0, 249.0 / 255.0, tint_a.clamp(0.68, 0.78) * p]
             };
             phys.tint_alpha = 0.0;
             spec.base_fills = if theme.dark {
                 [
-                    ([1.0, 0.0, 0.0, 0.25 * p], macos_optical::FigmaBlendMode::Saturation),
+                    ([0.15, 0.15, 0.18, 0.36 * p], macos_optical::FigmaBlendMode::Luminosity),
                     (tint_srgb, macos_optical::FigmaBlendMode::Normal),
-                    ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
+                    ([1.0, 1.0, 1.0, 0.03 * p], macos_optical::FigmaBlendMode::Screen),
                 ]
             } else {
                 [
+                    ([0.92, 0.93, 0.95, 0.34 * p], macos_optical::FigmaBlendMode::Luminosity),
                     (tint_srgb, macos_optical::FigmaBlendMode::Normal),
-                    ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
-                    ([0.0; 4], macos_optical::FigmaBlendMode::Normal),
+                    ([1.0, 1.0, 1.0, 0.08 * p], macos_optical::FigmaBlendMode::Lighten),
                 ]
             };
             spec.frost_radius = blur_radius_pt;
@@ -374,11 +374,16 @@ pub fn apply_magnify_lens_for_component(
         ));
         spec.base_fills = [([0.0; 4], macos_optical::FigmaBlendMode::Normal); 3];
     }
-    if !hollow_shadow {
+    if !hollow_shadow || (!theme.reduce_transparency && p < 0.12) {
         spec.hollow_shadow = None;
+    } else if !theme.reduce_transparency
+        && p < 0.9999
+        && let Some((off_y, rad)) = spec.hollow_shadow
+    {
+        spec.hollow_shadow = Some((off_y * p, rad * p));
     }
     let node = node.liquid_glass(spec);
-    if p < 0.9999 {
+    if theme.reduce_transparency && p < 0.9999 {
         node.opacity(p)
     } else {
         node

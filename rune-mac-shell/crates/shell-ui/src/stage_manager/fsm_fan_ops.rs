@@ -47,6 +47,9 @@ impl StageManagerEngine {
                 {
                     g.windows.push(h);
                 }
+                if let Some(rec) = self.windows.get_mut(&h) {
+                    rec.origin_stage_id = None;
+                }
                 touched_groups.push(orig_sid);
                 primary_dest = Some(orig_sid);
             } else {
@@ -60,10 +63,7 @@ impl StageManagerEngine {
 
         if !remaining_new_group.is_empty() {
             let new_sid = self.alloc_stage_id();
-            let ws = self
-                .workspaces
-                .get_mut(monitor)
-                .expect("monitor workspace exists");
+            let ws = self.workspaces.get_mut(monitor)?;
             ws.groups.insert(
                 new_sid,
                 StageGroup {
@@ -80,7 +80,7 @@ impl StageManagerEngine {
             }
             for &h in &remaining_new_group {
                 if let Some(rec) = self.windows.get_mut(&h) {
-                    rec.origin_stage_id = Some(new_sid);
+                    rec.origin_stage_id = None;
                 }
             }
             self.refresh_group_app_keys(monitor, new_sid);
@@ -309,7 +309,9 @@ impl StageManagerEngine {
             Some(aid) => aid,
             None => {
                 let new_sid = self.alloc_stage_id();
-                let ws_mut = self.workspaces.get_mut(monitor).expect("ws");
+                let Some(ws_mut) = self.workspaces.get_mut(monitor) else {
+                    return Vec::new();
+                };
                 ws_mut.groups.insert(
                     new_sid,
                     StageGroup {
@@ -322,7 +324,9 @@ impl StageManagerEngine {
                 new_sid
             }
         };
-        let ws = self.workspaces.get_mut(monitor).expect("ws");
+        let Some(ws) = self.workspaces.get_mut(monitor) else {
+            return Vec::new();
+        };
         ws.transition_in_progress = true;
         if let Some(g) = ws.groups.get_mut(&active_sid) {
             if !g.contains_hwnd(target_hwnd) {
@@ -373,13 +377,12 @@ impl StageManagerEngine {
                 .get(&src_sid)
                 .map(|g| g.windows.clone())
                 .unwrap_or_default();
-            for wid in moved {
-                if let Some(rec) = self.windows.get_mut(&wid) {
-                    rec.origin_stage_id = Some(dst_sid);
-                }
-            }
+            self.clear_origin_stage_ids(&moved);
             return self.merge_sidebar_slots(monitor, src_slot, dst_slot);
         };
+        if !ws.groups.get(&src_sid).is_some_and(|g| g.contains_hwnd(h)) {
+            return Vec::new();
+        }
         if let Some(ws_mut) = self.workspaces.get_mut(monitor) {
             if let Some(src_g) = ws_mut.groups.get_mut(&src_sid) {
                 src_g.windows.retain(|&w| w != h);
@@ -392,7 +395,7 @@ impl StageManagerEngine {
             ws_mut.remove_empty_group(src_sid);
         }
         if let Some(rec) = self.windows.get_mut(&h) {
-            rec.origin_stage_id = Some(dst_sid);
+            rec.origin_stage_id = None;
         }
         self.enforce_disjoint_stage_invariant(monitor);
         Vec::new()
@@ -409,20 +412,25 @@ impl StageManagerEngine {
         if !self.config.enabled {
             return;
         }
-        let Some((src_sid, insert_lru_idx, src_len)) = self.workspaces.get(monitor).and_then(|ws| {
-            let vis = ws.visible_sidebar_ids();
-            let sid = *vis.get(src_slot)?;
-            let len = ws.groups.get(&sid)?.windows.len();
-            let max_off = ws
-                .sidebar_lru
-                .len()
-                .saturating_sub(STAGE_SIDEBAR_MAX_VISIBLE_GROUPS);
-            let off = ws.scroll_offset.min(max_off);
-            let idx = (off + gap_insert_vis_idx).min(ws.sidebar_lru.len());
-            Some((sid, idx, len))
-        }) else {
+        let Some((src_sid, insert_lru_idx, src_len, contains)) =
+            self.workspaces.get(monitor).and_then(|ws| {
+                let vis = ws.visible_sidebar_ids();
+                let sid = *vis.get(src_slot)?;
+                let g = ws.groups.get(&sid)?;
+                let max_off = ws
+                    .sidebar_lru
+                    .len()
+                    .saturating_sub(STAGE_SIDEBAR_MAX_VISIBLE_GROUPS);
+                let off = ws.scroll_offset.min(max_off);
+                let idx = (off + gap_insert_vis_idx).min(ws.sidebar_lru.len());
+                Some((sid, idx, g.windows.len(), g.contains_hwnd(single_hwnd)))
+            })
+        else {
             return;
         };
+        if !contains {
+            return;
+        }
         if src_len <= 1 {
             self.reorder_sidebar_slot_to_gap(monitor, src_slot, gap_insert_vis_idx);
             return;
@@ -432,7 +440,7 @@ impl StageManagerEngine {
             .windows
             .get_mut(&single_hwnd)
             .map(|r| {
-                r.origin_stage_id = Some(new_sid);
+                r.origin_stage_id = None;
                 r.app_key.clone()
             })
             .unwrap_or_default();
@@ -508,12 +516,15 @@ impl StageManagerEngine {
         };
         let src_sid_and_len = self.workspaces.get(monitor).and_then(|ws| {
             let sid = *ws.visible_sidebar_ids().get(src_slot)?;
-            let len = ws.groups.get(&sid)?.windows.len();
-            Some((sid, len))
+            let g = ws.groups.get(&sid)?;
+            Some((sid, g.windows.len(), g.contains_hwnd(single_h)))
         });
-        let Some((src_sid, len)) = src_sid_and_len else {
+        let Some((src_sid, len, contains)) = src_sid_and_len else {
             return Vec::new();
         };
+        if !contains {
+            return Vec::new();
+        }
         if len <= 1 {
             return self.drag_sidebar_slot_out(monitor, src_slot, 999.0);
         }
@@ -524,5 +535,100 @@ impl StageManagerEngine {
         }
         self.refresh_group_app_keys(monitor, src_sid);
         self.extract_single_merge_into_active(monitor, src_slot, single_h)
+    }
+
+    /// Promotes windows belonging to `app_key` inside `active_stage` to frontmost Z-order when
+    /// already present on stage (e.g. Dock click on a companion app inside a mixed active group).
+    pub(super) fn promote_active_stage_app_frontmost(
+        &mut self,
+        monitor: &str,
+        app_key: &str,
+    ) -> Option<Vec<StageEffect>> {
+        let active_sid = self.workspaces.get(monitor)?.active_stage?;
+        let matched: Vec<isize> = {
+            let g = self.workspaces.get(monitor)?.groups.get(&active_sid)?;
+            if !g.app_keys.iter().any(|k| k == app_key) {
+                return None;
+            }
+            g.windows
+                .iter()
+                .copied()
+                .filter(|h| self.windows.get(h).is_some_and(|r| r.app_key == app_key))
+                .collect()
+        };
+        if matched.is_empty() {
+            return None;
+        }
+        let all_ordered = {
+            let ws = self.workspaces.get_mut(monitor)?;
+            let g = ws.groups.get_mut(&active_sid)?;
+            g.windows.retain(|h| !matched.contains(h));
+            g.windows.extend_from_slice(&matched);
+            g.windows.clone()
+        };
+        let focus = matched.last().copied();
+        let expanded = self.expand_with_popups(&all_ordered);
+        Some(vec![
+            StageEffect::MarkSelfMutation(expanded.clone()),
+            StageEffect::ShowWindowGroup {
+                monitor: monitor.to_string(),
+                hwnds: expanded,
+                focus_hwnd: focus,
+            },
+        ])
+    }
+
+    /// Coalesces distinct background sidebar groups sharing an `app_key` when "All at Once"
+    /// (`group_same_app_windows_together`) is toggled back on, keeping newer windows in front.
+    pub(super) fn coalesce_same_app_sidebar_groups(&mut self, monitor: &str) {
+        let lru_order: Vec<StageId> = match self.workspaces.get(monitor) {
+            Some(ws) => ws.sidebar_lru.iter().copied().collect(),
+            None => return,
+        };
+        let mut kept: Vec<StageId> = Vec::with_capacity(lru_order.len());
+        let mut absorbed_hwnds: Vec<isize> = Vec::new();
+        for sid in lru_order {
+            let keys: Vec<String> = self
+                .workspaces
+                .get(monitor)
+                .and_then(|ws| ws.groups.get(&sid))
+                .map(|g| g.app_keys.clone())
+                .unwrap_or_default();
+            let target_earlier = kept.iter().copied().find(|earlier_id| {
+                self.workspaces
+                    .get(monitor)
+                    .and_then(|ws| ws.groups.get(earlier_id))
+                    .is_some_and(|eg| {
+                        keys.iter()
+                            .any(|k| !k.is_empty() && eg.app_keys.contains(k))
+                    })
+            });
+            if let Some(dst_sid) = target_earlier {
+                if let Some(ws) = self.workspaces.get_mut(monitor)
+                    && let Some(src_g) = ws.groups.remove(&sid)
+                {
+                    ws.sidebar_lru.retain(|&id| id != sid);
+                    absorbed_hwnds.extend_from_slice(&src_g.windows);
+                    if let Some(dst_g) = ws.groups.get_mut(&dst_sid) {
+                        let mut older_first = Vec::with_capacity(
+                            src_g.windows.len() + dst_g.windows.len(),
+                        );
+                        for h in src_g.windows {
+                            if !dst_g.contains_hwnd(h) {
+                                older_first.push(h);
+                            }
+                        }
+                        older_first.extend_from_slice(&dst_g.windows);
+                        dst_g.windows = older_first;
+                    }
+                }
+            } else {
+                kept.push(sid);
+            }
+        }
+        if !absorbed_hwnds.is_empty() {
+            self.clear_origin_stage_ids(&absorbed_hwnds);
+            self.enforce_disjoint_stage_invariant(monitor);
+        }
     }
 }

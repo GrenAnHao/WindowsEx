@@ -129,7 +129,7 @@ pub fn classify_window_eligibility(input: &WindowFilterInput) -> WindowEligibili
     if input.has_tasklist_deleted_prop {
         return WindowEligibility::Excluded("tasklist_deleted_prop");
     }
-    if input.is_fullscreen_transparent_mask {
+    if input.is_fullscreen_transparent_mask && !input.is_stage_cloaked {
         return WindowEligibility::Excluded("fullscreen_transparent_mask");
     }
     if input.is_iconic && !input.is_stage_cloaked {

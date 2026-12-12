@@ -28,9 +28,12 @@ pub(super) fn render_calendar_grid(
     in_row: bool,
     locale: UiLocale,
 ) -> El {
-    let is_vibrant = palette.mode == WidgetRenderMode::Vibrant;
+    let is_monochrome = matches!(
+        palette.mode,
+        WidgetRenderMode::Vibrant | WidgetRenderMode::Clear
+    );
     let (today_circle, today_text, weekend_fg, sun_hdr_fg, day_fg) =
-        widget_calendar_colors(dark, palette.dark_text_polarity, is_vibrant);
+        widget_calendar_colors(dark, palette.dark_text_polarity, is_monochrome);
     let weekday_headers = if locale.is_chinese() {
         WEEKDAY_HEADERS_ZH
     } else {
@@ -133,10 +136,20 @@ pub(super) fn render_temp_range_bar(
     palette: &ResolvedWidgetPalette,
     dark: bool,
 ) -> El {
-    let is_vibrant = palette.mode == WidgetRenderMode::Vibrant;
-    let (track_bg, cool, mid, warm, dot_col) = widget_temp_bar_colors(is_vibrant, dark);
-    let lo = low_01.clamp(0.0, 0.96);
-    let hi = high_01.clamp((lo + 0.04).min(1.0), 1.0);
+    let is_monochrome = matches!(
+        palette.mode,
+        WidgetRenderMode::Vibrant | WidgetRenderMode::Clear
+    );
+    let (track_bg, cool, mid, warm, dot_col) = widget_temp_bar_colors(is_monochrome, dark);
+    let safe_low = if low_01.is_finite() { low_01 } else { 0.25 };
+    let lo = safe_low.clamp(0.0, 0.96);
+    let hi_floor = (lo + 0.04).min(1.0);
+    let safe_high = if high_01.is_finite() {
+        high_01
+    } else {
+        0.75_f32.max(hi_floor)
+    };
+    let hi = safe_high.clamp(hi_floor, 1.0);
 
     let vb_w = 100.0_f32;
     let vb_h = 8.0_f32;
@@ -169,7 +182,7 @@ pub(super) fn render_temp_range_bar(
         shape = shape.line([sx0, y], [sx1, y], 4.5, LineCap::Round, seg_col);
     }
 
-    if let Some(cur) = current_01 {
+    if let Some(cur) = current_01.filter(|v| v.is_finite()) {
         let cx = x_pad + cur.clamp(lo, hi) * span_w;
         let pts = dot_circle_pts(cx, y, 2.8, 12);
         shape = shape.fill(pts, dot_col);
@@ -179,7 +192,11 @@ pub(super) fn render_temp_range_bar(
 }
 
 fn lerp_temp_color(a: Color, b: Color, t: f32) -> Color {
-    let f = t.clamp(0.0, 1.0);
+    let f = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     Color {
         r: a.r + (b.r - a.r) * f,
         g: a.g + (b.g - a.g) * f,

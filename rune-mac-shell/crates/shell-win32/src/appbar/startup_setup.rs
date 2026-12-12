@@ -175,14 +175,72 @@ fn claim_topology_epoch_and_prune_stale(
     true
 }
 
+fn query_live_d3d_fullscreen_monitor() -> (bool, isize) {
+    let live_d3d_fs_active = unsafe { SHQueryUserNotificationState() }
+        .map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+        .unwrap_or(false);
+    let live_fg_hmon = if live_d3d_fs_active {
+        let fg = unsafe { GetForegroundWindow() };
+        if !fg.is_invalid() {
+            unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) }.0 as isize
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    (live_d3d_fs_active, live_fg_hmon)
+}
+
+fn snap_menubar_hwnd_to_monitor_origin(hwnd: HWND, raw_hwnd: isize, hmonitor: isize, mon_rect: RECT) {
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return;
+    }
+    let mut mb_rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut mb_rc) }.is_ok()
+        && ((mb_rc.left - mon_rect.left).abs() > 1 || (mb_rc.top - mon_rect.top).abs() > 1)
+    {
+        crate::logger::log_warn(format!(
+            "menubar HWND 0x{raw_hwnd:x} origin=({},{}) drifted from monitor 0x{:x} origin=({},{}); snapping without .max(0)",
+            mb_rc.left, mb_rc.top, hmonitor, mon_rect.left, mon_rect.top
+        ));
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                mon_rect.left,
+                mon_rect.top,
+                0,
+                0,
+                SWP_NOSIZE
+                    | SWP_NOZORDER
+                    | SWP_NOACTIVATE
+                    | SWP_NOSENDCHANGING
+                    | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+}
+
 fn register_per_monitor_appbar_entries(
     ctx: &SetupEpochContext<'_>,
     pre_setup: &PreSetupMonitors,
+    startup_snap: &PreExistingStartupSnapshot,
     report: &mut SetupMonitorWorkAreasReport,
 ) -> bool {
+    let (live_d3d_fs_active, live_fg_hmon) = query_live_d3d_fullscreen_monitor();
     for mon in ctx.topology.monitors() {
         if is_workarea_setup_aborted(ctx.topology_epoch, ctx.hide_native_taskbars, ctx.stop_flag) {
             return false;
+        }
+        let skip_for_fs = startup_snap
+            .pre_setup_true_fullscreen_monitors
+            .contains(&mon.hmonitor)
+            || (live_d3d_fs_active && mon.hmonitor == live_fg_hmon)
+            || (!startup_snap.monitors_with_candidates.contains(&mon.hmonitor)
+                && is_appbar_monitor_fullscreen(mon.hmonitor));
+        if skip_for_fs {
+            continue;
         }
         let (l, t, r, b) = mon.metrics.monitor_rect_px();
         let mon_rect = RECT {
@@ -229,32 +287,7 @@ fn register_per_monitor_appbar_entries(
         }
 
         // Verify independent MenuBar HWND sits at exact `(mon.left, mon.top)` (never `.max(0)`!).
-        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            let mut mb_rc = RECT::default();
-            if unsafe { GetWindowRect(hwnd, &mut mb_rc) }.is_ok()
-                && ((mb_rc.left - mon_rect.left).abs() > 1 || (mb_rc.top - mon_rect.top).abs() > 1)
-            {
-                crate::logger::log_warn(format!(
-                    "menubar HWND 0x{raw_hwnd:x} origin=({},{}) drifted from monitor 0x{:x} origin=({},{}); snapping without .max(0)",
-                    mb_rc.left, mb_rc.top, mon.hmonitor, mon_rect.left, mon_rect.top
-                ));
-                unsafe {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        mon_rect.left,
-                        mon_rect.top,
-                        0,
-                        0,
-                        SWP_NOSIZE
-                            | SWP_NOZORDER
-                            | SWP_NOACTIVATE
-                            | SWP_NOSENDCHANGING
-                            | SWP_ASYNCWINDOWPOS,
-                    );
-                }
-            }
-        }
+        snap_menubar_hwnd_to_monitor_origin(hwnd, raw_hwnd, mon.hmonitor, mon_rect);
 
         let already_registered = {
             let reg = menubar_appbar_registry()
@@ -646,7 +679,7 @@ pub fn setup_monitor_workareas_once(
     // `SPI_SETWORKAREA` window so self-echoed `ABN_POSCHANGED` messages arriving on the UI thread
     // before the 120 ms interior-seam fallback never consume the `<= 1` per-epoch retry budget.
     let _setup_abn_guard = AbnReentrancyGuard::try_enter();
-    if !register_per_monitor_appbar_entries(&ctx, &pre_setup, &mut report)
+    if !register_per_monitor_appbar_entries(&ctx, &pre_setup, &startup_snap, &mut report)
         || !wait_for_interior_seam_settle(&ctx)
         || !apply_interior_seam_spi_fallback(&ctx, &pre_setup, &startup_snap, &mut report)
     {

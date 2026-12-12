@@ -117,8 +117,7 @@ fn skeleton_placeholder(size) {
             ui::skeleton("sk_2", None, 14.0, 7.0),
         ]);
     }
-    let pad = if size == "large" { 16.0 } else { 14.0 };
-    ui::col("sk_root", 8.0, pad, "start", [
+    ui::col("sk_root", 8.0, 14.0, "start", [
         ui::skeleton("sk_top", Some(72.0), 14.0, 7.0),
         ui::skeleton("sk_val", Some(82.0), 32.0, 10.0),
         ui::spacer("sk_sp", 0.0),
@@ -169,7 +168,13 @@ pub fn render(ctx) {
     let unit_suffix = if use_f { "°F" } else { "°C" };
     let cond = `${wx.cond_label}`;
     let w_icon = `${wx.icon_symbol}`;
-    let sky_bg = ui::gradient(wx.sky_from, wx.sky_to, 155.0);
+    let sky_bg = if ctx.reduce_transparency {
+        ui::gradient([30, 38, 52], [22, 28, 38], 155.0)
+    } else if !wx.is_day {
+        ui::gradient([22, 29, 46], [13, 18, 30], 155.0)
+    } else {
+        ui::gradient(wx.sky_from, wx.sky_to, 155.0)
+    };
     let hl_txt = if ctx.locale == "en-US" {
         `H:${high}°  L:${low}°`
     } else {
@@ -345,7 +350,7 @@ pub fn render(ctx) {
             sky_bg,
             600,
             0.92,
-            ui::col("lg", 8.0, 16.0, "stretch", children),
+            ui::col("lg", 8.0, 14.0, "stretch", children),
         );
     }
 

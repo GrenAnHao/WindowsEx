@@ -56,6 +56,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
                 SpotlightTriggerAction::Close
             }
             SpotlightTriggerAction::OpenOn(_) => {
+                runtime.close_apps_launcher();
                 if let Ok(mut pop) = popovers.lock() {
                     pop.close(runtime);
                 }
@@ -177,6 +178,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         runtime: &Arc<ShellRuntime>,
         popovers: &Arc<Mutex<PopoverController>>,
     ) {
+        runtime.close_apps_launcher();
         if let Ok(mut pop) = popovers.lock() {
             pop.close(runtime);
         }
@@ -255,6 +257,9 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         let shadow_margin = self.shadow_margin_dip();
         self.reduce_transparency = active_rt;
         state.set_locale(runtime.locale());
+        if !runtime.is_headless {
+            state.dark = runtime.effective_dark_theme();
+        }
         state.set_shadow_margin_dip(shadow_margin);
         state.set_motion_config(active_cfg);
         state.set_reduce_motion(active_rm);
@@ -282,6 +287,9 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         self.reduce_transparency = active_rt;
 
         state.set_locale(runtime.locale());
+        if !runtime.is_headless {
+            state.dark = runtime.effective_dark_theme();
+        }
         state.set_shadow_margin_dip(shadow_margin);
         state.set_motion_config(active_cfg);
         state.set_reduce_motion(active_rm);
@@ -313,9 +321,14 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         let active_rt = runtime.effective_reduce_transparency();
         let shadow_margin = self.shadow_margin_dip();
         self.reduce_transparency = active_rt;
+        let is_headless = runtime.is_headless;
+        let dark = runtime.effective_dark_theme();
         let calc_for_ui = calc.clone();
         runtime.spotlight_handle.update(move |state, _| {
             state.set_locale(locale);
+            if !is_headless {
+                state.dark = dark;
+            }
             state.set_shadow_margin_dip(shadow_margin);
             state.set_motion_config(active_cfg);
             state.set_reduce_motion(active_rm);
@@ -341,8 +354,13 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         let active_rt = runtime.effective_reduce_transparency();
         let shadow_margin = self.shadow_margin_dip();
         self.reduce_transparency = active_rt;
+        let is_headless = runtime.is_headless;
+        let dark = runtime.effective_dark_theme();
         runtime.spotlight_handle.update(move |state, _| {
             state.set_locale(locale);
+            if !is_headless {
+                state.dark = dark;
+            }
             state.set_shadow_margin_dip(shadow_margin);
             state.set_motion_config(active_cfg);
             state.set_reduce_motion(active_rm);
@@ -405,6 +423,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
                 if self.hwnd == 0 && !self.release_on_close {
                     return;
                 }
+                runtime.close_apps_launcher();
                 if let Ok(mut pop) = popovers.lock() {
                     pop.close(runtime);
                 }
@@ -441,6 +460,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         if self.hwnd == 0 && !self.release_on_close {
             return;
         }
+        runtime.close_apps_launcher();
         if let Ok(mut pop) = popovers.lock() {
             pop.close(runtime);
         }
@@ -465,6 +485,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         if self.hwnd == 0 && !self.release_on_close {
             return;
         }
+        runtime.close_apps_launcher();
         if let Ok(mut pop) = popovers.lock() {
             pop.close(runtime);
         }

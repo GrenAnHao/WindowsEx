@@ -140,9 +140,11 @@ impl StageManagerEngine {
                         continue;
                     };
                     let Some(active_sid) = ws.active_stage else {
+                        self.coalesce_same_app_sidebar_groups(mon);
                         continue;
                     };
                     let Some(active_g) = ws.groups.get(&active_sid) else {
+                        self.coalesce_same_app_sidebar_groups(mon);
                         continue;
                     };
                     ws.sidebar_lru
@@ -161,6 +163,7 @@ impl StageManagerEngine {
                     self.mark_transition_started(mon, now_ms);
                     effects.extend(self.merge_stage_into_active(mon, sid));
                 }
+                self.coalesce_same_app_sidebar_groups(mon);
             }
         }
         effects
@@ -181,13 +184,32 @@ impl StageManagerEngine {
 
         if let Some(prev) = self.windows.get(&hwnd).cloned() {
             let mon_changed = prev.monitor_device != device;
-            self.windows.insert(hwnd, rec.clone());
+            let mut merged = rec;
+            if !mon_changed {
+                merged.origin_stage_id = prev.origin_stage_id;
+            }
+            if merged.pre_drag_rect_dip.is_none() {
+                merged.pre_drag_rect_dip = prev.pre_drag_rect_dip;
+            }
+            for p in prev.owned_popups {
+                if p != 0 && !merged.owned_popups.contains(&p) {
+                    merged.owned_popups.push(p);
+                }
+            }
+            if merged.is_minimized
+                && prev.desktop_rect_dip.width() >= 32.0
+                && prev.desktop_rect_dip.height() >= 32.0
+            {
+                merged.desktop_rect_dip = prev.desktop_rect_dip;
+            }
+            let next_dpi = merged.dpi_scale;
+            self.windows.insert(hwnd, merged);
             if mon_changed {
                 effects.extend(self.move_window_across_monitors(
                     hwnd,
                     &prev.monitor_device,
                     &device,
-                    rec.dpi_scale,
+                    next_dpi,
                 ));
             }
             return effects;
@@ -213,25 +235,12 @@ impl StageManagerEngine {
             return effects;
         }
 
-        if ws.active_stage.is_none() {
-            let sid = self.alloc_stage_id();
-            let ws = self.workspaces.get_mut(&device).expect("ws exists");
-            ws.groups.insert(
-                sid,
-                StageGroup {
-                    id: sid,
-                    app_keys: vec![app_key],
-                    windows: vec![hwnd],
-                },
-            );
-            ws.active_stage = Some(sid);
-            self.enforce_disjoint_stage_invariant(&device);
-            return effects;
-        }
-
         if self.config.group_same_app_windows_together
+            && !app_key.is_empty()
             && let Some(existing_sid) = ws.find_group_for_app(&app_key)
         {
+            ws.desktop_revealed_stage = None;
+            ws.last_stowed_stage = None;
             if Some(existing_sid) == ws.active_stage {
                 if let Some(g) = ws.groups.get_mut(&existing_sid)
                     && !g.contains_hwnd(hwnd)
@@ -249,9 +258,31 @@ impl StageManagerEngine {
             return self.switch_monitor_to_stage(&device, existing_sid, None, false);
         }
 
+        if ws.active_stage.is_none() {
+            let sid = self.alloc_stage_id();
+            let Some(ws) = self.workspaces.get_mut(&device) else {
+                return effects;
+            };
+            ws.desktop_revealed_stage = None;
+            ws.last_stowed_stage = None;
+            ws.groups.insert(
+                sid,
+                StageGroup {
+                    id: sid,
+                    app_keys: vec![app_key],
+                    windows: vec![hwnd],
+                },
+            );
+            ws.active_stage = Some(sid);
+            self.enforce_disjoint_stage_invariant(&device);
+            return effects;
+        }
+
         // Open as a new foreground stage and push the previous active stage to sidebar slot 0.
         let sid = self.alloc_stage_id();
-        let ws = self.workspaces.get_mut(&device).expect("ws exists");
+        let Some(ws) = self.workspaces.get_mut(&device) else {
+            return effects;
+        };
         ws.groups.insert(
             sid,
             StageGroup {
@@ -341,12 +372,14 @@ impl StageManagerEngine {
         if now_ms < ws.suppress_external_fg_until_ms {
             return Vec::new();
         }
-        if ws.transition_in_progress
-            && ws.transition_started_ms != 0
-            && now_ms.saturating_sub(ws.transition_started_ms) >= STAGE_FLIGHT_START_GUARD_MS
-        {
-            ws.transition_in_progress = false;
-            ws.transition_started_ms = 0;
+        if ws.transition_in_progress {
+            if ws.transition_started_ms == 0 {
+                ws.transition_started_ms = now_ms;
+            } else if now_ms.saturating_sub(ws.transition_started_ms) >= STAGE_FLIGHT_START_GUARD_MS
+            {
+                ws.transition_in_progress = false;
+                ws.transition_started_ms = 0;
+            }
         }
         if ws.transition_in_progress {
             return Vec::new();

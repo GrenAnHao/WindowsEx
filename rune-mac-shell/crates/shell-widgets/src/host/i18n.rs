@@ -147,9 +147,9 @@ pub fn localize_builtin_widget_meta(
             pick3(loc, "待办事项", "提醒事項", "Reminders"),
             pick3(
                 loc,
-                "自定义待办清单、即时勾选完成与 KV 持久化",
-                "自訂待辦清單、即時勾選完成與 KV 持久化",
-                "Custom checklists, instant completion & KV persistence",
+                "自定义待办清单、即时勾选完成与进度自动保存",
+                "自訂待辦清單、即時勾選完成與進度自動儲存",
+                "Custom checklists, instant check-off & auto-saved progress",
             ),
         )),
         "notes_quick" => Some((

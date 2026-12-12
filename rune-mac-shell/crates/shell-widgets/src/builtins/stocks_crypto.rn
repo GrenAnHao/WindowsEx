@@ -37,29 +37,32 @@ pub fn render(ctx) {
     let hero_sym = "AAPL";
     let hero_px = "$198.40";
     let raw = [184.2, 186.1, 185.0, 189.4, 192.0, 191.2, 195.8, 198.4];
-    let q0 = #{ sym: "AAPL", sub: ::host::i18n::tr("苹果", "蘋果", "Apple"), px: "$198.40", chg: "+2.4%", up: true };
+    let q0 = #{ sym: "AAPL", sub: ::host::i18n::tr("苹果", "蘋果", "Apple"), px: "$198.40", chg: "+7.7%", up: true };
     let q1 = #{ sym: "MSFT", sub: ::host::i18n::tr("微软", "微軟", "Microsoft"), px: "$436.12", chg: "+1.1%", up: true };
     let q2 = #{ sym: "NVDA", sub: ::host::i18n::tr("英伟达", "輝達", "NVIDIA"), px: "$142.85", chg: "+3.8%", up: true };
     let q3 = #{ sym: "TSLA", sub: ::host::i18n::tr("特斯拉", "特斯拉", "Tesla"), px: "$312.60", chg: "-0.7%", up: false };
+    let q4 = #{ sym: "AMZN", sub: ::host::i18n::tr("亚马逊", "亞馬遜", "Amazon"), px: "$226.15", chg: "+1.6%", up: true };
 
     if watchlist == "crypto" {
         list_name = ::host::i18n::tr("主流加密", "主流加密", "Crypto");
         hero_sym = "BTC";
         hero_px = "$98,420";
         raw = [91200.0, 92600.0, 91800.0, 94100.0, 95600.0, 96200.0, 97400.0, 98420.0];
-        q0 = #{ sym: "BTC", sub: ::host::i18n::tr("比特币", "比特幣", "Bitcoin"), px: "$98,420", chg: "+3.2%", up: true };
+        q0 = #{ sym: "BTC", sub: ::host::i18n::tr("比特币", "比特幣", "Bitcoin"), px: "$98,420", chg: "+7.9%", up: true };
         q1 = #{ sym: "ETH", sub: ::host::i18n::tr("以太坊", "以太坊", "Ethereum"), px: "$3,680", chg: "+2.6%", up: true };
         q2 = #{ sym: "SOL", sub: "Solana", px: "$224.5", chg: "+4.9%", up: true };
         q3 = #{ sym: "ADA", sub: "Cardano", px: "$1.14", chg: "-1.2%", up: false };
+        q4 = #{ sym: "XRP", sub: "Ripple", px: "$2.38", chg: "+1.9%", up: true };
     } else if watchlist == "etf" {
         list_name = ::host::i18n::tr("核心指数", "核心指數", "Index ETFs");
         hero_sym = "QQQ";
         hero_px = "$518.60";
         raw = [501.0, 504.2, 502.8, 507.5, 511.0, 513.4, 516.2, 518.6];
-        q0 = #{ sym: "QQQ", sub: ::host::i18n::tr("纳指 100", "那指 100", "Nasdaq 100"), px: "$518.60", chg: "+1.5%", up: true };
+        q0 = #{ sym: "QQQ", sub: ::host::i18n::tr("纳指 100", "那指 100", "Nasdaq 100"), px: "$518.60", chg: "+3.5%", up: true };
         q1 = #{ sym: "SPY", sub: ::host::i18n::tr("标普 500", "標普 500", "S&P 500"), px: "$602.40", chg: "+0.9%", up: true };
         q2 = #{ sym: "DIA", sub: ::host::i18n::tr("道琼斯", "道瓊", "Dow Jones"), px: "$441.20", chg: "+0.4%", up: true };
         q3 = #{ sym: "IWM", sub: ::host::i18n::tr("罗素 2000", "羅素 2000", "Russell 2000"), px: "$238.90", chg: "-0.5%", up: false };
+        q4 = #{ sym: "VTI", sub: ::host::i18n::tr("全美市场", "全美市場", "Total Market"), px: "$296.45", chg: "+0.8%", up: true };
     }
 
     let smooth = ::host::compute::ema(raw.clone(), 3);
@@ -67,6 +70,8 @@ pub fn render(ctx) {
     let pct_i = (pct * 10.0).round() / 10.0;
     let trend_role = if pct_i >= 0.0 { up_role } else { dn_role };
     let pct_lbl = if pct_i >= 0.0 { `+${pct_i}%` } else { `${pct_i}%` };
+    q0.chg = pct_lbl;
+    q0.up = pct_i >= 0.0;
 
     if ctx.size == "small" {
         return ui::tree(
@@ -90,25 +95,27 @@ pub fn render(ctx) {
     let r1 = if q1.up { `${up_role}` } else { `${dn_role}` };
     let r2 = if q2.up { `${up_role}` } else { `${dn_role}` };
     let r3 = if q3.up { `${up_role}` } else { `${dn_role}` };
+    let r4 = if q4.up { `${up_role}` } else { `${dn_role}` };
 
     if ctx.size == "large" {
         return ui::tree(
             ui::glass_bg(),
             60,
             0.84,
-            ui::col("lg", 9.0, 16.0, "stretch", [
+            ui::col("lg", 9.0, 14.0, "stretch", [
                 ui::row("hdr", 8.0, 0.0, "center", [
                     ui::icon("i", "chart.line.uptrend", 16.0, `${trend_role}`),
                     ui::text("ttl", `${list_name}`, "headline", 14.5, #{ role: "primary", bold: true }),
                     ui::spacer("sp", 6.0),
                     ui::badge("chg", `${hero_sym} ${pct_lbl}`, None, `${trend_role}`),
                 ]),
-                ui::sparkline("spk", smooth, 76.0, `${trend_role}`, true),
+                ui::sparkline("spk", smooth, 86.0, `${trend_role}`, true),
                 ui::divider("div"),
                 quote_row("q0", q0.sym, q0.sub, q0.px, q0.chg, r0),
                 quote_row("q1", q1.sym, q1.sub, q1.px, q1.chg, r1),
                 quote_row("q2", q2.sym, q2.sub, q2.px, q2.chg, r2),
                 quote_row("q3", q3.sym, q3.sub, q3.px, q3.chg, r3),
+                quote_row("q4", q4.sym, q4.sub, q4.px, q4.chg, r4),
             ]),
         );
     }

@@ -574,6 +574,18 @@ impl MacKeycap {
         }
     }
 
+    #[inline]
+    fn is_modifier_symbol(s: &str) -> bool {
+        let mut chars = s.chars();
+        matches!(
+            (chars.next(), chars.next()),
+            (
+                Some('⌘' | '⌥' | '⇧' | '⌃' | '⏎' | '⌫' | '⌦' | '⎋' | '⇥' | '⇪'),
+                None
+            )
+        )
+    }
+
     pub fn build(self, theme: &MacTheme) -> El {
         let eff_theme = resolved_theme(theme, self.size, self.context);
         let eff_state = effective_state(self.state, self.disabled);
@@ -666,7 +678,13 @@ impl MacKeycap {
                 }
             }
 
-            key_box = key_box.child(text(label).font(style).color(fg));
+            let glyph_el = if Self::is_modifier_symbol(&label) {
+                let sym_style = rune::TextStyle::new(pt + 1.0, FONT_WEIGHT_MEDIUM).tabular_nums();
+                el().pt(0.5).child(text(label).font(sym_style).color(fg))
+            } else {
+                text(label).font(style).color(fg)
+            };
+            key_box = key_box.child(glyph_el);
             root = root.child(key_box);
         }
 

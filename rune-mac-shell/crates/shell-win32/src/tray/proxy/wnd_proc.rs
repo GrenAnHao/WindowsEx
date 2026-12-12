@@ -162,9 +162,20 @@ unsafe fn handle_proxy_tray_notify_copydata(
     }
     let explorer_accepted = explorer_res.0 != 0;
 
-    // Hard real-time enqueue + async wakeup of the background `TrayTracker` thread.
+    // Hard real-time bounded enqueue + async wakeup of the background `TrayTracker` thread.
+    const MAX_PENDING_PROXY_EVENTS: usize = 512;
     {
         let mut queue = data.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.len() >= MAX_PENDING_PROXY_EVENTS {
+            if let Some(idx) = queue
+                .iter()
+                .position(|p| p.ev.dw_message != NIM_DELETE.0)
+            {
+                queue.remove(idx);
+            } else {
+                queue.remove(0);
+            }
+        }
         queue.push(PendingProxyEvent {
             ev,
             decoded_frame,
@@ -239,38 +250,41 @@ pub(in crate::tray) unsafe extern "system" fn tray_proxy_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
-        WM_CLOSE => {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match msg {
+            WM_CLOSE => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return LRESULT(0);
             }
-            return LRESULT(0);
+            WM_TIMER => {
+                if wparam.0 == TRAY_PROXY_TOPMOST_TIMER_ID {
+                    reassert_tray_proxy_topmost(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_NCDESTROY => {
+                let _ = ACTIVE_PROXY_TRAY_HWND.compare_exchange(
+                    hwnd.0 as isize,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TRAY_PROXY_TOPMOST_TIMER_ID);
+                }
+                let _ = unsafe { take_tray_proxy_data(hwnd) };
+                // The proxy owns a dedicated thread: end its message loop with the window.
+                if IS_TRAY_PROXY_THREAD.with(std::cell::Cell::get) {
+                    unsafe { PostQuitMessage(0) };
+                }
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            WM_COPYDATA => return unsafe { handle_proxy_wm_copydata(hwnd, wparam, lparam) },
+            _ => {}
         }
-        WM_TIMER => {
-            if wparam.0 == TRAY_PROXY_TOPMOST_TIMER_ID {
-                reassert_tray_proxy_topmost(hwnd);
-            }
-            return LRESULT(0);
-        }
-        WM_NCDESTROY => {
-            let _ = ACTIVE_PROXY_TRAY_HWND.compare_exchange(
-                hwnd.0 as isize,
-                0,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TRAY_PROXY_TOPMOST_TIMER_ID);
-            }
-            let _ = unsafe { take_tray_proxy_data(hwnd) };
-            // The proxy owns a dedicated thread: end its message loop with the window.
-            if IS_TRAY_PROXY_THREAD.with(std::cell::Cell::get) {
-                unsafe { PostQuitMessage(0) };
-            }
-            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-        }
-        WM_COPYDATA => return unsafe { handle_proxy_wm_copydata(hwnd, wparam, lparam) },
-        _ => {}
-    }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }))
+    .unwrap_or(LRESULT(0))
 }

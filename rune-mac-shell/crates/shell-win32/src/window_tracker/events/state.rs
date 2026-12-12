@@ -129,6 +129,9 @@ fn collect_live_taskbar_hwnd_set() -> HashSet<isize> {
         if !is_visible && !app_hidden {
             return BOOL(1);
         }
+        if crate::window_tracker::enumerate::has_tasklist_deleted_prop(raw) {
+            return BOOL(1);
+        }
         let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
         let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
             .map(|h| !h.0.is_null())
@@ -295,8 +298,30 @@ pub(super) fn rebuild_snapshot_from_registry(state: &TrackerWindowState, notify:
         foreground = prev.foreground.clone();
     }
 
+    // Pre-resolve any uncached `.lnk` shortcuts STRICTLY OUTSIDE `state.inner.borrow_mut()` so
+    // COM STA message pumping inside `IPersistFile::Load` / `IShellLinkW::GetPath` can never
+    // re-enter `tracker_wnd_proc` while `state.inner` is mutably borrowed.
+    let missing_lnks = {
+        let inner = state.inner.borrow();
+        inner.order_tracker.missing_lnk_paths(&inner.pinned)
+    };
+    let pre_resolved = if missing_lnks.is_empty() {
+        Vec::new()
+    } else {
+        missing_lnks
+            .into_iter()
+            .map(|p| {
+                let meta = crate::window_tracker::enumerate::resolve_lnk_if_existing(&p);
+                (p, meta)
+            })
+            .collect()
+    };
+
     let apps = {
         let mut inner = state.inner.borrow_mut();
+        if !pre_resolved.is_empty() {
+            inner.order_tracker.insert_pre_resolved_lnks(pre_resolved);
+        }
         let running = inner.registry.running_windows();
         let TrackerMutableState {
             ref pinned,

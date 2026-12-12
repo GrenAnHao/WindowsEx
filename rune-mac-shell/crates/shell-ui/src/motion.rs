@@ -47,6 +47,9 @@ pub const SPRING_DOCK_WAKE_FROM_INDICATOR: Spring = Spring::new(0.22, 0.06);
 /// Dock TooltipPill glide between hovered icons (`T = 0.14s`, `zeta = 1.00`, critically damped).
 pub const SPRING_DOCK_TOOLTIP_GLIDE: Spring = Spring::new(0.14, 0.0);
 
+/// Fast critically damped Dock TooltipPill fade-out spring on pointer leave (`T = 0.08s`, `zeta = 1.00`).
+pub const SPRING_DOCK_TOOLTIP_FADE: Spring = Spring::new(0.08, 0.0);
+
 /// MenuBar & Dock fullscreen slide-out / slide-in spring (`T = 0.26s`, `zeta = 1.00`, critically damped).
 pub const SPRING_FULLSCREEN_SLIDE: Spring = Spring::new(0.26, 0.0);
 

@@ -496,15 +496,19 @@ fn single_layer_focus_ring_geometry_colors_and_zero_gap_gpu_pixels() {
     assert!((focus_ring_outer_radius_dip(8.0) - 11.0).abs() < 1e-6);
     assert!((focus_ring_outer_radius_dip(12.0) - 15.0).abs() < 1e-6);
 
-    // 2. Exact focused border (`#007AFF @ 0.88`) and Dark/Light outer halo RGBA tokens.
+    // 2. Dynamic `theme.accent_color()` focused border (`@ 0.88`) and Dark/Light outer halo tokens
+    //    (Tahoe Blue `#0091FF` Dark / `#0088FF` Light by default, dynamically following all 13 `MacAccent`s).
     let dark = MacTheme::dark();
     let light = MacTheme::light();
     let dark_hc = MacTheme::dark().with_high_contrast(true);
-    assert_eq!(focus_border_color(&dark, false), srgb_rgba(0, 122, 255, 0.88));
-    assert_eq!(focus_border_color(&light, false), srgb_rgba(0, 122, 255, 0.88));
+    let purple = MacTheme::light().with_accent(crate::tokens::colors::MacAccent::Purple);
+    assert_eq!(focus_border_color(&dark, false), dark.accent_color().alpha(0.88));
+    assert_eq!(focus_border_color(&light, false), light.accent_color().alpha(0.88));
+    assert_eq!(focus_border_color(&purple, false), purple.accent_color().alpha(0.88));
     assert!((focus_border_color(&dark_hc, false).a - 1.0).abs() < 1e-6);
-    assert_eq!(focus_ring_halo_color(&dark, false), srgb_rgba(10, 132, 255, 0.42));
-    assert_eq!(focus_ring_halo_color(&light, false), srgb_rgba(0, 122, 255, 0.36));
+    assert_eq!(focus_ring_halo_color(&dark, false), dark.accent_color().alpha(0.42));
+    assert_eq!(focus_ring_halo_color(&light, false), light.accent_color().alpha(0.36));
+    assert_eq!(focus_ring_halo_color(&purple, false), purple.accent_color().alpha(0.36));
 
     // 3. GPU pixel-level verification: border at y = 20 (`d in [-1, 0)`) and single uniform
     //    halo at y = 17, 18, 19 (`d in [0, +3)`) meet with ZERO dark gap, ZERO inner grey

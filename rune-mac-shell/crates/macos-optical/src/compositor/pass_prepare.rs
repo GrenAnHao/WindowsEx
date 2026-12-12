@@ -6,14 +6,23 @@ use rune::wgpu;
 
 use super::descriptors::{LG_SLOT, SLOT};
 use super::pass::{OpticalPass, PreparedKind};
-use crate::pyramid::{PyramidPass, site_pyramid_request};
-use crate::spec::{
-    AnalyticDotUniform, ConicWheelUniform, LiquidGlassUniform, MARK_ANALYTIC_DOT,
-    MARK_CONIC_WHEEL, MARK_LIQUID_GLASS, MARK_PROGRESSIVE_BLUR, MARK_SQUIRCLE_ICON,
-    MARK_VIBRANT_BLEND, ProgressiveBlurUniform, SlotFrameUniform, SquircleIconUniform,
-    is_optical_effect_mark, lookup_analytic_dot, lookup_conic_wheel, lookup_liquid_glass,
-    lookup_progressive_blur, lookup_squircle_icon,
+use crate::pyramid::{
+    PyramidPass, pyramid_request_for_liquid_glass, pyramid_request_for_progressive_blur,
 };
+use crate::spec::{
+    AnalyticDotUniform, ConicWheelUniform, LiquidGlassSpec, LiquidGlassUniform, MARK_ANALYTIC_DOT,
+    MARK_CONIC_WHEEL, MARK_LIQUID_GLASS, MARK_PROGRESSIVE_BLUR, MARK_SQUIRCLE_ICON,
+    MARK_VIBRANT_BLEND, ProgressiveBlurSpec, ProgressiveBlurUniform, SlotFrameUniform,
+    SquircleIconUniform, is_optical_effect_mark, lookup_analytic_dot, lookup_conic_wheel,
+    lookup_liquid_glass, lookup_progressive_blur, lookup_squircle_icon,
+};
+
+enum PreResolvedSpec {
+    Unchecked,
+    Missing,
+    LiquidGlass(Box<LiquidGlassSpec>),
+    ProgressiveBlur(Box<ProgressiveBlurSpec>),
+}
 
 #[derive(Default)]
 struct PreparedBatch {
@@ -49,11 +58,11 @@ impl OpticalPass {
             return false;
         }
 
-        self.prepare_pyramids(device, queue, sites, frame_size);
+        let resolved_specs = self.prepare_pyramids(device, queue, sites, frame_size);
 
         let mut batch = PreparedBatch::default();
-        for site in sites {
-            self.prepare_site(device, queue, site, frame_size, &mut batch);
+        for (site, pre_spec) in sites.iter().zip(resolved_specs) {
+            self.prepare_site(device, queue, site, pre_spec, frame_size, &mut batch);
         }
 
         if self.records.is_empty() {
@@ -73,17 +82,48 @@ impl OpticalPass {
         queue: &wgpu::Queue,
         sites: &[EffectSite<'_>],
         frame_size: (u32, u32),
-    ) {
+    ) -> Vec<PreResolvedSpec> {
         let mut pyr_requests: Vec<(u32, [f32; 4], f32, bool)> = Vec::new();
+        let mut resolved = Vec::with_capacity(sites.len());
         for site in sites {
             if !is_optical_effect_mark(site.mark) {
+                resolved.push(PreResolvedSpec::Unchecked);
                 continue;
             }
             let handle = site.data[0].to_bits();
-            if let Some((rect, sigma, down_only)) =
-                site_pyramid_request(site.mark, handle, site.instance.rect, site.scale)
-            {
-                pyr_requests.push((site.index, rect, sigma, down_only));
+            match site.mark {
+                MARK_LIQUID_GLASS => {
+                    if let Some(spec) = lookup_liquid_glass(handle) {
+                        if let Some((rect, sigma, down_only)) = pyramid_request_for_liquid_glass(
+                            &spec,
+                            site.instance.rect,
+                            site.scale,
+                        ) {
+                            pyr_requests.push((site.index, rect, sigma, down_only));
+                        }
+                        resolved.push(PreResolvedSpec::LiquidGlass(Box::new(spec)));
+                    } else {
+                        resolved.push(PreResolvedSpec::Missing);
+                    }
+                }
+                MARK_PROGRESSIVE_BLUR | MARK_VIBRANT_BLEND => {
+                    if let Some(spec) = lookup_progressive_blur(handle) {
+                        if site.mark == MARK_PROGRESSIVE_BLUR
+                            && let Some((rect, sigma, down_only)) =
+                                pyramid_request_for_progressive_blur(
+                                    &spec,
+                                    site.instance.rect,
+                                    site.scale,
+                                )
+                        {
+                            pyr_requests.push((site.index, rect, sigma, down_only));
+                        }
+                        resolved.push(PreResolvedSpec::ProgressiveBlur(Box::new(spec)));
+                    } else {
+                        resolved.push(PreResolvedSpec::Missing);
+                    }
+                }
+                _ => resolved.push(PreResolvedSpec::Unchecked),
             }
         }
         if !pyr_requests.is_empty() {
@@ -97,6 +137,7 @@ impl OpticalPass {
         } else if let Some(p) = &mut self.pyramid {
             p.prepare(device, queue, frame_size, &[]);
         }
+        resolved
     }
 
     fn prepare_site(
@@ -104,10 +145,11 @@ impl OpticalPass {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         site: &EffectSite<'_>,
+        pre_spec: PreResolvedSpec,
         frame_size: (u32, u32),
         batch: &mut PreparedBatch,
     ) {
-        if !is_optical_effect_mark(site.mark) {
+        if !is_optical_effect_mark(site.mark) || matches!(pre_spec, PreResolvedSpec::Missing) {
             return;
         }
         let handle = site.data[0].to_bits();
@@ -128,30 +170,41 @@ impl OpticalPass {
             data: site.data,
         };
 
-        match site.mark {
-            MARK_LIQUID_GLASS => {
-                self.prepare_liquid_glass(site, handle, slot_u, presence, scale, frame_size, batch);
+        match (site.mark, pre_spec) {
+            (MARK_LIQUID_GLASS, PreResolvedSpec::LiquidGlass(spec)) => {
+                self.prepare_liquid_glass(site, *spec, slot_u, presence, scale, frame_size, batch);
             }
-            MARK_PROGRESSIVE_BLUR | MARK_VIBRANT_BLEND => {
+            (MARK_LIQUID_GLASS, _) => {
+                if let Some(spec) = lookup_liquid_glass(handle) {
+                    self.prepare_liquid_glass(
+                        site, spec, slot_u, presence, scale, frame_size, batch,
+                    );
+                }
+            }
+            (
+                MARK_PROGRESSIVE_BLUR | MARK_VIBRANT_BLEND,
+                PreResolvedSpec::ProgressiveBlur(spec),
+            ) => {
                 self.prepare_progressive_blur(
-                    site,
-                    handle,
-                    slot_u,
-                    presence,
-                    scale,
-                    frame_size,
-                    batch,
+                    site, *spec, slot_u, presence, scale, frame_size, batch,
                 );
             }
-            MARK_CONIC_WHEEL => {
+            (MARK_PROGRESSIVE_BLUR | MARK_VIBRANT_BLEND, _) => {
+                if let Some(spec) = lookup_progressive_blur(handle) {
+                    self.prepare_progressive_blur(
+                        site, spec, slot_u, presence, scale, frame_size, batch,
+                    );
+                }
+            }
+            (MARK_CONIC_WHEEL, _) => {
                 self.prepare_conic_wheel(site, handle, slot_u, presence, scale, batch);
             }
-            MARK_SQUIRCLE_ICON => {
+            (MARK_SQUIRCLE_ICON, _) => {
                 self.prepare_squircle_icon(
                     device, queue, site, handle, slot_u, presence, scale, batch,
                 );
             }
-            MARK_ANALYTIC_DOT => {
+            (MARK_ANALYTIC_DOT, _) => {
                 self.prepare_analytic_dot(site, handle, slot_u, presence, scale, batch);
             }
             _ => {}
@@ -161,16 +214,13 @@ impl OpticalPass {
     fn prepare_liquid_glass(
         &mut self,
         site: &EffectSite<'_>,
-        handle: u32,
+        spec: LiquidGlassSpec,
         slot_u: SlotFrameUniform,
         presence: f32,
         scale: f32,
         frame_size: (u32, u32),
         batch: &mut PreparedBatch,
     ) {
-        let Some(spec) = lookup_liquid_glass(handle) else {
-            return;
-        };
         let (vw, vh) = frame_size;
         let vw_f = vw.max(1) as f32;
         let vh_f = vh.max(1) as f32;
@@ -207,16 +257,13 @@ impl OpticalPass {
     fn prepare_progressive_blur(
         &mut self,
         site: &EffectSite<'_>,
-        handle: u32,
+        spec: ProgressiveBlurSpec,
         slot_u: SlotFrameUniform,
         presence: f32,
         scale: f32,
         frame_size: (u32, u32),
         batch: &mut PreparedBatch,
     ) {
-        let Some(spec) = lookup_progressive_blur(handle) else {
-            return;
-        };
         let (vw, vh) = frame_size;
         let vw_f = vw.max(1) as f32;
         let vh_f = vh.max(1) as f32;

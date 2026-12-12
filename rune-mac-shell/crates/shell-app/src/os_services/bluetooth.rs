@@ -44,6 +44,8 @@ static BT_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
 
 const PROP_AEP_IS_CONNECTED: &str = "System.Devices.Aep.IsConnected";
 const PROP_AEP_CONTAINER_ID: &str = "System.Devices.Aep.ContainerId";
+/// `DEVPKEY_Bluetooth_Battery` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, `0..=100`%).
+const PROP_BT_BATTERY_PERCENT: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
 
 /// `KSPROPSETID_BtAudio` (`{7FA06C40-B8F6-4C7E-8556-E8C33A12E54D}`) for one-shot Bluetooth audio
 /// headset reconnect/disconnect via `IOCTL_KS_PROPERTY`.
@@ -74,6 +76,7 @@ pub struct BluetoothDeviceEntry {
     pub name: String,
     pub connected: bool,
     pub container_id: Option<String>,
+    pub battery_percent: Option<u8>,
 }
 
 /// Complete pure-Rust Bluetooth & Airplane Mode snapshot.
@@ -160,11 +163,13 @@ pub fn merge_and_sort_bluetooth_devices(
                 existing.name = trimmed_name.to_string();
             }
             existing.connected |= entry.connected;
+            existing.battery_percent = existing.battery_percent.or(entry.battery_percent);
             continue;
         }
 
         if let Some(existing) = out.iter_mut().find(|d| d.id == entry.id) {
             existing.connected |= entry.connected;
+            existing.battery_percent = existing.battery_percent.or(entry.battery_percent);
             continue;
         }
 
@@ -177,6 +182,7 @@ pub fn merge_and_sort_bluetooth_devices(
             name: trimmed_name.to_string(),
             connected: entry.connected,
             container_id: normalized_container,
+            battery_percent: entry.battery_percent.map(|p| p.min(100)),
         });
     }
 
@@ -230,6 +236,22 @@ fn extract_aep_container_id(info: &DeviceInformation) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn extract_bt_battery_percent(info: &DeviceInformation) -> Option<u8> {
+    let props = info.Properties().ok()?;
+    let val = props.Lookup(&HSTRING::from(PROP_BT_BATTERY_PERCENT)).ok()?;
+    let pv = val.cast::<IPropertyValue>().ok()?;
+    if let Ok(b) = pv.GetUInt8() {
+        return (b <= 100).then_some(b);
+    }
+    if let Ok(u) = pv.GetUInt32() {
+        return (u <= 100).then_some(u as u8);
+    }
+    if let Ok(i) = pv.GetInt32() {
+        return (0..=100).contains(&i).then_some(i as u8);
+    }
+    None
+}
+
 fn query_devices_batch_by_aqs(aqs: &HSTRING, additional: &IIterable<HSTRING>) -> Vec<BluetoothDeviceEntry> {
     let Ok(collection) =
         DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(aqs, additional)
@@ -252,11 +274,13 @@ fn query_devices_batch_by_aqs(aqs: &HSTRING, additional: &IIterable<HSTRING>) ->
         }
         let connected = extract_aep_is_connected(&info);
         let container_id = extract_aep_container_id(&info);
+        let battery_percent = extract_bt_battery_percent(&info);
         entries.push(BluetoothDeviceEntry {
             id,
             name,
             connected,
             container_id,
+            battery_percent,
         });
     }
     entries
@@ -270,6 +294,7 @@ pub fn enumerate_bluetooth_devices_batch_on_mta(paired: bool) -> Vec<BluetoothDe
     let additional = IIterable::<HSTRING>::from(vec![
         HSTRING::from(PROP_AEP_IS_CONNECTED),
         HSTRING::from(PROP_AEP_CONTAINER_ID),
+        HSTRING::from(PROP_BT_BATTERY_PERCENT),
     ]);
 
     let mut raw = Vec::new();
@@ -720,6 +745,7 @@ impl BluetoothNearbyScanner {
                                 name: name.trim().to_string(),
                                 connected: extract_aep_is_connected(info),
                                 container_id: extract_aep_container_id(info),
+                                battery_percent: extract_bt_battery_percent(info),
                             };
                             let merged = {
                                 let mut guard = st_add.lock().unwrap_or_else(|e| e.into_inner());
@@ -864,24 +890,28 @@ mod tests {
                 name: "AirPods Pro".into(),
                 connected: false,
                 container_id: Some("{11111111-2222-3333-4444-555555555555}".into()),
+                battery_percent: Some(78),
             },
             BluetoothDeviceEntry {
                 id: "ble-1".into(),
                 name: "AirPods Pro".into(),
                 connected: true,
                 container_id: Some("{11111111-2222-3333-4444-555555555555}".into()),
+                battery_percent: None,
             },
             BluetoothDeviceEntry {
                 id: "blank".into(),
                 name: "   ".into(),
                 connected: true,
                 container_id: None,
+                battery_percent: None,
             },
             BluetoothDeviceEntry {
                 id: "mouse".into(),
                 name: "MX Master 3S".into(),
                 connected: false,
                 container_id: Some("{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}".into()),
+                battery_percent: Some(65),
             },
         ];
 
@@ -890,8 +920,10 @@ mod tests {
         assert_eq!(merged[0].name, "AirPods Pro");
         assert!(merged[0].connected);
         assert_eq!(merged[0].id, "ble-1");
+        assert_eq!(merged[0].battery_percent, Some(78));
         assert_eq!(merged[1].name, "MX Master 3S");
         assert!(!merged[1].connected);
+        assert_eq!(merged[1].battery_percent, Some(65));
     }
 
     #[test]

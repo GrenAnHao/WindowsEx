@@ -96,10 +96,17 @@ pub(super) fn build_all_window_specs(
             )
         };
 
+    let headless_popover_size_px = (is_headless && use_layout_px).then(|| {
+        let scale = (layout.scale as f32).max(0.5);
+        (
+            (surface.popover_size_dip.0 * scale).ceil().max(1.0) as u32,
+            (surface.popover_size_dip.1 * scale).ceil().max(1.0) as u32,
+        )
+    });
     let popover_window = WindowSpec::from_app("popover", popover_app)
         .options(shell_overlay_window_options(
             layout.monitor_origin,
-            (is_headless && use_layout_px).then_some(layout.initial_popover_size_px()),
+            headless_popover_size_px,
             true, // WS_EX_NOACTIVATE: never steals focus from foreground apps
             popover_initially_visible,
         ))

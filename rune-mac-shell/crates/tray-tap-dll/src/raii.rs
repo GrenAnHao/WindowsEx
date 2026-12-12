@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU32, Ordering, fence};
 
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE};
 use windows::Win32::Graphics::Gdi::{
@@ -124,11 +125,24 @@ impl OwnedMapView {
         }
     }
 
-    /// Returns a read-only byte slice covering the mapped view.
+    /// Loads an aligned little-endian `u32` atomically with `Acquire` ordering (falling back to
+    /// bytewise `read_volatile` + `Acquire` fence if `offset` is unaligned).
     #[inline]
-    pub fn as_bytes(&self) -> &[u8] {
-        // SAFETY: `self.addr.Value` is non-null and mapped for at least `self.len` bytes until drop.
-        unsafe { std::slice::from_raw_parts(self.addr.Value as *const u8, self.len) }
+    pub fn read_atomic_u32_acquire(&self, offset: usize) -> Option<u32> {
+        let end = offset.checked_add(4)?;
+        if self.addr.Value.is_null() || self.len < end {
+            return None;
+        }
+        let ptr = unsafe { (self.addr.Value as *const u8).add(offset) };
+        if (ptr as usize).is_multiple_of(std::mem::align_of::<AtomicU32>()) {
+            // SAFETY: `ptr` is 4-byte aligned and valid within the mapped view until drop.
+            let val = unsafe { AtomicU32::from_ptr(ptr as *mut u32).load(Ordering::Acquire) };
+            Some(u32::from_le(val))
+        } else {
+            let val = self.read_volatile_u32(offset)?;
+            fence(Ordering::Acquire);
+            Some(val)
+        }
     }
 
     /// Reads an unaligned little-endian `u32` via bytewise `read_volatile` loads.
@@ -158,6 +172,50 @@ impl OwnedMapView {
             *slot = unsafe { std::ptr::read_volatile(src.add(i)) };
         }
         true
+    }
+
+    /// Captures a tear-free byte snapshot of a cross-process seqlock-guarded shared-memory block
+    /// without ever forming an immutable `&[u8]` reference over concurrently mutable pages.
+    pub fn read_seqlock_snapshot(
+        &self,
+        expected_magic: u32,
+        seq_offset: usize,
+        dst: &mut [u8],
+    ) -> bool {
+        if self.addr.Value.is_null() || self.len < dst.len() {
+            return false;
+        }
+        for _ in 0..8 {
+            let Some(seq1) = self.read_atomic_u32_acquire(seq_offset) else {
+                return false;
+            };
+            if (seq1 & 1) != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let Some(magic1) = self.read_atomic_u32_acquire(0) else {
+                return false;
+            };
+            if magic1 != expected_magic {
+                std::hint::spin_loop();
+                continue;
+            }
+            if !self.read_volatile_bytes(dst) {
+                return false;
+            }
+            fence(Ordering::Acquire);
+            let Some(magic2) = self.read_atomic_u32_acquire(0) else {
+                return false;
+            };
+            let Some(seq2) = self.read_atomic_u32_acquire(seq_offset) else {
+                return false;
+            };
+            if magic2 == expected_magic && seq1 == seq2 && (seq2 & 1) == 0 {
+                return true;
+            }
+            std::hint::spin_loop();
+        }
+        false
     }
 }
 

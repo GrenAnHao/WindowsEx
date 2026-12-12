@@ -68,7 +68,7 @@ pub fn render(ctx) {
 
     let is_small = ctx.size == "small";
     let is_large = ctx.size == "large";
-    let pad = if is_large { 16.0 } else { 14.0 };
+    let pad = 14.0;
     let header_tag = if is_small {
         ::host::i18n::tr("影集", "相簿", "Photos")
     } else {
@@ -116,68 +116,64 @@ pub fn render(ctx) {
     }
 
     let idx = (base_idx_for_theme(cfg_theme) + offset) % 4;
-    let bg = if idx == 0 {
-        ui::photo_bg("sunset", 0.36)
+    let bg = if ctx.reduce_transparency {
+        ui::glass_bg()
+    } else if idx == 0 {
+        ui::gradient([46, 40, 58], [24, 22, 34], 155.0)
     } else if idx == 1 {
-        ui::photo_bg("alpine", 0.36)
+        ui::gradient([34, 48, 62], [18, 26, 38], 155.0)
     } else if idx == 2 {
-        ui::photo_bg("forest", 0.36)
+        ui::gradient([32, 50, 44], [18, 28, 24], 155.0)
     } else {
-        ui::gradient([28, 34, 68], [14, 18, 34], 155.0)
+        ui::gradient([28, 34, 58], [15, 19, 34], 155.0)
     };
 
-    let default_title = if idx == 0 {
-        ::host::i18n::tr("黄浦江日落", "黃浦江日落", "Bund Sunset")
-    } else if idx == 1 {
-        ::host::i18n::tr("雪山初霁", "雪山初霽", "Alpine Dawn")
-    } else if idx == 2 {
-        ::host::i18n::tr("林间晨光", "林間晨光", "Forest Mist")
+    let text_role = if ctx.reduce_transparency { "primary" } else { "on_color" };
+    let sub_role = if ctx.reduce_transparency { "secondary" } else { "on_color" };
+
+    let default_title = if is_small {
+        ::host::i18n::tr("未选择相册", "未選擇相簿", "No Photo Folder")
     } else {
-        ::host::i18n::tr("极夜星穹", "極夜星穹", "Aurora Sky")
+        ::host::i18n::tr("尚未选择本地相册", "尚未選擇本機相簿", "No Local Photo Folder")
     };
-    let title = if offset == 0 && cfg_caption.len() > 0 {
+    let title = if cfg_caption.len() > 0 {
         cfg_caption
     } else {
         default_title
     };
 
-    let subtitle = if idx == 0 {
-        ::host::i18n::tr("2026年秋 · 上海外滩", "2026年秋 · 上海外灘", "Autumn 2026 · The Bund")
-    } else if idx == 1 {
-        ::host::i18n::tr("2025年冬 · 阿尔卑斯", "2025年冬 · 阿爾卑斯", "Winter 2025 · Alps")
-    } else if idx == 2 {
-        ::host::i18n::tr("2026年夏 · 静谧森境", "2026年夏 · 靜謐森境", "Summer 2026 · Woods")
+    let sub_text = if is_small {
+        ::host::i18n::tr(
+            "右键设置选择文件夹",
+            "右鍵設定選擇資料夾",
+            "Right-click Settings",
+        )
     } else {
-        ::host::i18n::tr("2026年冬 · 北纬极光", "2026年冬 · 北緯極光", "Winter 2026 · North")
+        ::host::i18n::tr(
+            "右键设置选择相册文件夹",
+            "右鍵設定選擇相簿資料夾",
+            "Right-click Settings to choose photo folder",
+        )
     };
 
     let fb_header_tag = if is_small {
-        ::host::i18n::tr("精选", "精選", "Featured")
+        ::host::i18n::tr("影集", "相簿", "Photos")
     } else {
-        ::host::i18n::tr("回忆精选", "回憶精選", "Memories")
-    };
-    let sub_text = if is_small {
-        if idx == 0 { ::host::i18n::tr("上海外滩 · 秋", "上海外灘 · 秋", "The Bund · Fall") }
-        else if idx == 1 { ::host::i18n::tr("阿尔卑斯 · 冬", "阿爾卑斯 · 冬", "Alps · Winter") }
-        else if idx == 2 { ::host::i18n::tr("静谧森境 · 夏", "靜謐森境 · 夏", "Woods · Summer") }
-        else { ::host::i18n::tr("极夜星穹 · 冬", "極夜星穹 · 冬", "Aurora · Winter") }
-    } else {
-        subtitle
+        ::host::i18n::tr("精选影集", "精選相簿", "Photos")
     };
 
     let fb_rows = [
         ui::row("top", 6.0, 0.0, "center", [
-            ui::icon("ico", "photo", 15.0, "on_color"),
-            ui::text("tag", fb_header_tag, "caption", 12.0, #{ role: "on_color", bold: true }),
+            ui::icon("ico", "photo", 15.0, text_role),
+            ui::text("tag", fb_header_tag, "caption", 12.0, #{ role: text_role, bold: true }),
             ui::spacer("sp", 4.0),
-            ui::button("nxt", next_lbl, "next_memory", "on_color", "arrow.clockwise"),
         ]),
         ui::spacer("mid", 0.0),
     ];
     if show_caption {
-        fb_rows.push(ui::text("ttl", title, "title", if is_large { 22.0 } else { 18.0 }, #{ role: "on_color", bold: true, max_lines: 2 }));
-        fb_rows.push(ui::text("sub", sub_text, "caption", 12.0, "on_color"));
+        fb_rows.push(ui::text("ttl", title, "title", if is_large { 19.0 } else { 15.5 }, #{ role: text_role, bold: true, max_lines: 2 }));
+        fb_rows.push(ui::text("sub", sub_text, "caption", 11.5, #{ role: sub_role, max_lines: 2 }));
     }
 
-    ui::tree(bg, 180, 0.72, ui::col("root", 6.0, pad, "start", fb_rows))
+    ui::tree(bg, 180, 0.58, ui::col("root", 5.0, pad, "start", fb_rows))
 }

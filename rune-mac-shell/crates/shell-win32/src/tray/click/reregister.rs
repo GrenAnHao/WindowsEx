@@ -175,16 +175,26 @@ pub(in crate::tray) fn tray_app_data_dir() -> Option<PathBuf> {
 /// Replaces `%APPDATA%\rune-mac-shell\<name>` atomically (temp file + rename) off the caller's
 /// thread, so a crash mid-write can never leave a half-written file behind.
 pub(in crate::tray) fn write_tray_app_data_file_atomic(name: &str, contents: String) {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let Some(path) = tray_app_data_dir().map(|dir| dir.join(name)) else {
         return;
     };
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tray_data");
+    let tmp_name = format!("{file_name}.tmp.{}.{seq}", std::process::id());
     let _ = thread::Builder::new()
         .name("shell-win32-tray-appdata".into())
         .spawn(move || {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let tmp = path.with_extension("tmp");
+            let tmp = path
+                .parent()
+                .map(|p| p.join(&tmp_name))
+                .unwrap_or_else(|| PathBuf::from(&tmp_name));
             if std::fs::write(&tmp, contents).is_ok() && std::fs::rename(&tmp, &path).is_err() {
                 let _ = std::fs::remove_file(&tmp);
             }

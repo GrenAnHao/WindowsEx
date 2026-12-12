@@ -1,8 +1,10 @@
 use rune_script::Value;
-use rune_script::runtime::Object;
+use rune_script::runtime::{Object, Ref};
 use shell_widget_ir::{
-    CallbackToken, CrossAlign, FontRole, KeyedWidgetNode, SemanticRole, SfSymbol, WidgetBackground,
-    WidgetManifest, WidgetNode, WidgetSize, WidgetTree, contains_forbidden_emoji,
+    CallbackToken, CrossAlign, FontRole, KeyedWidgetNode, MAX_WIDGET_CHART_ITEMS,
+    MAX_WIDGET_CHILDREN_PER_CONTAINER, MAX_WIDGET_IR_DEPTH, MAX_WIDGET_IR_TOTAL_NODES,
+    MAX_WIDGET_STRING_BYTES, SemanticRole, SfSymbol, WidgetBackground, WidgetManifest, WidgetNode,
+    WidgetSize, WidgetTree, contains_forbidden_emoji,
 };
 
 use crate::host::HostLogBuffer;
@@ -17,32 +19,41 @@ pub fn decode_widget_tree(
     logs: &HostLogBuffer,
 ) -> Result<WidgetTree, String> {
     let raw_clone = val.clone();
-    let obj: Object = rune_script::from_value(val)
-        .map_err(|_| "render(ctx) must return an Object (or ui::tree(...))".to_string())?;
+    let (background, next_refresh_secs, smart_relevance_score, skeleton_loading, root_val) = {
+        let obj = rune_script::from_value::<Ref<Object>>(val)
+            .map_err(|_| "render(ctx) must return an Object (or ui::tree(...))".to_string())?;
 
-    let background = obj
-        .get("background")
-        .and_then(|v| rune_script::from_value::<Object>(v.clone()).ok())
-        .map(|bg| decode_background(&bg))
-        .unwrap_or(WidgetBackground::SystemGlass);
+        let background = obj
+            .get("background")
+            .and_then(|v| rune_script::from_value::<Ref<Object>>(v.clone()).ok())
+            .map(|bg| decode_background(&bg))
+            .unwrap_or(WidgetBackground::SystemGlass);
 
-    let next_refresh_secs = read_i64(&obj, "next_refresh_secs")
-        .map(|s| s.max(1) as u64)
-        .unwrap_or(manifest.default_refresh_secs);
-    let smart_relevance_score = read_f32(&obj, "relevance")
-        .unwrap_or(0.5)
-        .clamp(0.0, 1.0);
-    let skeleton_loading = read_bool(&obj, "skeleton").unwrap_or(false);
-
-    let root_val = obj.get("root").cloned().unwrap_or(raw_clone);
-    let ctx = DecodeCtx {
+        let next_refresh_secs = read_i64(&obj, "next_refresh_secs")
+            .map(|s| s.clamp(1, 86_400) as u64)
+            .unwrap_or(manifest.default_refresh_secs.clamp(1, 86_400));
+        let smart_relevance_score = read_f32(&obj, "relevance")
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
+        let skeleton_loading = read_bool(&obj, "skeleton").unwrap_or(false);
+        let root_val = obj.get("root").cloned().unwrap_or(raw_clone);
+        (
+            background,
+            next_refresh_secs,
+            smart_relevance_score,
+            skeleton_loading,
+            root_val,
+        )
+    };
+    let mut ctx = DecodeCtx {
         instance_id,
         generation,
         logs,
+        remaining_nodes: MAX_WIDGET_IR_TOTAL_NODES,
     };
-    let root = decode_node_value(root_val, &ctx, 0)?;
+    let root = decode_node_value(root_val, &mut ctx, 0)?;
 
-    Ok(WidgetTree {
+    let mut tree = WidgetTree {
         manifest_id: manifest.id.clone(),
         size,
         background,
@@ -50,13 +61,16 @@ pub fn decode_widget_tree(
         next_refresh_secs,
         smart_relevance_score,
         skeleton_loading,
-    })
+    };
+    tree.sanitize();
+    Ok(tree)
 }
 
 struct DecodeCtx<'a> {
     instance_id: u64,
     generation: u64,
     logs: &'a HostLogBuffer,
+    remaining_nodes: usize,
 }
 
 fn decode_background(bg: &Object) -> WidgetBackground {
@@ -82,11 +96,23 @@ fn decode_background(bg: &Object) -> WidgetBackground {
     }
 }
 
-fn decode_node_value(val: Value, ctx: &DecodeCtx<'_>, depth: usize) -> Result<KeyedWidgetNode, String> {
-    if depth > 24 {
-        return Err("widget node tree exceeded maximum nesting depth (24)".to_string());
+fn decode_node_value(
+    val: Value,
+    ctx: &mut DecodeCtx<'_>,
+    depth: usize,
+) -> Result<KeyedWidgetNode, String> {
+    if depth > MAX_WIDGET_IR_DEPTH {
+        return Err(format!(
+            "widget node tree exceeded maximum nesting depth ({MAX_WIDGET_IR_DEPTH})"
+        ));
     }
-    let obj: Object = rune_script::from_value(val)
+    if ctx.remaining_nodes == 0 {
+        return Err(format!(
+            "widget node tree exceeded maximum total node budget ({MAX_WIDGET_IR_TOTAL_NODES})"
+        ));
+    }
+    ctx.remaining_nodes -= 1;
+    let obj = rune_script::from_value::<Ref<Object>>(val)
         .map_err(|_| "each widget node must be an Object".to_string())?;
     let kind = read_string(&obj, "kind").ok_or_else(|| "widget node missing `kind`".to_string())?;
     let key = read_string(&obj, "key").unwrap_or_else(|| format!("{kind}_{depth}"));
@@ -98,7 +124,7 @@ fn decode_node_value(val: Value, ctx: &DecodeCtx<'_>, depth: usize) -> Result<Ke
             children: decode_children(&obj, ctx, depth)?,
         },
         "spacer" => WidgetNode::Spacer {
-            min_dip: read_f32(&obj, "min").unwrap_or(0.0).max(0.0),
+            min_dip: read_f32(&obj, "min").unwrap_or(0.0).clamp(0.0, 1024.0),
         },
         "section" | "card_section" => decode_section(&obj, ctx, depth)?,
         "text" => decode_text(&obj, ctx),
@@ -153,7 +179,7 @@ fn decode_node_value(val: Value, ctx: &DecodeCtx<'_>, depth: usize) -> Result<Ke
         "badge" => decode_badge(&obj, ctx),
         "divider" => WidgetNode::Divider,
         "skeleton" => WidgetNode::Skeleton {
-            width_dip: read_f32(&obj, "width").map(|w| w.max(12.0)),
+            width_dip: read_f32(&obj, "width").map(|w| w.clamp(12.0, 1024.0)),
             height_dip: read_f32(&obj, "height").unwrap_or(14.0).clamp(8.0, 120.0),
             radius_dip: read_f32(&obj, "radius").unwrap_or(6.0).clamp(2.0, 20.0),
         },
@@ -168,12 +194,12 @@ fn decode_node_value(val: Value, ctx: &DecodeCtx<'_>, depth: usize) -> Result<Ke
 
 fn decode_container(
     obj: &Object,
-    ctx: &DecodeCtx<'_>,
+    ctx: &mut DecodeCtx<'_>,
     depth: usize,
     is_column: bool,
 ) -> Result<WidgetNode, String> {
-    let gap_dip = read_f32(obj, "gap").unwrap_or(6.0).max(0.0);
-    let padding_dip = read_f32(obj, "pad").unwrap_or(0.0).max(0.0);
+    let gap_dip = read_f32(obj, "gap").unwrap_or(6.0).clamp(0.0, 256.0);
+    let padding_dip = read_f32(obj, "pad").unwrap_or(0.0).clamp(0.0, 256.0);
     let align = read_string(obj, "align")
         .and_then(|s| CrossAlign::from_str_name(&s))
         .unwrap_or(CrossAlign::Start);
@@ -197,25 +223,33 @@ fn decode_container(
 
 fn decode_children(
     obj: &Object,
-    ctx: &DecodeCtx<'_>,
+    ctx: &mut DecodeCtx<'_>,
     depth: usize,
 ) -> Result<Vec<KeyedWidgetNode>, String> {
     let Some(raw) = obj.get("children") else {
         return Ok(Vec::new());
     };
-    let list = rune_script::from_value::<Vec<Value>>(raw.clone())
+    let list = rune_script::from_value::<Ref<rune_script::runtime::Vec>>(raw.clone())
         .map_err(|_| "node.children must be an array".to_string())?;
-    if list.len() > 64 {
-        return Err("node.children exceeded maximum 64 items".to_string());
+    if list.len() > MAX_WIDGET_CHILDREN_PER_CONTAINER {
+        return Err(format!(
+            "node.children exceeded maximum {MAX_WIDGET_CHILDREN_PER_CONTAINER} items"
+        ));
     }
-    let mut out = Vec::with_capacity(list.len());
-    for child in list {
+    let child_vals: Vec<Value> = list.iter().cloned().collect();
+    drop(list);
+    let mut out = Vec::with_capacity(child_vals.len());
+    for child in child_vals {
         out.push(decode_node_value(child, ctx, depth + 1)?);
     }
     Ok(out)
 }
 
-fn decode_section(obj: &Object, ctx: &DecodeCtx<'_>, depth: usize) -> Result<WidgetNode, String> {
+fn decode_section(
+    obj: &Object,
+    ctx: &mut DecodeCtx<'_>,
+    depth: usize,
+) -> Result<WidgetNode, String> {
     let radius_dip = read_f32(obj, "radius").unwrap_or(8.0).clamp(2.0, 18.0);
     let padding_dip = read_f32(obj, "pad").unwrap_or(8.0).clamp(2.0, 24.0);
     let role = read_role(obj, "role", SemanticRole::PlatterFill);
@@ -241,10 +275,17 @@ fn decode_text(obj: &Object, ctx: &DecodeCtx<'_>) -> WidgetNode {
     let font = read_string(obj, "font")
         .and_then(|s| FontRole::from_str_name(&s))
         .unwrap_or(FontRole::Body);
+    let raw_size = read_f32(obj, "size").unwrap_or_else(|| font.default_size_dip());
+    if raw_size < 11.0 {
+        ctx.logs.push_warn(
+            "ir",
+            format!("text size {raw_size:.1} below HIG 11.0 DIP legibility floor; clamped to 11.0"),
+        );
+    }
     WidgetNode::Text {
         value,
         font,
-        size_dip: read_f32(obj, "size").unwrap_or_else(|| font.default_size_dip()),
+        size_dip: raw_size.clamp(11.0, 96.0),
         bold: read_bool(obj, "bold").unwrap_or(false),
         tabular_nums: read_bool(obj, "tabular").unwrap_or(false),
         max_lines: read_i64(obj, "max_lines").unwrap_or(1).clamp(1, 6) as u8,
@@ -274,12 +315,20 @@ fn decode_button(obj: &Object, ctx: &DecodeCtx<'_>) -> WidgetNode {
     }
     let icon = read_string(obj, "symbol").and_then(|s| SfSymbol::from_name(&s));
     let slot_id = read_string(obj, "slot_id").unwrap_or_else(|| label.clone());
+    let raw_w = read_f32(obj, "min_w").unwrap_or(28.0);
+    let raw_h = read_f32(obj, "min_h").unwrap_or(28.0);
+    if raw_w < 24.0 || raw_h < 24.0 {
+        ctx.logs.push_warn(
+            "ir",
+            format!("button `{slot_id}` hit size {raw_w:.1}x{raw_h:.1} below HIG 24x24 DIP; clamped"),
+        );
+    }
     WidgetNode::Button {
         label,
         icon,
         token: CallbackToken::new(ctx.instance_id, ctx.generation, slot_id),
-        min_width_dip: read_f32(obj, "min_w").unwrap_or(28.0).max(4.0),
-        min_height_dip: read_f32(obj, "min_h").unwrap_or(28.0).max(4.0),
+        min_width_dip: raw_w.clamp(24.0, 512.0),
+        min_height_dip: raw_h.clamp(24.0, 256.0),
         role: read_role(obj, "role", SemanticRole::Accent),
         pill: read_bool(obj, "pill").unwrap_or(true),
     }
@@ -329,9 +378,22 @@ fn read_role(obj: &Object, key: &str, default: SemanticRole) -> SemanticRole {
         .unwrap_or(default)
 }
 
+fn clamp_utf8_slice(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 fn read_string(obj: &Object, key: &str) -> Option<String> {
     let v = obj.get(key)?;
-    rune_script::from_value::<String>(v.clone()).ok()
+    rune_script::from_value::<Ref<str>>(v.clone())
+        .ok()
+        .map(|s| clamp_utf8_slice(&s, MAX_WIDGET_STRING_BYTES))
 }
 
 fn read_bool(obj: &Object, key: &str) -> Option<bool> {
@@ -348,20 +410,30 @@ fn read_f32(obj: &Object, key: &str) -> Option<f32> {
     let v = obj.get(key)?;
     rune_script::from_value::<f64>(v.clone())
         .ok()
+        .filter(|n| n.is_finite())
         .map(|n| n as f32)
-        .or_else(|| rune_script::from_value::<i64>(v.clone()).ok().map(|n| n as f32))
+        .filter(|n| n.is_finite())
+        .or_else(|| {
+            rune_script::from_value::<i64>(v.clone())
+                .ok()
+                .map(|n| n as f32)
+                .filter(|n| n.is_finite())
+        })
 }
 
 fn read_rgb(obj: &Object, key: &str) -> Option<[u8; 3]> {
     let v = obj.get(key)?;
-    let vec = rune_script::from_value::<Vec<i64>>(v.clone()).ok()?;
+    let vec = rune_script::from_value::<Ref<rune_script::runtime::Vec>>(v.clone()).ok()?;
     if vec.len() != 3 {
         return None;
     }
+    let r = rune_script::from_value::<i64>(vec[0].clone()).ok()?;
+    let g = rune_script::from_value::<i64>(vec[1].clone()).ok()?;
+    let b = rune_script::from_value::<i64>(vec[2].clone()).ok()?;
     Some([
-        vec[0].clamp(0, 255) as u8,
-        vec[1].clamp(0, 255) as u8,
-        vec[2].clamp(0, 255) as u8,
+        r.clamp(0, 255) as u8,
+        g.clamp(0, 255) as u8,
+        b.clamp(0, 255) as u8,
     ])
 }
 
@@ -369,14 +441,40 @@ fn read_f32_vec(obj: &Object, key: &str) -> Vec<f32> {
     let Some(v) = obj.get(key) else {
         return Vec::new();
     };
-    rune_script::from_value::<Vec<f64>>(v.clone())
-        .map(|vs| vs.into_iter().map(|n| n as f32).collect())
-        .unwrap_or_default()
+    let Ok(iter) = rune_script::from_value::<Ref<rune_script::runtime::Vec>>(v.clone()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(iter.len().min(MAX_WIDGET_CHART_ITEMS));
+    for item in iter.iter().take(MAX_WIDGET_CHART_ITEMS) {
+        let parsed = rune_script::from_value::<f64>(item.clone())
+            .ok()
+            .filter(|n| n.is_finite())
+            .map(|n| n as f32)
+            .or_else(|| {
+                rune_script::from_value::<i64>(item.clone())
+                    .ok()
+                    .map(|n| n as f32)
+            })
+            .filter(|n| n.is_finite())
+            .map(|n| n.clamp(-1.0e6, 1.0e6))
+            .unwrap_or(0.0);
+        out.push(parsed);
+    }
+    out
 }
 
 fn read_str_vec(obj: &Object, key: &str) -> Vec<String> {
     let Some(v) = obj.get(key) else {
         return Vec::new();
     };
-    rune_script::from_value::<Vec<String>>(v.clone()).unwrap_or_default()
+    let Ok(iter) = rune_script::from_value::<Ref<rune_script::runtime::Vec>>(v.clone()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(iter.len().min(MAX_WIDGET_CHART_ITEMS));
+    for item in iter.iter().take(MAX_WIDGET_CHART_ITEMS) {
+        if let Ok(s) = rune_script::from_value::<Ref<str>>(item.clone()) {
+            out.push(clamp_utf8_slice(&s, 256));
+        }
+    }
+    out
 }

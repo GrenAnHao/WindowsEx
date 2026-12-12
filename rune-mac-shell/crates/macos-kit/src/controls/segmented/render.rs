@@ -56,6 +56,8 @@ pub(super) struct SegmentedMetrics {
 pub(super) struct IndicatorArgs<'a> {
     pub(super) sel: usize,
     pub(super) resolved_rect: Option<(f32, f32)>,
+    pub(super) flex_fill_unmeasured: bool,
+    pub(super) snap_indicator: bool,
     pub(super) sel_disabled: bool,
     pub(super) sel_pressed: bool,
     pub(super) use_accent_pill: bool,
@@ -141,7 +143,7 @@ pub(super) fn resolve_segmented_metrics(
         ControlSize::Large | ControlSize::ExtraLarge => 14.0,
     };
     let cell_px = if width.is_some() || fill_width {
-        (margin_x * 0.55).clamp(4.0, 7.0)
+        (margin_x * 0.80).clamp(7.0, 11.0)
     } else {
         margin_x
     };
@@ -214,6 +216,11 @@ pub(super) fn create_synced_sep_tracker(
 fn build_elevated_indicator(args: &IndicatorArgs<'_>) -> El {
     let m = args.metrics;
     let theme = args.theme;
+    let motion = if args.snap_indicator {
+        Spring::NONE
+    } else {
+        m.glide
+    };
     // macOS 27 standard elevated segmented capsule: crisp inset white (Light) or
     // neutral translucent light-grey `rgba(255,255,255,0.20)` + micro-shadow + 0.5pt
     // top inner highlight (Dark) — never glaring solid blue.
@@ -229,7 +236,7 @@ fn build_elevated_indicator(args: &IndicatorArgs<'_>) -> El {
         .w_full()
         .h(pill_h)
         .radius(pill_r)
-        .token_motion(m.glide)
+        .token_motion(motion)
         .a11y_hidden();
     if !m.is_full_capsule {
         inner_pill = inner_pill.continuous_corners();
@@ -293,11 +300,15 @@ fn build_elevated_indicator(args: &IndicatorArgs<'_>) -> El {
 
     let mut slot = el()
         .key("indicator-slot")
+        .paint_order(-1)
         .h(m.h)
         .padding(inset)
-        .token_motion(m.glide)
+        .token_motion(motion)
         .a11y_hidden()
         .child(inner_pill);
+    if args.flex_fill_unmeasured {
+        return slot.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    }
     if let Some((rx, rw)) = args.resolved_rect {
         slot = slot.absolute(rx, 0.0).w(rw);
     } else {
@@ -309,13 +320,21 @@ fn build_elevated_indicator(args: &IndicatorArgs<'_>) -> El {
 pub(super) fn build_segmented_indicator(args: &IndicatorArgs<'_>) -> El {
     let m = args.metrics;
     let theme = args.theme;
+    let motion = if args.snap_indicator {
+        Spring::NONE
+    } else {
+        m.glide
+    };
     if args.lens_active {
         let mut pill = el()
             .key("indicator")
+            .paint_order(-1)
             .h(m.h)
-            .token_motion(m.glide)
+            .token_motion(motion)
             .a11y_hidden();
-        if let Some((rx, rw)) = args.resolved_rect {
+        if args.flex_fill_unmeasured && args.resolved_rect.is_none() {
+            pill = pill.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        } else if let Some((rx, rw)) = args.resolved_rect {
             pill = pill.absolute(rx, 0.0).w(rw);
         } else {
             pill = pill.grid_cell(args.sel);
@@ -336,14 +355,17 @@ pub(super) fn build_segmented_indicator(args: &IndicatorArgs<'_>) -> El {
 
     let mut pill = el()
         .key("indicator")
+        .paint_order(-1)
         .h(m.h)
         .radius(m.resolved_track_r)
-        .token_motion(m.glide)
+        .token_motion(motion)
         .a11y_hidden();
     if !m.is_full_capsule {
         pill = pill.continuous_corners();
     }
-    if let Some((rx, rw)) = args.resolved_rect {
+    if args.flex_fill_unmeasured && args.resolved_rect.is_none() {
+        pill = pill.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    } else if let Some((rx, rw)) = args.resolved_rect {
         pill = pill.absolute(rx, 0.0).w(rw);
     } else {
         pill = pill.grid_cell(args.sel);
@@ -440,6 +462,7 @@ pub(super) fn build_segment_item(
     args: &SegmentItemArgs<'_>,
     seg_meta: MacSegment,
     as_tabs: bool,
+    embedded_indicator: Option<El>,
 ) -> El {
     let m = args.metrics;
     let theme = args.theme;
@@ -520,6 +543,9 @@ pub(super) fn build_segment_item(
         theme,
     );
 
+    if let Some(ind) = embedded_indicator {
+        seg = seg.child(ind);
+    }
     if let Some(ic) = seg_meta.icon {
         seg = seg.child(icon(ic, m.ic_size).key("icon").color(fg).a11y_hidden());
     }

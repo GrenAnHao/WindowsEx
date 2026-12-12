@@ -119,48 +119,47 @@ pub(super) unsafe extern "system" fn tray_destroy_win_event_proc(
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
         return;
     }
-    if event != EVENT_OBJECT_DESTROY {
-        return;
-    }
-    let raw = hwnd.0 as isize;
-    if raw == 0 {
-        return;
-    }
-    let Ok(guard) = active_tray_destroy_watch().read() else {
-        return;
-    };
-    let Some(ref watch) = *guard else {
-        return;
-    };
-    let Some(ids_arc) = watch.identities.upgrade() else {
-        return;
-    };
-    // Strictly match ONLY exact known tray owner HWNDs: closing ordinary application windows
-    // must NEVER wake the tray tracker or trigger NIS / UIA scans (process exits are caught
-    // instantaneously by kernel `ProcessExitMonitor`).
-    let direct_hwnd_match = ids_arc
-        .read()
-        .ok()
-        .is_some_and(|ids| ids.iter().any(|item| item.hwnd == raw));
-    if !direct_hwnd_match {
-        return;
-    }
-    let tid = watch.tid;
-    let Some(pending_arc) = watch.pending_destroyed_hwnds.upgrade() else {
-        return;
-    };
-    drop(guard);
-    {
-        let mut queue = pending_arc.lock().unwrap_or_else(|e| e.into_inner());
-        if !queue.contains(&raw) {
-            queue.push(raw);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if event != EVENT_OBJECT_DESTROY {
+            return;
         }
-    }
-    if tid != 0 {
-        unsafe {
-            let _ = PostThreadMessageW(tid, WM_TRAY_OWNER_DESTROYED, WPARAM(0), LPARAM(0));
+        let raw = super::super::core::normalize_tray_owner_hwnd(hwnd.0 as usize as u64);
+        if raw == 0 {
+            return;
         }
-    }
+        let Ok(guard) = active_tray_destroy_watch().read() else {
+            return;
+        };
+        let Some(ref watch) = *guard else {
+            return;
+        };
+        let Some(ids_arc) = watch.identities.upgrade() else {
+            return;
+        };
+        let direct_hwnd_match = ids_arc
+            .read()
+            .ok()
+            .is_some_and(|ids| ids.iter().any(|item| item.hwnd == raw));
+        if !direct_hwnd_match {
+            return;
+        }
+        let tid = watch.tid;
+        let Some(pending_arc) = watch.pending_destroyed_hwnds.upgrade() else {
+            return;
+        };
+        drop(guard);
+        {
+            let mut queue = pending_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if !queue.contains(&raw) {
+                queue.push(raw);
+            }
+        }
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_TRAY_OWNER_DESTROYED, WPARAM(0), LPARAM(0));
+            }
+        }
+    }));
 }
 
 pub(super) fn sync_monitored_tray_pids(
@@ -223,7 +222,8 @@ pub(super) fn drain_pending_tap_events(
                 }
             }
             TapClientEvent::NotifyIcon(ev) => {
-                let exe_name = resolve_exe_path_for_hwnd(ev.owner_hwnd as isize);
+                let norm_hwnd = super::super::core::normalize_tray_owner_hwnd(ev.owner_hwnd as u64);
+                let exe_name = resolve_exe_path_for_hwnd(norm_hwnd);
                 if let Ok(mut guard) = state.lock() {
                     let (list_opt, balloon_opt) = guard.apply_tap_event(&ev, exe_name);
                     if let Some(list) = list_opt {
@@ -235,8 +235,9 @@ pub(super) fn drain_pending_tap_events(
                 }
             }
             TapClientEvent::OwnerProcessExited { owner_hwnd, .. } => {
+                let norm_hwnd = super::super::core::normalize_tray_owner_hwnd(owner_hwnd as u64);
                 if let Ok(mut guard) = state.lock()
-                    && let Some(list) = guard.remove_tap_owner(owner_hwnd)
+                    && let Some(list) = guard.remove_tap_owner(norm_hwnd)
                 {
                     latest_list = Some((Arc::clone(&guard.on_change), list));
                 }
@@ -245,11 +246,13 @@ pub(super) fn drain_pending_tap_events(
     }
 
     if let Some((cb, list)) = latest_list {
-        cb(list);
+        publish_tracker_snapshot(cb, list);
     }
     if let Some(balloon_cb) = on_tray_balloon {
         for balloon in pending_balloons {
-            balloon_cb(balloon);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                balloon_cb(balloon);
+            }));
         }
     }
     if needs_fallback_refresh {

@@ -70,6 +70,33 @@ impl DockOrderTracker {
         self.lnk_target_cache.len()
     }
 
+    /// Returns `.lnk` paths from `pinned` not yet present in `lnk_target_cache` so COM STA
+    /// callers can pre-resolve them outside any `RefCell::borrow_mut` scope.
+    pub(in crate::window_tracker) fn missing_lnk_paths(
+        &self,
+        pinned: &[PinnedShortcut],
+    ) -> Vec<PathBuf> {
+        let mut missing = Vec::new();
+        for p in pinned {
+            if !self.lnk_target_cache.contains_key(&p.launch_path)
+                && !missing.contains(&p.launch_path)
+            {
+                missing.push(p.launch_path.clone());
+            }
+        }
+        missing
+    }
+
+    /// Inserts pre-resolved `.lnk` target metadata entries into `lnk_target_cache`.
+    pub(in crate::window_tracker) fn insert_pre_resolved_lnks(
+        &mut self,
+        entries: Vec<(PathBuf, LnkResolvedMeta)>,
+    ) {
+        for (path, meta) in entries {
+            self.lnk_target_cache.entry(path).or_insert(meta);
+        }
+    }
+
     fn resolve_pin_lnk_cached(&mut self, launch_path: &Path) -> LnkResolvedMeta {
         if let Some(cached) = self.lnk_target_cache.get(launch_path) {
             return cached.clone();

@@ -6,7 +6,7 @@
 
 use std::mem::{offset_of, size_of};
 use std::ptr::{addr_of_mut, write_volatile};
-use std::sync::atomic::{Ordering, fence};
+use std::sync::atomic::{AtomicU32, Ordering, fence};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -218,14 +218,16 @@ pub(in crate::tray) unsafe fn write_rect_table_seqlock(
     fixed[..count].copy_from_slice(&entries[..count]);
 
     unsafe {
-        write_volatile(addr_of_mut!((*ptr).magic), TRAY_TAP_RECTS_MAGIC);
+        let magic_atomic = AtomicU32::from_ptr(addr_of_mut!((*ptr).magic));
+        let seq_atomic = AtomicU32::from_ptr(addr_of_mut!((*ptr).seq));
+        seq_atomic.store(odd, Ordering::Relaxed);
+        fence(Ordering::Release);
+        magic_atomic.store(TRAY_TAP_RECTS_MAGIC, Ordering::Relaxed);
         write_volatile(addr_of_mut!((*ptr).version), TRAY_TAP_SHM_VERSION);
-        write_volatile(addr_of_mut!((*ptr).seq), odd);
-        fence(Ordering::SeqCst);
         write_volatile(addr_of_mut!((*ptr).count), count as u32);
         write_volatile(addr_of_mut!((*ptr).entries), fixed);
-        fence(Ordering::SeqCst);
-        write_volatile(addr_of_mut!((*ptr).seq), even);
+        fence(Ordering::Release);
+        seq_atomic.store(even, Ordering::Release);
     }
 }
 

@@ -54,6 +54,7 @@ pub const fn initial_recycle_bin_status() -> RecycleBinStatus {
 /// **Startup note:** Never call this synchronously on the main thread during startup; use
 /// [`initial_recycle_bin_status`] + [`query_recycle_bin_async`] / [`AsyncRecycleBinWatcher`].
 pub fn query_recycle_bin() -> RecycleBinStatus {
+    let _com = crate::ComGuard::init_sta_or_retain();
     let mut info = SHQUERYRBINFO {
         cbSize: size_of::<SHQUERYRBINFO>() as u32,
         i64Size: 0,
@@ -204,7 +205,9 @@ impl AsyncRecycleBinWatcher {
                     if let Some(cb) = cb
                         && next != prev
                     {
-                        cb(next);
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            cb(next);
+                        }));
                     }
                 }
             });

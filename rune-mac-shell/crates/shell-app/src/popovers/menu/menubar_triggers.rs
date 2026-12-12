@@ -170,6 +170,7 @@ pub fn toggle_apple_menu_from_hotkey(
         .unwrap_or(20.0);
 
     cancel_previous_tray_menu_owner();
+    runtime.close_apps_launcher();
     runtime.set_active_focus_monitor(monitor_ctx.monitor_id);
     if runtime.menu_session_state() != MenuSessionState::Idle {
         runtime.force_close_menu_session();
@@ -215,7 +216,8 @@ pub fn handle_menubar_trigger_on_monitor(
         }
         return;
     }
-    // Ensure Spotlight closes (lock-free) if a MenuBar menu is opened.
+    // Ensure Spotlight and Apps Launcher close (lock-free) if a MenuBar menu is opened.
+    runtime.close_apps_launcher();
     let spotlight_open = spotlight.lock().is_ok_and(|sp| sp.is_open());
     if spotlight_open {
         SpotlightController::close_arc(spotlight, runtime);

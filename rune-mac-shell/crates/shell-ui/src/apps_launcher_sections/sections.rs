@@ -452,6 +452,10 @@ pub(super) fn build_grid_scroll_viewport(
         .pr(APPS_LAUNCHER_SCROLLBAR_GUTTER_DIP)
         .scroll(ScrollSpec::default())
         .scroll_fade(ScrollFade::feather(18.0))
+        .on_wheel(|_state: &mut AppsLauncherState, _ev, tx: &mut Tx| {
+            tx.wake_after(std::time::Duration::ZERO);
+            false
+        })
         .on_scroll_offset(move |pos: ScrollPos| {
             if let Ok(mut slot) = watch_pos.lock() {
                 *slot = pos;
@@ -497,13 +501,20 @@ pub(super) fn build_grid_scroll_viewport(
     }
 
     let total_rows = visible.len().div_ceil(APPS_LAUNCHER_GRID_COLUMNS);
+    let (vis_start, vis_end) = s.compute_virtual_row_window(total_rows);
+    let row_stride = APPS_LAUNCHER_TILE_HEIGHT_DIP + APPS_LAUNCHER_TILE_GAP_DIP;
     let mut rows_col = col()
         .key("apps-launcher-grid-rows")
         .w_full()
         .gap(APPS_LAUNCHER_TILE_GAP_DIP)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
 
-    for row_idx in 0..total_rows {
+    if vis_start > 0 {
+        let top_pad_dip = (vis_start as f32) * row_stride - APPS_LAUNCHER_TILE_GAP_DIP;
+        rows_col = rows_col.child(el().key("apps-grid-top-spacer").w_full().h(top_pad_dip));
+    }
+
+    for row_idx in vis_start..=vis_end {
         let start = row_idx * APPS_LAUNCHER_GRID_COLUMNS;
         let end = (start + APPS_LAUNCHER_GRID_COLUMNS).min(visible.len());
         let mut grid_row = row()
@@ -527,7 +538,19 @@ pub(super) fn build_grid_scroll_viewport(
         rows_col = rows_col.child(grid_row);
     }
 
-    scroll_viewport.child(rows_col)
+    let bottom_rows = total_rows.saturating_sub(vis_end + 1);
+    if bottom_rows > 0 {
+        let bot_pad_dip = (bottom_rows as f32) * row_stride - APPS_LAUNCHER_TILE_GAP_DIP;
+        rows_col = rows_col.child(el().key("apps-grid-bottom-spacer").w_full().h(bot_pad_dip));
+    }
+
+    scroll_viewport.child(rows_col.on_layout_tx(
+        |state: &mut AppsLauncherState, _rect, tx: &mut Tx| {
+            if !state.sync_virtual_row_window() {
+                tx.live_only();
+            }
+        },
+    ))
 }
 
 pub(super) fn build_tile_context_menu(

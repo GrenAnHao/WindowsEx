@@ -486,7 +486,7 @@ impl TrayState {
         ev: &TapNotifyIcon,
         exe_name: String,
     ) -> (Option<Vec<TrayIconEntry>>, Option<ShellTrayBalloonEvent>) {
-        let hwnd = ev.owner_hwnd as isize;
+        let hwnd = super::super::core::normalize_tray_owner_hwnd(ev.owner_hwnd as u64);
         let guid_str = ev
             .guid_bytes
             .as_ref()

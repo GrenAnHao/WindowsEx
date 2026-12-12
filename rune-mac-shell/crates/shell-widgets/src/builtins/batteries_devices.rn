@@ -78,12 +78,16 @@ pub fn render(ctx) {
     let first_kind = "laptop";
     let first_pct = 100;
     let first_chg = true;
+    let any_low = false;
     let fi = 0;
     for d in raw_devs {
         let nm = `${d.name}`;
         let kd = `${d.kind}`;
         let pct = d.percent;
         let chg = d.charging;
+        if !chg && pct <= low_thresh {
+            any_low = true;
+        }
         if fi == 0 {
             first_name = nm;
             first_kind = kd;
@@ -102,6 +106,7 @@ pub fn render(ctx) {
     let p0 = (first_pct as f64) / 100.0;
     let role0 = ring_role_for(first_pct, low_thresh);
     let label0 = if show_names { first_name } else { short_device_label(first_kind) };
+    let rel_desktop = if any_low { 0.95 } else { 0.80 };
 
     if ctx.size == "acc_circular" || ctx.size == "acc_corner" {
         return ui::tree(
@@ -161,8 +166,6 @@ pub fn render(ctx) {
         );
     }
 
-    let bat_hdr_ttl = ::host::i18n::tr("设备电量", "裝置電量", "Batteries");
-
     if ctx.size == "small" {
         if count == 0 {
             return ui::tree(
@@ -170,10 +173,6 @@ pub fn render(ctx) {
                 30,
                 0.55,
                 ui::col("sm_empty", 6.0, 14.0, "center", [
-                    ui::row("hdr", 6.0, 0.0, "center", [
-                        ui::icon("ico", "battery.100", 15.0, "positive"),
-                        ui::text("ttl", bat_hdr_ttl, "headline", 13.5, #{ role: "primary", bold: true }),
-                    ]),
                     ui::spacer("sp_t", 0.0),
                     ui::icon("emp_ico", "battery.100", 28.0, "secondary"),
                     ui::text("hint", ::host::i18n::tr("暂无已连接电池", "暫無已連接電池", "No battery"), "caption", 12.0, "secondary"),
@@ -195,7 +194,7 @@ pub fn render(ctx) {
             return ui::tree(
                 ui::glass_bg(),
                 15,
-                0.82,
+                rel_desktop,
                 ui::col("sm1", 4.0, 14.0, "center", [
                     ui::row("hdr", 5.0, 0.0, "center", [
                         ui::icon("ico", bat_symbol_for(first_chg), 14.0, role0),
@@ -209,7 +208,7 @@ pub fn render(ctx) {
             );
         }
 
-        let ring_sz = if count >= 3 { 42.0 } else { 56.0 };
+        let ring_sz = if count >= 3 { 42.0 } else { 60.0 };
         let rings = [];
         let idx = 0;
         for d in devs {
@@ -232,14 +231,10 @@ pub fn render(ctx) {
             return ui::tree(
                 ui::glass_bg(),
                 15,
-                0.80,
-                ui::col("sm2", 6.0, 14.0, "start", [
-                    ui::row("hdr", 6.0, 0.0, "center", [
-                        ui::icon("ico", "battery.100", 15.0, "positive"),
-                        ui::text("ttl", bat_hdr_ttl, "headline", 13.5, #{ role: "primary", bold: true }),
-                    ]),
+                rel_desktop,
+                ui::col("sm2", 6.0, 14.0, "center", [
                     ui::spacer("sp_t", 0.0),
-                    ui::row("r0", 10.0, 0.0, "center", rings),
+                    ui::row("r0", 12.0, 0.0, "center", rings),
                     ui::spacer("sp_b", 0.0),
                 ]),
             );
@@ -259,7 +254,7 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             15,
-            0.80,
+            rel_desktop,
             ui::col("sm4", 4.0, 14.0, "start", [
                 ui::row("r0", 10.0, 0.0, "center", r0),
                 ui::row("r1", 10.0, 0.0, "center", r1),
@@ -330,8 +325,8 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             15,
-            0.84,
-            ui::col("lg", 8.0, 16.0, "stretch", children),
+            rel_desktop,
+            ui::col("lg", 8.0, 14.0, "stretch", children),
         );
     }
 
@@ -339,7 +334,7 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             15,
-            0.82,
+            rel_desktop,
             ui::col("med1", 8.0, 14.0, "start", [
                 ui::row("hdr", 6.0, 0.0, "center", [
                     ui::icon("ico", bat_symbol_for(first_chg), 16.0, role0),
@@ -387,7 +382,7 @@ pub fn render(ctx) {
     ui::tree(
         ui::glass_bg(),
         15,
-        0.82,
+        rel_desktop,
         ui::col("med", 8.0, 14.0, "start", [
             ui::row("hdr", 6.0, 0.0, "center", [
                 ui::icon("ico", "battery.bolt", 16.0, "positive"),

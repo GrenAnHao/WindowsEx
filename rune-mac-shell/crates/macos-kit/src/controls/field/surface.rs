@@ -16,8 +16,7 @@ use crate::tokens::typography::MacTypography;
 use super::{
     BlinkLens, CARET_BREATHE_CYCLE, CARET_CORNER_RADIUS_DIP, CARET_TYPING_SOLID_MS, CARET_WIDTH_DIP,
     CaretBlinkState, EditHook, FocusActionChain, INPUT_FOCUS_SPRING, INPUT_HOVER_SPRING,
-    KeyActionChain, TxActionChain, caret_accent_blue, caret_height_dip, caret_y_dip,
-    measure_edit_caret_x,
+    KeyActionChain, TxActionChain, caret_height_dip, caret_y_dip, measure_edit_caret_x,
 };
 /// Official macOS 27 search field context/shape styles:
 /// 1. [`SearchFieldStyle::ToolbarPill`] — `Toolbars/Search` (`r = 1000` capsule, 3-state smoked glass)
@@ -145,7 +144,7 @@ fn build_gpu_caret(
         .absolute(caret_x, top)
         .size(CARET_WIDTH_DIP, caret_h)
         .radius(CARET_CORNER_RADIUS_DIP)
-        .fill(caret_accent_blue(alpha))
+        .fill(theme.accent_color().alpha(alpha.clamp(0.0, 1.0)))
         .transition(rune::Transition::none())
         .motion(Spring::NONE)
         .inert()

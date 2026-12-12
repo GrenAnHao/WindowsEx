@@ -7,7 +7,11 @@ pub mod controller;
 pub mod dev_mode;
 pub mod drag_handoff;
 pub mod layout_store;
+pub mod monitor_surfaces;
+pub mod multi_monitor_host;
+pub mod popover_routing;
 pub mod settings_actions;
+pub mod smart_stack;
 pub mod telemetry_bridge;
 pub mod window_wire;
 
@@ -17,6 +21,10 @@ pub use audit_cli::run_widget_audit_cli;
 pub use controller::{DesktopWidgetsController, resolve_widgets_controller};
 #[allow(unused_imports)]
 pub use dev_mode::{build_widget_inspector_content, start_widget_dev_hotkey};
+#[allow(unused_imports)]
+pub use multi_monitor_host::SecondaryDesktopWidgetsHost;
+#[allow(unused_imports)]
+pub use popover_routing::build_desktop_widgets_callbacks_for_monitor;
 #[allow(unused_imports)]
 pub use window_wire::{
     build_desktop_widgets_callbacks, build_desktop_widgets_window_spec,

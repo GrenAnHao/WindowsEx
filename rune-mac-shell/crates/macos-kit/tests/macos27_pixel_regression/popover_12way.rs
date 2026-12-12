@@ -230,14 +230,15 @@ fn popover_12way_unified_sdf_zero_seam_safe_inset_and_translucency() {
         0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])
     };
 
-    // Check Top/Start (`body_x = 36..216`, `body_y = 36..148`, `arrow_cx = 36 + 43 = 79.0`):
-    // (a) Zero horizontal bright seam across arrow throat (`y = 36.0..37.5` at `x = 79.0`) vs deep interior (`y = 56.0`):
-    let interior_ts = luma(px_dip(79.0, 56.0));
+    // Check Top/Start (`body_x = 36..216`, `body_y = 36..148`, `arrow_cx = 36 + 33 = 69.0`):
+    // (a) Zero horizontal bright seam across arrow throat (`y = 36.0..37.5` at `x = arrow_cx`) vs deep interior (`y = 56.0`):
+    let arrow_cx = POPOVER_SHADOW_MARGIN_DIP + macos_kit::overlays::POPOVER_ARROW_MIN_EDGE_INSET_DIP;
+    let interior_ts = luma(px_dip(arrow_cx, 56.0));
     let throat_max = (0..12)
-        .map(|i| luma(px_dip(79.0, 35.0 + i as f32 * 0.25)))
+        .map(|i| luma(px_dip(arrow_cx, 35.0 + i as f32 * 0.25)))
         .fold(0.0_f32, f32::max);
     let throat_min = (0..12)
-        .map(|i| luma(px_dip(79.0, 35.0 + i as f32 * 0.25)))
+        .map(|i| luma(px_dip(arrow_cx, 35.0 + i as f32 * 0.25)))
         .fold(255.0_f32, f32::min);
     assert!(
         (throat_max - interior_ts).abs() < 12.0 && (interior_ts - throat_min).abs() < 12.0,
@@ -247,7 +248,7 @@ fn popover_12way_unified_sdf_zero_seam_safe_inset_and_translucency() {
     // (b) Arrow tip is intact and unclipped at `y = 36.0 - 9.5 = 26.5` (with top specular rim brighter than dark backdrop):
     let bg_luma = luma(px_dip(10.0, 10.0));
     let tip_peak = (0..16)
-        .map(|i| luma(px_dip(79.0, 24.5 + i as f32 * 0.25)))
+        .map(|i| luma(px_dip(arrow_cx, 24.5 + i as f32 * 0.25)))
         .fold(0.0_f32, f32::max);
     assert!(
         tip_peak > bg_luma + 14.0,

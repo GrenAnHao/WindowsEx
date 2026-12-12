@@ -171,9 +171,9 @@ pub(super) fn render_nc_accessory_strip(
         .w_full()
         .h(strip_h)
         .gap(NC_ACCESSORY_ROW_GAP_DIP)
-        .radius(12.0)
+        .radius(10.0)
         .continuous_corners()
-        .clip_rounded(12.0)
+        .clip_rounded(10.0)
         .child(top_row);
 
     for chunk in visible.chunks(2) {
@@ -222,9 +222,9 @@ fn render_accessory_slot(
         .grow(1.0)
         .min_w(0.0)
         .h(NC_ACCESSORY_TILE_HEIGHT_DIP)
-        .radius(12.0)
+        .radius(10.0)
         .continuous_corners()
-        .clip_rounded(12.0)
+        .clip_rounded(10.0)
         .border_gradient(0.75, rim_top, rim_bot)
         .hover_brightness(1.08)
         .hit()

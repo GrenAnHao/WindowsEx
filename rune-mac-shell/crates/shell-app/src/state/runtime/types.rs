@@ -39,11 +39,22 @@ pub type DockAutoHideSyncFn = Arc<dyn Fn(bool) + Send + Sync>;
 /// `downloads_stack`, `show_recents`) require reconfiguring the Dock Win32 HWND / `HostBackdrop`.
 pub type DockLayoutReconfigureFn = Arc<dyn Fn(ShellWindowLayout) + Send + Sync>;
 
-pub(in crate::state) type PendingDockUiItems =
-    (Option<ShellWindowLayout>, Vec<DockItemState>, Vec<String>);
+pub(in crate::state) type PendingDockUiItems = (
+    Option<ShellWindowLayout>,
+    Vec<DockItemState>,
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
+);
 pub(in crate::state) type AppsLauncherToggleFn = Arc<dyn Fn(Option<MonitorMetrics>) + Send + Sync>;
+pub(in crate::state) type OverlayBackdropSyncFn = Arc<dyn Fn(bool) + Send + Sync>;
 pub(in crate::state) type SecondaryMenuBarHandleEntry =
     (AppHandle<MenuBarState>, SurfaceWakeFn, isize);
+pub(crate) type SecondaryDesktopWidgetsSurfaceEntry = (
+    shell_compositor::DesktopWidgetsSurfaceWakeHandle,
+    AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>,
+    isize,
+);
 
 /// Read-only snapshot of live desktop widget settings and Notification Center Accessory items.
 #[derive(Clone, Debug, Default)]
@@ -72,10 +83,13 @@ pub(in crate::state) struct RuntimeCoreCallbacks {
     pub(in crate::state) recycle_bin_change_cb: Mutex<Option<SurfaceWakeFn>>,
     pub(in crate::state) dock_autohide_cb: Mutex<Option<DockAutoHideSyncFn>>,
     pub(in crate::state) dismiss_popovers_cb: Mutex<Option<SurfaceWakeFn>>,
+    pub(in crate::state) apps_launcher_close_cb: Mutex<Option<SurfaceWakeFn>>,
+    pub(in crate::state) overlay_backdrop_sync_cb: Mutex<Option<OverlayBackdropSyncFn>>,
 }
 
 pub(in crate::state) struct RuntimeCoreFlags {
     pub(in crate::state) toast_banner_handle: Mutex<Option<AppHandle<ToastBannerState>>>,
+    pub(in crate::state) volume_hud_handle: Mutex<Option<AppHandle<PopoverState>>>,
     pub(in crate::state) wpn_user_originally_disabled: AtomicBool,
     pub(in crate::state) uwp_discovery_started: AtomicBool,
     pub(in crate::state) own_hwnds: Mutex<HashSet<isize>>,
@@ -102,6 +116,7 @@ impl RuntimeCoreFlags {
     ) -> Self {
         Self {
             toast_banner_handle: Mutex::new(None),
+            volume_hud_handle: Mutex::new(None),
             wpn_user_originally_disabled: AtomicBool::new(false),
             uwp_discovery_started: AtomicBool::new(false),
             own_hwnds: Mutex::new(HashSet::new()),
@@ -124,8 +139,8 @@ impl RuntimeCoreFlags {
 
 pub(in crate::state) struct MotionRuntimeState {
     pub(in crate::state) motion_config: RwLock<MotionConfig>,
-    pub(in crate::state) motion_config_mtime: Mutex<Option<SystemTime>>,
-    pub(in crate::state) settings_file_mtime: Mutex<Option<SystemTime>>,
+    pub(in crate::state) motion_config_mtime: Mutex<Option<(SystemTime, u64)>>,
+    pub(in crate::state) settings_file_mtime: Mutex<Option<(SystemTime, u64)>>,
     pub(in crate::state) motion_config_watcher: Mutex<Option<DirChangeWatcher>>,
     pub(in crate::state) motion_config_watcher_inited: AtomicBool,
     pub(in crate::state) os_reduce_motion: AtomicBool,
@@ -426,4 +441,6 @@ pub struct ShellRuntime {
         OnceLock<shell_compositor::DesktopWidgetsSurfaceWakeHandle>,
     pub(crate) desktop_widgets_handle:
         OnceLock<AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>>,
+    pub(crate) secondary_desktop_widgets_surfaces:
+        RwLock<HashMap<isize, SecondaryDesktopWidgetsSurfaceEntry>>,
 }

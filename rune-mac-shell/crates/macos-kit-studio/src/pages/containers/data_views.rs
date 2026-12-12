@@ -141,7 +141,6 @@ fn table_el(state: &StudioState) -> El {
         .column_separators(true)
         .window_active(state.window_active)
         .rows(table_rows)
-        .min_visible_rows(6)
         .build(theme)
 }
 
@@ -318,7 +317,7 @@ fn outline_el(state: &StudioState) -> El {
                 )
                 .child(
                     MacOutlineNode::new("studio", theme.tr("Workbench App", "工作台应用"))
-                        .icon(&MacIcon::PLAY)
+                        .icon(&MacIcon::SPARKLES)
                         .cells(vec![
                             MacTableCell::text(theme.tr("Application", "应用")),
                             MacTableCell::tabular("10"),
@@ -331,6 +330,5 @@ fn outline_el(state: &StudioState) -> El {
                         }),
                 ),
         )
-        .min_visible_rows(6)
         .build(theme)
 }

@@ -1,9 +1,9 @@
 //! Hover owner resolution and throttled/immediate `WM_MOUSEMOVE` + `NIN_POPUPOPEN` /
 //! `NIN_POPUPCLOSE` forwarding to system tray icon owners.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -32,9 +32,68 @@ use super::protocol::{pack_tray_params, tray_uses_v4_protocol};
 static LAST_TRAY_HOVER: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 static LAST_TRAY_POPUP_OPENED: Mutex<Option<String>> = Mutex::new(None);
 
+const HOVER_TARGET_CACHE_TTL: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+struct CachedHoverTarget {
+    cached_at: Instant,
+    input_hwnd: isize,
+    input_uid: u32,
+    input_cb: u32,
+    resolved: Option<(isize, TrayIconEntry, bool)>,
+}
+
+fn hover_target_cache() -> &'static Mutex<HashMap<String, CachedHoverTarget>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedHoverTarget>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Resolves and validates a live non-self Win32 tray callback `HWND`, enriched [`TrayIconEntry`],
 /// and whether `uVersion` was authoritatively verified from `WM_COPYDATA` or `ToolbarWindow32`.
 fn resolve_tray_hover_target_entry(item: &TrayIconEntry) -> Option<(HWND, TrayIconEntry, bool)> {
+    let now = Instant::now();
+    if let Ok(guard) = hover_target_cache().lock()
+        && let Some(hit) = guard.get(&item.id)
+        && hit.input_hwnd == item.hwnd
+        && hit.input_uid == item.uid
+        && hit.input_cb == item.callback_message
+        && now.saturating_duration_since(hit.cached_at) < HOVER_TARGET_CACHE_TTL
+    {
+        match &hit.resolved {
+            None => return None,
+            Some((raw_h, eff, ver_ok)) => {
+                let h = HWND(*raw_h as *mut c_void);
+                if unsafe { IsWindow(Some(h)) }.as_bool() {
+                    return Some((h, eff.clone(), *ver_ok));
+                }
+            }
+        }
+    }
+
+    let fresh = resolve_tray_hover_target_entry_uncached(item);
+    if let Ok(mut guard) = hover_target_cache().lock() {
+        if guard.len() >= 128 {
+            guard.retain(|_, v| now.saturating_duration_since(v.cached_at) < HOVER_TARGET_CACHE_TTL);
+        }
+        guard.insert(
+            item.id.clone(),
+            CachedHoverTarget {
+                cached_at: now,
+                input_hwnd: item.hwnd,
+                input_uid: item.uid,
+                input_cb: item.callback_message,
+                resolved: fresh
+                    .as_ref()
+                    .map(|(h, eff, ver_ok)| (h.0 as isize, eff.clone(), *ver_ok)),
+            },
+        );
+    }
+    fresh
+}
+
+fn resolve_tray_hover_target_entry_uncached(
+    item: &TrayIconEntry,
+) -> Option<(HWND, TrayIconEntry, bool)> {
     let mut effective = item.clone();
     if (effective.hwnd == 0
         || !unsafe { IsWindow(Some(HWND(effective.hwnd as *mut c_void))) }.as_bool())
@@ -257,7 +316,7 @@ pub fn forward_tray_hover_move_immediate(
     publish_hover_rect(hwnd, &effective, icon_rect_px);
 
     if let Ok(mut guard) = LAST_TRAY_HOVER.lock() {
-        *guard = Some((effective.id.clone(), Instant::now()));
+        *guard = Some((item.id.clone(), Instant::now()));
     }
     if let Ok(mut open_guard) = LAST_TRAY_POPUP_OPENED.lock()
         && open_guard.as_deref() == Some(effective.id.as_str())
@@ -277,24 +336,36 @@ pub fn forward_tray_hover_move_immediate(
     .is_ok()
 }
 
+#[inline]
+pub(crate) fn should_throttle_tray_hover(
+    last_slot: &mut Option<(String, Instant)>,
+    item_id: &str,
+    now: Instant,
+) -> bool {
+    if let Some((ref last_id, last_at)) = *last_slot
+        && last_id == item_id
+        && now.saturating_duration_since(last_at) < Duration::from_millis(TRAY_HOVER_THROTTLE_MS)
+    {
+        return true;
+    }
+    *last_slot = Some((item_id.to_owned(), now));
+    false
+}
+
 /// Throttled forwarding of live `WM_MOUSEMOVE` to a system tray icon owner `HWND` as the pointer
 /// enters and moves across a MenuBar tray slot (waking custom app hover flyout timers immediately
 /// without prematurely firing `NIN_POPUPOPEN` during fast cursor sweeps).
 pub fn forward_tray_hover_move(item: &TrayIconEntry, screen_pt_phys: (i32, i32)) -> bool {
+    let now = Instant::now();
+    if let Ok(mut guard) = LAST_TRAY_HOVER.lock()
+        && should_throttle_tray_hover(&mut guard, &item.id, now)
+    {
+        return true;
+    }
+
     let Some((hwnd, effective, _)) = resolve_tray_hover_target_entry(item) else {
         return false;
     };
-
-    let now = Instant::now();
-    if let Ok(mut guard) = LAST_TRAY_HOVER.lock() {
-        if let Some((ref last_id, last_at)) = *guard
-            && last_id == &effective.id
-            && now.duration_since(last_at) < Duration::from_millis(TRAY_HOVER_THROTTLE_MS)
-        {
-            return true;
-        }
-        *guard = Some((effective.id.clone(), now));
-    }
 
     let (wparam, lparam) = pack_tray_params(&effective, WM_MOUSEMOVE, screen_pt_phys);
     unsafe {
@@ -323,7 +394,7 @@ pub fn forward_tray_hover_open(
     publish_hover_rect(hwnd, &effective, icon_rect_px);
 
     if let Ok(mut guard) = LAST_TRAY_HOVER.lock() {
-        *guard = Some((effective.id.clone(), Instant::now()));
+        *guard = Some((item.id.clone(), Instant::now()));
     }
 
     let (wparam, lparam) = pack_tray_params(&effective, WM_MOUSEMOVE, cursor_pt_phys);

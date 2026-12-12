@@ -344,6 +344,20 @@ impl ShellCliArgs {
         None
     }
 
+    /// Returns the `--scene <name>` target if explicitly specified on the command line.
+    pub fn targeted_scene(&self) -> Option<&str> {
+        let mut iter = self.rune_args.iter();
+        while let Some(arg) = iter.next() {
+            if let Some(rest) = arg.strip_prefix("--scene=") {
+                return Some(rest);
+            }
+            if arg == "--scene" {
+                return iter.next().map(String::as_str);
+            }
+        }
+        None
+    }
+
     /// Parses an explicit `--size WxH` (or `--size=WxH`) logical size if present in `rune_args`.
     pub fn requested_size_dip(&self) -> Option<(f32, f32)> {
         let mut iter = self.rune_args.iter();

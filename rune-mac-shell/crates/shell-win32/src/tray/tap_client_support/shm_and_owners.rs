@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU32, Ordering, fence};
 
 use windows::Win32::Foundation::{FreeLibrary, HMODULE, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows::Win32::System::Memory::{
@@ -84,18 +85,58 @@ impl OwnedSharedStruct {
             return None;
         }
         let view = OwnedMapView(view_addr);
-        unsafe {
-            std::ptr::write_volatile(view.0.Value as *mut T, *value);
-        }
-        Some(Self {
+        let out = Self {
             _mapping: mapping,
             view,
-        })
+        };
+        out.write_initial(value);
+        Some(out)
+    }
+
+    fn write_initial<T: Copy>(&self, value: &T) {
+        assert!(size_of::<T>() >= 16);
+        let dst = self.view.0.Value as *mut u8;
+        let src = (value as *const T).cast::<u8>();
+        unsafe {
+            let magic_atomic = AtomicU32::from_ptr(dst.cast::<u32>());
+            let seq_atomic = AtomicU32::from_ptr(dst.add(12).cast::<u32>());
+            magic_atomic.store(0, Ordering::Relaxed);
+            seq_atomic.store(1, Ordering::Relaxed);
+            fence(Ordering::Release);
+            for i in 4..size_of::<T>() {
+                if !(12..16).contains(&i) {
+                    std::ptr::write_volatile(dst.add(i), *src.add(i));
+                }
+            }
+            let magic_val = std::ptr::read_unaligned(src.cast::<u32>());
+            fence(Ordering::Release);
+            magic_atomic.store(magic_val, Ordering::Release);
+            seq_atomic.store(0, Ordering::Release);
+        }
     }
 
     pub(super) fn write<T: Copy>(&self, value: &T) {
+        assert!(size_of::<T>() >= 16);
+        let dst = self.view.0.Value as *mut u8;
+        let src = (value as *const T).cast::<u8>();
         unsafe {
-            std::ptr::write_volatile(self.view.0.Value as *mut T, *value);
+            let magic_atomic = AtomicU32::from_ptr(dst.cast::<u32>());
+            let seq_atomic = AtomicU32::from_ptr(dst.add(12).cast::<u32>());
+            let prev = seq_atomic.load(Ordering::Relaxed);
+            let odd = prev.wrapping_add(1) | 1;
+            let even = odd.wrapping_add(1);
+            magic_atomic.store(0, Ordering::Relaxed);
+            seq_atomic.store(odd, Ordering::Relaxed);
+            fence(Ordering::Release);
+            for i in 4..size_of::<T>() {
+                if !(12..16).contains(&i) {
+                    std::ptr::write_volatile(dst.add(i), *src.add(i));
+                }
+            }
+            let magic_val = std::ptr::read_unaligned(src.cast::<u32>());
+            fence(Ordering::Release);
+            magic_atomic.store(magic_val, Ordering::Release);
+            seq_atomic.store(even, Ordering::Release);
         }
     }
 }
@@ -128,14 +169,20 @@ impl OwnerProcessTracker {
         if owner_hwnd == 0 {
             return;
         }
-        if let Some((_, uids)) = self.hwnd_to_pid.get_mut(&owner_hwnd) {
-            uids.insert(uid);
-            return;
-        }
         let hwnd = HWND(owner_hwnd as *mut c_void);
         let mut pid: u32 = 0;
         unsafe {
             let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if let Some(&(old_pid, _)) = self.hwnd_to_pid.get(&owner_hwnd) {
+            if pid == 0 || pid == old_pid {
+                if let Some((_, uids)) = self.hwnd_to_pid.get_mut(&owner_hwnd) {
+                    uids.insert(uid);
+                }
+                return;
+            }
+            // `owner_hwnd` was recycled by Windows USER for a different process; drop stale PID association first.
+            self.untrack_hwnd_all(owner_hwnd);
         }
         if pid == 0 {
             return;

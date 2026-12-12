@@ -59,7 +59,7 @@ pub(crate) fn wmo_weather_visuals(
             95..=99 => "cloud.bolt",
             _ => "cloud",
         };
-        return (lbl, sym, [20, 32, 72], [11, 17, 42]);
+        return (lbl, sym, [22, 29, 46], [13, 18, 30]);
     }
     let (sym, sky_from, sky_to) = match wmo_code {
         0 => ("sun.max", [26, 108, 212], [18, 70, 166]),
@@ -500,8 +500,8 @@ pub fn install_weather_module(
                 Some(chosen)
             });
 
-        let mut any_loading = st_ipip == "loading";
-        if parsed.is_none() {
+        let mut any_loading = st_ipip == "loading" || status == "loading";
+        if parsed.is_none() && !any_loading {
             let (st1, body1, _) = host.net_service.get_json_for_instance(
                 host.instance_id,
                 "https://ipwho.is/",
@@ -509,10 +509,14 @@ pub fn install_weather_module(
                 &host.manifest.allow_domains,
             );
             any_loading |= st1 == "loading";
+            let mut chosen_status = st1.clone();
             parsed = body1
                 .as_deref()
                 .and_then(parse_auto_location_json)
                 .or_else(|| {
+                    if st1 == "loading" {
+                        return None;
+                    }
                     let (st2, body2, _) = host.net_service.get_json_for_instance(
                         host.instance_id,
                         "https://get.geojs.io/v1/ip/geo.json",
@@ -520,6 +524,7 @@ pub fn install_weather_module(
                         &host.manifest.allow_domains,
                     );
                     any_loading |= st2 == "loading";
+                    chosen_status = st2;
                     body2.as_deref().and_then(parse_auto_location_json)
                 })
                 .map(|mut c| {
@@ -529,7 +534,7 @@ pub fn install_weather_module(
                     })
                 });
             if parsed.is_some() {
-                status = st1;
+                status = chosen_status;
             }
         }
 

@@ -411,7 +411,12 @@ impl PopoverController {
         }
     }
 
-    fn close_inner(&mut self, runtime: &ShellRuntime, defer_gpu_release: bool, hard_hide: bool) {
+    pub(super) fn close_inner(
+        &mut self,
+        runtime: &ShellRuntime,
+        defer_gpu_release: bool,
+        hard_hide: bool,
+    ) {
         let _stage = enter_ui_stage(UiStage::PopoverClose);
         let was_open = self.active_source.is_some()
             || self.pending_show.is_some()
@@ -427,6 +432,10 @@ impl PopoverController {
             .as_ref()
             .is_some_and(ActivePopoverSource::is_tooltip)
             && !runtime.is_menubar_popover_open();
+        let was_widget_drag_source = matches!(
+            self.active_source,
+            Some(ActivePopoverSource::WidgetGallery | ActivePopoverSource::WidgetStackEditor(_))
+        );
         self.active_source = None;
         self.active_content = None;
         self.active_card_rect_px = None;
@@ -460,6 +469,12 @@ impl PopoverController {
         self.set_keyboard_focusable(false);
         if was_window_fan {
             runtime.dismiss_window_fan_visit();
+        }
+        if was_widget_drag_source
+            && let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime)
+            && let Ok(mut ctrl) = ctrl_arc.lock()
+        {
+            ctrl.set_active_external_preview(None, None);
         }
         if !was_tooltip_only && runtime.menu_session_state() != MenuSessionState::ClosingPress {
             runtime.force_close_menu_session();
@@ -588,6 +603,10 @@ impl PopoverController {
             .active_source
             .as_ref()
             .is_some_and(ActivePopoverSource::is_window_fan);
+        let was_widget_drag_source = matches!(
+            self.active_source,
+            Some(ActivePopoverSource::WidgetGallery | ActivePopoverSource::WidgetStackEditor(_))
+        );
         self.active_source = None;
         self.active_content = None;
         self.active_card_rect_px = None;
@@ -623,6 +642,12 @@ impl PopoverController {
         self.set_keyboard_focusable(false);
         if was_window_fan {
             runtime.dismiss_window_fan_visit();
+        }
+        if was_widget_drag_source
+            && let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime)
+            && let Ok(mut ctrl) = ctrl_arc.lock()
+        {
+            ctrl.set_active_external_preview(None, None);
         }
         if runtime.menu_session_state() != MenuSessionState::ClosingPress {
             runtime.force_close_menu_session();

@@ -213,11 +213,9 @@ pub fn unregister_menubar_appbar_hwnd(hwnd: isize) {
     unregister_appbar_hwnd(hwnd);
     if was_registered {
         let hwnd_win = HWND(hwnd as *mut c_void);
-        if unsafe { IsWindow(Some(hwnd_win)) }.as_bool() {
-            send_abm_remove_with(hwnd_win, |abd| unsafe {
-                let _ = SHAppBarMessage(ABM_REMOVE, abd);
-            });
-        }
+        send_abm_remove_with(hwnd_win, |abd| unsafe {
+            let _ = SHAppBarMessage(ABM_REMOVE, abd);
+        });
     }
 }
 
@@ -251,7 +249,7 @@ unsafe extern "system" fn menubar_appbar_subclass_proc(
     uid_subclass: usize,
     _dw_ref_data: usize,
 ) -> LRESULT {
-    match umsg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match umsg {
         WM_MENUBAR_APPBAR_CALLBACK => {
             if wparam.0 as u32 == ABN_POSCHANGED {
                 handle_menubar_abn_poschanged(hwnd);
@@ -266,7 +264,8 @@ unsafe extern "system" fn menubar_appbar_subclass_proc(
             }
         }
         _ => unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) },
-    }
+    }))
+    .unwrap_or(LRESULT(0))
 }
 
 pub(super) fn handle_menubar_abn_poschanged(hwnd: HWND) {

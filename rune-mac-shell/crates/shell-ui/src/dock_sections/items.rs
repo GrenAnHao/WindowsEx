@@ -329,9 +329,18 @@ fn build_dock_running_dot(
         .key(format!("dock-dot-{}", item.app_id))
         .absolute(0.0, 0.0)
         .size(metrics.dot_size_dip, metrics.dot_size_dip)
+        .radius(metrics.dot_size_dip * 0.5)
         .analytic_dot(AnalyticDotSpec::from_color(dot_color))
         .transition(Transition::none())
         .inert();
+    if dark && !use_dark_running_dots {
+        dot = dot.box_shadow(Shadow::core_animation(
+            0.0,
+            0.5,
+            1.5,
+            Color::BLACK.alpha(0.38),
+        ));
+    }
     if let Some(motion) = slot {
         dot = dot.live_rect(&motion.dot_rect);
         dot = if dot_visible {
@@ -373,8 +382,12 @@ pub(super) fn downloads_stack_icon_and_dot(
     reduce_motion: bool,
 ) -> (El, El) {
     let icon_sz = metrics.effective_icon_dip;
-    let icon_visual = if stack.has_icon {
-        let icon_el = el().key("dock-img-downloads-stack").size(icon_sz, icon_sz);
+    let plate_sz = icon_sz * 0.88;
+    let plate_inset = (icon_sz - plate_sz) * 0.5;
+    let inner_visual = if stack.has_icon {
+        let icon_el = el()
+            .key("dock-img-downloads-stack")
+            .size(icon_sz, icon_sz);
         if stack.gpu_icon.generation() > 0 {
             icon_el
                 .squircle_icon(SquircleIconSpec::new(stack.gpu_icon.clone()).with_squircle_mask(false))
@@ -384,23 +397,28 @@ pub(super) fn downloads_stack_icon_and_dot(
                 .surface_anchor(Align::Center, Align::Center)
         }
     } else {
-        let glyph_sz = (24.0 * (icon_sz / DOCK_ICON_BASE_SIZE_DIP)).clamp(14.0, 38.0);
+        let glyph_sz = (21.5 * (icon_sz / DOCK_ICON_BASE_SIZE_DIP)).clamp(13.0, 34.0);
         let (grad_top, grad_bot) = palette::downloads_fallback_gradient();
         el().key("dock-fallback-downloads-stack")
-            .size(icon_sz, icon_sz)
+            .absolute(plate_inset, plate_inset)
+            .size(plate_sz, plate_sz)
             .center()
-            .radius(metrics.icon_radius_dip)
+            .radius(metrics.icon_radius_dip * 0.88)
             .continuous_corners()
             .gradient(grad_top, grad_bot)
             .border_gradient(1.0, Color::WHITE.alpha(0.28), Color::WHITE.alpha(0.08))
             .box_shadow(Shadow::core_animation(
                 0.0,
-                3.0,
-                6.0,
-                Color::BLACK.alpha(0.28),
+                2.5,
+                5.0,
+                Color::BLACK.alpha(0.26),
             ))
             .child(icon(&DOWNLOADS_STACK_ICON, glyph_sz).color(Color::WHITE.alpha(0.96)))
     };
+    let icon_visual = el()
+        .size(icon_sz, icon_sz)
+        .transition(Transition::none())
+        .child(inner_visual);
 
     let mut interactive_icon = el()
         .key("dock-btn-downloads-stack")
@@ -476,8 +494,12 @@ pub(super) fn recycle_bin_icon_and_dot(
     appearance: &DockItemAppearance,
 ) -> (El, El) {
     let icon_sz = metrics.effective_icon_dip;
-    let icon_visual = if trash.has_icon {
-        let icon_el = el().key("dock-img-recycle-bin").size(icon_sz, icon_sz);
+    let plate_sz = icon_sz * 0.88;
+    let plate_inset = (icon_sz - plate_sz) * 0.5;
+    let inner_visual = if trash.has_icon {
+        let icon_el = el()
+            .key("dock-img-recycle-bin")
+            .size(icon_sz, icon_sz);
         if trash.gpu_icon.generation() > 0 {
             icon_el
                 .squircle_icon(SquircleIconSpec::new(trash.gpu_icon.clone()).with_squircle_mask(false))
@@ -494,19 +516,20 @@ pub(super) fn recycle_bin_icon_and_dot(
         } else {
             &TRASH_FULL_ICON
         };
-        let glyph_sz = (24.0 * (icon_sz / DOCK_ICON_BASE_SIZE_DIP)).clamp(14.0, 38.0);
+        let glyph_sz = (21.5 * (icon_sz / DOCK_ICON_BASE_SIZE_DIP)).clamp(13.0, 34.0);
         el().key("dock-fallback-recycle-bin")
-            .size(icon_sz, icon_sz)
+            .absolute(plate_inset, plate_inset)
+            .size(plate_sz, plate_sz)
             .center()
-            .radius(metrics.icon_radius_dip)
+            .radius(metrics.icon_radius_dip * 0.88)
             .continuous_corners()
             .gradient(top, bottom)
             .border_gradient(1.0, Color::WHITE.alpha(0.22), Color::WHITE.alpha(0.06))
             .box_shadow(Shadow::core_animation(
                 0.0,
-                3.0,
-                6.0,
-                Color::BLACK.alpha(0.28),
+                2.5,
+                5.0,
+                Color::BLACK.alpha(0.26),
             ))
             .child(icon(glyph, glyph_sz).color(if appearance.dark {
                 Color::WHITE.alpha(0.95)
@@ -514,6 +537,10 @@ pub(super) fn recycle_bin_icon_and_dot(
                 palette::recycle_bin_glyph_light()
             }))
     };
+    let icon_visual = el()
+        .size(icon_sz, icon_sz)
+        .transition(Transition::none())
+        .child(inner_visual);
 
     let mut interactive_icon = el()
         .key("dock-btn-recycle-bin")

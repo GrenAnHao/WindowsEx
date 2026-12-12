@@ -75,6 +75,7 @@ pub struct PopoverState {
     pub(crate) stack_wheel_cooldown_until: f64,
     pub(crate) drag_out_dimmed: bool,
     pub(crate) photo_cache: HashMap<String, Pixels>,
+    pub(crate) photo_cache_order: std::collections::VecDeque<String>,
     pub(crate) wifi_password_revealed: bool,
     pub(crate) wifi_password_error: Option<String>,
     pub(crate) active_slider_target: Option<ControlCenterSliderKind>,
@@ -181,6 +182,7 @@ impl PopoverState {
             stack_wheel_cooldown_until: 0.0,
             drag_out_dimmed: false,
             photo_cache: HashMap::new(),
+            photo_cache_order: std::collections::VecDeque::new(),
             wifi_password_revealed: false,
             wifi_password_error: None,
             active_slider_target: None,
@@ -418,16 +420,6 @@ impl PopoverState {
         }
     }
 
-    /// Stores a decoded straight-alpha RGBA photo texture so Gallery & Stack Editor render
-    /// local folder photo backgrounds crisply.
-    pub fn set_photo_rgba(&mut self, path: String, width: u32, height: u32, rgba: Vec<u8>) {
-        if path.is_empty() || width == 0 || height == 0 {
-            return;
-        }
-        let px = self.photo_cache.entry(path).or_default();
-        let _ = load_straight_rgba(px, width, height, rgba);
-    }
-
     pub(crate) fn step_stack_editor_spring(&mut self, dt: f32) -> (bool, bool) {
         if !matches!(self.content, PopoverContent::StackEditor(_))
             || self.stack_editor_scroll.settled
@@ -594,6 +586,7 @@ impl PopoverState {
     /// (`SPRING_PANEL_POP` `0.96 -> 1.0` for Control Center / About PC, `TRANSITION_MENU_OPEN`
     /// `0.08s` for dropdown menus, or pure opacity fade without spatial scale when `reduce_motion` is true).
     pub fn open(&mut self, content: PopoverContent) {
+        self.flush_confirm_flash_action();
         match &content {
             PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
             PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
@@ -637,6 +630,7 @@ impl PopoverState {
         self.volume_slider_card_rect_dip = None;
         self.reset_cc_sheet_state(false);
         self.content = content;
+        self.sync_photo_cache_for_content();
         self.sync_window_fan_textures();
         self.sync_window_fan_motion_slots(true);
         self.sync_notification_icons();
@@ -671,6 +665,7 @@ impl PopoverState {
     /// Seamlessly replaces the popover's content in-place while already open (e.g. macOS MenuBar
     /// Hover-to-Switch or moving between tray tooltips) with `0.00s` instant cut.
     pub fn switch_content(&mut self, content: PopoverContent) {
+        self.flush_confirm_flash_action();
         match &content {
             PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
             PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
@@ -716,6 +711,7 @@ impl PopoverState {
             self.reset_cc_sheet_state(true);
         }
         self.content = content;
+        self.sync_photo_cache_for_content();
         self.sync_window_fan_textures();
         self.sync_window_fan_motion_slots(true);
         self.sync_notification_icons();
@@ -729,6 +725,8 @@ impl PopoverState {
 
     /// Closes the popover and resets entrance/flash state.
     pub fn close(&mut self) {
+        self.flush_confirm_flash_action();
+        self.clear_photo_cache();
         self.is_open = false;
         self.drag_out_dimmed = false;
         self.hover_switch_instant = false;
@@ -758,6 +756,8 @@ impl PopoverState {
     /// `enter_opacity = 0.0`, `content_opacity = 0.0`, `enter_scale = 1.0`) without triggering
     /// any `80/90 ms` close fade-out animation.
     pub fn hard_hide(&mut self) {
+        self.flush_confirm_flash_action();
+        self.clear_photo_cache();
         self.is_open = false;
         self.drag_out_dimmed = false;
         self.hover_switch_instant = false;

@@ -23,7 +23,9 @@ pub(crate) fn atomic_write_json_file(path: &Path, json: &str, fallback_name: &st
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(fallback_name);
-    let tmp_name = format!("{file_name}.tmp.{}", std::process::id());
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_name = format!("{file_name}.tmp.{}.{seq}", std::process::id());
     let tmp_path = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
         _ => PathBuf::from(tmp_name),

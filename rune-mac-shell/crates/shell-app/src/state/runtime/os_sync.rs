@@ -4,13 +4,35 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::AppHandle;
-use shell_ui::ToastBannerState;
+use shell_ui::{PopoverState, ToastBannerState};
 use shell_win32::{SpotlightEntry, query_system_reduce_transparency};
 
 use super::types::ShellRuntime;
 use crate::state::icons::merge_shortcut_and_uwp_entries;
 
 impl ShellRuntime {
+    /// Registers or clears the Volume HUD Rune [`AppHandle`].
+    pub fn set_volume_hud_handle(&self, handle: Option<AppHandle<PopoverState>>) {
+        *self
+            .core_flags
+            .volume_hud_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = handle;
+    }
+
+    /// Dispatches a state mutation closure onto the Volume HUD surface if registered.
+    pub fn update_volume_hud(&self, f: impl FnOnce(&mut PopoverState) + Send + 'static) {
+        let handle = self
+            .core_flags
+            .volume_hud_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(h) = handle {
+            h.update(move |state, _| f(state));
+        }
+    }
+
     /// Registers or clears the desktop Toast Notification Banner Rune [`AppHandle`].
     pub fn set_toast_banner_handle(&self, handle: Option<AppHandle<ToastBannerState>>) {
         *self
@@ -105,13 +127,15 @@ impl ShellRuntime {
     /// Stores the latest Windows Personalization snapshot and synchronizes `Reduce Transparency`
     /// while preserving the shell's default dark visual baseline.
     pub fn apply_personalize_snapshot(&self, snap: crate::os_services::PersonalizeSnapshot) {
-        {
+        let changed = {
             let mut guard = self
                 .last_personalize
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
+            let prev = *guard;
             *guard = snap;
-        }
+            prev != snap
+        };
         let reduce_tp = if self.is_headless {
             !snap.enable_transparency
         } else {
@@ -121,7 +145,32 @@ impl ShellRuntime {
         self.update_toast_banner(move |state| {
             state.set_dark(dark);
         });
+        if !self.is_headless {
+            self.dock_handle.update(move |state, _| {
+                state.dark = dark;
+            });
+            self.broadcast_to_all_menubars(move |state| {
+                state.dark = dark;
+            });
+            self.popover_handle.update(move |state, _| {
+                state.dark = dark;
+            });
+            self.spotlight_handle.update(move |state, _| {
+                state.dark = dark;
+            });
+            self.update_apps_launcher(move |state| {
+                state.dark = dark;
+            });
+            self.update_volume_hud(move |state| {
+                state.dark = dark;
+            });
+            self.wake_dock_surface();
+            self.wake_all_menubar_surfaces();
+        }
         self.sync_os_reduce_transparency(reduce_tp);
+        if changed && let Some(sm) = self.stage_manager_handle() {
+            sm.notify_theme_changed();
+        }
     }
 
     /// Re-reads `HKCU\...\Themes\Personalize` (e.g., on `WM_SETTINGCHANGE`) and applies updates.

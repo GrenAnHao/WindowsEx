@@ -8,11 +8,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource, IWICImagingFactory,
-    IWICPalette, IWICStream, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
-    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode,
+    IWICBitmapSource, IWICImagingFactory, IWICPalette, IWICStream, WICBitmapDitherTypeNone,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICBitmapTransformFlipHorizontal,
+    WICBitmapTransformFlipVertical, WICBitmapTransformOptions, WICBitmapTransformRotate0,
+    WICBitmapTransformRotate90, WICBitmapTransformRotate180, WICBitmapTransformRotate270,
+    WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Pictures, FOS_FORCEFILESYSTEM,
@@ -184,8 +188,152 @@ pub fn list_photos_in_folder(dir: &Path, limit: usize) -> Vec<PhotoFileEntry> {
     scored.into_iter().map(|(_, entry)| entry).collect()
 }
 
-/// Decodes a local image file via Win32 WIC, scaling down proportionally so `max(w, h) <= max_edge_px`,
-/// and returns straight-alpha RGBA8 pixels suitable for `rune::Pixels`.
+fn parse_tiff_exif_orientation(tiff: &[u8]) -> Option<u16> {
+    if tiff.len() < 14 {
+        return None;
+    }
+    let le = match &tiff[0..4] {
+        [b'I', b'I', 0x2A, 0x00] => true,
+        [b'M', b'M', 0x00, 0x2A] => false,
+        _ => return None,
+    };
+    let rd16 = |off: usize| -> Option<u16> {
+        let b: [u8; 2] = tiff.get(off..off.checked_add(2)?)?.try_into().ok()?;
+        Some(if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+    };
+    let rd32 = |off: usize| -> Option<u32> {
+        let b: [u8; 4] = tiff.get(off..off.checked_add(4)?)?.try_into().ok()?;
+        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    };
+    let ifd_off = rd32(4)? as usize;
+    let count = usize::from(rd16(ifd_off)?).min(128);
+    let entries_base = ifd_off.checked_add(2)?;
+    for i in 0..count {
+        let e = entries_base.checked_add(i * 12)?;
+        if rd16(e)? == 0x0112 {
+            let orient = rd16(e + 8)?;
+            if (1..=8).contains(&orient) {
+                return Some(orient);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_exif_orientation(bytes: &[u8], frame: Option<&IWICBitmapFrameDecode>) -> u16 {
+    // 1. Direct JPEG APP1 (`FF E1 <len> "Exif\0\0"`) scan.
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut pos = 2usize;
+        while pos + 4 <= bytes.len() && bytes[pos] == 0xFF {
+            let marker = bytes[pos + 1];
+            if marker == 0xFF {
+                pos += 1;
+                continue;
+            }
+            if marker == 0xDA || marker == 0xD9 {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
+            if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
+                break;
+            }
+            if marker == 0xE1
+                && seg_len >= 8
+                && &bytes[pos + 4..pos + 10] == b"Exif\0\0"
+                && let Some(orient) =
+                    parse_tiff_exif_orientation(&bytes[pos + 10..pos + 2 + seg_len])
+            {
+                return orient;
+            }
+            pos += 2 + seg_len;
+        }
+    }
+    // 2. Direct WebP RIFF `EXIF` chunk scan.
+    if bytes.len() >= 20 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let mut pos = 12usize;
+        while pos + 8 <= bytes.len() {
+            let chunk_id = &bytes[pos..pos + 4];
+            let chunk_len = u32::from_le_bytes([
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]) as usize;
+            let payload_start = pos + 8;
+            let Some(payload_end) = payload_start.checked_add(chunk_len) else {
+                break;
+            };
+            if payload_end > bytes.len() {
+                break;
+            }
+            if chunk_id == b"EXIF" {
+                let payload = &bytes[payload_start..payload_end];
+                let tiff = payload.strip_prefix(b"Exif\0\0").unwrap_or(payload);
+                if let Some(orient) = parse_tiff_exif_orientation(tiff) {
+                    return orient;
+                }
+            }
+            pos = payload_end + (chunk_len & 1);
+        }
+    }
+    // 3. Fallback to WIC metadata query reader.
+    if let Some(f) = frame
+        && let Ok(reader) = unsafe { f.GetMetadataQueryReader() }
+    {
+        for query in ["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}"] {
+            let q = HSTRING::from(query);
+            let mut prop = PROPVARIANT::default();
+            if unsafe { reader.GetMetadataByName(&q, &mut prop) }.is_ok()
+                && let Ok(v) = prop.to_string().trim().parse::<u16>()
+                && (1..=8).contains(&v)
+            {
+                return v;
+            }
+        }
+    }
+    1
+}
+
+pub(crate) fn exif_orientation_to_wic_transform(orientation: u16) -> WICBitmapTransformOptions {
+    match orientation {
+        2 => WICBitmapTransformFlipHorizontal,
+        3 => WICBitmapTransformRotate180,
+        4 => WICBitmapTransformFlipVertical,
+        5 => WICBitmapTransformOptions(
+            WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0,
+        ),
+        6 => WICBitmapTransformRotate90,
+        7 => WICBitmapTransformOptions(
+            WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0,
+        ),
+        8 => WICBitmapTransformRotate270,
+        _ => WICBitmapTransformRotate0,
+    }
+}
+
+pub(crate) fn unpremultiply_pbgra_to_straight_rgba(pbgra: &[u8]) -> Vec<u8> {
+    let pixels = pbgra.as_chunks::<4>().0;
+    let mut rgba = Vec::with_capacity(pixels.len() * 4);
+    for &[b_pm, g_pm, r_pm, a] in pixels {
+        if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            rgba.extend_from_slice(&[r_pm, g_pm, b_pm, 255]);
+        } else {
+            let a32 = u32::from(a);
+            let half = a32 / 2;
+            let r = ((u32::from(r_pm) * 255 + half) / a32).min(255) as u8;
+            let g = ((u32::from(g_pm) * 255 + half) / a32).min(255) as u8;
+            let b = ((u32::from(b_pm) * 255 + half) / a32).min(255) as u8;
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    rgba
+}
+
+/// Decodes a local image file via Win32 WIC, applying EXIF orientation and scaling down
+/// proportionally in premultiplied `32bppPBGRA` space so `max(w, h) <= max_edge_px`,
+/// returning straight-alpha RGBA8 pixels suitable for `rune::Pixels`.
 pub fn decode_photo_file_rgba(path: &Path, max_edge_px: u32) -> Result<DecodedPhotoRgba> {
     let meta = std::fs::metadata(path)
         .map_err(|e| ShellWin32Error::InvalidState(format!("photo metadata failed: {e}")))?;
@@ -221,10 +369,24 @@ pub fn decode_photo_file_rgba(path: &Path, max_edge_px: u32) -> Result<DecodedPh
     let frame = unsafe { decoder.GetFrame(0) }
         .map_err(|e| ShellWin32Error::win32("IWICBitmapDecoder::GetFrame(0)", e))?;
 
+    let orientation = extract_exif_orientation(&bytes, Some(&frame));
+    let transform = exif_orientation_to_wic_transform(orientation);
+    let oriented_source: IWICBitmapSource = if transform != WICBitmapTransformRotate0 {
+        let rotator = unsafe { factory.CreateBitmapFlipRotator() }
+            .map_err(|e| ShellWin32Error::win32("IWICImagingFactory::CreateBitmapFlipRotator", e))?;
+        if unsafe { rotator.Initialize(&frame, transform) }.is_ok() {
+            rotator.into()
+        } else {
+            frame.into()
+        }
+    } else {
+        frame.into()
+    };
+
     let mut width: u32 = 0;
     let mut height: u32 = 0;
-    unsafe { frame.GetSize(&mut width, &mut height) }
-        .map_err(|e| ShellWin32Error::win32("IWICBitmapFrameDecode::GetSize", e))?;
+    unsafe { oriented_source.GetSize(&mut width, &mut height) }
+        .map_err(|e| ShellWin32Error::win32("IWICBitmapSource::GetSize", e))?;
     if width == 0
         || height == 0
         || width > MAX_WIC_SOURCE_EDGE_PX
@@ -235,34 +397,37 @@ pub fn decode_photo_file_rgba(path: &Path, max_edge_px: u32) -> Result<DecodedPh
         )));
     }
 
-    let cap = max_edge_px.max(64);
-    let max_dim = width.max(height);
-    let (dst_w, dst_h, source): (u32, u32, IWICBitmapSource) = if max_dim > cap {
-        let scale = f64::from(cap) / f64::from(max_dim);
-        let tw = ((f64::from(width) * scale).round() as u32).max(1);
-        let th = ((f64::from(height) * scale).round() as u32).max(1);
-        let scaler = unsafe { factory.CreateBitmapScaler() }
-            .map_err(|e| ShellWin32Error::win32("IWICImagingFactory::CreateBitmapScaler", e))?;
-        unsafe { scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant) }
-            .map_err(|e| ShellWin32Error::win32("IWICBitmapScaler::Initialize", e))?;
-        (tw, th, scaler.into())
-    } else {
-        (width, height, frame.into())
-    };
-
-    let converter = unsafe { factory.CreateFormatConverter() }
+    // Convert to premultiplied `32bppPBGRA` BEFORE `IWICBitmapScaler` so transparent `(0,0,0,0)`
+    // neighbors never bleed dark straight-alpha halos into semi-transparent edges.
+    let premul_converter = unsafe { factory.CreateFormatConverter() }
         .map_err(|e| ShellWin32Error::win32("IWICImagingFactory::CreateFormatConverter", e))?;
     unsafe {
-        converter.Initialize(
-            &source,
-            &GUID_WICPixelFormat32bppBGRA,
+        premul_converter.Initialize(
+            &oriented_source,
+            &GUID_WICPixelFormat32bppPBGRA,
             WICBitmapDitherTypeNone,
             None::<&IWICPalette>,
             0.0,
             WICBitmapPaletteTypeCustom,
         )
     }
-    .map_err(|e| ShellWin32Error::win32("IWICFormatConverter::Initialize(32bppBGRA)", e))?;
+    .map_err(|e| ShellWin32Error::win32("IWICFormatConverter::Initialize(32bppPBGRA)", e))?;
+    let premul_source: IWICBitmapSource = premul_converter.into();
+
+    let cap = max_edge_px.max(64);
+    let max_dim = width.max(height);
+    let (dst_w, dst_h, final_source): (u32, u32, IWICBitmapSource) = if max_dim > cap {
+        let scale = f64::from(cap) / f64::from(max_dim);
+        let tw = ((f64::from(width) * scale).round() as u32).max(1);
+        let th = ((f64::from(height) * scale).round() as u32).max(1);
+        let scaler = unsafe { factory.CreateBitmapScaler() }
+            .map_err(|e| ShellWin32Error::win32("IWICImagingFactory::CreateBitmapScaler", e))?;
+        unsafe { scaler.Initialize(&premul_source, tw, th, WICBitmapInterpolationModeFant) }
+            .map_err(|e| ShellWin32Error::win32("IWICBitmapScaler::Initialize", e))?;
+        (tw, th, scaler.into())
+    } else {
+        (width, height, premul_source)
+    };
 
     let stride = dst_w
         .checked_mul(4)
@@ -270,14 +435,11 @@ pub fn decode_photo_file_rgba(path: &Path, max_edge_px: u32) -> Result<DecodedPh
     let total_bytes = (stride as usize)
         .checked_mul(dst_h as usize)
         .ok_or_else(|| ShellWin32Error::InvalidState("photo byte size overflow".into()))?;
-    let mut bgra = vec![0u8; total_bytes];
-    unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut bgra) }
-        .map_err(|e| ShellWin32Error::win32("IWICFormatConverter::CopyPixels", e))?;
+    let mut pbgra = vec![0u8; total_bytes];
+    unsafe { final_source.CopyPixels(std::ptr::null(), stride, &mut pbgra) }
+        .map_err(|e| ShellWin32Error::win32("IWICBitmapSource::CopyPixels", e))?;
 
-    let mut rgba = Vec::with_capacity(total_bytes);
-    for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
-        rgba.extend_from_slice(&[r, g, b, a]);
-    }
+    let rgba = unpremultiply_pbgra_to_straight_rgba(&pbgra);
     Ok(DecodedPhotoRgba {
         width: dst_w,
         height: dst_h,
@@ -324,5 +486,38 @@ mod tests {
         assert_eq!(scaled.rgba.len(), 64 * 32 * 4);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_exif_orientation_parses_jpeg_app1_and_unpremultiplies_cleanly() {
+        // Minimal JPEG SOI + APP1 Exif (little-endian TIFF IFD0 with 1 tag: 0x0112 SHORT count=1 val=6).
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let mut app1 = Vec::new();
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(b"II"); // little-endian
+        app1.extend_from_slice(&42u16.to_le_bytes());
+        app1.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset = 8
+        app1.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+        app1.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation tag
+        app1.extend_from_slice(&3u16.to_le_bytes()); // Type = SHORT
+        app1.extend_from_slice(&1u32.to_le_bytes()); // Count = 1
+        app1.extend_from_slice(&6u16.to_le_bytes()); // Value = 6 (Rotate 90 CW)
+        app1.extend_from_slice(&0u16.to_le_bytes()); // padding
+        app1.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+        let seg_len = (app1.len() + 2) as u16;
+        jpeg.extend_from_slice(&seg_len.to_be_bytes());
+        jpeg.extend_from_slice(&app1);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+
+        assert_eq!(extract_exif_orientation(&jpeg, None), 6);
+        assert_eq!(
+            exif_orientation_to_wic_transform(6),
+            WICBitmapTransformRotate90
+        );
+
+        // Premultiplied PBGRA [B=0, G=64, R=128, A=128] -> straight RGBA [R=255, G=128, B=0, A=128],
+        // and transparent [0, 0, 0, 0] stays [0, 0, 0, 0].
+        let rgba = unpremultiply_pbgra_to_straight_rgba(&[0, 64, 128, 128, 0, 0, 0, 0]);
+        assert_eq!(rgba, vec![255, 128, 0, 128, 0, 0, 0, 0]);
     }
 }

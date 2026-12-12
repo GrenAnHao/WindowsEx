@@ -71,6 +71,57 @@ pub enum WidgetBackground {
     },
 }
 
+impl WidgetBackground {
+    /// Sanitizes floating-point angles/alphas and string lengths in-place so deserialized or
+    /// host-constructed backgrounds never carry `NaN`, `±Infinity`, or unbounded strings.
+    pub fn sanitize(&mut self) {
+        match self {
+            Self::SystemGlass | Self::SolidRgb(_) => {}
+            Self::Gradient { angle_deg, .. } => {
+                *angle_deg = if angle_deg.is_finite() {
+                    angle_deg.rem_euclid(360.0)
+                } else {
+                    150.0
+                };
+            }
+            Self::PhotoPalette {
+                theme_id,
+                scrim_alpha,
+            } => {
+                truncate_utf8(theme_id, 256);
+                *scrim_alpha = if scrim_alpha.is_finite() {
+                    scrim_alpha.clamp(0.0, 0.85)
+                } else {
+                    0.32
+                };
+            }
+            Self::LocalPhoto {
+                path,
+                fallback_theme_id,
+                scrim_alpha,
+            } => {
+                truncate_utf8(path, 4096);
+                truncate_utf8(fallback_theme_id, 256);
+                *scrim_alpha = if scrim_alpha.is_finite() {
+                    scrim_alpha.clamp(0.0, 0.85)
+                } else {
+                    0.42
+                };
+            }
+        }
+    }
+}
+
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() > max_bytes {
+        let mut end = max_bytes;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+}
+
 /// Semantic typography hierarchy (enforces Apple HIG `>= 11.0 DIP` legibility floor).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum FontRole {

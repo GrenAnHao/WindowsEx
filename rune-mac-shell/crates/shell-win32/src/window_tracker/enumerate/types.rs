@@ -75,11 +75,11 @@ pub struct RunningWindowInfo {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct LnkResolvedMeta {
-    pub(super) exe_path: Option<PathBuf>,
-    pub(super) aumid: Option<String>,
-    pub(super) profile_directory: Option<String>,
-    pub(super) squirrel_process_start: Option<String>,
+pub(in crate::window_tracker) struct LnkResolvedMeta {
+    pub(in crate::window_tracker) exe_path: Option<PathBuf>,
+    pub(in crate::window_tracker) aumid: Option<String>,
+    pub(in crate::window_tracker) profile_directory: Option<String>,
+    pub(in crate::window_tracker) squirrel_process_start: Option<String>,
 }
 
 /// Resolved shortcut metadata extracted from an on-disk `.lnk` file.

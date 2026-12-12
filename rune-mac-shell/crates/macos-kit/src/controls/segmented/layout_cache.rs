@@ -100,6 +100,7 @@ pub struct SegmentedLayoutCache {
     indicator_x: Spring1D,
     indicator_w: Spring1D,
     has_measured_layout: bool,
+    snap_next_indicator: bool,
 }
 
 impl Default for SegmentedLayoutCache {
@@ -111,6 +112,7 @@ impl Default for SegmentedLayoutCache {
             indicator_x: Spring1D::snappy(0.0),
             indicator_w: Spring1D::snappy(0.0),
             has_measured_layout: false,
+            snap_next_indicator: true,
         }
     }
 }
@@ -134,6 +136,7 @@ impl SegmentedLayoutCache {
             indicator_x: Spring1D::snappy(ix),
             indicator_w: Spring1D::snappy(iw),
             has_measured_layout: false,
+            snap_next_indicator: true,
         }
     }
 
@@ -160,6 +163,9 @@ impl SegmentedLayoutCache {
             self.track_x = abs_x;
         }
         if width.is_finite() && width > 1.0 {
+            if self.has_measured_layout && (self.track_w - width).abs() > 0.5 {
+                self.snap_next_indicator = true;
+            }
             self.track_w = width;
         }
     }
@@ -189,8 +195,12 @@ impl SegmentedLayoutCache {
         let local_x = (abs_x - self.track_x).max(0.0);
         let next = SegmentBox::new(local_x, width);
         let prev = self.boxes[index];
+        let was_measured = self.has_measured_layout;
         self.boxes[index] = next;
         self.has_measured_layout = true;
+        if !was_measured {
+            self.snap_next_indicator = true;
+        }
         (prev.x - next.x).abs() > 0.25 || (prev.width - next.width).abs() > 0.25
     }
 
@@ -300,6 +310,24 @@ impl SegmentedSeparatorTracker {
             .lock()
             .ok()
             .and_then(|g| g.has_measured_layout().then(|| g.segment_box(idx)).flatten())
+    }
+
+    /// Consumes the one-shot initial/resize layout snap flag so Frame 0 -> Frame 1 layout
+    /// measurement snaps the indicator instantaneously (`Spring::NONE`) instead of flying across
+    /// neighboring segments, while subsequent user selection changes animate on `m.glide`.
+    pub(super) fn take_indicator_snap(&self) -> bool {
+        let Ok(mut g) = self.layout_cache.lock() else {
+            return false;
+        };
+        if !g.has_measured_layout {
+            return true;
+        }
+        if g.snap_next_indicator {
+            g.snap_next_indicator = false;
+            true
+        } else {
+            false
+        }
     }
 
     pub(super) fn sync(

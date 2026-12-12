@@ -117,6 +117,13 @@ pub fn render(ctx) {
     let clock_str = `${mins}:${s_pad}`;
     let progress = if total_secs > 0 { (secs as f64) / (total_secs as f64) } else { 0.0 };
     let next_refresh = if running && secs > 0 { 1 } else { 15 };
+    let rel_score = if running && secs > 0 {
+        0.98
+    } else if touched {
+        0.84
+    } else {
+        0.72
+    };
     let role_color = if break_mode { "positive" } else { "warning" };
     let phase_name = if break_mode {
         ::host::i18n::tr("休息", "休息", "Break")
@@ -128,7 +135,7 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             next_refresh,
-            0.76,
+            rel_score,
             ui::col("ac", 0.0, 4.0, "center", [
                 ui::spacer("sp_t", 0.0),
                 ui::ring("pr", progress, 62.0, `${role_color}`, #{ stroke: 5.5, center_label: `${mins}m`, center_icon: "timer" }),
@@ -149,7 +156,7 @@ pub fn render(ctx) {
         return ui::tree(
             ui::glass_bg(),
             next_refresh,
-            0.80,
+            rel_score,
             ui::col("sm", 6.0, 14.0, "center", [
                 ui::spacer("sp_t", 0.0),
                 ui::ring("rng", progress, 78.0, `${role_color}`, #{ stroke: 7.0, center_label: clock_str }),
@@ -203,7 +210,7 @@ pub fn render(ctx) {
     ui::tree(
         ui::glass_bg(),
         next_refresh,
-        0.82,
+        rel_score,
         ui::row("med", 14.0, 14.0, "center", [
             ui::ring("rng", progress, 88.0, `${role_color}`, #{ stroke: 7.5, center_label: clock_str }),
             ui::col("info", 8.0, 0.0, "start", [

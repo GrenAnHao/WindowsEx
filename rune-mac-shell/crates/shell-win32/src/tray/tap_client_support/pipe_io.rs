@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use windows::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
-    GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED,
+    ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND, ReadFile,
@@ -52,7 +52,7 @@ pub(in crate::tray) fn create_manual_reset_event(name: Option<&str>) -> Option<O
     OwnedHandle::from_raw(raw)
 }
 
-pub(super) fn create_tap_named_pipe(pipe_name: &str) -> Option<OwnedHandle> {
+pub(in crate::tray) fn create_tap_named_pipe(pipe_name: &str) -> Option<OwnedHandle> {
     let wide = HSTRING::from(pipe_name);
     let raw = unsafe {
         CreateNamedPipeW(
@@ -69,7 +69,7 @@ pub(super) fn create_tap_named_pipe(pipe_name: &str) -> Option<OwnedHandle> {
     OwnedHandle::from_raw(raw)
 }
 
-pub(super) fn start_overlapped_connect(
+pub(in crate::tray) fn start_overlapped_connect(
     pipe: HANDLE,
     io_event: HANDLE,
     ov: &mut OVERLAPPED,
@@ -94,6 +94,42 @@ pub(super) fn start_overlapped_connect(
     }
 }
 
+/// Stack-scoped RAII guard guaranteeing that any kernel-pending overlapped I/O (`ReadFile` /
+/// `ConnectNamedPipe`) is cancelled and drained synchronously via `CancelIoEx` + blocking
+/// `GetOverlappedResult(..., true)` before the stack `OVERLAPPED` or destination buffer drops,
+/// including on early `Err` return or callback panic unwind.
+pub(in crate::tray) struct OverlappedIoGuard {
+    pipe: HANDLE,
+    ov: *const OVERLAPPED,
+    armed: bool,
+}
+
+impl OverlappedIoGuard {
+    #[inline]
+    pub(in crate::tray) fn arm(pipe: HANDLE, ov: &OVERLAPPED) -> Self {
+        Self {
+            pipe,
+            ov: ov as *const OVERLAPPED,
+            armed: true,
+        }
+    }
+
+    #[inline]
+    pub(in crate::tray) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for OverlappedIoGuard {
+    fn drop(&mut self) {
+        if self.armed && !self.ov.is_null() {
+            // SAFETY: `self.ov` points to a stack-pinned `OVERLAPPED` outliving this guard.
+            cancel_and_drain_overlapped(self.pipe, unsafe { &*self.ov });
+            self.armed = false;
+        }
+    }
+}
+
 pub(in crate::tray) fn cancel_and_drain_overlapped(pipe: HANDLE, ov: &OVERLAPPED) {
     unsafe {
         let _ = CancelIoEx(pipe, Some(ov));
@@ -109,32 +145,40 @@ pub(in crate::tray) fn wait_for_overlapped_connect(
     ov: &OVERLAPPED,
     deadline: Instant,
 ) -> PipeWaitOutcome {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let timeout_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
-    let handles = [stop_event, io_event];
-    let wait = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
-    if wait == WAIT_OBJECT_0 {
-        cancel_and_drain_overlapped(pipe, ov);
-        PipeWaitOutcome::Stopped
-    } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
-        let mut transferred: u32 = 0;
-        if unsafe { GetOverlappedResult(pipe, ov, &mut transferred, false) }.is_ok() {
-            PipeWaitOutcome::Ready
-        } else {
+    let mut guard = OverlappedIoGuard::arm(pipe, ov);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return PipeWaitOutcome::TimedOut;
+        }
+        let timeout_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+        let handles = [stop_event, io_event];
+        let wait = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
+        if wait == WAIT_OBJECT_0 {
+            return PipeWaitOutcome::Stopped;
+        } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
+            let mut transferred: u32 = 0;
+            if unsafe { GetOverlappedResult(pipe, ov, &mut transferred, false) }.is_ok() {
+                guard.disarm();
+                return PipeWaitOutcome::Ready;
+            }
             let err = unsafe { GetLastError() };
+            if err == ERROR_IO_INCOMPLETE {
+                unsafe {
+                    let _ = ResetEvent(io_event);
+                }
+                continue;
+            }
             crate::logger::log_warn(format!(
                 "tray-tap: GetOverlappedResult failed after io_event (win32_err={})",
                 err.0
             ));
-            cancel_and_drain_overlapped(pipe, ov);
-            PipeWaitOutcome::Failed
+            return PipeWaitOutcome::Failed;
+        } else if wait == WAIT_TIMEOUT {
+            return PipeWaitOutcome::TimedOut;
+        } else {
+            return PipeWaitOutcome::Failed;
         }
-    } else if wait == WAIT_TIMEOUT {
-        cancel_and_drain_overlapped(pipe, ov);
-        PipeWaitOutcome::TimedOut
-    } else {
-        cancel_and_drain_overlapped(pipe, ov);
-        PipeWaitOutcome::Failed
     }
 }
 
@@ -178,82 +222,94 @@ fn read_some_interruptible<'cb>(
         )
     };
 
+    let mut io_guard = OverlappedIoGuard::arm(handles.pipe, &ov);
+
     match read_res {
         Ok(()) => {
             if immediate_read > 0 {
-                Ok(immediate_read as usize)
-            } else {
-                let mut transferred: u32 = 0;
-                if unsafe { GetOverlappedResult(handles.pipe, &ov, &mut transferred, false) }.is_ok()
-                {
-                    Ok(transferred as usize)
-                } else {
-                    Err(PipeReadError::Eof)
-                }
+                io_guard.disarm();
+                return Ok(immediate_read as usize);
+            }
+            let mut transferred: u32 = 0;
+            if unsafe { GetOverlappedResult(handles.pipe, &ov, &mut transferred, false) }.is_ok() {
+                io_guard.disarm();
+                return Ok(transferred as usize);
+            }
+            let syn_err = unsafe { GetLastError() };
+            if syn_err != ERROR_IO_INCOMPLETE {
+                // `io_guard` drops here and drains any kernel IRP state before returning.
+                return Err(PipeReadError::Eof);
             }
         }
         Err(_) => {
             let err = unsafe { GetLastError() };
-            if err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED {
-                return Err(PipeReadError::Eof);
-            }
             if err != ERROR_IO_PENDING {
+                io_guard.disarm();
+                if err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED {
+                    return Err(PipeReadError::Eof);
+                }
                 return Err(PipeReadError::IoFailed);
             }
+        }
+    }
 
-            // Wait for pipe completion, stop_event, or (when idle at frame boundary with empty
-            // unread buffer) any monitored owner process exiting.
-            loop {
-                let timeout_ms = match deadline {
-                    Some(dl) => {
-                        let rem = dl.saturating_duration_since(Instant::now());
-                        if rem.is_zero() {
-                            cancel_and_drain_overlapped(handles.pipe, &ov);
-                            return Err(PipeReadError::TimedOut);
-                        }
-                        rem.as_millis().min(u32::MAX as u128) as u32
-                    }
-                    None => INFINITE,
-                };
-
-                wait_handles.clear();
-                wait_handles.push(handles.stop_event);
-                wait_handles.push(handles.io_event);
-                if let Some(tracker) = owner_tracker.as_deref() {
-                    tracker.fill_wait_handles(wait_handles, MAX_WAIT_HANDLES - 2);
-                }
-
-                let wait = unsafe { WaitForMultipleObjects(wait_handles, false, timeout_ms) };
-                if wait == WAIT_OBJECT_0 {
-                    cancel_and_drain_overlapped(handles.pipe, &ov);
-                    return Err(PipeReadError::Stopped);
-                } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
-                    let mut transferred: u32 = 0;
-                    match unsafe { GetOverlappedResult(handles.pipe, &ov, &mut transferred, false) } {
-                        Ok(()) => return Ok(transferred as usize),
-                        Err(_) => {
-                            let ov_err = unsafe { GetLastError() };
-                            if ov_err == ERROR_BROKEN_PIPE || ov_err == ERROR_PIPE_NOT_CONNECTED {
-                                return Err(PipeReadError::Eof);
-                            }
-                            return Err(PipeReadError::IoFailed);
-                        }
-                    }
-                } else if wait == WAIT_TIMEOUT {
-                    cancel_and_drain_overlapped(handles.pipe, &ov);
+    // Wait for pipe completion, stop_event, or (when idle at frame boundary with empty
+    // unread buffer) any monitored owner process exiting. `io_guard` cancels and drains
+    // the pending IRP on ANY early return or callback panic unwind.
+    loop {
+        let timeout_ms = match deadline {
+            Some(dl) => {
+                let rem = dl.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
                     return Err(PipeReadError::TimedOut);
-                } else if wait == WAIT_FAILED {
-                    cancel_and_drain_overlapped(handles.pipe, &ov);
-                    return Err(PipeReadError::IoFailed);
-                } else if let Some(tracker) = owner_tracker.as_deref_mut() {
-                    // One of the tracked owner process handles became signaled while the
-                    // pipe read remains pending — reap exited owners and keep waiting.
-                    let dead = tracker.reap_dead_owners();
-                    if let Some(cb) = on_owner_exited.as_deref_mut() {
-                        for (hwnd, pid) in dead {
-                            cb(hwnd, pid);
+                }
+                rem.as_millis().min(u32::MAX as u128) as u32
+            }
+            None => INFINITE,
+        };
+
+        wait_handles.clear();
+        wait_handles.push(handles.stop_event);
+        wait_handles.push(handles.io_event);
+        if let Some(tracker) = owner_tracker.as_deref() {
+            tracker.fill_wait_handles(wait_handles, MAX_WAIT_HANDLES - 2);
+        }
+
+        let wait = unsafe { WaitForMultipleObjects(wait_handles, false, timeout_ms) };
+        if wait == WAIT_OBJECT_0 {
+            return Err(PipeReadError::Stopped);
+        } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
+            let mut transferred: u32 = 0;
+            match unsafe { GetOverlappedResult(handles.pipe, &ov, &mut transferred, false) } {
+                Ok(()) => {
+                    io_guard.disarm();
+                    return Ok(transferred as usize);
+                }
+                Err(_) => {
+                    let ov_err = unsafe { GetLastError() };
+                    if ov_err == ERROR_IO_INCOMPLETE {
+                        unsafe {
+                            let _ = ResetEvent(handles.io_event);
                         }
+                        continue;
                     }
+                    if ov_err == ERROR_BROKEN_PIPE || ov_err == ERROR_PIPE_NOT_CONNECTED {
+                        return Err(PipeReadError::Eof);
+                    }
+                    return Err(PipeReadError::IoFailed);
+                }
+            }
+        } else if wait == WAIT_TIMEOUT {
+            return Err(PipeReadError::TimedOut);
+        } else if wait == WAIT_FAILED {
+            return Err(PipeReadError::IoFailed);
+        } else if let Some(tracker) = owner_tracker.as_deref_mut() {
+            // One of the tracked owner process handles became signaled while the
+            // pipe read remains pending — reap exited owners and keep waiting.
+            let dead = tracker.reap_dead_owners();
+            if let Some(cb) = on_owner_exited.as_deref_mut() {
+                for (hwnd, pid) in dead {
+                    cb(hwnd, pid);
                 }
             }
         }

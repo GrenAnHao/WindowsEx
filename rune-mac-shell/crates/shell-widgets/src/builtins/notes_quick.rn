@@ -214,7 +214,7 @@ pub fn render(ctx) {
                 ui::badge("cnt", count_lbl, None, "warning"),
                 ui::button("nxt", next_lbl, "next_note", "warning", "arrow.clockwise"),
             ]),
-            ui::section("feat", 10.0, 10.0, "platter", ui::col("fc", 4.0, 0.0, "start", [
+            ui::section("feat", 8.0, 10.0, "platter", ui::col("fc", 4.0, 0.0, "start", [
                 ui::row("fh", 5.0, 0.0, "center", [
                     ui::icon("pi", "pin", 12.0, "warning"),
                     ui::text("ft", active_title, "headline", 14.0, #{ role: "primary", bold: true, max_lines: 1 }),
@@ -237,7 +237,7 @@ pub fn render(ctx) {
             ui::glass_bg(),
             300,
             0.84,
-            ui::col("lg", 8.0, 15.0, "stretch", rows),
+            ui::col("lg", 8.0, 14.0, "stretch", rows),
         );
     }
 
@@ -254,7 +254,7 @@ pub fn render(ctx) {
                     ui::badge("idx", `${active_idx + 1}/${total}`, None, "warning"),
                     ui::button("nxt", next_lbl, "next_note", "warning", "arrow.clockwise"),
                 ]),
-                ui::section("pin", 10.0, 10.0, "platter", ui::col("pc", 4.0, 0.0, "start", [
+                ui::section("pin", 8.0, 10.0, "platter", ui::col("pc", 4.0, 0.0, "start", [
                     ui::text("pt", active_title, "headline", 14.0, #{ role: "primary", bold: true, max_lines: 1 }),
                     ui::text("pb", active_body, "caption", 12.0, #{ role: "secondary", max_lines: 3 }),
                 ])),
@@ -281,7 +281,7 @@ pub fn render(ctx) {
         let is_cur = mk == 0;
         med_rows.push(ui::section(
             `r${mk}`,
-            9.0,
+            8.0,
             7.0,
             "platter",
             ui::col(`rc${mk}`, 2.0, 0.0, "stretch", [

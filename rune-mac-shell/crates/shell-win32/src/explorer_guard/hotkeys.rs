@@ -13,7 +13,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_HOTKEY, WM_QUIT,
+    DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    TranslateMessage, WM_HOTKEY, WM_QUIT,
 };
 use windows::core::{PCWSTR, w};
 
@@ -84,8 +85,19 @@ impl EscapeHotkeyListener {
         let join_handle = thread::Builder::new()
             .name("shell-win32-escape-hotkey".into())
             .spawn(move || {
+                struct TidClearGuard(Arc<AtomicU32>);
+                impl Drop for TidClearGuard {
+                    fn drop(&mut self) {
+                        self.0.store(0, Ordering::Release);
+                    }
+                }
+                let mut msg = MSG::default();
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                }
                 let tid = unsafe { GetCurrentThreadId() };
                 tid_clone.store(tid, Ordering::Release);
+                let _tid_guard = TidClearGuard(tid_clone);
 
                 if let Err(err) = register_escape_hotkey(0, ESCAPE_HOTKEY_ID) {
                     let _ = tx.send(Err(err));
@@ -94,9 +106,8 @@ impl EscapeHotkeyListener {
                 let _ = tx.send(Ok(tid));
 
                 let mut callback = Some(on_trigger);
-                let mut msg = MSG::default();
                 unsafe {
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         if msg.message == WM_HOTKEY && msg.wParam == WPARAM(ESCAPE_HOTKEY_ID as usize)
                         {
                             emergency_restore_all();
@@ -330,8 +341,19 @@ impl GlobalHotkeyListener {
         let join_handle = thread::Builder::new()
             .name("shell-win32-global-hotkeys".into())
             .spawn(move || {
+                struct TidClearGuard(Arc<AtomicU32>);
+                impl Drop for TidClearGuard {
+                    fn drop(&mut self) {
+                        self.0.store(0, Ordering::Release);
+                    }
+                }
+                let mut msg = MSG::default();
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                }
                 let tid = unsafe { GetCurrentThreadId() };
                 tid_clone.store(tid, Ordering::Release);
+                let _tid_guard = TidClearGuard(tid_clone);
 
                 let escape_registered = match register_escape_hotkey(0, ESCAPE_HOTKEY_ID) {
                     Ok(()) => true,
@@ -363,9 +385,8 @@ impl GlobalHotkeyListener {
                 let _ = tx.send(Ok((tid, escape_registered, spotlight_registered)));
 
                 let mut escape_cb = Some(on_escape);
-                let mut msg = MSG::default();
                 unsafe {
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         if msg.message == WM_HOTKEY {
                             if msg.wParam == WPARAM(ESCAPE_HOTKEY_ID as usize) {
                                 emergency_restore_all();

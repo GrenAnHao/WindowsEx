@@ -1,7 +1,7 @@
 //! [`MacSaveDialog`], [`SaveDialogSize`], [`SaveDialogButtonMetrics`], and
 //! [`save_dialog_button_metrics`].
 
-use rune::{Color, El, Spring, Transition, Vec2, col, el};
+use rune::{Color, El, Icon, Spring, Transition, Vec2, col, el};
 
 use crate::materials::{
     ShadowElevation, apply_density_glass, apply_elevation_shadow, apply_elevation_shadow_level,
@@ -98,6 +98,7 @@ pub struct MacSaveDialog {
     key: Option<String>,
     key_prefix: Option<String>,
     size: SaveDialogSize,
+    icon: Option<&'static Icon>,
     title: Option<String>,
     description: Option<String>,
     filename: String,
@@ -135,6 +136,7 @@ impl MacSaveDialog {
             key: None,
             key_prefix: None,
             size,
+            icon: None,
             title: None,
             description: None,
             filename: "Untitled.rtf".to_string(),
@@ -169,6 +171,12 @@ impl MacSaveDialog {
     /// Namespaces internal slot & button keys so concurrent modal & inline dialogs never collide.
     pub fn key_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.key_prefix = Some(prefix.into());
+        self
+    }
+
+    /// Optional leading `44×44` document/app icon displayed beside the `Small` dialog header.
+    pub fn icon(mut self, glyph: &'static Icon) -> Self {
+        self.icon = Some(glyph);
         self
     }
 
@@ -362,6 +370,7 @@ impl MacSaveDialog {
         let inner_body = match self.size {
             SaveDialogSize::Small => build_save_dialog_small_body(
                 kp,
+                self.icon,
                 title_str.clone(),
                 desc_str,
                 self.filename,

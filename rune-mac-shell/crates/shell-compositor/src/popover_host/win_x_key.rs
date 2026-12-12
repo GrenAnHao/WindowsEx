@@ -66,6 +66,13 @@ impl WinXKeyState {
             return WinXKeyDecision::PassThrough;
         }
 
+        if !async_win_down {
+            // Reconcile lost `WM_KEYUP` across secure desktops (`Win+L` lock screen / UAC prompt)
+            // so plain `'X'` typing after unlock is never swallowed as a ghost `Win+X` chord.
+            self.lwin_down = false;
+            self.rwin_down = false;
+        }
+
         if vk != Self::VK_X_U32 {
             return WinXKeyDecision::PassThrough;
         }
@@ -114,5 +121,42 @@ pub(super) fn inject_win_menu_mask_keyup() {
     // SAFETY: Single well-formed keyboard input struct matching `size_of::<INPUT>()`.
     unsafe {
         let _ = SendInput(&[input], size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn win_l_secure_desktop_stuck_lwin_clears_when_async_win_is_up() {
+        let mut st = WinXKeyState::default();
+        // Press LWin, then press L (entering Winlogon lock screen; LWin key-up is never delivered).
+        assert_eq!(
+            st.evaluate(WM_KEYDOWN, u32::from(VK_LWIN.0), false, false, false, false, true),
+            WinXKeyDecision::PassThrough
+        );
+        assert_eq!(
+            st.evaluate(WM_KEYDOWN, u32::from(b'L'), false, false, false, false, true),
+            WinXKeyDecision::PassThrough
+        );
+        // After unlock, physical Win key is up (`async_win_down == false`); typing `'X'` must pass through!
+        assert_eq!(
+            st.evaluate(WM_KEYDOWN, u32::from(b'X'), false, false, false, false, false),
+            WinXKeyDecision::PassThrough
+        );
+        // Real physical Win+X still triggers normally.
+        assert_eq!(
+            st.evaluate(WM_KEYDOWN, u32::from(VK_LWIN.0), false, false, false, false, true),
+            WinXKeyDecision::PassThrough
+        );
+        assert_eq!(
+            st.evaluate(WM_KEYDOWN, u32::from(b'X'), false, false, false, false, true),
+            WinXKeyDecision::SwallowAndTrigger
+        );
+        assert_eq!(
+            st.evaluate(WM_KEYUP, u32::from(b'X'), false, false, false, false, true),
+            WinXKeyDecision::SwallowSilent
+        );
     }
 }

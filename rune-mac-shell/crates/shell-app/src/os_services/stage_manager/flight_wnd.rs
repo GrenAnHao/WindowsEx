@@ -49,7 +49,7 @@ pub(super) struct StageFlightRenderInput {
     pub(super) solid_pills: Vec<(Rect2D, f32, [f32; 4])>,
     pub(super) cards: Vec<StageCardDrawCmd>,
     pub(super) badge_groups: Vec<StageBadgeGroupDrawCmd>,
-    pub(super) shell_anchors: [isize; 3],
+    pub(super) shell_anchors: std::sync::Arc<Vec<isize>>,
 }
 
 /// Per-monitor permanent click-through flight overlay shown strictly during ~240ms flights,
@@ -159,7 +159,7 @@ impl StageFlightCanvasWindow {
         }
     }
 
-    pub(super) fn restore_zorder_below_shell(&self, anchors: [isize; 3]) {
+    pub(super) fn restore_zorder_below_shell(&self, anchors: &[isize]) {
         if self.visible {
             position_stage_window_below_shell_overlays(
                 self.hwnd,
@@ -198,7 +198,7 @@ impl StageFlightCanvasWindow {
             &mut self.size_phys,
             input.origin_phys,
             input.size_phys,
-            input.shell_anchors,
+            &input.shell_anchors,
             !self.visible,
             true,
         )?;
@@ -260,9 +260,10 @@ unsafe extern "system" fn stage_flight_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    }))
+    .unwrap_or(LRESULT(0))
 }

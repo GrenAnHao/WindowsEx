@@ -186,8 +186,9 @@ pub(super) unsafe fn apply_top_appbar_position(hwnd: HWND, state: &AppBarWindowS
     }
 
     // Kernel-level per-monitor `SPI_SETWORKAREA` + `GetMonitorInfoW` top/bottom read-back
-    // verification + MenuBar clearance enforcement across ALL monitors (ZERO `HWND_BROADCAST`).
-    let _ = enforce_all_monitors_menubar_workarea_verified(state.height_dip, &[]);
+    // verification + MenuBar clearance enforcement across non-fullscreen monitors (ZERO `HWND_BROADCAST`).
+    let skip_fs = crate::window_tracker::fullscreen_monitor_ids();
+    let _ = enforce_all_monitors_menubar_workarea_verified(state.height_dip, &skip_fs);
     if are_shell_taskbars_hidden() {
         rehide_visible_taskbars();
     }
@@ -430,7 +431,11 @@ unsafe fn handle_reposition_or_dpi_change(hwnd: HWND, clear_pending: bool) {
     let prev_sigs = state.applied.borrow().last_applied_monitors.clone();
     let mut any_workarea_mismatch = prev_sigs != current_sigs;
     if !any_workarea_mismatch {
+        let fullscreen_monitors = crate::window_tracker::fullscreen_monitor_ids();
         for mon in topology.monitors() {
+            if fullscreen_monitors.contains(&mon.hmonitor) {
+                continue;
+            }
             let (l, t, r, b) = mon.metrics.monitor_rect_px();
             let mon_rc = RECT {
                 left: l,
@@ -494,6 +499,18 @@ unsafe fn handle_appbar_ncdestroy(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 pub(super) unsafe extern "system" fn appbar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        appbar_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+unsafe fn appbar_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

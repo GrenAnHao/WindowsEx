@@ -18,20 +18,20 @@ fn popover_all_12_cartouche_directions_and_reduce_motion_match_spec() {
         assert!(!c.corner_anchored);
     }
 
-    // Safe-inset Start/End variants (`min_edge_inset = 25 + 11 + 5 + 2 = 43.0pt`;
-    // `200×200` -> `offset = ±(100 - 43) = ±57.0`, `corner_anchored = true`).
+    // Safe-inset Start/End variants (`min_edge_inset = 20 + 11 + 2 = 33.0pt`;
+    // `200×200` -> `offset = ±(100 - 33) = ±67.0`, `corner_anchored = true`).
     let bt = PopoverEdge::Bottom.cartouche_spec(PopoverArrowAlignment::End, 200.0, 200.0, None);
     assert_eq!(bt.edge, 1);
     assert!(bt.corner_anchored);
-    assert!((bt.offset - 57.0).abs() < 1e-4);
+    assert!((bt.offset - 67.0).abs() < 1e-4);
 
     let tl = PopoverEdge::Top.cartouche_spec(PopoverArrowAlignment::Start, 200.0, 200.0, None);
     assert_eq!(tl.edge, 0);
     assert!(tl.corner_anchored);
-    assert!((tl.offset + 57.0).abs() < 1e-4);
+    assert!((tl.offset + 67.0).abs() < 1e-4);
 
-    // Short edge (`80pt <= 2 * 43pt`) gracefully clamps `safe_inset = edge_len * 0.5` -> `offset = 0.0`.
-    let compact = PopoverEdge::Leading.cartouche_spec(PopoverArrowAlignment::Start, 200.0, 80.0, None);
+    // Short edge (`64pt <= 2 * 33pt`) gracefully clamps `safe_inset = edge_len * 0.5` -> `offset = 0.0`.
+    let compact = PopoverEdge::Leading.cartouche_spec(PopoverArrowAlignment::Start, 200.0, 64.0, None);
     assert_eq!(compact.offset, 0.0);
 
     // Arrow-tip anchored reveal uses `0.88` scale (`interactions.md` §2.4).

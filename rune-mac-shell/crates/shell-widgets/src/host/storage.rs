@@ -148,18 +148,40 @@ impl WidgetKvStore {
         {
             return;
         }
-        let dirty_ids: Vec<String> = inner.dirty.drain().collect();
-        inner.last_dirty_at = None;
+        let dirty_ids: Vec<String> = inner.dirty.iter().cloned().collect();
+        let mut failed_any = false;
         for wid in dirty_ids {
-            if let Some(path) = kv_file_path(inner.root_dir.as_deref(), &wid)
-                && let Some(map) = inner.maps.get(&wid)
-                && let Ok(bytes) = serde_json::to_vec_pretty(map)
-            {
-                let tmp = path.with_extension("json.tmp");
-                if fs::write(&tmp, &bytes).is_ok() {
-                    let _ = fs::rename(&tmp, &path);
+            let Some(path) = kv_file_path(inner.root_dir.as_deref(), &wid) else {
+                inner.dirty.remove(&wid);
+                continue;
+            };
+            let Some(map) = inner.maps.get(&wid) else {
+                inner.dirty.remove(&wid);
+                continue;
+            };
+            let Ok(bytes) = serde_json::to_vec_pretty(map) else {
+                inner.dirty.remove(&wid);
+                continue;
+            };
+            let tmp = path.with_extension("json.tmp");
+            match fs::write(&tmp, &bytes).and_then(|()| fs::rename(&tmp, &path)) {
+                Ok(()) => {
+                    inner.dirty.remove(&wid);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[shell-widgets] failed to flush KV store `{}`: {err}",
+                        path.display()
+                    );
+                    let _ = fs::remove_file(&tmp);
+                    failed_any = true;
                 }
             }
+        }
+        if inner.dirty.is_empty() {
+            inner.last_dirty_at = None;
+        } else if failed_any {
+            inner.last_dirty_at = Some(Instant::now());
         }
     }
 }

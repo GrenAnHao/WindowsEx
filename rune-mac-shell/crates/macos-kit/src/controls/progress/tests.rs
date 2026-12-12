@@ -15,8 +15,8 @@ fn progress_bar_ring_and_8_blade_spinner_render_exact_dimensions() {
     assert_eq!(ProgressBarSize::Medium.height_dip(), 10.0);
     assert_eq!(ProgressRingSize::Small.diameter_dip(), 16.0);
     assert_eq!(ProgressRingSize::Large.diameter_dip(), 32.0);
-    // Official unified 5.0 DIP ring stroke width for BOTH Small and Large (`4349:10450`).
-    assert_eq!(ProgressRingSize::Small.stroke_width(), 5.0);
+    // Proportional ring stroke thickness (`2.75 DIP` at `Small 16×16`, `5.0 DIP` at `Large 32×32`).
+    assert_eq!(ProgressRingSize::Small.stroke_width(), 2.75);
     assert_eq!(ProgressRingSize::Large.stroke_width(), 5.0);
     assert_eq!(MacSpinner::BLADE_COUNT, 8);
 
@@ -122,8 +122,8 @@ fn zero_percent_origin_dots_and_dual_ring_outline_render() {
 
     let dot = rect_of(&rt, "ring-origin-dot");
     assert!(
-        (dot[2] - 5.0).abs() < 0.1 && (dot[3] - 5.0).abs() < 0.1,
-        "0% circular ring must render 5x5 origin dot at 12 o'clock, got {:?}",
+        (dot[2] - 2.75).abs() < 0.1 && (dot[3] - 2.75).abs() < 0.1,
+        "0% Small circular ring must render 2.75x2.75 origin dot at 12 o'clock, got {:?}",
         dot
     );
     let outline = rect_of(&rt, "ring-track-outline");

@@ -282,9 +282,12 @@ fn render_leaf_node(key: &str, node: &WidgetNode, ctx: &PrimitiveCtx<'_>) -> El 
             role,
         } => {
             let fg = resolve_role_color(ctx.palette, *role, ctx.dark);
-            icon(icon_for_sf_symbol(*symbol), *size_dip)
-                .key(key)
-                .color(fg)
+            let sz = if size_dip.is_finite() && *size_dip > 0.0 {
+                size_dip.clamp(6.0, 128.0)
+            } else {
+                16.0
+            };
+            icon(icon_for_sf_symbol(*symbol), sz).key(key).color(fg)
         }
         WidgetNode::Button {
             label,
@@ -328,16 +331,26 @@ fn render_leaf_node(key: &str, node: &WidgetNode, ctx: &PrimitiveCtx<'_>) -> El 
         } => {
             let fill = widget_skeleton_fill(ctx.dark);
             let alpha = skeleton_shimmer_alpha(ctx.now_s, 0.0, ctx.reduce_motion);
+            let h = if height_dip.is_finite() {
+                (*height_dip).clamp(4.0, 400.0)
+            } else {
+                12.0
+            };
+            let rad = if radius_dip.is_finite() {
+                (*radius_dip).clamp(0.0, 200.0)
+            } else {
+                4.0
+            };
             let mut s = el()
                 .key(key)
-                .h((*height_dip).max(4.0))
-                .radius(*radius_dip)
+                .h(h)
+                .radius(rad)
                 .continuous_corners()
                 .fill(fill)
                 .opacity(alpha)
                 .a11y_hidden();
-            if let Some(w) = width_dip {
-                s = s.w(*w);
+            if let Some(w) = width_dip.filter(|w| w.is_finite() && *w > 0.0) {
+                s = s.w(w);
             } else {
                 s = s.w_full();
             }
@@ -569,8 +582,8 @@ struct TextSpec<'a> {
 }
 
 fn render_text(key: &str, spec: TextSpec<'_>, ctx: &PrimitiveCtx<'_>) -> El {
-    let resolved_size = if spec.size_dip > 0.0 {
-        spec.size_dip
+    let resolved_size = if spec.size_dip.is_finite() && spec.size_dip > 0.0 {
+        spec.size_dip.clamp(6.0, 128.0)
     } else {
         spec.font.default_size_dip()
     };
@@ -605,9 +618,6 @@ fn render_text(key: &str, spec: TextSpec<'_>, ctx: &PrimitiveCtx<'_>) -> El {
         }
     };
     let mut style = TextStyle::new(resolved_size, weight);
-    if matches!(spec.font, FontRole::MonoTabular) {
-        style = style.mono();
-    }
     if spec.tabular_nums || matches!(spec.font, FontRole::MonoTabular | FontRole::Display) {
         style = style.features("'tnum' 1");
     }
@@ -711,8 +721,11 @@ fn render_toggle(
     let sec = resolve_role_color(ctx.palette, SemanticRole::Secondary, ctx.dark)
         .alpha_scale(ctx.palette.aod_dim_alpha);
     let hover_bg = resolve_role_color(ctx.palette, SemanticRole::PlatterFill, ctx.dark);
-    let is_vibrant = ctx.palette.mode == WidgetRenderMode::Vibrant;
-    let (circle_col, check_ink) = if is_vibrant {
+    let is_monochrome = matches!(
+        ctx.palette.mode,
+        WidgetRenderMode::Vibrant | WidgetRenderMode::Clear
+    );
+    let (circle_col, check_ink) = if is_monochrome {
         let (today_c, today_fg, _, _, _) =
             widget_calendar_colors(ctx.dark, ctx.palette.dark_text_polarity, true);
         (today_c, today_fg)

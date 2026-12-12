@@ -52,7 +52,7 @@ pub use fisheye::{
     compute_dock_fisheye_with_envelope_and_scale, compute_dock_fisheye_with_envelope_scaled,
     compute_dock_fisheye_with_trash, cosine_bell_weight, dock_divider_offset_x,
     dock_divider_offset_x_scaled, dock_hide_opacity_for_progress, fisheye_displacement_kernel,
-    fisheye_map_x, gaussian_magnification, solve_dock_fisheye_frame,
+    fisheye_map_x, gaussian_magnification, soft_clamp_fisheye_u_c, solve_dock_fisheye_frame,
 };
 pub use items::format_dock_badge_label;
 pub use layout_metrics::{
@@ -77,11 +77,6 @@ mod palette {
     #[inline]
     pub(super) fn unread_badge_fill() -> Color {
         srgb_rgba(255, 59, 48, 1.0)
-    }
-
-    #[inline]
-    pub(super) fn divider_vibrant_tint() -> Color {
-        srgb_rgba(0xFF, 0xFF, 0xFF, 0x40 as f32 / 255.0)
     }
 
     #[inline]
@@ -147,6 +142,15 @@ fn migration_fade_spring(s: &DockState) -> rune::Spring {
     }
 }
 
+#[inline]
+fn tooltip_fade_spring(s: &DockState) -> rune::Spring {
+    if s.reduce_motion {
+        rune::Spring::NONE
+    } else {
+        crate::motion::SPRING_DOCK_TOOLTIP_FADE
+    }
+}
+
 /// Canonical typography style shared by Dock tooltip rendering and one-time text-width caching.
 #[inline]
 pub fn dock_tooltip_text_style() -> TextStyle {
@@ -209,7 +213,7 @@ pub fn dock_liquid_glass_spec(dark: bool) -> LiquidGlassSpec {
         ]
     };
     LiquidGlassSpec {
-        corner_smoothing: 0.0,
+        corner_smoothing: 0.6,
         frost_radius: 0.0,
         refraction: p.refraction,
         depth: p.depth,
@@ -273,8 +277,16 @@ fn dock_divider_el(
         .inert();
     if reduce_transparency {
         base.fill(dock_divider_color(dark))
+    } else if dark {
+        base.vibrant_blend(
+            crate::colors::dock_divider_vibrant_tint(true),
+            FigmaBlendMode::LinearDodge,
+        )
     } else {
-        base.vibrant_blend(palette::divider_vibrant_tint(), FigmaBlendMode::LinearDodge)
+        base.vibrant_blend(
+            crate::colors::dock_divider_vibrant_tint(false),
+            FigmaBlendMode::LinearBurn,
+        )
     }
 }
 
@@ -285,7 +297,8 @@ fn build_dock_glass_pill(s: &DockState, metrics: &DockScaleMetrics, dpi_scale: f
         .absolute(0.0, 0.0)
         .size(1.0, 1.0)
         .live_rect(&s.pill_rect)
-        .radius(metrics.pill_radius_dip);
+        .radius(metrics.pill_radius_dip)
+        .continuous_corners();
     if s.reduce_transparency {
         let matte = apply_glass_surface(base_pill, GlassMaterialVariant::Clear, dark, true);
         apply_dock_liquid_glass_rim_with_accessibility(matte, dpi_scale, dark, true)
@@ -330,32 +343,40 @@ fn build_dock_tooltip_elements(s: &DockState, dark: bool, dpi_scale: f32) -> (El
         }),
         1.0,
     );
-    tooltip_spec.corner_smoothing = 0.0;
+    tooltip_spec.corner_smoothing = 0.6;
     tooltip_spec.physical = None;
-    tooltip_spec.directional_specular_rim = false;
+    tooltip_spec.directional_specular_rim = true;
     if !s.reduce_transparency {
-        tooltip_spec.frost_radius = 0.0;
+        tooltip_spec.frost_radius = 18.0;
         tooltip_spec.refraction = 0.0;
-        tooltip_spec.light_intensity = 0.0;
+        tooltip_spec.light_intensity = 0.45;
         tooltip_spec.base_fills[0] = if dark {
-            ([24.0 / 255.0, 24.0 / 255.0, 30.0 / 255.0, 0.88], FigmaBlendMode::Normal)
+            (
+                [28.0 / 255.0, 30.0 / 255.0, 38.0 / 255.0, 0.78],
+                FigmaBlendMode::Normal,
+            )
         } else {
-            ([248.0 / 255.0, 248.0 / 255.0, 252.0 / 255.0, 0.92], FigmaBlendMode::Normal)
+            (
+                [246.0 / 255.0, 248.0 / 255.0, 252.0 / 255.0, 0.84],
+                FigmaBlendMode::Normal,
+            )
         };
         tooltip_spec.inside_stroke = Some((
             1.0,
-            if dark { 0.18 } else { 0.14 },
+            if dark { 0.24 } else { 0.36 },
             FigmaBlendMode::Normal,
         ));
-        tooltip_spec.unified_drop_shadow = Some((4.0, 8.0));
+        tooltip_spec.unified_drop_shadow = Some((4.0, 10.0));
     }
+    let fade_spring = tooltip_fade_spring(s);
     let tooltip_capsule = el()
         .key("dock-tooltip-capsule")
         .absolute(0.0, 0.0)
         .size(DOCK_TOOLTIP_MIN_WIDTH_DIP, DOCK_TOOLTIP_HEIGHT_DIP)
         .live_rect(&s.tooltip_rect)
-        .live_opacity(&s.tooltip_opacity)
+        .live_opacity(s.tooltip_opacity.smooth(fade_spring))
         .radius(DOCK_TOOLTIP_RADIUS_DIP)
+        .continuous_corners()
         .liquid_glass(tooltip_spec)
         .transition(Transition::none())
         .inert();
@@ -365,7 +386,7 @@ fn build_dock_tooltip_elements(s: &DockState, dark: bool, dpi_scale: f32) -> (El
         .absolute(0.0, 0.0)
         .size(DOCK_TOOLTIP_MIN_WIDTH_DIP, DOCK_TOOLTIP_HEIGHT_DIP)
         .live_rect(&s.tooltip_label_rect)
-        .live_opacity(&s.tooltip_opacity)
+        .live_opacity(s.tooltip_opacity.smooth(fade_spring))
         .live_text(&s.tooltip_live_text)
         .font(dock_tooltip_text_style())
         .color(if dark {

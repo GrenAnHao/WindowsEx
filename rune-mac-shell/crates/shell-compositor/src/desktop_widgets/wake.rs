@@ -125,6 +125,12 @@ impl DesktopWidgetsSurfaceWakeHandle {
         self.pressed_buttons.store(0, Ordering::Release);
     }
 
+    /// Returns `true` when this surface is currently expected to be visible on screen.
+    #[inline]
+    pub fn is_expected_visible(&self) -> bool {
+        self.visible.load(Ordering::Acquire)
+    }
+
     /// Returns `true` while a pointer button pressed inside a widget card has not yet been released.
     #[inline]
     pub fn is_pointer_pressed(&self) -> bool {

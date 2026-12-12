@@ -87,6 +87,7 @@ fn handle_apple_right_click(
     trig: MenuBarPopoverTrigger,
     mb_ctx: PopoverMonitorContext,
 ) {
+    ctx.rt.close_apps_launcher();
     let sp_open = ctx.sp.lock().is_ok_and(|sp| sp.is_open());
     if sp_open {
         SpotlightController::close_arc(ctx.sp, ctx.rt);

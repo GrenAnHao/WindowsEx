@@ -19,7 +19,11 @@ impl DockState {
         self.pointer_x_in_pill = None;
         self.hovered_index = None;
         self.tooltip_visible = false;
-        self.tooltip_opacity.snap(0.0);
+        if self.reduce_motion {
+            self.tooltip_opacity.snap(0.0);
+        } else {
+            self.tooltip_opacity.set(0.0);
+        }
         self.current_tooltip_rect = None;
         self.current_tooltip_cx = None;
         if self.reduce_motion {
@@ -92,7 +96,12 @@ impl DockState {
         let (segments, total_l) = self.build_axis_segments(&layout);
         let _ = segments;
         let rest_left = self.window_size.0 * 0.5 - total_l * 0.5;
-        let u_c = (wx - rest_left).clamp(0.0, total_l.max(0.0));
+        let rolloff = 0.5 * (layout.metrics.effective_icon_dip + layout.metrics.icon_gap_dip);
+        let u_c = crate::dock::soft_clamp_fisheye_u_c(
+            wx - rest_left,
+            total_l.max(0.0),
+            rolloff,
+        );
         let bounds = self.current_resting_bounds();
         let local_x = (wx - bounds.x).clamp(0.0, bounds.width.max(0.0));
 

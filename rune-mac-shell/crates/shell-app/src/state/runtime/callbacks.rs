@@ -275,4 +275,59 @@ impl ShellRuntime {
     ) -> Option<&rune::AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>> {
         std::sync::OnceLock::get(&self.desktop_widgets_handle)
     }
+
+    /// Registers a secondary display's `desktop_widgets` surface handle, wake handle, and `HWND`.
+    pub fn register_secondary_desktop_widgets_surface(
+        &self,
+        monitor_id: isize,
+        wake: shell_compositor::DesktopWidgetsSurfaceWakeHandle,
+        handle: rune::AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>,
+        hwnd: isize,
+    ) {
+        if monitor_id == 0 {
+            return;
+        }
+        self.register_own_hwnd(hwnd);
+        self.secondary_desktop_widgets_surfaces
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(monitor_id, (wake, handle, hwnd));
+        self.sync_stage_manager_anchors();
+    }
+
+    /// Unregisters a detached secondary display's `desktop_widgets` surface and `HWND`.
+    pub fn unregister_secondary_desktop_widgets_surface(&self, monitor_id: isize) {
+        let removed = self
+            .secondary_desktop_widgets_surfaces
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&monitor_id);
+        if let Some((_, _, hwnd)) = removed {
+            self.unregister_own_hwnd(hwnd);
+            self.sync_stage_manager_anchors();
+        }
+    }
+
+    /// Snapshots all mounted `(surface_key, wake, app_handle)` desktop widget surfaces
+    /// (`surface_key == 0` for primary, `hmonitor` for secondaries).
+    pub fn desktop_widgets_surfaces_snapshot(
+        &self,
+    ) -> Vec<(
+        isize,
+        shell_compositor::DesktopWidgetsSurfaceWakeHandle,
+        Option<rune::AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>>,
+    )> {
+        let mut out = Vec::with_capacity(4);
+        if let Some(wake) = self.desktop_widgets_surface_wake() {
+            out.push((0, wake.clone(), self.desktop_widgets_handle().cloned()));
+        }
+        let guard = self
+            .secondary_desktop_widgets_surfaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        for (&hmon, (wake, handle, _)) in guard.iter() {
+            out.push((hmon, wake.clone(), Some(handle.clone())));
+        }
+        out
+    }
 }

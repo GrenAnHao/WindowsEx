@@ -16,8 +16,9 @@ use shell_widgets::{
 use crate::popovers::{ActivePopoverSource, PopoverController};
 use crate::state::ShellRuntime;
 
-use super::actions::show_popover_content_safe;
 use super::controller::DesktopWidgetsController;
+use super::layout_store::resolve_monitor_id_for_card_key;
+use super::popover_routing::show_popover_content_on_monitor;
 
 const WEATHER_SHARED_KEYS: [&str; 6] = [
     "location_mode",
@@ -171,9 +172,22 @@ impl DesktopWidgetsController {
     }
 
     /// Opens the independent settings sheet for desktop card `card_id`.
+    #[allow(dead_code)]
     pub fn open_widget_settings_for_card(
         &self,
         card_id: u64,
+        runtime: &Arc<ShellRuntime>,
+        popovers: &Arc<Mutex<PopoverController>>,
+    ) {
+        let mon_id = self.card_monitor_id(card_id);
+        self.open_widget_settings_for_card_on_monitor(card_id, mon_id, runtime, popovers);
+    }
+
+    /// Opens the independent settings sheet for desktop card `card_id` on `monitor_id`.
+    pub fn open_widget_settings_for_card_on_monitor(
+        &self,
+        card_id: u64,
+        monitor_id: Option<isize>,
         runtime: &Arc<ShellRuntime>,
         popovers: &Arc<Mutex<PopoverController>>,
     ) {
@@ -181,10 +195,11 @@ impl DesktopWidgetsController {
             return;
         };
         let inst_id = ws.instance_id;
-        let anchor = self.centered_anchor_for(WIDGET_SETTINGS_WIDTH_DIP);
-        show_popover_content_safe(
+        let anchor = self.centered_anchor_for_monitor(monitor_id, WIDGET_SETTINGS_WIDTH_DIP);
+        show_popover_content_on_monitor(
             ActivePopoverSource::WidgetSettings(inst_id),
             anchor,
+            monitor_id,
             PopoverContent::WidgetSettings(ws),
             runtime,
             popovers,
@@ -195,9 +210,21 @@ impl DesktopWidgetsController {
     }
 
     /// Opens the independent settings sheet for Notification Center accessory `widget_id`.
+    #[allow(dead_code)]
     pub fn open_accessory_settings(
         &self,
         widget_id: &str,
+        runtime: &Arc<ShellRuntime>,
+        popovers: &Arc<Mutex<PopoverController>>,
+    ) {
+        self.open_accessory_settings_on_monitor(widget_id, None, runtime, popovers);
+    }
+
+    /// Opens the independent settings sheet for Notification Center accessory `widget_id` on `monitor_id`.
+    pub fn open_accessory_settings_on_monitor(
+        &self,
+        widget_id: &str,
+        monitor_id: Option<isize>,
         runtime: &Arc<ShellRuntime>,
         popovers: &Arc<Mutex<PopoverController>>,
     ) {
@@ -213,10 +240,11 @@ impl DesktopWidgetsController {
         else {
             return;
         };
-        let anchor = self.centered_anchor_for(WIDGET_SETTINGS_WIDTH_DIP);
-        show_popover_content_safe(
+        let anchor = self.centered_anchor_for_monitor(monitor_id, WIDGET_SETTINGS_WIDTH_DIP);
+        show_popover_content_on_monitor(
             ActivePopoverSource::WidgetSettings(slot.instance_id),
             anchor,
+            monitor_id,
             PopoverContent::WidgetSettings(ws),
             runtime,
             popovers,
@@ -240,6 +268,10 @@ impl DesktopWidgetsController {
                 key,
                 value,
             } => {
+                if key == "location_mode" && value != "auto" {
+                    self.weather_loc_gen
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
                 self.mutate_instance_settings(instance_id, |cfg| {
                     cfg.insert(key.clone(), value.clone());
                 });
@@ -249,7 +281,17 @@ impl DesktopWidgetsController {
                 self.persist_layout();
                 self.sync_popover_settings_snapshot(instance_id, runtime);
                 if key == "location_mode" && value == "auto" {
-                    spawn_weather_location_detection(controller_arc, instance_id, runtime);
+                    let next_gen = self
+                        .weather_loc_gen
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                        .wrapping_add(1);
+                    spawn_weather_location_detection(
+                        controller_arc,
+                        Arc::clone(&self.weather_loc_gen),
+                        next_gen,
+                        instance_id,
+                        runtime,
+                    );
                 }
             }
             WidgetSettingsAction::SetCardSize { card_id, size } => {
@@ -268,6 +310,10 @@ impl DesktopWidgetsController {
                 lat,
                 lon,
             } => {
+                self.weather_loc_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                self.weather_search_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 let lat_s = format!("{lat:.4}");
                 let lon_s = format!("{lon:.4}");
                 let updates = [
@@ -295,10 +341,30 @@ impl DesktopWidgetsController {
                 });
             }
             WidgetSettingsAction::DetectWeatherLocation { instance_id } => {
-                spawn_weather_location_detection(controller_arc, instance_id, runtime);
+                let next_gen = self
+                    .weather_loc_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                    .wrapping_add(1);
+                spawn_weather_location_detection(
+                    controller_arc,
+                    Arc::clone(&self.weather_loc_gen),
+                    next_gen,
+                    instance_id,
+                    runtime,
+                );
             }
             WidgetSettingsAction::SearchWeatherCity { instance_id, query } => {
-                spawn_weather_city_search(instance_id, query, runtime);
+                let next_gen = self
+                    .weather_search_gen
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                    .wrapping_add(1);
+                spawn_weather_city_search(
+                    Arc::clone(&self.weather_search_gen),
+                    next_gen,
+                    instance_id,
+                    query,
+                    runtime,
+                );
             }
             WidgetSettingsAction::AddReminderTask { instance_id, text } => {
                 let loc = runtime.locale();
@@ -401,6 +467,12 @@ impl DesktopWidgetsController {
         if !allowed.contains(&sz) {
             return;
         }
+        let card_mon = self
+            .card_monitor_id(card_id)
+            .unwrap_or(self.primary_monitor_id);
+        let target = self.monitor_target_for_id(Some(card_mon));
+        let displays = self.active_displays();
+        let primary_id = self.primary_monitor_id;
         if let Some(p) = self.layout.cards.iter_mut().find(|c| c.card_id == card_id) {
             p.size = sz;
         }
@@ -408,12 +480,16 @@ impl DesktopWidgetsController {
             .layout
             .cards
             .iter()
+            .filter(|c| {
+                resolve_monitor_id_for_card_key(c.monitor_key.as_deref(), &displays, primary_id)
+                    == Some(target.monitor_id)
+            })
             .map(|c| (c.card_id, c.x_dip, c.y_dip, c.size))
             .collect();
         shell_ui::widget_renderer::reflow_cards_after_resize(
             &mut rects,
             card_id,
-            self.work_area_dip,
+            target.work_area_dip,
         );
         for (cid, nx, ny, _) in rects {
             if let Some(p) = self.layout.cards.iter_mut().find(|c| c.card_id == cid) {
@@ -447,6 +523,19 @@ impl DesktopWidgetsController {
             .map(|t| t.supported_sizes)
             .unwrap_or_default();
         Some(desktop_card_supported_sizes(raw, card.size))
+    }
+
+    fn find_instance_settings(&self, instance_id: u64) -> Option<&BTreeMap<String, String>> {
+        for card in &self.layout.cards {
+            if let Some(item) = card.entries.iter().find(|e| e.instance_id == instance_id) {
+                return Some(&item.settings);
+            }
+        }
+        self.layout
+            .accessory_slots
+            .iter()
+            .find(|a| a.instance_id == instance_id)
+            .map(|a| &a.settings)
     }
 
     fn mutate_instance_settings<F>(&mut self, instance_id: u64, mut f: F) -> Option<BTreeMap<String, String>>
@@ -524,6 +613,8 @@ impl DesktopWidgetsController {
 
 fn spawn_weather_location_detection(
     controller_arc: &Arc<Mutex<DesktopWidgetsController>>,
+    loc_gen: Arc<std::sync::atomic::AtomicU64>,
+    expected_gen: u64,
     instance_id: u64,
     runtime: &Arc<ShellRuntime>,
 ) {
@@ -549,6 +640,9 @@ fn spawn_weather_location_detection(
                 (c, Some(err_hint))
             }
         };
+        if loc_gen.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+            return;
+        }
         let (cand, hint) = resolved;
         let lat_s = format!("{:.4}", cand.lat);
         let lon_s = format!("{:.4}", cand.lon);
@@ -561,12 +655,27 @@ fn spawn_weather_location_detection(
         if let Some(arc) = ctrl_weak.upgrade()
             && let Ok(mut ctrl) = arc.lock()
         {
+            if ctrl.weather_loc_gen.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+                return;
+            }
+            let switched_manual = ctrl
+                .find_instance_settings(instance_id)
+                .and_then(|m| m.get("location_mode"))
+                .is_some_and(|mode| mode == "manual");
+            if switched_manual {
+                return;
+            }
             ctrl.apply_shared_weather_updates(instance_id, &updates);
             ctrl.persist_layout();
         }
+        let loc_gen_ui = Arc::clone(&loc_gen);
         rt_bg.popover_handle.update(move |st, _| {
+            if loc_gen_ui.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+                return;
+            }
             if let PopoverContent::WidgetSettings(cur) = &mut st.content
                 && cur.instance_id == instance_id
+                && cur.settings.get("location_mode").map(String::as_str) != Some("manual")
             {
                 cur.weather_detecting = false;
                 cur.settings.insert("location_mode".to_string(), "auto".to_string());
@@ -579,12 +688,24 @@ fn spawn_weather_location_detection(
     });
 }
 
-fn spawn_weather_city_search(instance_id: u64, query: String, runtime: &Arc<ShellRuntime>) {
+fn spawn_weather_city_search(
+    search_gen: Arc<std::sync::atomic::AtomicU64>,
+    expected_gen: u64,
+    instance_id: u64,
+    query: String,
+    runtime: &Arc<ShellRuntime>,
+) {
     let rt_bg = Arc::clone(runtime);
     let loc = runtime.locale();
     std::thread::spawn(move || {
         let res = search_weather_cities_for_locale(&query, loc.code());
+        if search_gen.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+            return;
+        }
         rt_bg.popover_handle.update(move |st, _| {
+            if search_gen.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+                return;
+            }
             if let PopoverContent::WidgetSettings(cur) = &mut st.content
                 && cur.instance_id == instance_id
             {

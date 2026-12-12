@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::host::i18n::{WidgetLocale, pick3};
-use crate::host::net::{build_ssrf_safe_agent, execute_https_json_fetch, validate_fetch_url};
+use crate::host::net::{execute_https_json_fetch, shared_ssrf_safe_agent, validate_fetch_url};
 use crate::host::weather_cities::{
     localize_city_name, lookup_builtin_city, lookup_builtin_city_for_locale,
     normalize_region_label, search_builtin_cities_for_locale,
@@ -95,12 +95,12 @@ pub fn search_weather_cities_for_locale(
         return Ok(Vec::new());
     }
     let builtin = search_builtin_cities_for_locale(trimmed, loc);
-    let agent = build_ssrf_safe_agent();
+    let agent = shared_ssrf_safe_agent();
 
     let mut ranked = Vec::new();
     let mut any_net_ok = false;
 
-    if let Ok(primary) = query_open_meteo_ranked(&agent, trimmed, loc) {
+    if let Ok(primary) = query_open_meteo_ranked(agent, trimmed, loc) {
         any_net_ok = true;
         let has_major_pop = primary.iter().any(|(_, _, pop)| *pop >= 100_000);
         let is_empty = primary.is_empty();
@@ -108,13 +108,13 @@ pub fn search_weather_cities_for_locale(
 
         let has_cjk = trimmed.chars().any(|c| (c as u32) >= 0x4E00);
         if has_cjk && !trimmed.ends_with(['市', '县', '区', '省']) && !has_major_pop {
-            if let Ok(extra) = query_open_meteo_ranked(&agent, &format!("{trimmed}市"), loc) {
+            if let Ok(extra) = query_open_meteo_ranked(agent, &format!("{trimmed}市"), loc) {
                 ranked.extend(extra);
             }
         } else if has_cjk && trimmed.ends_with('市') && is_empty {
             let root = trimmed.trim_end_matches('市');
             if !root.is_empty()
-                && let Ok(extra) = query_open_meteo_ranked(&agent, root, loc)
+                && let Ok(extra) = query_open_meteo_ranked(agent, root, loc)
             {
                 ranked.extend(extra);
             }
@@ -184,7 +184,7 @@ pub fn detect_current_location_for_locale(
     locale_tag: &str,
 ) -> Result<WeatherCityCandidate, String> {
     let loc = WidgetLocale::from_tag(locale_tag);
-    let agent = build_ssrf_safe_agent();
+    let agent = shared_ssrf_safe_agent();
     let allow = [
         "myip.ipip.net".to_string(),
         "ipwho.is".to_string(),
@@ -193,14 +193,14 @@ pub fn detect_current_location_for_locale(
     ];
     let ipip_url = "https://myip.ipip.net/json";
     if validate_fetch_url(ipip_url, &allow).is_ok()
-        && let Ok(body) = execute_https_json_fetch(&agent, ipip_url)
-        && let Some(loc_c) = resolve_ipip_with_agent(&agent, &body, loc)
+        && let Ok(body) = execute_https_json_fetch(agent, ipip_url)
+        && let Some(loc_c) = resolve_ipip_with_agent(agent, &body, loc)
     {
         return Ok(loc_c);
     }
     for url in ["https://ipwho.is/", "https://get.geojs.io/v1/ip/geo.json"] {
         if validate_fetch_url(url, &allow).is_ok()
-            && let Ok(body) = execute_https_json_fetch(&agent, url)
+            && let Ok(body) = execute_https_json_fetch(agent, url)
             && let Some(mut c) = parse_auto_location_json(&body)
         {
             if let Some(mapped) = lookup_builtin_city_for_locale(&c.name, Some(&c.admin), loc) {

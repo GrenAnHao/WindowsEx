@@ -481,6 +481,40 @@ impl SpotlightController {
         self.is_open
     }
 
+    /// Synchronizes an open Spotlight window's `HostBackdropController` immediately when OS
+    /// `Reduce Transparency` toggles on or off.
+    pub fn sync_reduce_transparency_backdrop(
+        spotlight: &Arc<Mutex<Self>>,
+        reduce_transparency: bool,
+        runtime: &ShellRuntime,
+    ) {
+        let plan_opt = {
+            let Ok(mut ctrl) = spotlight.lock() else {
+                return;
+            };
+            ctrl.reduce_transparency = reduce_transparency;
+            if ctrl.is_open && ctrl.hwnd != 0 {
+                let target = ctrl.resolved_active_descriptor(runtime);
+                let height = ctrl
+                    .last_height_dip
+                    .max(SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP + 2.0);
+                ctrl.prepare_present_plan(
+                    target,
+                    height,
+                    "Spotlight reduce_transparency backdrop sync failed",
+                )
+            } else {
+                None
+            }
+        };
+        if let Some(plan) = plan_opt {
+            let (plan_hwnd, backdrop, ok) = execute_present_plan(plan);
+            if let Ok(mut ctrl) = spotlight.lock() {
+                ctrl.finish_present_plan(plan_hwnd, backdrop, ok, false);
+            }
+        }
+    }
+
     /// Lock-free variant of [`Self::refresh_locale`]: executes any dynamic height `SetWindowPos`
     /// completely outside `Mutex<SpotlightController>`.
     #[allow(dead_code)]

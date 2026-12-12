@@ -57,6 +57,8 @@ pub use hover::{
     forward_tray_hover_move, forward_tray_hover_move_immediate, forward_tray_hover_open,
     resolve_tray_hover_owner_context,
 };
+#[cfg(test)]
+pub(in crate::tray) use hover::should_throttle_tray_hover;
 
 pub use wake::send_tray_wake_click;
 

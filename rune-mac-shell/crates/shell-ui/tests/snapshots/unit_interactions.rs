@@ -101,12 +101,12 @@ fn i18n_locale_toggle_codes_menus_trash_and_clock_formatting() {
 #[test]
 fn dock_pill_bounds_symmetry_and_dimensions() {
     assert_eq!(DOCK_ICON_BASE_SIZE_DIP, 44.0);
-    assert_eq!(DOCK_PAD_TOP_DIP, 8.0);
-    assert_eq!(DOCK_DOT_GAP_DIP, 4.0);
+    assert_eq!(DOCK_PAD_TOP_DIP, 9.0);
+    assert_eq!(DOCK_DOT_GAP_DIP, 3.0);
     assert_eq!(DOCK_DOT_SIZE_DIP, 4.0);
     assert_eq!(DOCK_PAD_BOTTOM_DIP, 4.0);
     assert_eq!(DOCK_PAD_X_DIP, 10.0);
-    assert_eq!(DOCK_CORNER_RADIUS_DIP, 18.0);
+    assert_eq!(DOCK_CORNER_RADIUS_DIP, 19.0);
     assert_eq!(DOCK_PILL_HEIGHT_DIP, 64.0);
     assert_eq!(DOCK_AUTO_HIDE_OFFSET_Y_DIP, 106.0);
 
@@ -195,26 +195,28 @@ fn dock_non_square_icons_pad_to_square_and_respect_capsule_padding_metrics() {
     let first_img = rt.presented("dock-img-explorer").expect("first icon").0;
     let first_dot = rt.presented("dock-dot-explorer").expect("first dot").0;
     let wide_img = rt.presented("dock-img-wide-term").expect("wide icon").0;
+    let trash_btn = rt.presented("dock-btn-recycle-bin").expect("trash button").0;
     let trash_img = rt.presented("dock-img-recycle-bin").expect("trash icon").0;
     let divider = rt.presented("dock-divider").expect("divider").0;
 
     assert!((pill[3] - 64.0).abs() < 0.1, "pill height must be 64.0, got {}", pill[3]);
     assert!((first_img[2] - 44.0).abs() < 0.1 && (first_img[3] - 44.0).abs() < 0.1);
     assert!((wide_img[2] - 44.0).abs() < 0.1 && (wide_img[3] - 44.0).abs() < 0.1);
+    assert!((trash_btn[2] - 44.0).abs() < 0.1 && (trash_btn[3] - 44.0).abs() < 0.1);
     assert!((trash_img[2] - 44.0).abs() < 0.1 && (trash_img[3] - 44.0).abs() < 0.1);
 
-    // Exact vertical padding budget: top=8, icon=44, dot_gap=4, dot=4, bottom=4.
+    // Exact vertical padding budget: top=9, icon=44, dot_gap=3, dot=4, bottom=4.
     let top_pad = first_img[1] - pill[1];
     let dot_gap = first_dot[1] - (first_img[1] + first_img[3]);
     let bot_pad = (pill[1] + pill[3]) - (first_dot[1] + first_dot[3]);
-    assert!((top_pad - 8.0).abs() < 0.1, "expected 8.0 top pad, got {top_pad}");
-    assert!((dot_gap - 4.0).abs() < 0.1, "expected 4.0 dot gap, got {dot_gap}");
+    assert!((top_pad - 9.0).abs() < 0.1, "expected 9.0 top pad, got {top_pad}");
+    assert!((dot_gap - 3.0).abs() < 0.1, "expected 3.0 dot gap, got {dot_gap}");
     assert!((first_dot[2] - 4.0).abs() < 0.1 && (first_dot[3] - 4.0).abs() < 0.1);
     assert!((bot_pad - 4.0).abs() < 0.1, "expected 4.0 bottom pad, got {bot_pad}");
 
     // Symmetric horizontal end-cap padding = 10.0 DIP.
     let left_pad = first_img[0] - pill[0];
-    let right_pad = (pill[0] + pill[2]) - (trash_img[0] + trash_img[2]);
+    let right_pad = (pill[0] + pill[2]) - (trash_btn[0] + trash_btn[2]);
     assert!((left_pad - 10.0).abs() < 0.1, "expected 10.0 left pad, got {left_pad}");
     assert!((right_pad - 10.0).abs() < 0.1, "expected 10.0 right pad, got {right_pad}");
 
@@ -517,7 +519,7 @@ fn menubar_icon_only_right_cluster_tray_and_i18n() {
         "battery must sit immediately left of Control Center: batt={batt_rect:?}, cc={cc_rect:?}"
     );
     assert!(
-        (cc_rect[2] - 28.0).abs() < 0.1
+        (cc_rect[2] - 26.0).abs() < 0.1
             && (cc_rect[3] - MENUBAR_SELECTION_CAPSULE_HEIGHT_DIP).abs() < 0.1
     );
 

@@ -4,12 +4,18 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use shell_ui::MotionConfig;
 use shell_win32::{DirChangeWatcher, decode_settings_json};
 
-use super::types::ShellRuntime;
+use super::types::{OverlayBackdropSyncFn, ShellRuntime};
+
+#[inline]
+fn file_metadata_sig(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
 
 /// Returns the default persistent path `%APPDATA%\rune-mac-shell\motion_config.json`.
 pub fn default_motion_config_path() -> Option<PathBuf> {
@@ -23,37 +29,37 @@ pub fn default_motion_config_path() -> Option<PathBuf> {
 pub fn load_or_init_motion_config_at(
     path: Option<&Path>,
     write_if_missing: bool,
-) -> (MotionConfig, Option<SystemTime>) {
+) -> (MotionConfig, Option<(SystemTime, u64)>) {
     let Some(p) = path else {
         return (MotionConfig::default(), None);
     };
     match fs::read_to_string(p) {
         Ok(raw) => {
-            let mtime = fs::metadata(p).ok().and_then(|m| m.modified().ok());
+            let sig = file_metadata_sig(p);
             match MotionConfig::load_from_json_str(&raw) {
-                Ok(cfg) => (cfg, mtime),
+                Ok(cfg) => (cfg, sig),
                 Err(err) => {
                     eprintln!(
                         "[shell-app] invalid motion_config.json ({}): {err}; using defaults",
                         p.display()
                     );
-                    (MotionConfig::default(), mtime)
+                    (MotionConfig::default(), sig)
                 }
             }
         }
         Err(_) => {
             let cfg = MotionConfig::default();
             if write_if_missing {
-                let mtime = persist_motion_config_at(Some(p), &cfg);
-                return (cfg, mtime);
+                let sig = persist_motion_config_at(Some(p), &cfg);
+                return (cfg, sig);
             }
             (cfg, None)
         }
     }
 }
 
-/// Writes `cfg` to `path` cleanly and returns the resulting file mtime (if readable).
-pub fn persist_motion_config_at(path: Option<&Path>, cfg: &MotionConfig) -> Option<SystemTime> {
+/// Writes `cfg` to `path` cleanly and returns the resulting file `(mtime, len)` (if readable).
+pub fn persist_motion_config_at(path: Option<&Path>, cfg: &MotionConfig) -> Option<(SystemTime, u64)> {
     let p = path?;
     if let Some(parent) = p.parent() {
         let _ = fs::create_dir_all(parent);
@@ -66,7 +72,7 @@ pub fn persist_motion_config_at(path: Option<&Path>, cfg: &MotionConfig) -> Opti
         }
         Err(err) => eprintln!("[shell-app] serialize MotionConfig failed: {err}"),
     }
-    fs::metadata(p).ok().and_then(|m| m.modified().ok())
+    file_metadata_sig(p)
 }
 
 /// Pure predicate determining whether window minimize/restore animations are disabled.
@@ -204,8 +210,12 @@ impl ShellRuntime {
 
     #[inline]
     pub fn set_volume_hud_hwnd(&self, hwnd: isize) {
-        self.volume_hud_hwnd.store(hwnd, Ordering::Release);
+        let prev = self.volume_hud_hwnd.swap(hwnd, Ordering::AcqRel);
+        if prev != 0 && prev != hwnd {
+            self.unregister_own_hwnd(prev);
+        }
         self.register_own_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     #[inline]
@@ -215,7 +225,12 @@ impl ShellRuntime {
 
     #[inline]
     pub fn set_spotlight_hwnd(&self, hwnd: isize) {
-        self.core_flags.spotlight_hwnd.store(hwnd, Ordering::Release);
+        let prev = self.core_flags.spotlight_hwnd.swap(hwnd, Ordering::AcqRel);
+        if prev != 0 && prev != hwnd {
+            self.unregister_own_hwnd(prev);
+        }
+        self.register_own_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     #[inline]
@@ -225,7 +240,15 @@ impl ShellRuntime {
 
     #[inline]
     pub fn set_toast_banner_hwnd(&self, hwnd: isize) {
-        self.core_flags.toast_banner_hwnd.store(hwnd, Ordering::Release);
+        let prev = self
+            .core_flags
+            .toast_banner_hwnd
+            .swap(hwnd, Ordering::AcqRel);
+        if prev != 0 && prev != hwnd {
+            self.unregister_own_hwnd(prev);
+        }
+        self.register_own_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     #[inline]
@@ -235,7 +258,15 @@ impl ShellRuntime {
 
     #[inline]
     pub fn set_apps_launcher_hwnd(&self, hwnd: isize) {
-        self.core_flags.apps_launcher_hwnd.store(hwnd, Ordering::Release);
+        let prev = self
+            .core_flags
+            .apps_launcher_hwnd
+            .swap(hwnd, Ordering::AcqRel);
+        if prev != 0 && prev != hwnd {
+            self.unregister_own_hwnd(prev);
+        }
+        self.register_own_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
     }
 
     #[inline]
@@ -277,6 +308,12 @@ impl ShellRuntime {
 
     pub fn set_dismiss_popovers_callback(&self, cb: crate::state::runtime::types::SurfaceWakeFn) {
         if let Ok(mut slot) = self.core_callbacks.dismiss_popovers_cb.lock() {
+            *slot = Some(cb);
+        }
+    }
+
+    pub fn set_overlay_backdrop_sync_callback(&self, cb: OverlayBackdropSyncFn) {
+        if let Ok(mut slot) = self.core_callbacks.overlay_backdrop_sync_cb.lock() {
             *slot = Some(cb);
         }
     }
@@ -371,9 +408,24 @@ impl ShellRuntime {
         self.spotlight_handle.update(move |state, _| {
             state.set_reduce_transparency(reduce_transparency);
         });
+        self.update_volume_hud(move |state| {
+            state.set_reduce_transparency(reduce_transparency);
+        });
         self.update_toast_banner(move |state| {
             state.set_reduce_transparency(reduce_transparency);
         });
+        if let Some(cb) = self
+            .core_callbacks
+            .overlay_backdrop_sync_cb
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        {
+            cb(reduce_transparency);
+        }
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.notify_theme_changed();
+        }
         self.wake_dock_surface();
     }
 
@@ -385,15 +437,9 @@ impl ShellRuntime {
         cfg.reduce_motion_override = Some(next);
         if !self.is_headless {
             let path = default_motion_config_path();
-            let mtime = persist_motion_config_at(path.as_deref(), &cfg);
+            let sig = persist_motion_config_at(path.as_deref(), &cfg);
             if let Ok(mut guard) = self.motion_state.motion_config_mtime.lock() {
-                *guard = mtime;
-            }
-            // Drain self-write notification so the next idle check stays zero-I/O.
-            if let Ok(mut wguard) = self.motion_state.motion_config_watcher.lock()
-                && let Some(ref mut watcher) = *wguard
-            {
-                let _ = watcher.take_changed();
+                *guard = sig;
             }
         }
         self.apply_motion_config(cfg);
@@ -442,10 +488,7 @@ impl ShellRuntime {
     /// preferences (`show_recents`, `downloads_stack`, `downloads_folder`, `icon_tiles`,
     /// `dock_icon_size_dip`, `dock_magnify_percent`, `dock_auto_hide`) immediately.
     pub fn poll_settings_reload_from(&self, path: &Path) -> bool {
-        let Ok(meta) = fs::metadata(path) else {
-            return false;
-        };
-        let Ok(mtime) = meta.modified() else {
+        let Some(mut sig) = file_metadata_sig(path) else {
             return false;
         };
         let changed = {
@@ -454,16 +497,28 @@ impl ShellRuntime {
                 .settings_file_mtime
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            guard.is_none_or(|prev| prev != mtime)
+            guard.is_none_or(|prev| prev != sig)
         };
         if !changed {
             return false;
         }
-        let Ok(raw) = fs::read_to_string(path) else {
-            return false;
-        };
-        let Ok(decoded) = decode_settings_json(&raw) else {
-            return false;
+        let decoded = match fs::read_to_string(path).ok().and_then(|raw| decode_settings_json(&raw).ok()) {
+            Some(d) => d,
+            None => {
+                // Retry once after brief backoff in case an external editor is mid-save.
+                std::thread::sleep(Duration::from_millis(35));
+                sig = match file_metadata_sig(path) {
+                    Some(s) => s,
+                    None => return false,
+                };
+                let Ok(raw) = fs::read_to_string(path) else {
+                    return false;
+                };
+                let Ok(d) = decode_settings_json(&raw) else {
+                    return false;
+                };
+                d
+            }
         };
         let normalized = decoded.normalized();
         {
@@ -472,7 +527,7 @@ impl ShellRuntime {
                 .settings_file_mtime
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            *guard = Some(mtime);
+            *guard = Some(sig);
         }
         if let Ok(mut store) = self.settings_store.lock() {
             *store.settings_mut() = normalized.clone();
@@ -485,25 +540,19 @@ impl ShellRuntime {
         if self.is_headless {
             return;
         }
+        // Only record `settings.json`'s own `(mtime, len)` signature; never drain the shared
+        // directory change watcher here so a concurrent external edit to `motion_config.json`
+        // in the same folder is never swallowed.
         if let Ok(store) = self.settings_store.lock()
-            && let Ok(meta) = fs::metadata(store.path())
-            && let Ok(mtime) = meta.modified()
+            && let Some(sig) = file_metadata_sig(store.path())
             && let Ok(mut guard) = self.motion_state.settings_file_mtime.lock()
         {
-            *guard = Some(mtime);
-        }
-        if let Ok(mut wguard) = self.motion_state.motion_config_watcher.lock()
-            && let Some(ref mut watcher) = *wguard
-        {
-            let _ = watcher.take_changed();
+            *guard = Some(sig);
         }
     }
 
     pub fn poll_motion_config_reload_from(&self, path: &Path) -> bool {
-        let Ok(meta) = fs::metadata(path) else {
-            return false;
-        };
-        let Ok(mtime) = meta.modified() else {
+        let Some(mut sig) = file_metadata_sig(path) else {
             return false;
         };
         let changed = {
@@ -512,16 +561,30 @@ impl ShellRuntime {
                 .motion_config_mtime
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            guard.is_none_or(|prev| prev != mtime)
+            guard.is_none_or(|prev| prev != sig)
         };
         if !changed {
             return false;
         }
-        let Ok(raw) = fs::read_to_string(path) else {
-            return false;
-        };
-        let Ok(cfg) = MotionConfig::load_from_json_str(&raw) else {
-            return false;
+        let cfg = match fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| MotionConfig::load_from_json_str(&raw).ok())
+        {
+            Some(c) => c,
+            None => {
+                std::thread::sleep(Duration::from_millis(35));
+                sig = match file_metadata_sig(path) {
+                    Some(s) => s,
+                    None => return false,
+                };
+                let Ok(raw) = fs::read_to_string(path) else {
+                    return false;
+                };
+                let Ok(c) = MotionConfig::load_from_json_str(&raw) else {
+                    return false;
+                };
+                c
+            }
         };
         {
             let mut guard = self
@@ -529,7 +592,7 @@ impl ShellRuntime {
                 .motion_config_mtime
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            *guard = Some(mtime);
+            *guard = Some(sig);
         }
         self.apply_motion_config(cfg);
         true
@@ -551,6 +614,16 @@ impl ShellRuntime {
             state.motion_config = cfg_menu.clone();
             state.reduce_motion = effective_rm;
         });
+        let cfg_sp = cfg.clone();
+        self.spotlight_handle.update(move |state, _| {
+            state.set_motion_config(cfg_sp);
+            state.set_reduce_motion(effective_rm);
+        });
+        let cfg_hud = cfg.clone();
+        self.update_volume_hud(move |state| {
+            state.set_motion_config(cfg_hud);
+            state.set_reduce_motion(effective_rm);
+        });
         let cfg_toast = cfg.clone();
         self.update_toast_banner(move |state| {
             state.set_motion_config(cfg_toast);
@@ -563,5 +636,8 @@ impl ShellRuntime {
                 cc.reduce_motion = effective_rm;
             }
         });
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.set_reduce_motion_override(effective_rm);
+        }
     }
 }

@@ -35,7 +35,9 @@ impl StageManagerEngine {
         }
 
         if active_group.windows.len() > 1 {
-            let ws_mut = self.workspaces.get_mut(&rec.monitor_device).expect("ws");
+            let Some(ws_mut) = self.workspaces.get_mut(&rec.monitor_device) else {
+                return Vec::new();
+            };
             if let Some(g) = ws_mut.groups.get_mut(&active_sid) {
                 g.windows.retain(|&h| h != hwnd);
             }
@@ -68,7 +70,9 @@ impl StageManagerEngine {
                 ws_mut.last_stowed_stage = stowed;
             }
         } else {
-            let ws_mut = self.workspaces.get_mut(&rec.monitor_device).expect("ws");
+            let Some(ws_mut) = self.workspaces.get_mut(&rec.monitor_device) else {
+                return Vec::new();
+            };
             ws_mut.active_stage = None;
             ws_mut.last_stowed_stage = Some(active_sid);
             ws_mut.suppress_external_fg_until_ms = now_ms.saturating_add(250);
@@ -400,7 +404,7 @@ impl StageManagerEngine {
         }
         let use_origin = self.has_live_origin_target(monitor, &matching, Some(active_sid));
         let outgoing_hwnds = self.expand_with_popups(&matching);
-        if matching.len() >= all_len && use_origin {
+        let dest_sid = if matching.len() >= all_len && use_origin {
             if let Some(ws) = self.workspaces.get_mut(monitor) {
                 ws.active_stage = None;
                 ws.desktop_revealed_stage = None;
@@ -411,6 +415,7 @@ impl StageManagerEngine {
             if let Some(ws) = self.workspaces.get_mut(monitor) {
                 ws.last_stowed_stage = dest;
             }
+            dest
         } else if matching.len() >= all_len {
             if let Some(ws) = self.workspaces.get_mut(monitor) {
                 ws.active_stage = None;
@@ -420,21 +425,31 @@ impl StageManagerEngine {
                 ws.push_sidebar_front(active_sid);
                 ws.clamp_scroll_offset();
             }
+            Some(active_sid)
         } else {
             if let Some(ws) = self.workspaces.get_mut(monitor)
                 && let Some(g) = ws.groups.get_mut(&active_sid)
             {
                 g.windows.retain(|h| !matching.contains(h));
             }
-            let _ = self.stash_windows_honoring_origins(monitor, &matching, None, false);
+            let dest = self.stash_windows_honoring_origins(monitor, &matching, None, false);
             self.refresh_group_app_keys(monitor, active_sid);
-        }
+            dest
+        };
+        self.mark_transition_started(monitor, now_ms);
         self.enforce_disjoint_stage_invariant(monitor);
+        let dst_vis_slot = dest_sid
+            .and_then(|did| {
+                self.workspaces
+                    .get(monitor)
+                    .and_then(|ws| ws.visible_sidebar_ids().iter().position(|&id| id == did))
+            })
+            .or(Some(0));
         vec![
             StageEffect::MarkSelfMutation(outgoing_hwnds.clone()),
             StageEffect::BeginFlightTransition {
                 monitor: monitor.to_string(),
-                incoming_slot: Some(0),
+                incoming_slot: dst_vis_slot,
                 incoming_hwnds: Vec::new(),
                 outgoing_hwnds,
             },
@@ -450,29 +465,32 @@ impl StageManagerEngine {
         app_key: &str,
         alt_held: bool,
     ) -> Vec<StageEffect> {
-        if !self.config.enabled {
+        if !self.config.enabled || app_key.is_empty() {
             return Vec::new();
         }
-        let target_sid = {
-            let Some(ws) = self.workspaces.get(monitor) else {
-                return Vec::new();
-            };
-            let Some(sid) = ws.find_group_for_app(app_key) else {
-                return Vec::new();
-            };
-            if ws.active_stage == Some(sid) {
-                return Vec::new();
-            }
-            sid
-        };
+        let bg_target = self.workspaces.get(monitor).and_then(|ws| {
+            ws.sidebar_lru.iter().enumerate().find_map(|(pos, &sid)| {
+                ws.groups
+                    .get(&sid)
+                    .is_some_and(|g| g.app_keys.iter().any(|k| k == app_key))
+                    .then_some((sid, pos))
+            })
+        });
         if alt_held {
-            return self.merge_stage_into_active(monitor, target_sid);
+            return match bg_target {
+                Some((sid, _)) => self.merge_stage_into_active(monitor, sid),
+                None => Vec::new(),
+            };
         }
-        let slot = self
-            .workspaces
-            .get(monitor)
-            .and_then(|ws| ws.sidebar_lru.iter().position(|&id| id == target_sid));
-        self.switch_monitor_to_stage(monitor, target_sid, slot, false)
+        if let Some(active_focus) = self.promote_active_stage_app_frontmost(monitor, app_key) {
+            return active_focus;
+        }
+        match bg_target {
+            Some((target_sid, slot)) => {
+                self.switch_monitor_to_stage(monitor, target_sid, Some(slot), false)
+            }
+            None => Vec::new(),
+        }
     }
 
     /// Turns Stage Manager off and emits `ShowWindowGroup` effects to restore all cloaked groups.
@@ -560,7 +578,9 @@ impl StageManagerEngine {
             prep.target_pos,
             prep.outgoing_raw,
         );
-        let ws = self.workspaces.get_mut(monitor).expect("ws");
+        let Some(ws) = self.workspaces.get_mut(monitor) else {
+            return Vec::new();
+        };
         ws.desktop_revealed_stage = None;
         if !routed_to_origin {
             ws.sidebar_lru.retain(|&id| id != target_sid);
@@ -582,7 +602,9 @@ impl StageManagerEngine {
         ws.transition_in_progress = true;
         self.enforce_disjoint_stage_invariant(monitor);
 
-        let ws = self.workspaces.get(monitor).expect("ws");
+        let Some(ws) = self.workspaces.get(monitor) else {
+            return Vec::new();
+        };
         let vis_incoming_slot = if in_place_swap {
             vacated_slot_idx
                 .or(target_pos)
@@ -712,13 +734,17 @@ impl StageManagerEngine {
             .map(|rec| {
                 rec.monitor_device = dst_mon.to_string();
                 rec.dpi_scale = dst_dpi_scale;
+                rec.origin_stage_id = None;
                 rec.app_key.clone()
             })
             .unwrap_or_default();
 
+        let mut was_cloaked_in_src_sidebar = false;
         if let Some(src_ws) = self.workspaces.get_mut(src_mon)
             && let Some(src_gid) = src_ws.find_group_for_hwnd(hwnd)
         {
+            was_cloaked_in_src_sidebar =
+                self.config.enabled && src_ws.active_stage != Some(src_gid);
             if let Some(g) = src_ws.groups.get_mut(&src_gid) {
                 g.windows.retain(|&h| h != hwnd);
             }
@@ -761,11 +787,21 @@ impl StageManagerEngine {
             }
         }
         self.enforce_disjoint_stage_invariant(dst_mon);
-        vec![StageEffect::RefreshMonitorDpi {
+        let mut out = vec![StageEffect::RefreshMonitorDpi {
             hwnd,
             monitor: dst_mon.to_string(),
             dpi_scale: dst_dpi_scale,
-        }]
+        }];
+        if was_cloaked_in_src_sidebar {
+            let expanded = self.expand_with_popups(&[hwnd]);
+            out.push(StageEffect::MarkSelfMutation(expanded.clone()));
+            out.push(StageEffect::ShowWindowGroup {
+                monitor: dst_mon.to_string(),
+                hwnds: expanded,
+                focus_hwnd: Some(hwnd),
+            });
+        }
+        out
     }
 
     pub(super) fn detach_window_into_sidebar(
@@ -805,7 +841,9 @@ impl StageManagerEngine {
             existing
         } else {
             let new_sid = self.alloc_stage_id();
-            let ws = self.workspaces.get_mut(monitor).expect("ws");
+            let Some(ws) = self.workspaces.get_mut(monitor) else {
+                return Vec::new();
+            };
             ws.groups.insert(
                 new_sid,
                 StageGroup {
@@ -818,7 +856,9 @@ impl StageManagerEngine {
             new_sid
         };
 
-        let ws = self.workspaces.get_mut(monitor).expect("ws");
+        let Some(ws) = self.workspaces.get_mut(monitor) else {
+            return Vec::new();
+        };
         if was_active && src_became_empty {
             ws.active_stage = None;
             ws.last_stowed_stage = Some(dst_sid);

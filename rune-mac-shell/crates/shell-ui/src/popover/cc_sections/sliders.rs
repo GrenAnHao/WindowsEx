@@ -1,6 +1,9 @@
 use rune::{Color, Drag, El, Phase, Spring, TextStyle, Tx, WheelEvent, col, el, icon, memo, row, spacer, text};
 
-use crate::colors::{cc_slider_trough, destructive_red};
+use crate::colors::{
+    cc_slider_fill_border_color, cc_slider_fill_color, cc_slider_trough,
+    cc_slider_trough_border_color, destructive_red,
+};
 use crate::i18n::I18nStrings;
 use crate::motion::GLASS_PRESS_PILL_SCALE;
 use crate::tokens::{
@@ -20,8 +23,7 @@ use super::{CcThemeContext, bento_card_frame, build_cc_slider_thumb, f32_bits};
 const SLIDER_TRACK_H: f32 = 24.0;
 const POINTER_THUMB_SIZE: f32 = 20.0;
 const THUMB_INSET: f32 = 2.0;
-const SOUND_CHEVRON_W: f32 = 24.0;
-const SOUND_CHEVRON_GAP: f32 = 6.0;
+const SOUND_CHEVRON_W: f32 = 20.0;
 
 fn render_mute_button(
     vol: u8,
@@ -124,13 +126,8 @@ fn render_volume_slider(
         (thumb_center_x - THUMB_INSET + CC_SLIDER_THUMB_REST_W_DIP * 0.5)
             .clamp(CC_SLIDER_THUMB_REST_W_DIP, slider_track_w - 4.0)
     };
-    let slider_fill_color = if is_muted {
-        Color::WHITE.alpha(0.32)
-    } else if ctx.dark {
-        Color::WHITE.alpha(0.92)
-    } else {
-        ctx.medallion_blue
-    };
+    let slider_fill_color = cc_slider_fill_color(ctx.dark, is_muted);
+    let slider_fill_border = cc_slider_fill_border_color(ctx.dark, is_muted);
     let thumb_color = if is_muted && ctx.dark {
         Color::WHITE.alpha(0.84)
     } else {
@@ -186,19 +183,15 @@ fn render_volume_slider(
             el().absolute(0.0, 0.0)
                 .size(slider_track_w, SLIDER_TRACK_H)
                 .radius(12.0)
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .size(slider_track_w, SLIDER_TRACK_H)
-                        .radius(12.0)
-                        .fill(cc_slider_trough(ctx.dark))
-                        .border(1.0, Color::WHITE.alpha(0.09)),
-                )
+                .fill(cc_slider_trough(ctx.dark))
+                .border(1.0, cc_slider_trough_border_color(ctx.dark))
                 .children((vol > 0).then(|| {
                     el().key("cc-volume-fill")
                         .absolute(THUMB_INSET, THUMB_INSET)
                         .size(fill_pill_w, POINTER_THUMB_SIZE)
                         .radius(POINTER_THUMB_SIZE * 0.5)
                         .fill(slider_fill_color)
+                        .border(1.0, slider_fill_border)
                         .motion(Spring::NONE)
                 })),
         )
@@ -216,13 +209,31 @@ fn render_volume_slider(
 }
 
 fn render_sound_outputs_button(strings: &I18nStrings, ctx: &CcThemeContext) -> El {
-    let mut sound_outputs_disc = el()
+    let interactive = !ctx.lock_other_controls && !ctx.sheet_open;
+    row()
         .key("cc-sound-outputs-toggle")
         .role("button")
         .label(strings.cc_output_devices)
-        .size(SOUND_CHEVRON_W, 24.0)
-        .radius(12.0)
+        .size(SOUND_CHEVRON_W, 20.0)
+        .center()
+        .radius(10.0)
         .fill(Color::TRANSPARENT)
+        .hover(if interactive {
+            ctx.hover_bg
+        } else {
+            Color::TRANSPARENT
+        })
+        .press(if interactive {
+            ctx.pill_press
+        } else {
+            Color::TRANSPARENT
+        })
+        .press_scale(if interactive && !ctx.reduce_motion {
+            GLASS_PRESS_PILL_SCALE
+        } else {
+            1.0
+        })
+        .press_motion(ctx.press_down_anim, ctx.press_up_anim)
         .hit()
         .on_press(|state: &mut PopoverState, tx: &mut Tx| {
             if state.active_slider_drag || state.active_floating_sheet.is_some() {
@@ -232,32 +243,11 @@ fn render_sound_outputs_button(strings: &I18nStrings, ctx: &CcThemeContext) -> E
             if let Some(cb) = &state.callbacks.on_toggle_sound_outputs {
                 cb();
             }
-        });
-    if !ctx.lock_other_controls && !ctx.sheet_open {
-        sound_outputs_disc = sound_outputs_disc
-            .hover(ctx.hover_bg)
-            .press(ctx.pill_press)
-            .press_scale(if ctx.reduce_motion {
-                1.0
-            } else {
-                GLASS_PRESS_PILL_SCALE
-            })
-            .press_motion(ctx.press_down_anim, ctx.press_up_anim);
-    }
-    el().key("cc-sound-outputs-toggle-wrap")
-        .size(SOUND_CHEVRON_W, 24.0)
-        .child(sound_outputs_disc)
+        })
         .child(
-            el().key("cc-sound-outputs-toggle-icon")
-                .absolute(0.0, 0.0)
-                .size(SOUND_CHEVRON_W, 24.0)
-                .center()
-                .inert()
-                .child(
-                    icon(&CC_CHEVRON_RIGHT_ICON, 14.0)
-                        .motion(Spring::NONE)
-                        .color(ctx.secondary),
-                ),
+            icon(&CC_CHEVRON_RIGHT_ICON, 12.5)
+                .motion(Spring::NONE)
+                .color(ctx.secondary),
         )
 }
 
@@ -266,6 +256,7 @@ fn render_sound_header_row(
     is_muted: bool,
     sound_header_hovered: bool,
     sound_pull_frac: f32,
+    sound_outputs_btn: El,
     strings: &I18nStrings,
     ctx: &CcThemeContext,
 ) -> El {
@@ -273,7 +264,6 @@ fn render_sound_header_row(
         .key("cc-sound-header")
         .w_full()
         .h(20.0)
-        .px(4.0)
         .gap(5.0)
         .center_y()
         .radius(6.0)
@@ -326,6 +316,7 @@ fn render_sound_header_row(
             .font(TextStyle::new(11.5, 560.0).features("'tnum' 1"))
             .color(if is_muted { ctx.muted } else { ctx.secondary }),
         )
+        .child(sound_outputs_btn)
 }
 
 pub(super) fn build_sound_card(
@@ -335,8 +326,7 @@ pub(super) fn build_sound_card(
 ) -> El {
     let strings = cc.locale.strings();
     let vol = cc.volume_percent.min(100);
-    let full_slider_track_w = (CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0) - 24.0 - 26.0 - 8.0;
-    let slider_track_w = full_slider_track_w - SOUND_CHEVRON_GAP - SOUND_CHEVRON_W;
+    let slider_track_w = (CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0) - 22.0 - 26.0 - 8.0;
     let volume_dragging =
         ctx.lock_other_controls && ctx.active_slider_target != Some(ControlCenterSliderKind::Brightness);
 
@@ -381,6 +371,7 @@ pub(super) fn build_sound_card(
                 cc.is_muted,
                 sound_header_hovered,
                 sound_pull_frac,
+                sound_outputs_btn,
                 strings,
                 ctx,
             );
@@ -390,7 +381,7 @@ pub(super) fn build_sound_card(
                     .key("cc-sound-card")
                     .w_full()
                     .h(CC_FULL_CARD_HEIGHT_DIP)
-                    .px(10.0)
+                    .px(11.0)
                     .py(9.0)
                     .gap(6.0)
                     .radius(CC_MODULE_RADIUS_DIP)
@@ -420,13 +411,10 @@ pub(super) fn build_sound_card(
                 row()
                     .w_full()
                     .h(24.0)
-                    .px(2.0)
+                    .gap(8.0)
                     .center_y()
                     .child(mute_btn)
-                    .child(el().w(8.0))
-                    .child(volume_slider)
-                    .child(el().w(SOUND_CHEVRON_GAP))
-                    .child(sound_outputs_btn),
+                    .child(volume_slider),
             )
         },
     )
@@ -450,11 +438,8 @@ fn render_brightness_slider(
         (b_center_x - THUMB_INSET + CC_SLIDER_THUMB_REST_W_DIP * 0.5)
             .clamp(CC_SLIDER_THUMB_REST_W_DIP, full_slider_track_w - 4.0)
     };
-    let b_fill_color = if ctx.dark {
-        Color::WHITE.alpha(0.92)
-    } else {
-        ctx.medallion_blue
-    };
+    let b_fill_color = cc_slider_fill_color(ctx.dark, false);
+    let b_fill_border = cc_slider_fill_border_color(ctx.dark, false);
 
     el().key("cc-brightness-slider")
         .role("slider")
@@ -499,19 +484,15 @@ fn render_brightness_slider(
             el().absolute(0.0, 0.0)
                 .size(full_slider_track_w, SLIDER_TRACK_H)
                 .radius(12.0)
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .size(full_slider_track_w, SLIDER_TRACK_H)
-                        .radius(12.0)
-                        .fill(cc_slider_trough(ctx.dark))
-                        .border(1.0, Color::WHITE.alpha(0.09)),
-                )
+                .fill(cc_slider_trough(ctx.dark))
+                .border(1.0, cc_slider_trough_border_color(ctx.dark))
                 .children((bright > 0).then(|| {
                     el().key("cc-brightness-fill")
                         .absolute(THUMB_INSET, THUMB_INSET)
                         .size(b_fill_w, POINTER_THUMB_SIZE)
                         .radius(POINTER_THUMB_SIZE * 0.5)
                         .fill(b_fill_color)
+                        .border(1.0, b_fill_border)
                         .motion(Spring::NONE)
                 })),
         )
@@ -533,7 +514,7 @@ pub(super) fn build_display_card(
     ctx: &CcThemeContext,
 ) -> Option<El> {
     let strings = cc.locale.strings();
-    let full_slider_track_w = (CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0) - 24.0 - 26.0 - 8.0;
+    let full_slider_track_w = (CONTROL_CENTER_WIDTH_DIP - CC_PAD_DIP * 2.0) - 22.0 - 26.0 - 8.0;
     cc.brightness_percent.map(|raw_bright| {
         let bright = raw_bright.min(100);
         let brightness_dragging = ctx.lock_other_controls
@@ -559,8 +540,8 @@ pub(super) fn build_display_card(
                         .key("cc-display-card")
                         .w_full()
                         .h(CC_FULL_CARD_HEIGHT_DIP)
-                        .px(12.0)
-                        .py(10.0)
+                        .px(11.0)
+                        .py(9.0)
                         .gap(7.0)
                         .radius(CC_MODULE_RADIUS_DIP)
                         .continuous_corners()

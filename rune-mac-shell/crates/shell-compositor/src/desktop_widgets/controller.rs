@@ -1,9 +1,10 @@
 //! Desktop Widget overlay Win32 subclass, surface controller, cross-process click-through
 //! styling (`WS_EX_LAYERED | WS_EX_TRANSPARENT`), and pooled DirectComposition `HostBackdrop`.
 
-use std::mem::size_of;
+use std::mem::{ManuallyDrop, size_of};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc};
+use std::sync::Arc;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -11,18 +12,19 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT, IsWindow, LWA_ALPHA,
-    MA_NOACTIVATE, SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_WINDOWPOSCHANGING, WS_BORDER,
-    WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME, WS_VISIBLE,
+    MA_NOACTIVATE, PostMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPOS,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_WINDOWPOSCHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::backdrop::{
@@ -32,7 +34,9 @@ use crate::hit_test::{
     InteractiveHitRegions, RectPx, RepositionGuard, decode_lparam_screen_xy, is_repositioning_hwnd,
     validate_and_complete_paint,
 };
-use crate::window_style::{get_hwnd_dpi_scale, is_win11_or_newer, validate_hwnd};
+use crate::window_style::{
+    get_hwnd_dpi_scale, is_win11_or_newer, subclass_detach_msg, validate_hwnd,
+};
 use crate::{CompositorError, Result};
 
 use super::wake::{DesktopWidgetsSurfaceTarget, DesktopWidgetsSurfaceWakeHandle, WM_APP_DESKTOP_WIDGETS_SYNC};
@@ -223,6 +227,7 @@ struct DesktopWidgetsSubclassState {
 
 struct DesktopWidgetsSubclass {
     hwnd: HWND,
+    owner_tid: u32,
     subclass_id: usize,
     state: Arc<DesktopWidgetsSubclassState>,
     raw_ref_ptr: *const DesktopWidgetsSubclassState,
@@ -271,6 +276,7 @@ impl DesktopWidgetsSubclass {
         }
         Ok(Self {
             hwnd: hwnd_win,
+            owner_tid: unsafe { GetCurrentThreadId() },
             subclass_id,
             state,
             raw_ref_ptr,
@@ -283,21 +289,40 @@ impl Drop for DesktopWidgetsSubclass {
         if self.state.detached.load(Ordering::Acquire) {
             return;
         }
-        // SAFETY: `IsWindow` guards against tearing down an already destroyed HWND.
-        let removed = unsafe {
-            if IsWindow(Some(self.hwnd)).as_bool() {
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let alive = unsafe { IsWindow(Some(self.hwnd)).as_bool() };
+        if alive && cur_tid != self.owner_tid {
+            let detach_msg = subclass_detach_msg();
+            if detach_msg != 0
+                && unsafe {
+                    PostMessageW(
+                        Some(self.hwnd),
+                        detach_msg,
+                        WPARAM(self.subclass_id),
+                        LPARAM(0),
+                    )
+                }
+                .is_ok()
+            {
+                return;
+            }
+            if unsafe { IsWindow(Some(self.hwnd)).as_bool() } {
+                return;
+            }
+        }
+        let removed = if alive {
+            unsafe {
                 RemoveWindowSubclass(
                     self.hwnd,
                     Some(desktop_widgets_subclass_proc),
                     self.subclass_id,
                 )
                 .as_bool()
-            } else {
-                true
             }
+        } else {
+            true
         };
         if removed && !self.state.detached.swap(true, Ordering::AcqRel) {
-            // SAFETY: Subclass removed and `detached` flipped `false -> true` once.
             unsafe {
                 drop(Arc::from_raw(self.raw_ref_ptr));
             }
@@ -344,6 +369,51 @@ fn handle_widget_pointer_msg(hwnd: HWND, umsg: u32, lparam: LPARAM, dw_ref_data:
 }
 
 unsafe extern "system" fn desktop_widgets_subclass_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uid_subclass: usize,
+    dw_ref_data: usize,
+) -> LRESULT {
+    catch_unwind(AssertUnwindSafe(|| {
+        let _keepalive = (dw_ref_data != 0).then(|| {
+            let borrowed = ManuallyDrop::new(unsafe {
+                Arc::from_raw(dw_ref_data as *const DesktopWidgetsSubclassState)
+            });
+            Arc::clone(&borrowed)
+        });
+        let detach_msg = subclass_detach_msg();
+        if detach_msg != 0 && umsg == detach_msg && wparam.0 == uid_subclass {
+            unsafe {
+                let _ =
+                    RemoveWindowSubclass(hwnd, Some(desktop_widgets_subclass_proc), uid_subclass);
+            }
+            if dw_ref_data != 0 {
+                let ptr = dw_ref_data as *const DesktopWidgetsSubclassState;
+                if !unsafe { (*ptr).detached.swap(true, Ordering::AcqRel) } {
+                    unsafe {
+                        drop(Arc::from_raw(ptr));
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        unsafe {
+            desktop_widgets_subclass_proc_inner(
+                hwnd,
+                umsg,
+                wparam,
+                lparam,
+                uid_subclass,
+                dw_ref_data,
+            )
+        }
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+unsafe fn desktop_widgets_subclass_proc_inner(
     hwnd: HWND,
     umsg: u32,
     wparam: WPARAM,

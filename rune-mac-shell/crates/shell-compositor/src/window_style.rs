@@ -16,13 +16,14 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, LWA_ALPHA,
-    SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-    WS_VISIBLE,
+    RegisterWindowMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME, WS_VISIBLE,
 };
+use windows_core::w;
 
 use crate::backdrop::{BackdropRegion, HostBackdropController};
 use crate::hit_test::{RectPx, RepositionGuard};
@@ -58,6 +59,15 @@ pub const WIN11_BUILD_MIN: u32 = 22_000;
 /// Minimum Windows build number for Windows 11 22H2 (`22621`), which introduced
 /// `DWMWA_SYSTEMBACKDROP_TYPE`.
 pub const WIN11_22H2_BUILD_MIN: u32 = 22_621;
+
+/// Process-wide registered window message allowing cross-thread `Drop` of a `Send` subclass guard
+/// to detach `comctl32::RemoveWindowSubclass` safely on the HWND's owning UI thread.
+pub(crate) fn subclass_detach_msg() -> u32 {
+    static MSG: OnceLock<u32> = OnceLock::new();
+    *MSG.get_or_init(|| unsafe {
+        RegisterWindowMessageW(w!("RuneMacShell.Compositor.DetachSubclass.v1"))
+    })
+}
 
 /// Pure predicate checking whether `version` represents Windows 11 or newer (`build >= 22000`).
 #[inline]

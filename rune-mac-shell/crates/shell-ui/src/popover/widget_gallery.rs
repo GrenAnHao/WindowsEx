@@ -207,10 +207,11 @@ fn render_gallery_search_box(
         .caret(accent, accent.alpha(0.32))
         .placeholder(placeholder, mut_fg)
         .on_edit(|st: &mut PopoverState| &mut st.gallery_search_edit)
-        .on_input_key(|st: &mut PopoverState, _ev, _tx| {
+        .on_input_change(|st: &mut PopoverState, _tx| {
             let mut req = Vec::new();
             let q = st.gallery_search_edit.text.clone();
             if let PopoverContent::WidgetGallery(inner) = &mut st.content {
+                inner.search_query = q.clone();
                 inner.visible_row_range = (0, 3);
                 inner.mode = WidgetGalleryMode::BrowseGrid;
                 inner.active_drag = None;
@@ -221,7 +222,6 @@ fn render_gallery_search_box(
             {
                 cb(req);
             }
-            false
         });
 
     row()

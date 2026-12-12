@@ -31,7 +31,7 @@ use super::widget_gallery::{
     localized_size_label,
 };
 
-pub(super) const GALLERY_ROW_HEIGHT_DIP: f32 = 218.0;
+pub(super) const GALLERY_ROW_HEIGHT_DIP: f32 = 228.0;
 pub(super) const GALLERY_ROW_GAP_DIP: f32 = 12.0;
 
 /// Filters `gal.templates` by active category, search query, and size filter, returning
@@ -576,7 +576,7 @@ fn render_gallery_showcase_tile(
                     text(tpl.description.clone())
                         .font(TextStyle::new(10.8, 450.0))
                         .color(sec)
-                        .truncate(),
+                        .max_lines(2),
                 ),
         )
         .child(

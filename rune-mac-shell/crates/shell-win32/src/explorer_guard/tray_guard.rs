@@ -538,6 +538,12 @@ pub(super) unsafe extern "system" fn tray_keep_hidden_win_event_proc(
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
         return;
     }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unsafe { tray_keep_hidden_win_event_proc_inner(event, hwnd) };
+    }));
+}
+
+unsafe fn tray_keep_hidden_win_event_proc_inner(event: u32, hwnd: HWND) {
     if !HID_SHELL_WINDOWS.load(Ordering::Acquire) || is_native_tray_borrowed() {
         return;
     }

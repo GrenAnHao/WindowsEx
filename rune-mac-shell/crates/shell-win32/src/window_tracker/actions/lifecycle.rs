@@ -586,6 +586,7 @@ fn collect_same_app_live_hwnds(target_hwnd: isize) -> Result<(u32, Vec<isize>)> 
             "HWND {target_hwnd:#x} is not a valid window"
         )));
     }
+    let _com = crate::ComGuard::init_sta_or_retain();
     let mut host_pid: u32 = 0;
     unsafe {
         let _ = GetWindowThreadProcessId(target, Some(&mut host_pid));

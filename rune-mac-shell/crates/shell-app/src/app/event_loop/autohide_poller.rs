@@ -1,13 +1,14 @@
 //! Unified autohide, fullscreen suspension, multi-monitor migration, Home Indicator, and
 //! Window Fan background poller loop.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use shell_compositor::{is_alt_key_down, is_any_mouse_button_down, sync_cursor_screen_point};
-use shell_ui::{MotionConfig, compute_dock_pill_bounds_for_layout_with_metrics};
+use shell_ui::MotionConfig;
 use shell_win32::interaction::compute_cursor_velocity_dip_per_sec;
 use shell_win32::{
     ComGuard, DockMigrationController, is_window_movesize_active, set_screenshot_overlay_active_hint,
@@ -61,7 +62,7 @@ struct PollerLoopState {
     ecology: WindowEcologyState,
     mb_fs: PrimaryMenubarFsState,
     dock_state: DockAutohideState,
-    was_cursor_hitting_widgets: bool,
+    hitting_widget_monitors: HashSet<isize>,
     migration_ctrl: DockMigrationController,
     screenshot_yield: ScreenshotYieldController,
 }
@@ -141,7 +142,7 @@ fn run_autohide_poller_loop(svc: PollerServices) {
         ecology: WindowEcologyState::new(),
         mb_fs: PrimaryMenubarFsState::new(),
         dock_state: DockAutohideState::new(),
-        was_cursor_hitting_widgets: false,
+        hitting_widget_monitors: HashSet::new(),
         migration_ctrl: DockMigrationController::new(svc.runtime.active_dock_monitor()),
         screenshot_yield: ScreenshotYieldController::new(),
     };
@@ -179,7 +180,7 @@ fn run_autohide_poller_loop(svc: PollerServices) {
         );
         if screenshot_yield_active {
             sync_desktop_widgets_click_through(
-                &mut state.was_cursor_hitting_widgets,
+                &mut state.hitting_widget_monitors,
                 &svc.runtime,
                 frame.cursor_opt,
                 frame.mouse_button_down,
@@ -303,7 +304,7 @@ fn tick_dock_and_overlay_surfaces(
         },
     );
     sync_desktop_widgets_click_through(
-        &mut state.was_cursor_hitting_widgets,
+        &mut state.hitting_widget_monitors,
         &svc.runtime,
         frame.cursor_opt,
         frame.mouse_button_down,
@@ -354,11 +355,9 @@ fn tick_dock_and_overlay_surfaces(
         || any_active_motion
         || dock_res.dock_drag_active
         || dock_res.dock_hold_visible
-        || (state.was_cursor_hitting_widgets && frame.mouse_button_down)
+        || (!state.hitting_widget_monitors.is_empty() && frame.mouse_button_down)
         || fan_hover_active
         || pending_mm_reconcile
-        || state.ecology.cached_primary_fs
-        || state.ecology.cached_dock_fs
     {
         CURSOR_ACTIVE_TICK_MS
     } else {
@@ -367,33 +366,45 @@ fn tick_dock_and_overlay_surfaces(
 }
 
 fn sync_desktop_widgets_click_through(
-    was_hitting: &mut bool,
+    hitting_monitors: &mut HashSet<isize>,
     runtime: &ShellRuntime,
     cursor_opt: Option<(i32, i32)>,
     mouse_button_down: bool,
     force_click_through: bool,
 ) {
-    let Some(wake) = runtime.desktop_widgets_surface_wake() else {
+    let surfaces = runtime.desktop_widgets_surfaces_snapshot();
+    if surfaces.is_empty() {
+        hitting_monitors.clear();
         return;
-    };
-    let hitting = wake.sync_click_through_from_live_cursor(
-        cursor_opt,
-        mouse_button_down,
-        force_click_through,
-    );
-    if *was_hitting && !hitting
-        && let Some(handle) = runtime.desktop_widgets_handle()
-    {
-        handle.update_if(|st, tx| {
-            if st.clear_pointer_hover() {
-                tx.wake_after(Duration::ZERO);
-                true
-            } else {
-                false
-            }
-        });
     }
-    *was_hitting = hitting;
+    let mut live_keys = HashSet::with_capacity(surfaces.len());
+    for (surf_key, wake, handle_opt) in surfaces {
+        live_keys.insert(surf_key);
+        let hitting = wake.sync_click_through_from_live_cursor(
+            cursor_opt,
+            mouse_button_down,
+            force_click_through,
+        );
+        let was_hitting = hitting_monitors.contains(&surf_key);
+        if was_hitting && !hitting
+            && let Some(handle) = handle_opt
+        {
+            handle.update_if(|st, tx| {
+                if st.clear_pointer_hover() {
+                    tx.wake_after(Duration::ZERO);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        if hitting {
+            hitting_monitors.insert(surf_key);
+        } else {
+            hitting_monitors.remove(&surf_key);
+        }
+    }
+    hitting_monitors.retain(|k| live_keys.contains(k));
 }
 
 fn poll_display_change_burst(
@@ -490,19 +501,9 @@ fn sample_cursor_and_motion_frame(
     now_ms: u64,
 ) -> CursorMotionFrame {
     let layout = runtime.current_layout();
-    let monitor = layout.monitor_bounds_px();
     let dock_layout = runtime.current_dock_layout();
     let dock_scale = (dock_layout.scale as f32).max(0.5);
     let app_count = runtime.dock_entries.read().map(|g| g.len()).unwrap_or(0);
-    let dock_metrics = dock_layout.dock_scale_metrics();
-    let resting_pill = compute_dock_pill_bounds_for_layout_with_metrics(
-        dock_layout.dock_size_dip.0,
-        dock_layout.dock_size_dip.1,
-        app_count,
-        &dock_layout.dock_layout_config,
-        &dock_metrics,
-    );
-    let _ = (&dock_metrics, &resting_pill, &monitor);
 
     let cursor_opt = sync_cursor_screen_point();
     let mono_now_ms = monotonic_now_ms();

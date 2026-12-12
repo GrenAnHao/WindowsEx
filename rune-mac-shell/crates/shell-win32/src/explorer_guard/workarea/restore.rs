@@ -151,6 +151,26 @@ pub fn restore_original_tray_state() {
     }
 }
 
+/// Clamps a saved `rcWork` candidate to a live monitor's `rcMonitor` bounds, falling back to
+/// `mon_rc` when the saved rectangle no longer intersects `mon_rc` cleanly after a resolution/DPI
+/// or display-origin change.
+pub(crate) fn clamp_workarea_to_monitor(rect: RECT, mon_rc: RECT) -> RECT {
+    if mon_rc.right <= mon_rc.left || mon_rc.bottom <= mon_rc.top {
+        return rect;
+    }
+    let clamped = RECT {
+        left: rect.left.clamp(mon_rc.left, mon_rc.right),
+        top: rect.top.clamp(mon_rc.top, mon_rc.bottom),
+        right: rect.right.clamp(mon_rc.left, mon_rc.right),
+        bottom: rect.bottom.clamp(mon_rc.top, mon_rc.bottom),
+    };
+    if clamped.right > clamped.left && clamped.bottom > clamped.top {
+        clamped
+    } else {
+        mon_rc
+    }
+}
+
 /// Restores the saved pre-shell `rcWork` rectangles for **ALL** displays (primary AND every
 /// secondary monitor) if modified, returning every restored `(hmonitor, original_rc_work)`.
 ///
@@ -173,14 +193,25 @@ pub fn restore_all_original_workareas(_synchronous_broadcast: bool) -> Vec<(isiz
         (reg.original_workarea, cloned_per_mon)
     };
 
+    let live_monitors = query_all_monitor_workareas();
     let _reentrancy_guard = WorkAreaReentrancyGuard::try_enter();
     let mut restored = Vec::with_capacity(per_monitor.len() + 1);
     for (hmon, rect) in per_monitor {
         if rect.right <= rect.left || rect.bottom <= rect.top {
             continue;
         }
-        let _ = apply_restore_workarea_verified(hmon, rect);
-        restored.push((hmon, rect));
+        let effective_rect = if let Some(&(_, mon_rc, _, _)) =
+            live_monitors.iter().find(|(h, _, _, _)| *h == hmon)
+        {
+            clamp_workarea_to_monitor(rect, mon_rc)
+        } else if !live_monitors.is_empty() && hmon != 0 {
+            // Monitor was detached before exit; never push its stale coordinates to SPI_SETWORKAREA.
+            continue;
+        } else {
+            rect
+        };
+        let _ = apply_restore_workarea_verified(hmon, effective_rect);
+        restored.push((hmon, effective_rect));
     }
 
     if let Some(orig_rect) = orig_opt
@@ -189,9 +220,18 @@ pub fn restore_all_original_workareas(_synchronous_broadcast: bool) -> Vec<(isiz
     {
         let primary_hmon =
             unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-        let _ = apply_restore_workarea_verified(primary_hmon.0 as isize, orig_rect);
-        if !restored.iter().any(|(_, r)| *r == orig_rect) {
-            restored.push((primary_hmon.0 as isize, orig_rect));
+        let primary_raw = primary_hmon.0 as isize;
+        let effective_primary = if let Some(&(_, mon_rc, _, _)) = live_monitors
+            .iter()
+            .find(|(h, _, _, is_primary)| *h == primary_raw || *is_primary)
+        {
+            clamp_workarea_to_monitor(orig_rect, mon_rc)
+        } else {
+            orig_rect
+        };
+        let _ = apply_restore_workarea_verified(primary_raw, effective_primary);
+        if !restored.iter().any(|(_, r)| *r == effective_primary) {
+            restored.push((primary_raw, effective_primary));
         }
     }
 

@@ -5,14 +5,23 @@ use std::time::{Duration, Instant};
 
 use shell_ui::{
     GroupPose3D, Rect2D, SidebarEdge, Spring1D, StageBadgeInput, StageBadgeLayout,
-    StageCardInput, StageCardLayout, StageSpringPreset, WindowFlightEndpoints, WindowFlightSample,
-    compute_group_badges_layout_with_card, compute_group_cards_layout, compute_group_pose,
-    evaluate_flight_frame_with_arc_amp,
+    StageCardInput, StageCardLayout, StageManagerEngine, StageSpringPreset, WindowFlightEndpoints,
+    WindowFlightSample, compute_group_badges_layout_with_card, compute_group_cards_layout,
+    compute_group_pose, evaluate_flight_frame_with_arc_amp,
 };
 use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 
 use super::cloak::FlightHandoffPolicy;
 use super::wgc_capture::WgcCapturePool;
+
+/// Per-card custom sidebar pose/layout/badge override aligning 3D flight endpoints 1:1 with
+/// `solve_stage_fan_group` (eliminating start/end frame snap jumps across collapsed & fanned modes).
+#[derive(Clone, Debug)]
+pub(super) struct CustomCardFlightSpec {
+    pub(super) pose: GroupPose3D,
+    pub(super) card: StageCardLayout,
+    pub(super) badges: Vec<StageBadgeLayout>,
+}
 
 /// Maximum hold window after flight arrival for non-prewarmable (ULW / elevated UIPI / GPUI) windows
 /// before fading out the flight cover if WGC has not yet emitted a fresh post-restore frame.
@@ -93,23 +102,13 @@ impl ActiveFlightController {
         fallback_srv: &ID3D11ShaderResourceView,
         style: FlightLaunchStyle,
         reduce_motion: bool,
-        custom_start: Option<(GroupPose3D, StageCardLayout, Vec<StageBadgeLayout>)>,
+        custom_cards: Option<&[CustomCardFlightSpec]>,
     ) {
-        let (pose, solved_cards, solved_badges) = if let Some((cp, cc, cb)) = custom_start {
-            (cp, vec![cc], cb)
-        } else {
-            let p = compute_group_pose(slot_rect_dip, edge, hover_t);
-            let (_, sc) = compute_group_cards_layout(cards, slot_rect_dip, edge, hover_t);
-            let sb = compute_group_badges_layout_with_card(
-                badges_in,
-                slot_rect_dip,
-                edge,
-                hover_t,
-                sc.last(),
-            );
-            (p, sc, sb)
+        let per_card_specs = match custom_cards {
+            Some(specs) if !specs.is_empty() => specs.to_vec(),
+            _ => build_fallback_flight_specs(slot_rect_dip, edge, hover_t, cards, badges_in),
         };
-        let solved_set: HashSet<isize> = solved_cards.iter().map(|c| c.hwnd).collect();
+        let solved_set: HashSet<isize> = per_card_specs.iter().map(|s| s.card.hwnd).collect();
         let extra_companions: Vec<isize> = all_group_hwnds
             .iter()
             .copied()
@@ -118,7 +117,9 @@ impl ActiveFlightController {
         let start_tc = if is_incoming { 0.0 } else { 1.0 };
         let target_tc = if is_incoming { 1.0 } else { 0.0 };
 
-        for card in solved_cards {
+        for spec in per_card_specs {
+            let card = spec.card;
+            let pose = spec.pose;
             let policy = policies
                 .get(&card.hwnd)
                 .copied()
@@ -135,18 +136,26 @@ impl ActiveFlightController {
                     .map(|c| c.desktop_rect_dip)
                     .unwrap_or(slot_rect_dip),
             };
-            let (card_badges, companions) = if card.card_index == 0 {
-                (solved_badges.clone(), extra_companions.clone())
+            let companions = if card.card_index == 0 {
+                extra_companions.clone()
             } else {
-                (Vec::new(), Vec::new())
+                Vec::new()
             };
+            let card_badges = spec.badges;
 
+            self.hold_frames_after_commit.remove(&card.hwnd);
             if let Some(existing) = self.flights.iter_mut().find(|f| f.hwnd == card.hwnd) {
+                existing.monitor = monitor.to_string();
                 existing.is_incoming = is_incoming;
                 existing.companion_hwnds = companions;
                 existing.policy = policy;
                 existing.arc_amp = style.arc_amp;
                 existing.endpoints = endpoints;
+                existing.badges = card_badges;
+                if let Some(s) = srvs.get(&card.hwnd) {
+                    existing.srv = s.clone();
+                    existing.has_thumbnail = true;
+                }
                 existing.finished_committed = false;
                 existing.landed_at = None;
                 existing.hold_until = None;
@@ -228,6 +237,7 @@ impl ActiveFlightController {
             *frames > 0
         });
 
+        let mut pending_incoming_mons: HashMap<String, bool> = HashMap::new();
         for f in &mut self.flights {
             let mut moving = f.spring.tick(dt, reduce_motion);
             if moving
@@ -238,24 +248,67 @@ impl ActiveFlightController {
                 f.spring.snap(f.spring.target);
                 moving = false;
             }
-            if !moving && !f.finished_committed {
-                f.finished_committed = true;
+            if !f.finished_committed {
                 if f.is_incoming {
-                    let list = arrived_in_by_mon.entry(f.monitor.clone()).or_default();
-                    list.push(f.hwnd);
-                    list.extend_from_slice(&f.companion_hwnds);
-                    f.landed_at = Some(now);
-                    if f.policy == FlightHandoffPolicy::NonPrewarmableHold180ms && !reduce_motion {
-                        f.hold_until =
-                            Some(now + Duration::from_millis(NON_PREWARMABLE_HOLD_MAX_MS));
-                        self.hold_frames_after_commit
-                            .insert(f.hwnd, NON_PREWARMABLE_HOLD_MAX_FRAMES);
-                    } else {
-                        self.hold_frames_after_commit.insert(f.hwnd, 2);
+                    let all_ready = pending_incoming_mons
+                        .entry(f.monitor.clone())
+                        .or_insert(true);
+                    if moving {
+                        *all_ready = false;
                     }
-                } else {
+                } else if !moving {
+                    f.finished_committed = true;
                     arrived_out.push(f.hwnd);
                     arrived_out.extend_from_slice(&f.companion_hwnds);
+                }
+            }
+        }
+
+        // Atomic group landing per monitor: commit all incoming cards together in strict
+        // back-to-front order (`card_index` descending -> `card_index == 0` frontmost last)
+        // so companion cards never steal focus from the frontmost stage leader on staggered frames.
+        for (mon, all_ready) in pending_incoming_mons {
+            if !all_ready {
+                continue;
+            }
+            let mut indices: Vec<usize> = self
+                .flights
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, f)| {
+                    (f.is_incoming && !f.finished_committed && f.monitor == mon).then_some(idx)
+                })
+                .collect();
+            indices.sort_by(|&a, &b| {
+                self.flights[b]
+                    .endpoints
+                    .card_index
+                    .cmp(&self.flights[a].endpoints.card_index)
+            });
+            let list = arrived_in_by_mon.entry(mon).or_default();
+            let mut extra_back_companions = Vec::new();
+            for &idx in &indices {
+                let f = &mut self.flights[idx];
+                f.finished_committed = true;
+                f.landed_at = Some(now);
+                if f.policy == FlightHandoffPolicy::NonPrewarmableHold180ms && !reduce_motion {
+                    f.hold_until = Some(now + Duration::from_millis(NON_PREWARMABLE_HOLD_MAX_MS));
+                    self.hold_frames_after_commit
+                        .insert(f.hwnd, NON_PREWARMABLE_HOLD_MAX_FRAMES);
+                } else {
+                    self.hold_frames_after_commit.insert(f.hwnd, 2);
+                }
+                extra_back_companions.extend_from_slice(&f.companion_hwnds);
+            }
+            for h in extra_back_companions {
+                if !list.contains(&h) {
+                    list.push(h);
+                }
+            }
+            for &idx in &indices {
+                let h = self.flights[idx].hwnd;
+                if !list.contains(&h) {
+                    list.push(h);
                 }
             }
         }
@@ -295,4 +348,87 @@ impl ActiveFlightController {
             })
             .collect()
     }
+}
+
+/// Orders landing HWNDs strictly back-to-front according to `monitor`'s authoritative
+/// `active_stage` window stack (placing any `owned_popups` right above their owner window)
+/// and resolves the true frontmost stage leader for focus activation.
+pub fn resolve_landing_zorder_and_focus(
+    engine: &StageManagerEngine,
+    monitor: &str,
+    arrived_hwnds: &[isize],
+) -> (Vec<isize>, Option<isize>) {
+    if arrived_hwnds.is_empty() {
+        return (Vec::new(), None);
+    }
+    let arrived_set: HashSet<isize> = arrived_hwnds.iter().copied().collect();
+    let mut ordered = Vec::with_capacity(arrived_hwnds.len());
+    let mut seen = HashSet::with_capacity(arrived_hwnds.len());
+    let mut best_focus: Option<isize> = None;
+
+    if let Some(ws) = engine.workspaces.get(monitor)
+        && let Some(aid) = ws.active_stage
+        && let Some(group) = ws.groups.get(&aid)
+    {
+        for &win_h in &group.windows {
+            let owner_arrived = arrived_set.contains(&win_h);
+            if owner_arrived && seen.insert(win_h) {
+                ordered.push(win_h);
+                best_focus = Some(win_h);
+            }
+            if let Some(rec) = engine.windows.get(&win_h) {
+                for &popup_h in &rec.owned_popups {
+                    if popup_h != 0
+                        && (owner_arrived || arrived_set.contains(&popup_h))
+                        && seen.insert(popup_h)
+                    {
+                        ordered.push(popup_h);
+                        if best_focus == Some(win_h) {
+                            best_focus = Some(popup_h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for &h in arrived_hwnds {
+        if h != 0 && seen.insert(h) {
+            ordered.push(h);
+        }
+    }
+    let focus = best_focus.or_else(|| ordered.last().copied());
+    (ordered, focus)
+}
+
+fn build_fallback_flight_specs(
+    slot_rect_dip: Rect2D,
+    edge: SidebarEdge,
+    hover_t: f32,
+    cards: &[StageCardInput],
+    badges_in: &[StageBadgeInput],
+) -> Vec<CustomCardFlightSpec> {
+    let p = compute_group_pose(slot_rect_dip, edge, hover_t);
+    let (_, sc) = compute_group_cards_layout(cards, slot_rect_dip, edge, hover_t);
+    let sb = compute_group_badges_layout_with_card(
+        badges_in,
+        slot_rect_dip,
+        edge,
+        hover_t,
+        sc.last(),
+    );
+    sc.into_iter()
+        .map(|card| {
+            let badges = if card.card_index == 0 {
+                sb.clone()
+            } else {
+                Vec::new()
+            };
+            CustomCardFlightSpec {
+                pose: p,
+                card,
+                badges,
+            }
+        })
+        .collect()
 }

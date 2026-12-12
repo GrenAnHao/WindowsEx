@@ -27,7 +27,8 @@ use windows::Win32::System::Threading::{
     CreateThread, INFINITE, THREAD_CREATION_FLAGS, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, PostMessageW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW, WM_NULL,
+    IsWindow, PostMessageW, PostThreadMessageW, SMTO_ABORTIFHUNG, SMTO_NORMAL,
+    SendMessageTimeoutW, WM_NULL,
 };
 
 use crate::protocol::DetachReason;
@@ -51,6 +52,7 @@ pub struct WatchdogContext {
     pub pipe_error_event: OwnedHandle,
     pub subclass_removed_event: OwnedHandle,
     pub target_hwnd_raw: usize,
+    pub tray_tid: u32,
     pub detach_msg: u32,
     pub queue: Arc<EventQueue>,
     pub sender_handle: std::thread::JoinHandle<()>,
@@ -121,6 +123,7 @@ fn run_watchdog(ctx: WatchdogContext) -> (HMODULE, bool) {
         pipe_error_event,
         subclass_removed_event,
         target_hwnd_raw,
+        tray_tid,
         detach_msg,
         queue,
         sender_handle,
@@ -150,35 +153,12 @@ fn run_watchdog(ctx: WatchdogContext) -> (HMODULE, bool) {
     let hwnd = HWND(target_hwnd_raw as *mut c_void);
     let mut safe_to_unload = wait_for_subclass_removal(hwnd, detach_msg, &subclass_removed_event);
 
-    // Step 3: Execute a synchronous `WM_NULL` round-trip barrier on `Shell_TrayWnd` (guaranteed
-    // to run only after `tray_tap_subclass_proc` has completely returned through `DefSubclassProc`)
-    // and confirm zero callbacks remain in flight inside `tray_tap.dll`.
-    if safe_to_unload && unsafe { IsWindow(Some(hwnd)).as_bool() } {
-        let _ = unsafe {
-            SendMessageTimeoutW(
-                hwnd,
-                WM_NULL,
-                WPARAM(0),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG | SMTO_NORMAL,
-                500,
-                None,
-            )
-        };
-    }
-
+    // Step 3: Wait for `in_flight_callbacks() == 0` FIRST, then execute a verified synchronous
+    // `WM_NULL` round-trip barrier on `Shell_TrayWnd` PLUS a `PostThreadMessageW(WM_NULL)` queue
+    // drain on `tray_tid` so zero epilogue instructions or queued `WH_GETMESSAGE` frames remain in
+    // `tray_tap.dll` code pages when `FreeLibraryAndExitThread` unmaps the module.
     if safe_to_unload {
-        let mut quiescent = false;
-        for _ in 0..MAX_IN_FLIGHT_WAIT_ROUNDS {
-            if in_flight_callbacks() == 0 {
-                quiescent = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !quiescent {
-            safe_to_unload = false;
-        }
+        safe_to_unload = wait_for_callback_quiescence_and_barriers(hwnd, tray_tid);
     }
 
     // Step 4: Stop and join the background named-pipe sender thread (`handle.join()` per lint).
@@ -241,4 +221,79 @@ fn wait_for_subclass_removal(
         }
     }
     is_subclass_removed() || !unsafe { IsWindow(Some(hwnd)).as_bool() }
+}
+
+#[inline]
+fn evaluate_post_quiescence_barrier(
+    window_alive: bool,
+    wm_null_succeeded: bool,
+    final_in_flight: u32,
+) -> bool {
+    final_in_flight == 0 && (!window_alive || wm_null_succeeded)
+}
+
+fn send_wm_null_barrier(hwnd: HWND) -> (bool, bool) {
+    let alive = unsafe { IsWindow(Some(hwnd)).as_bool() };
+    if !alive {
+        return (false, true);
+    }
+    let mut barrier_res: usize = 0;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_NORMAL,
+            500,
+            Some(&mut barrier_res),
+        )
+    };
+    let still_alive = unsafe { IsWindow(Some(hwnd)).as_bool() };
+    (still_alive, sent.0 != 0 || !still_alive)
+}
+
+fn wait_for_callback_quiescence_and_barriers(hwnd: HWND, tray_tid: u32) -> bool {
+    let mut quiescent = false;
+    for _ in 0..MAX_IN_FLIGHT_WAIT_ROUNDS {
+        if in_flight_callbacks() == 0 {
+            quiescent = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !quiescent {
+        return false;
+    }
+
+    // First post-quiescence synchronous `WM_NULL` round-trip proving `tray_tid` returned to top-level
+    // `user32` dispatch (never an inner modal loop while an outer callback epilogue is still on stack).
+    let (alive1, ok1) = send_wm_null_barrier(hwnd);
+    if !evaluate_post_quiescence_barrier(alive1, ok1, in_flight_callbacks()) {
+        return false;
+    }
+
+    // Nudge `tray_tid`'s posted message queue + brief grace window so any concurrent `WH_GETMESSAGE`
+    // hook frame retires completely after host `UnhookWindowsHookEx`.
+    if tray_tid != 0 {
+        let _ = unsafe { PostThreadMessageW(tray_tid, WM_NULL, WPARAM(0), LPARAM(0)) };
+        std::thread::sleep(Duration::from_millis(35));
+    }
+
+    let (alive2, ok2) = send_wm_null_barrier(hwnd);
+    evaluate_post_quiescence_barrier(alive2, ok2, in_flight_callbacks())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::evaluate_post_quiescence_barrier;
+
+    #[test]
+    fn post_quiescence_barrier_rejects_wm_null_timeout_or_nonzero_in_flight() {
+        assert!(!evaluate_post_quiescence_barrier(true, false, 0));
+        assert!(!evaluate_post_quiescence_barrier(true, true, 1));
+        assert!(!evaluate_post_quiescence_barrier(false, true, 2));
+        assert!(evaluate_post_quiescence_barrier(true, true, 0));
+        assert!(evaluate_post_quiescence_barrier(false, false, 0));
+    }
 }

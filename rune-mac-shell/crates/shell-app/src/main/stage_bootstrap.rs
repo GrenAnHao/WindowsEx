@@ -59,6 +59,7 @@ pub(super) fn start_stage_manager_and_hotkey(
             let sm_handle = svc_inst.handle();
             rt_boot.set_stage_manager_handle(Some(sm_handle.clone()));
             rt_boot.sync_stage_manager_anchors();
+            sm_handle.set_reduce_motion_override(rt_boot.effective_reduce_motion());
             if let Ok(mut svc) = services_arc.lock() {
                 svc._stage_manager_service = Some(svc_inst);
             }

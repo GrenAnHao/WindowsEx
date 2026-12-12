@@ -233,6 +233,7 @@ fn build_disclosure_panel(state: &StudioState) -> El {
                 state.disclosure_glass_open,
             )
             .key("prog-disc-group")
+            .fill_width(false)
             .context(SurfaceContext::OverGlass)
             .on_toggle(|s: &mut StudioState| {
                 s.disclosure_glass_open = !s.disclosure_glass_open;

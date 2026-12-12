@@ -5,20 +5,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rune::{AnyWindowSpec, App, AppHandle, AppSpec, WindowOptions, WindowSpec};
-use shell_compositor::{
-    DesktopWidgetsSurfaceController, DesktopWidgetsSurfaceWakeHandle, PopoverAnchor,
-};
+use shell_compositor::{DesktopWidgetsSurfaceController, DesktopWidgetsSurfaceWakeHandle};
 use shell_ui::widget_renderer::{
     DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsCallbacks, DesktopWidgetsState,
     WidgetGalleryTemplate, desktop_widgets_poll, desktop_widgets_view,
 };
 use shell_ui::{
-    MENUBAR_HEIGHT_DIP, NotificationCenterState, NotificationItemView, PopoverContent,
-    PopoverState, StackEditorEntryView, StackEditorState, UiLocale, WidgetDevInspectorState,
-    WidgetGalleryActiveDrag, WidgetGalleryMode, WidgetGallerySizeFilter, WidgetGalleryState,
-    WidgetInspectorTab, WidgetSettingsCityItem, WidgetSettingsState,
+    NotificationCenterState, NotificationItemView, PopoverContent, PopoverState,
+    StackEditorEntryView, StackEditorState, UiLocale, WidgetGalleryActiveDrag, WidgetGalleryMode,
+    WidgetGallerySizeFilter, WidgetGalleryState, WidgetSettingsCityItem, WidgetSettingsState,
 };
-use shell_widget_ir::{WidgetDevAction, WidgetHealthState, WidgetSize, WidgetTree};
+use shell_widget_ir::{WidgetHealthState, WidgetSize, WidgetTree};
 use shell_widgets::{
     BatteryDeviceTelemetry, HostLogBuffer, HostTelemetrySnapshot, SandboxEvalRequest,
     SwrNetService, WidgetKvStore, WidgetLocale, builtin_widgets, compile_widget_source,
@@ -26,15 +23,15 @@ use shell_widgets::{
     localize_builtin_widget_meta, localize_city_name,
 };
 
-use crate::popovers::{ActivePopoverSource, PopoverController};
+use crate::popovers::PopoverController;
 use crate::state::ShellRuntime;
 
-use super::actions::show_popover_content_safe;
 use super::controller::{
     DesktopWidgetsController, default_item_view_with_locale, localized_widget_display_name,
     register_widgets_controller,
 };
 use super::layout_store::default_first_boot_layout;
+use super::popover_routing::build_desktop_widgets_callbacks_for_monitor;
 
 fn default_widget_state() -> DesktopWidgetsState {
     DesktopWidgetsState::new([0.0, 0.0, 1280.0, 800.0], true, false)
@@ -198,6 +195,7 @@ pub fn init_desktop_widgets_surface(
     if !is_headless {
         if let Ok(mut c) = ctrl.lock() {
             c.locale = runtime.locale();
+            c.set_primary_monitor_id(runtime.primary_monitor_id());
             c.rebuild_views_from_layout();
             c.set_app_handle(handle.clone());
             runtime.set_widget_summary(c.build_runtime_summary());
@@ -218,98 +216,7 @@ pub fn build_desktop_widgets_callbacks(
     controller: Arc<Mutex<DesktopWidgetsController>>,
     popovers: Arc<Mutex<PopoverController>>,
 ) -> DesktopWidgetsCallbacks {
-    let ctrl_node = Arc::clone(&controller);
-    let on_node_action = Some(Arc::new(move |token| {
-        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
-        if let Ok(ctrl) = ctrl_node.lock() {
-            ctrl.invoke_callback(token);
-        }
-    }) as Arc<dyn Fn(shell_widget_ir::CallbackToken) + Send + Sync>);
-
-    let ctrl_page = Arc::clone(&controller);
-    let on_select_stack_page = Some(Arc::new(move |card_id, page_idx| {
-        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
-        if let Ok(mut ctrl) = ctrl_page.lock() {
-            ctrl.select_stack_page(card_id, page_idx);
-        }
-    }) as Arc<dyn Fn(u64, usize) + Send + Sync>);
-
-    let ctrl_move = Arc::clone(&controller);
-    let on_commit_card_move = Some(Arc::new(move |card_id, x, y, merge_target| {
-        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
-        if let Ok(mut ctrl) = ctrl_move.lock() {
-            ctrl.commit_card_move(card_id, x, y, merge_target);
-        }
-    }) as shell_ui::widget_renderer::WidgetMoveCommitCallback);
-
-    let ctrl_ctx = Arc::clone(&controller);
-    let rt_ctx = Arc::clone(&runtime);
-    let pop_ctx = Arc::clone(&popovers);
-    let on_open_context_menu = Some(Arc::new(move |card_id, x_dip: f32, y_dip: f32| {
-        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
-        let locale = rt_ctx.locale();
-        let content_opt = ctrl_ctx
-            .lock()
-            .ok()
-            .and_then(|c| c.build_context_menu_for_card(card_id, locale));
-        if let Some(content) = content_opt {
-            let anchor = PopoverAnchor::BelowMenuBar {
-                anchor_x_dip: x_dip.max(8.0),
-                menubar_height_dip: y_dip.max(MENUBAR_HEIGHT_DIP),
-            };
-            show_popover_content_safe(
-                ActivePopoverSource::WidgetCardMenu(card_id),
-                anchor,
-                content,
-                &rt_ctx,
-                &pop_ctx,
-            );
-        }
-    }) as shell_ui::widget_renderer::WidgetContextMenuCallback);
-
-    let ctrl_insp = Arc::clone(&controller);
-    let rt_insp = Arc::clone(&runtime);
-    let pop_insp = Arc::clone(&popovers);
-    let on_open_inspector = Some(Arc::new(move |inst_id: u64| {
-        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
-        let payload = ctrl_insp.lock().ok().and_then(|c| {
-            c.dev_snapshot_for(inst_id)
-                .map(|snap| (snap, c.wireframe_on, c.centered_anchor_for(440.0)))
-        });
-        if let Some((snapshot, wireframe_on, anchor)) = payload {
-            let content = shell_ui::PopoverContent::WidgetInspector(WidgetDevInspectorState {
-                snapshot,
-                active_tab: WidgetInspectorTab::Diagnostics,
-                wireframe_on,
-                locale: rt_insp.locale(),
-            });
-            show_popover_content_safe(
-                ActivePopoverSource::WidgetInspector(inst_id),
-                anchor,
-                content,
-                &rt_insp,
-                &pop_insp,
-            );
-        }
-    }) as Arc<dyn Fn(u64) + Send + Sync>);
-
-    let ctrl_retry = Arc::clone(&controller);
-    let rt_retry = Arc::clone(&runtime);
-    let on_retry_instance = Some(Arc::new(move |inst_id: u64| {
-        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
-        if let Ok(mut ctrl) = ctrl_retry.lock() {
-            ctrl.apply_dev_action(WidgetDevAction::ReloadScript(inst_id), &rt_retry);
-        }
-    }) as Arc<dyn Fn(u64) + Send + Sync>);
-
-    DesktopWidgetsCallbacks {
-        on_node_action,
-        on_select_stack_page,
-        on_commit_card_move,
-        on_open_context_menu,
-        on_open_inspector,
-        on_retry_instance,
-    }
+    build_desktop_widgets_callbacks_for_monitor(None, runtime, controller, popovers)
 }
 
 fn scene_dark(st: &mut DesktopWidgetsState) {
@@ -513,7 +420,12 @@ pub(crate) fn sample_scene_telemetry_for_locale(locale: UiLocale) -> HostTelemet
         net_up_kbps: 480,
         batteries: vec![
             BatteryDeviceTelemetry {
-                name: "MacBook Pro".to_string(),
+                name: match wloc {
+                    WidgetLocale::ZhCn => "工作站笔记本",
+                    WidgetLocale::ZhTw | WidgetLocale::ZhHk => "工作站筆電",
+                    WidgetLocale::EnUs => "Studio Laptop",
+                }
+                .to_string(),
                 kind: "laptop".to_string(),
                 percent: 88,
                 charging: true,
@@ -538,6 +450,8 @@ pub(crate) fn sample_scene_telemetry_for_locale(locale: UiLocale) -> HostTelemet
         clipboard_seq: 1,
         desktop_focused: true,
         location_name: localize_city_name("上海", wloc),
+        dark_mode: true,
+        reduce_transparency: false,
     }
 }
 

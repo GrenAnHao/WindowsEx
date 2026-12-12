@@ -40,6 +40,7 @@ fn soak_300_cycles_zero_gdi_and_user_handle_leak() {
     for _ in 0..5 {
         let _ = extract_icon_from_path(notepad, DOCK_ICON_SIZE);
         let _ = extract_recycle_bin_icon(true);
+        let _ = extract_recycle_bin_icon(false);
         let _ = enumerate_taskbar_windows();
         let _ = query_wifi_status();
         let _ = query_action_center_toasts();

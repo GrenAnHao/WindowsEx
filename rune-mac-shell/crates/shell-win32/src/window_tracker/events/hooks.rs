@@ -169,7 +169,7 @@ fn mark_screenshot_overlay_dirty_and_wake() {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if let Some(cb) = cb_opt {
-        cb();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
     }
 }
 
@@ -293,7 +293,7 @@ fn maybe_dispatch_tray_hover_win_event(event: u32, pid: u32, hwnd: HWND, raw: is
         slot.clone()
     };
     if let Some(cb) = cb_opt {
-        cb(event, pid, raw);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(event, pid, raw)));
     }
 }
 
@@ -417,6 +417,12 @@ pub(super) unsafe extern "system" fn win_event_proc(
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
         return;
     }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        unsafe { win_event_proc_inner(event, hwnd) };
+    }));
+}
+
+unsafe fn win_event_proc_inner(event: u32, hwnd: HWND) {
     let raw = hwnd.0 as isize;
     let mut pid: u32 = 0;
     unsafe {
@@ -492,6 +498,7 @@ pub(super) unsafe extern "system" fn win_event_proc(
         if !WINDOW_MOVESIZE_ACTIVE.load(Ordering::Acquire) && hwnd == unsafe { GetForegroundWindow() }
         {
             FOREGROUND_LOCATION_DIRTY.store(true, Ordering::Release);
+            post_geometry_event(event, hwnd);
         }
         return;
     }

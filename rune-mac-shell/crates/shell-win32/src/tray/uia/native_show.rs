@@ -122,6 +122,7 @@ pub(super) struct NativeTrayShow {
     primary: HWND,
     primary_ex_style: isize,
     pub(super) primary_was_visible: bool,
+    overflow_orig_ex_style: Option<(HWND, isize)>,
     /// Island host children we showed ourselves (hidden again on drop).
     content_bridge_shown: Option<HWND>,
     overflow_bridge_shown: Option<HWND>,
@@ -136,6 +137,7 @@ impl NativeTrayShow {
             primary,
             primary_ex_style,
             primary_was_visible,
+            overflow_orig_ex_style: None,
             content_bridge_shown: None,
             overflow_bridge_shown: None,
         };
@@ -204,6 +206,10 @@ impl NativeTrayShow {
     /// Presents the overflow flyout invisibly: alpha-0 show of its window and of the island host
     /// child that carries the icon list.
     fn present_overflow_flyout(&mut self, overflow: HWND) {
+        if self.overflow_orig_ex_style.is_none() {
+            let orig_ex = unsafe { GetWindowLongPtrW(overflow, GWL_EXSTYLE) };
+            self.overflow_orig_ex_style = Some((overflow, orig_ex));
+        }
         self.make_transparent(overflow);
         let was_visible = unsafe { IsWindowVisible(overflow) }.as_bool();
         let shown = unsafe { ShowWindow(overflow, SW_SHOWNOACTIVATE) }.as_bool();
@@ -287,13 +293,24 @@ impl NativeTrayShow {
                 let cls = unsafe { el.CurrentClassName() }
                     .map(|b| b.to_string())
                     .unwrap_or_default();
-                let name = unsafe { el.CurrentName() }
+                if cls != "SystemTray.NormalButton" {
+                    continue;
+                }
+                let auto_id = unsafe { el.CurrentAutomationId() }
                     .map(|b| b.to_string())
                     .unwrap_or_default();
-                let name_lower = name.to_ascii_lowercase();
-                if cls != "SystemTray.NormalButton"
-                    || !(name_lower.contains("hidden") || name.contains("隐藏"))
-                {
+                let is_chevron = if auto_id == "SystemTrayIcon" {
+                    true
+                } else {
+                    let name = unsafe { el.CurrentName() }
+                        .map(|b| b.to_string())
+                        .unwrap_or_default();
+                    let name_lower = name.to_ascii_lowercase();
+                    name_lower.contains("hidden")
+                        || name.contains("隐藏")
+                        || name.contains("隱藏")
+                };
+                if !is_chevron {
                     continue;
                 }
                 let expand = unsafe {
@@ -387,20 +404,25 @@ impl Drop for NativeTrayShow {
     fn drop(&mut self) {
         self.hide_overflow_flyout();
         unsafe {
-            if let Some(overflow) = self.overflow_hwnd() {
+            if let Some((ov_hwnd, orig_ex)) = self.overflow_orig_ex_style.take()
+                && IsWindow(Some(ov_hwnd)).as_bool()
+            {
+                let _ = SetLayeredWindowAttributes(ov_hwnd, COLORREF(0), 255, LWA_ALPHA);
+                SetWindowLongPtrW(ov_hwnd, GWL_EXSTYLE, orig_ex);
+            } else if let Some(overflow) = self.overflow_hwnd() {
                 let _ = SetLayeredWindowAttributes(overflow, COLORREF(0), 255, LWA_ALPHA);
-            }
-            // Always reset the alpha first so Explorer's layered state never keeps an
-            // alpha-0 taskbar after a later restoration (`SW_SHOW` alone would stay invisible).
-            let _ = SetLayeredWindowAttributes(self.primary, COLORREF(0), 255, LWA_ALPHA);
-            if !self.primary_was_visible {
-                let _ = ShowWindow(self.primary, SW_HIDE);
             }
             if let Some(bridge) = self.content_bridge_shown.take()
                 && IsWindow(Some(bridge)).as_bool()
             {
                 let _ = ShowWindow(bridge, SW_HIDE);
             }
+            // Hide `Shell_TrayWnd` BEFORE restoring `alpha = 255` so DWM never composites a 1-frame
+            // opaque native taskbar flash, then restore layered alpha and original `GWL_EXSTYLE`.
+            if !self.primary_was_visible {
+                let _ = ShowWindow(self.primary, SW_HIDE);
+            }
+            let _ = SetLayeredWindowAttributes(self.primary, COLORREF(0), 255, LWA_ALPHA);
             SetWindowLongPtrW(self.primary, GWL_EXSTYLE, self.primary_ex_style);
         }
     }

@@ -20,32 +20,70 @@ impl ShellRuntime {
         wake: SurfaceWakeFn,
         hwnd: isize,
     ) {
-        self.secondary_menubar_handles
+        if !self.is_headless {
+            let dark = self.effective_dark_theme();
+            let rm = self.effective_reduce_motion();
+            let rt = self.effective_reduce_transparency();
+            let cfg = self.current_motion_config();
+            handle.update(move |st, _| {
+                st.dark = dark;
+                st.reduce_motion = rm;
+                st.set_reduce_transparency(rt);
+                st.motion_config = cfg;
+            });
+        }
+        let prev = self
+            .secondary_menubar_handles
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(hmonitor, (handle, wake, hwnd));
+            .insert(hmonitor, (handle, wake, hwnd))
+            .map(|(_, _, old_hwnd)| old_hwnd)
+            .unwrap_or(0);
+        if prev != 0 && prev != hwnd {
+            self.unregister_own_hwnd(prev);
+        }
+        if hwnd != 0 {
+            self.register_own_hwnd(hwnd);
+        }
+        self.sync_stage_manager_anchors();
     }
 
     /// Updates the live HWND associated with an already-registered secondary `MenuBar`.
     #[allow(dead_code)]
     pub fn set_secondary_menubar_hwnd(&self, hmonitor: isize, hwnd: isize) {
+        let mut prev = 0;
         if let Some(entry) = self
             .secondary_menubar_handles
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(&hmonitor)
         {
+            prev = entry.2;
             entry.2 = hwnd;
         }
+        if prev != 0 && prev != hwnd {
+            self.unregister_own_hwnd(prev);
+        }
+        if hwnd != 0 {
+            self.register_own_hwnd(hwnd);
+        }
+        self.sync_stage_manager_anchors();
     }
 
     /// Unregisters a torn-down non-primary `MenuBar` handle.
     #[allow(dead_code)]
     pub fn unregister_secondary_menubar_handle(&self, hmonitor: isize) {
-        self.secondary_menubar_handles
+        let removed_hwnd = self
+            .secondary_menubar_handles
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&hmonitor);
+            .remove(&hmonitor)
+            .map(|(_, _, hwnd)| hwnd)
+            .unwrap_or(0);
+        if removed_hwnd != 0 {
+            self.unregister_own_hwnd(removed_hwnd);
+        }
+        self.sync_stage_manager_anchors();
     }
 
     /// Returns the number of registered non-primary `MenuBar` instances.
@@ -103,7 +141,7 @@ impl ShellRuntime {
         }
     }
 
-    pub(in crate::state) fn snapshot_secondary_menubar_handles(
+    pub(crate) fn snapshot_secondary_menubar_handles(
         &self,
     ) -> Vec<(isize, AppHandle<MenuBarState>, SurfaceWakeFn, isize)> {
         self.secondary_menubar_handles

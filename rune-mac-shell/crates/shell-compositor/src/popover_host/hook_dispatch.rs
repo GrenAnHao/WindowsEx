@@ -141,6 +141,7 @@ pub(super) fn sync_initial_button_release() {
 fn update_alt_state_if_changed(
     shared: &OutsideHookShared,
     options: &OutsideClickDismissOptions,
+    cb_tx: & std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
     last_alt: &mut bool,
     alt_now: bool,
 ) {
@@ -148,16 +149,21 @@ fn update_alt_state_if_changed(
         *last_alt = alt_now;
         shared.alt_down.store(alt_now, Ordering::Release);
         if let Some(ref on_alt) = options.on_alt_changed {
-            on_alt(alt_now);
+            let cb = Arc::clone(on_alt);
+            if cb_tx.send(Box::new(move || cb(alt_now))).is_err() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_alt(alt_now)));
+            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn drain_dismiss_hook_messages(
     msg: &mut MSG,
     shared: &OutsideHookShared,
     options: &OutsideClickDismissOptions,
     on_dismiss: &Arc<dyn Fn() + Send + Sync>,
+    cb_tx: &std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
     fired_callback: &mut bool,
     quit: &mut bool,
     last_alt: &mut bool,
@@ -172,7 +178,10 @@ pub(super) unsafe fn drain_dismiss_hook_messages(
             && !shared.stopped.load(Ordering::Acquire)
         {
             *fired_callback = true;
-            on_dismiss();
+            let cb = Arc::clone(on_dismiss);
+            if cb_tx.send(Box::new(move || cb())).is_err() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_dismiss()));
+            }
         }
         if msg.message == WM_ALT_STATE_CHANGED && !shared.stopped.load(Ordering::Acquire) {
             let alt_now = HOOK_THREAD_CTX.with(|cell| {
@@ -181,7 +190,7 @@ pub(super) unsafe fn drain_dismiss_hook_messages(
                     .and_then(|ctx| ctx.pending_hook_alt.take())
                     .unwrap_or_else(|| is_vk_high_bit_down(VK_MENU))
             });
-            update_alt_state_if_changed(shared, options, last_alt, alt_now);
+            update_alt_state_if_changed(shared, options, cb_tx, last_alt, alt_now);
         }
         if msg.message == WM_RAW_MOUSE_BUTTON && !shared.stopped.load(Ordering::Acquire) {
             let queued: Vec<(u16, (i32, i32))> = shared
@@ -200,12 +209,13 @@ pub(super) unsafe fn drain_dismiss_hook_messages(
 pub(super) fn evaluate_dismiss_poll_tick(
     shared: &OutsideHookShared,
     options: &OutsideClickDismissOptions,
+    cb_tx: &std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
     last_alt: &mut bool,
 ) -> bool {
     // Poll `GetAsyncKeyState(VK_MENU)` on every wakeup/tick as a fail-safe so Alt release
     // outside hook focus or initial held-Alt state never stays stale.
     let async_alt = is_vk_high_bit_down(VK_MENU);
-    update_alt_state_if_changed(shared, options, last_alt, async_alt);
+    update_alt_state_if_changed(shared, options, cb_tx, last_alt, async_alt);
 
     HOOK_THREAD_CTX.with(|cell| {
         let borrow = cell.borrow();

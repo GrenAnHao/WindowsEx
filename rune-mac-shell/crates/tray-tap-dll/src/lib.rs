@@ -29,9 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR};
 
 use crate::protocol::{
-    ACTIVE_SHM_NAME, DETACH_WINDOW_MSG_NAME, DetachReason, TRAY_TAP_ACTIVE_SIZE,
-    TRAY_TAP_CONFIG_SIZE, TrayTapActive, TrayTapSharedConfig, encode_wide_nul,
-    format_config_shm_name_wide_nul,
+    ACTIVE_MAGIC, ACTIVE_SHM_NAME, CONFIG_MAGIC, DETACH_WINDOW_MSG_NAME, DetachReason,
+    TRAY_TAP_ACTIVE_SIZE, TRAY_TAP_CONFIG_SIZE, TrayTapActive, TrayTapSharedConfig,
+    encode_wide_nul, format_config_shm_name_wide_nul,
 };
 use crate::raii::{
     OwnedMapView, OwnedModuleRef, create_manual_reset_event, open_file_mapping_read,
@@ -130,11 +130,17 @@ impl Drop for InstallStateRollback {
 }
 
 fn try_bootstrap_from_hook() -> Option<()> {
-    // Step 1: Read active pointer block and verify we are running on the exact target HWND thread.
+    // Step 1: Read active pointer block via atomic seqlock snapshot (zero `&[u8]` SHM UB) and
+    // verify we are running on the exact target HWND thread.
     let active_name = encode_wide_nul(ACTIVE_SHM_NAME);
     let active_mapping = open_file_mapping_read(&active_name)?;
     let active_view = OwnedMapView::map_read(&active_mapping, TRAY_TAP_ACTIVE_SIZE)?;
-    let active = TrayTapActive::from_bytes(active_view.as_bytes())?;
+    let mut active_buf = [0u8; TRAY_TAP_ACTIVE_SIZE];
+    if !active_view.read_seqlock_snapshot(ACTIVE_MAGIC, 12, &mut active_buf) {
+        return None;
+    }
+    active_buf[12..16].fill(0);
+    let active = TrayTapActive::from_bytes(&active_buf)?;
     drop(active_view);
     drop(active_mapping);
 
@@ -169,7 +175,12 @@ fn try_bootstrap_from_hook() -> Option<()> {
     let cfg_name = format_config_shm_name_wide_nul(active.host_pid);
     let cfg_mapping = open_file_mapping_read(&cfg_name)?;
     let cfg_view = OwnedMapView::map_read(&cfg_mapping, TRAY_TAP_CONFIG_SIZE)?;
-    let cfg = TrayTapSharedConfig::from_bytes(cfg_view.as_bytes())?;
+    let mut cfg_buf = [0u8; TRAY_TAP_CONFIG_SIZE];
+    if !cfg_view.read_seqlock_snapshot(CONFIG_MAGIC, 12, &mut cfg_buf) {
+        return None;
+    }
+    cfg_buf[12..16].fill(0);
+    let cfg = TrayTapSharedConfig::from_bytes(&cfg_buf)?;
     drop(cfg_view);
     drop(cfg_mapping);
 
@@ -240,6 +251,7 @@ fn try_bootstrap_from_hook() -> Option<()> {
         pipe_error_event,
         subclass_removed_event,
         target_hwnd_raw: target_hwnd.0 as usize,
+        tray_tid: current_tid,
         detach_msg,
         queue: Arc::clone(&queue),
         sender_handle,

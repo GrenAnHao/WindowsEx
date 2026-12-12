@@ -160,6 +160,40 @@ impl PopoverState {
         true
     }
 
+    /// Stores a decoded straight-alpha RGBA photo texture in a bounded 16-entry LRU cache so
+    /// Gallery & Stack Editor render local folder photo backgrounds without unbounded GPU leak.
+    pub fn set_photo_rgba(&mut self, path: String, width: u32, height: u32, rgba: Vec<u8>) {
+        const POPOVER_PHOTO_CACHE_MAX: usize = 16;
+        if path.is_empty() || width == 0 || height == 0 {
+            return;
+        }
+        self.photo_cache_order.retain(|k| k != &path);
+        self.photo_cache_order.push_back(path.clone());
+        let px = self.photo_cache.entry(path).or_default();
+        let _ = crate::state::load_straight_rgba(px, width, height, rgba);
+        while self.photo_cache_order.len() > POPOVER_PHOTO_CACHE_MAX {
+            if let Some(evicted) = self.photo_cache_order.pop_front() {
+                self.photo_cache.remove(&evicted);
+            }
+        }
+    }
+
+    pub(crate) fn clear_photo_cache(&mut self) {
+        self.photo_cache.clear();
+        self.photo_cache_order.clear();
+    }
+
+    pub(crate) fn sync_photo_cache_for_content(&mut self) {
+        if !matches!(
+            self.content,
+            PopoverContent::WidgetGallery(_)
+                | PopoverContent::StackEditor(_)
+                | PopoverContent::WidgetSettings(_)
+        ) {
+            self.clear_photo_cache();
+        }
+    }
+
     /// Advances an active menu confirmation flash to monotonic timestamp `now_secs`.
     /// Returns `true` if the flash is still in flight (caller should continue polling), or `false`
     /// once complete or idle.

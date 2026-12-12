@@ -711,15 +711,17 @@ impl HostBackdropController {
         if self.root_clip_size_px == Some((w, h)) && !matches!(self.root_clip, ActiveClip::None) {
             return Ok(());
         }
+        let cw = w as f32;
+        let ch = h as f32;
         match &self.root_clip {
             ActiveClip::RoundedRect(_, geo) => {
-                update_rounded_rect_geometry(geo, width_px, height_px, 0.0).map_err(|e| {
+                update_rounded_rect_geometry(geo, cw, ch, 0.0).map_err(|e| {
                     CompositorError::win32("update_rounded_rect_geometry(root_clip)", e.to_string())
                 })?;
             }
             _ => {
                 let (clip, geo) =
-                    create_rounded_rect_clip(&self.compositor, width_px, height_px, 0.0).map_err(
+                    create_rounded_rect_clip(&self.compositor, cw, ch, 0.0).map_err(
                         |e| {
                             CompositorError::win32(
                                 "create_rounded_rect_clip(root_clip)",

@@ -1,6 +1,6 @@
 //! D3D11 / DirectComposition device setup, HLSL shader compilation, pipeline states, and crop helpers.
 
-use windows::Win32::Foundation::HINSTANCE;
+use windows::Win32::Foundation::{HINSTANCE, HWND};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
@@ -23,7 +23,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIFactory2};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, WM_QUIT,
+};
 use windows_core::{Interface, PCSTR, s};
 
 use crate::{CompositorError, Result};
@@ -76,14 +78,16 @@ float4 ps(PSIn p) : SV_TARGET {
     float d = sd_round_box(px - half_extents, half_extents, radius);
     float inside = saturate(0.5 - d / max(fwidth(d), 1e-4));
     float4 s = tex.Sample(smp, saturate(p.uv));
-    float3 under = underlay_tex.Sample(smp, saturate(p.uv)).rgb;
-    float3 color = s.rgb + under * ((1.0 - s.a) * underlay_mix);
+    float4 under = underlay_tex.Sample(smp, saturate(p.uv));
+    float under_w = (1.0 - s.a) * underlay_mix;
+    float3 color = s.rgb + under.rgb * under_w;
+    float src_a = saturate(s.a + under.a * under_w);
     float sh = 0.0;
     if (shadow > 0.0) {
         float ds = sd_round_box(px - half_extents - float2(0.0, drop_y), half_extents, radius);
         sh = shadow * (0.5 - 0.5 * tanh(0.8 * ds / sigma));
     }
-    return float4(color * inside, inside + (1.0 - inside) * sh) * alpha;
+    return float4(color * inside, src_a * inside + (1.0 - inside) * sh) * alpha;
 }
 "#;
 
@@ -268,10 +272,17 @@ impl GenieGpuPipeline {
         let _ = unsafe { self.dcomp.Commit() };
     }
 
-    pub(super) fn pump_messages(&self) {
+    pub(super) fn pump_hwnd_messages(&self, hwnd: HWND) {
+        if hwnd.0.is_null() {
+            return;
+        }
         unsafe {
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                    break;
+                }
                 DispatchMessageW(&msg);
             }
         }

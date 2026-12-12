@@ -12,6 +12,7 @@
 //!   0% idle CPU cost.
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
@@ -392,17 +393,29 @@ fn run_dismiss_hook_thread(
 
         sync_initial_button_release();
 
+        let (cb_tx, cb_rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let cb_worker = thread::Builder::new()
+            .name("shell-compositor-dismiss-cb".to_string())
+            .spawn(move || {
+                for job in cb_rx {
+                    let _ = catch_unwind(AssertUnwindSafe(job));
+                }
+            })
+            .ok();
+
         let mut fired_callback = false;
         let mut quit = false;
         let mut last_alt = initial_alt;
 
         while !quit && !shared.stopped.load(Ordering::Acquire) {
-            let _ = MsgWaitForMultipleObjects(None, false, 16, QS_ALLINPUT);
+            let wait_ms = if install_key_hook { 120 } else { 16 };
+            let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
             drain_dismiss_hook_messages(
                 &mut msg,
                 &shared,
                 &options,
                 &on_dismiss,
+                &cb_tx,
                 &mut fired_callback,
                 &mut quit,
                 &mut last_alt,
@@ -412,10 +425,19 @@ fn run_dismiss_hook_thread(
                 continue;
             }
 
-            if evaluate_dismiss_poll_tick(&shared, &options, &mut last_alt) {
+            if evaluate_dismiss_poll_tick(&shared, &options, &cb_tx, &mut last_alt) {
                 fired_callback = true;
-                on_dismiss();
+                let cb = Arc::clone(&on_dismiss);
+                if cb_tx.send(Box::new(move || cb())).is_err() {
+                    let _ = catch_unwind(AssertUnwindSafe(|| on_dismiss()));
+                }
             }
+        }
+        drop(cb_tx);
+        drop(_key_hook);
+        drop(_raw_mouse_sub);
+        if let Some(handle) = cb_worker {
+            let _ = handle.join();
         }
     }
 }
@@ -426,7 +448,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if ncode >= 0 && lparam.0 != 0 {
-        handle_keyboard_hook_event(wparam, lparam);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            handle_keyboard_hook_event(wparam, lparam);
+        }));
     }
     // SAFETY: Always pass through immediately so system keyboard input never lags.
     unsafe { CallNextHookEx(None, ncode, wparam, lparam) }
@@ -524,17 +548,39 @@ fn run_winx_hook_thread(
             return;
         }
 
+        let (cb_tx, cb_rx) = mpsc::channel::<Arc<dyn Fn() + Send + Sync>>();
+        let cb_worker = thread::Builder::new()
+            .name("shell-compositor-winx-cb".to_string())
+            .spawn(move || {
+                for cb in cb_rx {
+                    let _ = catch_unwind(AssertUnwindSafe(|| cb()));
+                }
+            })
+            .ok();
+
         while !stopped.load(Ordering::Acquire) {
             let _ = MsgWaitForMultipleObjects(None, false, u32::MAX, QS_ALLINPUT);
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    drop(cb_tx);
+                    drop(_key_hook);
+                    if let Some(handle) = cb_worker {
+                        let _ = handle.join();
+                    }
                     return;
                 }
                 if msg.message == WM_WIN_X_TRIGGERED && !stopped.load(Ordering::Acquire) {
                     inject_win_menu_mask_keyup();
-                    on_trigger();
+                    if cb_tx.send(Arc::clone(&on_trigger)).is_err() {
+                        let _ = catch_unwind(AssertUnwindSafe(|| on_trigger()));
+                    }
                 }
             }
+        }
+        drop(cb_tx);
+        drop(_key_hook);
+        if let Some(handle) = cb_worker {
+            let _ = handle.join();
         }
     }
 }
@@ -544,7 +590,11 @@ unsafe extern "system" fn win_x_keyboard_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if ncode >= 0 && lparam.0 != 0 && handle_winx_keyboard_event(wparam, lparam) {
+    let swallow = ncode >= 0
+        && lparam.0 != 0
+        && catch_unwind(AssertUnwindSafe(|| handle_winx_keyboard_event(wparam, lparam)))
+            .unwrap_or(false);
+    if swallow {
         return LRESULT(1);
     }
     // SAFETY: Pass through every non-Win+X event immediately.

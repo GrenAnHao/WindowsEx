@@ -78,11 +78,12 @@ fn render_connectivity_circle(
         SPRING_CC_CIRCLE_PRESS
     };
 
-    let circle_disc = el()
+    row()
         .key(spec.circle_key)
         .role("button")
         .label(spec.title)
         .size(CC_CONNECTIVITY_CIRCLE_SIZE_DIP, CC_CONNECTIVITY_CIRCLE_SIZE_DIP)
+        .center()
         .radius(CC_CONNECTIVITY_CIRCLE_SIZE_DIP * 0.5)
         .fill(circle_base_fill)
         .border(1.0, circle_border)
@@ -103,23 +104,15 @@ fn render_connectivity_circle(
         })
         .on_drag(move |state: &mut PopoverState, d: &mut Drag, tx: &mut Tx| {
             state.handle_cc_row_drag(kind, ControlCenterHitZone::CircleToggleZone, d, tx);
-        });
-
-    el().key(format!("{}-wrap", spec.circle_key))
-        .size(CC_CONNECTIVITY_CIRCLE_SIZE_DIP, CC_CONNECTIVITY_CIRCLE_SIZE_DIP)
-        .child(circle_disc)
+        })
         .child(
-            el().key(format!("{}-icon", spec.circle_key))
-                .absolute(0.0, 0.0)
-                .size(CC_CONNECTIVITY_CIRCLE_SIZE_DIP, CC_CONNECTIVITY_CIRCLE_SIZE_DIP)
-                .center()
-                .inert()
-                .opacity(if spec.circle_dimmed { 0.65 } else { 1.0 })
-                .child(icon(spec.glyph, 15.0).motion(Spring::NONE).color(if spec.active {
+            icon(spec.glyph, 14.5)
+                .motion(Spring::NONE)
+                .color(if spec.active {
                     Color::WHITE.alpha(0.98)
                 } else {
                     ctx.secondary
-                })),
+                }),
         )
 }
 
@@ -682,11 +675,12 @@ fn render_stage_manager_medallion(
     };
     let circle_scale = if inter.circle_pressed && !ctx.reduce_motion { CC_CIRCLE_PRESS_SCALE } else { 1.0 };
 
-    let circle_disc = el()
+    row()
         .key("cc-stage-circle-toggle")
         .role("button")
         .label(title)
         .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
+        .center()
         .radius(CC_MEDALLION_SIZE_DIP * 0.5)
         .fill(medallion_fill)
         .border(1.0, medallion_border)
@@ -703,24 +697,15 @@ fn render_stage_manager_medallion(
                 d,
                 tx,
             );
-        });
-
-    el().key("cc-stage-circle-toggle-wrap")
-        .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
-        .child(circle_disc)
+        })
         .child(
-            el().key("cc-stage-circle-toggle-icon")
-                .absolute(0.0, 0.0)
-                .size(CC_MEDALLION_SIZE_DIP, CC_MEDALLION_SIZE_DIP)
-                .center()
-                .inert()
-                .child(icon(&CC_STAGE_MANAGER_ICON, 14.0).motion(Spring::NONE).color(
-                    if sm_on || ctx.dark {
-                        Color::WHITE.alpha(0.96)
-                    } else {
-                        ctx.primary
-                    },
-                )),
+            icon(&CC_STAGE_MANAGER_ICON, 14.0)
+                .motion(Spring::NONE)
+                .color(if sm_on || ctx.dark {
+                    Color::WHITE.alpha(0.96)
+                } else {
+                    ctx.primary
+                }),
         )
 }
 

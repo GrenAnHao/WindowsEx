@@ -16,13 +16,13 @@
 
 use rune::{Align, Color, El, Shadow, Side, TextStyle, row, text};
 
-use crate::materials::{apply_density_glass, shadow_wrapper};
+use crate::materials::{apply_material, shadow_wrapper};
 use crate::overlay_host::menu_overlay_transition;
 use crate::theme::MacTheme;
 use crate::tokens::typography::FONT_WEIGHT_MEDIUM;
 use crate::tokens::{
-    MacTextStyleExt, OpticalDensityTier, TOOLTIP_CORNER_RADIUS_DIP, TOOLTIP_HEIGHT_DIP,
-    TOOLTIP_PAD_BOTTOM_DIP, TOOLTIP_PAD_LEFT_DIP, TOOLTIP_PAD_RIGHT_DIP, TOOLTIP_PAD_TOP_DIP,
+    MacTextStyleExt, MaterialThickness, TOOLTIP_CORNER_RADIUS_DIP, TOOLTIP_HEIGHT_DIP,
+    TOOLTIP_PAD_LEFT_DIP, TOOLTIP_PAD_RIGHT_DIP,
 };
 
 /// Cold-start stationary hover dwell (ms) before the first tooltip fades in (`interactions.md` §2.4).
@@ -200,8 +200,9 @@ impl MacTooltip {
     /// Builds the declarative Rune `El` tree for this tooltip.
     pub fn build(self, theme: &MacTheme) -> El {
         let palette = theme.palette();
-        // Official `_Text` (`4331:12215`, `T3-P1-18`): `11.0pt SF Pro Medium (510.0), lh = 13.0`.
-        let label_style = TextStyle::new(11.0, FONT_WEIGHT_MEDIUM).lh(13.0);
+        // Official `_Text` (`4331:12215`, `T3-P1-18`): `11.0pt SF Pro Medium (510.0)`,
+        // omitting fixed `.lh(13.0)` inside single-line `.h(18.0).center_y()` for exact cap-box optical centering.
+        let label_style = TextStyle::new(11.0, FONT_WEIGHT_MEDIUM);
         let shortcut_style = label_style.tabular_nums();
 
         let text_ink = if theme.reduce_transparency || theme.high_contrast {
@@ -223,9 +224,7 @@ impl MacTooltip {
             .w_fit()
             .h(height)
             .pl(if radius > 0.5 { 8.0 } else { TOOLTIP_PAD_LEFT_DIP })
-            .pt(TOOLTIP_PAD_TOP_DIP)
             .pr(if radius > 0.5 { 8.0 } else { TOOLTIP_PAD_RIGHT_DIP })
-            .pb(TOOLTIP_PAD_BOTTOM_DIP)
             .gap(6.0)
             .center_y()
             .radius(radius)
@@ -237,15 +236,15 @@ impl MacTooltip {
             capsule = capsule.key(key);
         }
 
-        // Tier 2 `FloatingMenuAndPopover`: fixed 28px blur sigma, Dark rgba(30,30,36,0.78) /
-        // Light rgba(246,246,249,0.84), 0.5 DIP outer dark ring & top inner highlight from Frame 0.
-        capsule = apply_density_glass(
-            capsule,
-            OpticalDensityTier::FloatingMenuAndPopover,
-            radius,
-            None,
-            theme,
-        );
+        // Official `Materials/Ultrathick` (`4331:12203`): zero Liquid Glass refraction, zero outer
+        // black ring, zero Light inner stroke (`#FFFFFF@0.00`), Dark `0.6pt #FFFFFF@0.15` inner stroke.
+        capsule = apply_material(capsule, MaterialThickness::UltraThick, theme);
+        if !theme.reduce_transparency
+            && !theme.high_contrast
+            && palette.tooltip_inner_stroke.a > 0.0
+        {
+            capsule = capsule.border(0.6, palette.tooltip_inner_stroke);
+        }
 
         // Official dual-layer drop shadow (`0:2793`, `T3-P2-05`): IDENTICAL in Light & Dark
         // (no `0.65` Light attenuation): `(0, 2) r=8 (sigma=4) #000@0.20` + `(0, 0) r=2 (sigma=1) #000@0.40`.

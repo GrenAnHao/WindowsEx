@@ -473,19 +473,43 @@ pub fn sample_fast_cpu_memory_battery() -> FastTelemetrySample {
     }
 }
 
-/// Returns local UTC timezone offset in seconds (e.g. UTC+8 -> `28800`).
+fn civil_days_since_epoch(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+fn systemtime_to_epoch_secs(st: windows::Win32::Foundation::SYSTEMTIME) -> i64 {
+    let days = civil_days_since_epoch(
+        i32::from(st.wYear),
+        u32::from(st.wMonth.max(1)),
+        u32::from(st.wDay.max(1)),
+    );
+    days * 86_400
+        + i64::from(st.wHour) * 3_600
+        + i64::from(st.wMinute) * 60
+        + i64::from(st.wSecond)
+}
+
+pub(crate) fn systemtime_utc_offset_secs(
+    local: windows::Win32::Foundation::SYSTEMTIME,
+    utc: windows::Win32::Foundation::SYSTEMTIME,
+) -> i32 {
+    let diff_secs = systemtime_to_epoch_secs(local) - systemtime_to_epoch_secs(utc);
+    let rounded_mins = (diff_secs + if diff_secs >= 0 { 30 } else { -30 }) / 60;
+    (rounded_mins.clamp(-1440, 1440) as i32) * 60
+}
+
+/// Returns local UTC timezone offset in seconds (e.g. UTC+8 -> `28800`, UTC+13 -> `46800`).
 pub fn local_utc_offset_secs() -> i32 {
     let local = unsafe { GetLocalTime() };
     let utc = unsafe { GetSystemTime() };
-    let local_mins = i32::from(local.wHour) * 60 + i32::from(local.wMinute);
-    let utc_mins = i32::from(utc.wHour) * 60 + i32::from(utc.wMinute);
-    let mut diff_mins = local_mins - utc_mins;
-    if diff_mins < -720 {
-        diff_mins += 1440;
-    } else if diff_mins > 840 {
-        diff_mins -= 1440;
-    }
-    diff_mins * 60
+    systemtime_utc_offset_secs(local, utc)
 }
 
 /// Maps local UTC offset (`GetLocalTime` - `GetSystemTime`) to a clean regional city label.
@@ -547,4 +571,47 @@ pub fn get_system_status_localized(is_zh: bool) -> SystemStatus {
 /// Queries live system status: battery, volume/mute, memory, CPU usage, and formatted local time.
 pub fn get_system_status() -> SystemStatus {
     get_system_status_localized(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::SYSTEMTIME;
+
+    fn mk_st(year: u16, month: u16, day: u16, hour: u16, min: u16, sec: u16) -> SYSTEMTIME {
+        SYSTEMTIME {
+            wYear: year,
+            wMonth: month,
+            wDayOfWeek: 0,
+            wDay: day,
+            wHour: hour,
+            wMinute: min,
+            wSecond: sec,
+            wMilliseconds: 0,
+        }
+    }
+
+    #[test]
+    fn systemtime_utc_offset_secs_handles_utc_plus_13_14_and_year_rollover() {
+        // UTC+13 across New Year rollover: 2026-12-31 20:00:00 UTC -> 2027-01-01 09:00:01 local.
+        let utc = mk_st(2026, 12, 31, 20, 0, 0);
+        let local_plus_13 = mk_st(2027, 1, 1, 9, 0, 1);
+        assert_eq!(systemtime_utc_offset_secs(local_plus_13, utc), 13 * 3600);
+
+        // UTC+14 across leap-day rollover: 2028-02-28 21:30:00 UTC -> 2028-02-29 11:30:00 local.
+        let leap_utc = mk_st(2028, 2, 28, 21, 30, 0);
+        let leap_plus_14 = mk_st(2028, 2, 29, 11, 30, 0);
+        assert_eq!(
+            systemtime_utc_offset_secs(leap_plus_14, leap_utc),
+            14 * 3600
+        );
+
+        // UTC-10 across backward day rollover: 2027-01-01 05:00:00 UTC -> 2026-12-31 19:00:00 local.
+        let new_year_utc = mk_st(2027, 1, 1, 5, 0, 0);
+        let local_minus_10 = mk_st(2026, 12, 31, 19, 0, 0);
+        assert_eq!(
+            systemtime_utc_offset_secs(local_minus_10, new_year_utc),
+            -10 * 3600
+        );
+    }
 }

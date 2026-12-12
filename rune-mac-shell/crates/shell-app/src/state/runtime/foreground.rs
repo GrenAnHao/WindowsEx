@@ -32,13 +32,41 @@ impl ShellRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&hwnd);
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.unregister_own_hwnd(hwnd);
+        }
     }
 
-    /// Pushes current `[MenuBar, Dock, Popover]` HWND anchors and `desktop_widgets` HWND to Stage Manager.
+    /// Pushes all topmost shell overlay HWND anchors (primary & secondary MenuBars, Dock, Popover,
+    /// VolumeHud, Spotlight, ToastBanner, AppsLauncher, HomeIndicators) and all `desktop_widgets`
+    /// HWNDs to Stage Manager.
     pub fn sync_stage_manager_anchors(&self) {
         if let Some(sm) = self.stage_manager_handle() {
-            sm.set_shell_anchors(self.menubar_hwnd(), self.dock_hwnd(), self.popover_hwnd());
-            sm.set_desktop_widgets_hwnd(self.desktop_widgets_hwnd());
+            let mut anchors = Vec::with_capacity(12);
+            for (_, hwnd) in self.all_menubar_hwnds_with_monitors() {
+                if hwnd != 0 {
+                    anchors.push(hwnd);
+                }
+            }
+            for hwnd in [
+                self.dock_hwnd(),
+                self.popover_hwnd(),
+                self.volume_hud_hwnd(),
+                self.spotlight_hwnd(),
+                self.toast_banner_hwnd(),
+                self.apps_launcher_hwnd(),
+            ] {
+                if hwnd != 0 {
+                    anchors.push(hwnd);
+                }
+            }
+            for (_, hwnd) in self.all_home_indicator_hwnds_with_monitors() {
+                if hwnd != 0 {
+                    anchors.push(hwnd);
+                }
+            }
+            sm.set_shell_overlay_anchors(anchors, self.popover_hwnd());
+            sm.set_desktop_widgets_hwnds(self.all_desktop_widgets_hwnds());
         }
     }
 
@@ -48,9 +76,26 @@ impl ShellRuntime {
             .desktop_widgets_hwnd
             .store(hwnd, Ordering::Release);
         self.register_own_hwnd(hwnd);
-        if let Some(sm) = self.stage_manager_handle() {
-            sm.set_desktop_widgets_hwnd(hwnd);
+        self.sync_stage_manager_anchors();
+    }
+
+    /// Returns all mounted `desktop_widgets` canvas HWNDs across primary and secondary displays.
+    pub fn all_desktop_widgets_hwnds(&self) -> Vec<isize> {
+        let mut out = Vec::with_capacity(4);
+        let primary = self.desktop_widgets_hwnd();
+        if primary != 0 {
+            out.push(primary);
         }
+        let guard = self
+            .secondary_desktop_widgets_surfaces
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        for (_, _, hwnd) in guard.values() {
+            if *hwnd != 0 && !out.contains(hwnd) {
+                out.push(*hwnd);
+            }
+        }
+        out
     }
 
     /// Returns the live desktop-widgets canvas `HWND` (`0` if not yet created / headless).

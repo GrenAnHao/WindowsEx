@@ -63,10 +63,14 @@ pub(crate) fn spawn_status_and_media_poller(
                 }
                 let widget_summary = runtime.widget_summary_snapshot();
                 if widget_summary.show_desktop_widgets && widget_summary.has_visible_desktop_widgets {
-                    let dw_hwnd = runtime.desktop_widgets_hwnd();
-                    if dw_hwnd != 0 && shell_compositor::is_desktop_widgets_buried_or_hidden(dw_hwnd)
-                    {
-                        let _ = shell_compositor::post_desktop_widgets_zorder_sync(dw_hwnd);
+                    for (_key, wake, _) in runtime.desktop_widgets_surfaces_snapshot() {
+                        let dw_hwnd = wake.hwnd();
+                        if dw_hwnd != 0
+                            && wake.is_expected_visible()
+                            && shell_compositor::is_desktop_widgets_buried_or_hidden(dw_hwnd)
+                        {
+                            let _ = shell_compositor::post_desktop_widgets_zorder_sync(dw_hwnd);
+                        }
                     }
                 }
 
@@ -111,7 +115,7 @@ fn poll_deferred_tooltip_release(
 }
 
 fn sync_status_clock_tick(
-    runtime: &ShellRuntime,
+    runtime: &Arc<ShellRuntime>,
     locale: UiLocale,
     last_clock_sig: &mut Option<(UiLocale, String)>,
 ) {
@@ -136,17 +140,29 @@ fn sync_status_clock_tick(
         .is_ok()
     {
         *last_clock_sig = Some(next_clock_sig);
-        runtime.status_ui_pending.store(false, Ordering::Release);
         let active_locale = runtime.locale();
         let latest = runtime
             .last_system_status
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        runtime.broadcast_to_all_menubars_if(move |state| {
+        let rt_primary = Arc::clone(runtime);
+        let latest_primary = latest.clone();
+        runtime.menubar_handle.update_if(move |state, _| {
             let _stage = enter_ui_stage(UiStage::StatusApply);
-            apply_system_status(state, &latest, active_locale)
+            rt_primary
+                .status_ui_pending
+                .store(false, Ordering::Release);
+            apply_system_status(state, &latest_primary, active_locale)
         });
+        for (_, handle, wake, _) in runtime.snapshot_secondary_menubar_handles() {
+            let latest_sec = latest.clone();
+            handle.update_if(move |state, _| {
+                let _stage = enter_ui_stage(UiStage::StatusApply);
+                apply_system_status(state, &latest_sec, active_locale)
+            });
+            wake();
+        }
         runtime.wake_all_menubar_surfaces();
     }
 }

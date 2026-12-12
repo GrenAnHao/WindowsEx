@@ -227,7 +227,12 @@ fn run_matrix_cmd(args: &[String]) -> i32 {
         ("dark", WidgetRenderMode::FullColor, true, false),
         ("light", WidgetRenderMode::FullColor, false, false),
         ("rt", WidgetRenderMode::FullColor, true, true),
-        ("vibrant", WidgetRenderMode::Vibrant, true, false),
+        ("vibrant_dark", WidgetRenderMode::Vibrant, true, false),
+        ("vibrant_light", WidgetRenderMode::Vibrant, false, false),
+        ("clear_dark", WidgetRenderMode::Clear, true, false),
+        ("clear_light", WidgetRenderMode::Clear, false, false),
+        ("tinted_dark", WidgetRenderMode::Tinted, true, false),
+        ("tinted_light", WidgetRenderMode::Tinted, false, false),
     ];
 
     let mut reports = Vec::new();
@@ -276,6 +281,18 @@ fn run_matrix_cmd(args: &[String]) -> i32 {
         }
     } else {
         println!("matrix lang={} total={total} passed={passed} failed={failed}", lang.code());
+        for rep in reports.iter().filter(|r| !r.passed) {
+            eprintln!(
+                "  FAIL script={} size={:?} mode={:?} dark={} compile_err={} trap={:?} issues={:?}",
+                rep.script,
+                rep.size,
+                rep.mode,
+                rep.dark,
+                rep.compile_errors.len(),
+                rep.runtime_trap,
+                rep.ui_issues
+            );
+        }
     }
 
     if failed == 0 { 0 } else { 1 }

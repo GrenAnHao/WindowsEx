@@ -277,6 +277,36 @@ impl DockSolvedFrame {
     }
 }
 
+/// Smoothly (`C^1`) maps raw cursor offset `raw_u = cursor_x - rest_left` into `[0.0, total_l]`:
+/// - Exact `1:1` linear identity across `[d, total_l - d]` (from first icon center to last icon center).
+/// - Smooth `tanh` rolloff across the outer half-slot end zones (`d = 0.5 * slot_pitch`) so sweeping
+///   past the end icons into the end-cap or hysteresis band never slams against a hard `C^0` clamp
+///   corner while keeping `u_c` strictly inside `[0.0, total_l]` (preventing inward pill retraction).
+#[inline]
+pub fn soft_clamp_fisheye_u_c(raw_u: f32, total_l: f32, edge_rolloff_dip: f32) -> f32 {
+    if !total_l.is_finite() || total_l <= 0.0 {
+        return 0.0;
+    }
+    if !raw_u.is_finite() {
+        return total_l * 0.5;
+    }
+    let d = if edge_rolloff_dip.is_finite() {
+        edge_rolloff_dip.clamp(0.0, total_l * 0.5)
+    } else {
+        0.0
+    };
+    if d <= 1e-4 {
+        return raw_u.clamp(0.0, total_l);
+    }
+    if raw_u < d {
+        (d - d * ((d - raw_u) / d).tanh()).clamp(0.0, total_l)
+    } else if raw_u > total_l - d {
+        ((total_l - d) + d * ((raw_u - (total_l - d)) / d).tanh()).clamp(0.0, total_l)
+    } else {
+        raw_u
+    }
+}
+
 /// Evaluates the complete Apple continuous analytical integral fisheye geometry in pure `f32`
 /// subpixel coordinates with zero `.round()` / `.floor()` quantization.
 pub fn solve_dock_fisheye_frame(
@@ -292,7 +322,7 @@ pub fn solve_dock_fisheye_frame(
         .sum();
     let rest_left = canvas_width_dip * 0.5 - total_rest_span_l * 0.5;
     let u_c_val = u_c
-        .map(|u| u.clamp(0.0, total_rest_span_l))
+        .map(|u| u.clamp(0.0, total_rest_span_l.max(0.0)))
         .unwrap_or(total_rest_span_l * 0.5);
     let eff_env = if u_c.is_some() {
         envelope.clamp(0.0, 1.0)

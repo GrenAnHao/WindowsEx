@@ -111,10 +111,13 @@ fn tray_icon_glyph(
         return None;
     }
     if item.has_icon {
-        // Render native real-time `TRAYDATA.hIcon` bitmap 1:1 with zero white squircle plate.
+        // Render native real-time `TRAYDATA.hIcon` bitmap 1:1 with subtle continuous squircle clip.
         let base = el()
             .key("glyph-img")
             .size(16.0, 16.0)
+            .radius(3.5)
+            .continuous_corners()
+            .clip_rounded(3.5)
             .pixels_fit(&item.icon, SurfaceFit::Fit);
         Some(if (fg_alpha - 1.0).abs() > 1e-3 {
             base.opacity(fg_alpha)
@@ -288,18 +291,11 @@ fn build_collapsible_tray_viewport(
         (geom.collapsible_clip_right - geom.viewport_x).max(0.0)
     };
 
-    let viewport = el()
+    let effective_clip_w = clip_w.min(geom.viewport_w);
+    let mut coll_clip = el()
         .key("menubar-tray-overflow-viewport")
         .absolute(geom.viewport_x - geom.left_edge, 0.0)
-        .w(geom.viewport_w)
-        .h(MENUBAR_TRAY_ITEM_H_DIP)
-        .clip_rounded(0.0)
-        .transition(Transition::none());
-
-    let mut coll_clip = el()
-        .key("menubar-tray-collapsible-clip")
-        .absolute(0.0, 0.0)
-        .w(clip_w)
+        .w(effective_clip_w)
         .h(MENUBAR_TRAY_ITEM_H_DIP)
         .clip_rounded(0.0)
         .transition(Transition::none());
@@ -368,7 +364,7 @@ fn build_collapsible_tray_viewport(
         }
     }
 
-    viewport.child(coll_clip)
+    coll_clip
 }
 
 fn build_tray_divider(
