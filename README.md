@@ -203,6 +203,10 @@ shell-app [OPTIONS]
 
 - Powered by [Rune](https://github.com/anomalyco/rune) (`anomalyco/rune`, MIT License).
 
+## Friendly Links
+
+- [LINUX DO](https://linux.do/) — A new ideal community
+
 ## License & Disclaimer
 
 Licensed under the [MIT License](LICENSE).

@@ -203,6 +203,10 @@ shell-app [OPTIONS]
 
 - UI 与图形渲染引擎基于 [Rune](https://github.com/anomalyco/rune)（`anomalyco/rune`，MIT 协议）。
 
+## 友情链接
+
+- [LINUX DO](https://linux.do/) — 新的理想型社区
+
 ## 许可证与免责声明
 
 本项目基于 [MIT License](LICENSE) 开源。
