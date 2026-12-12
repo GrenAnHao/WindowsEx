@@ -267,79 +267,16 @@ impl DesktopWidgetsController {
                 instance_id,
                 key,
                 value,
-            } => {
-                if key == "location_mode" && value != "auto" {
-                    self.weather_loc_gen
-                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                }
-                self.mutate_instance_settings(instance_id, |cfg| {
-                    cfg.insert(key.clone(), value.clone());
-                });
-                if WEATHER_SHARED_KEYS.contains(&key.as_str()) {
-                    self.sync_shared_weather_key(&key, &value);
-                }
-                self.persist_layout();
-                self.sync_popover_settings_snapshot(instance_id, runtime);
-                if key == "location_mode" && value == "auto" {
-                    let next_gen = self
-                        .weather_loc_gen
-                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                        .wrapping_add(1);
-                    spawn_weather_location_detection(
-                        controller_arc,
-                        Arc::clone(&self.weather_loc_gen),
-                        next_gen,
-                        instance_id,
-                        runtime,
-                    );
-                }
-            }
+            } => self.apply_set_option_action(controller_arc, instance_id, key, value, runtime),
             WidgetSettingsAction::SetCardSize { card_id, size } => {
-                self.resize_card_in_place(card_id, size);
-                if let Some(ws) = self.build_settings_state_for_card(card_id, runtime.locale()) {
-                    runtime.popover_handle.update(move |st, _| {
-                        if let PopoverContent::WidgetSettings(cur) = &mut st.content {
-                            cur.current_size = ws.current_size;
-                        }
-                    });
-                }
+                self.apply_set_card_size_action(card_id, size, runtime);
             }
             WidgetSettingsAction::SelectWeatherCity {
                 instance_id,
                 city,
                 lat,
                 lon,
-            } => {
-                self.weather_loc_gen
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                self.weather_search_gen
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                let lat_s = format!("{lat:.4}");
-                let lon_s = format!("{lon:.4}");
-                let updates = [
-                    ("location_mode".to_string(), "manual".to_string()),
-                    ("city".to_string(), city.clone()),
-                    ("lat".to_string(), lat_s),
-                    ("lon".to_string(), lon_s),
-                ];
-                self.apply_shared_weather_updates(instance_id, &updates);
-                self.persist_layout();
-                let selected_hint = match runtime.locale() {
-                    UiLocale::ZhCn => format!("已设为 {city}"),
-                    UiLocale::ZhTw | UiLocale::ZhHk => format!("已設為 {city}"),
-                    UiLocale::EnUs => format!("Selected {city}"),
-                };
-                runtime.popover_handle.update(move |st, _| {
-                    if let PopoverContent::WidgetSettings(cur) = &mut st.content
-                        && cur.instance_id == instance_id
-                    {
-                        cur.settings.insert("location_mode".to_string(), "manual".to_string());
-                        cur.settings.insert("city".to_string(), city.clone());
-                        cur.weather_search_results.clear();
-                        cur.weather_status_hint = Some(selected_hint);
-                    }
-                });
-            }
+            } => self.apply_select_weather_city_action(instance_id, city, lat, lon, runtime),
             WidgetSettingsAction::DetectWeatherLocation { instance_id } => {
                 let next_gen = self
                     .weather_loc_gen
@@ -367,55 +304,19 @@ impl DesktopWidgetsController {
                 );
             }
             WidgetSettingsAction::AddReminderTask { instance_id, text } => {
-                let loc = runtime.locale();
-                self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-                    let mut list = read_tasks_list(cfg, loc);
-                    if !text.trim().is_empty() && list.len() < 12 {
-                        list.push(text.trim().to_string());
-                    }
-                    cfg.insert("tasks_list".to_string(), list.join("\n"));
-                });
+                self.apply_add_reminder_task(instance_id, &text, runtime);
             }
             WidgetSettingsAction::RemoveReminderTask { instance_id, index } => {
-                let loc = runtime.locale();
-                self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-                    let mut list = read_tasks_list(cfg, loc);
-                    if index < list.len() {
-                        list.remove(index);
-                    }
-                    cfg.insert("tasks_list".to_string(), list.join("\n"));
-                });
+                self.apply_remove_reminder_task(instance_id, index, runtime);
             }
             WidgetSettingsAction::AddNoteItem { instance_id, text } => {
-                let loc = runtime.locale();
-                self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-                    let mut list = read_notes_raw_list(cfg, loc);
-                    if !text.trim().is_empty() && list.len() < 8 {
-                        list.insert(0, text.trim().to_string());
-                    }
-                    cfg.insert("notes_list".to_string(), list.join("\n"));
-                });
+                self.apply_add_note_item(instance_id, &text, runtime);
             }
             WidgetSettingsAction::RemoveNoteItem { instance_id, index } => {
-                let loc = runtime.locale();
-                self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-                    let mut list = read_notes_raw_list(cfg, loc);
-                    if index < list.len() && list.len() > 1 {
-                        list.remove(index);
-                    }
-                    cfg.insert("notes_list".to_string(), list.join("\n"));
-                });
+                self.apply_remove_note_item(instance_id, index, runtime);
             }
             WidgetSettingsAction::PinNoteItem { instance_id, index } => {
-                let loc = runtime.locale();
-                self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-                    let mut list = read_notes_raw_list(cfg, loc);
-                    if index < list.len() && index > 0 {
-                        let chosen = list.remove(index);
-                        list.insert(0, chosen);
-                    }
-                    cfg.insert("notes_list".to_string(), list.join("\n"));
-                });
+                self.apply_pin_note_item(instance_id, index, runtime);
             }
             WidgetSettingsAction::PickPhotoFolder { instance_id } => {
                 spawn_photo_folder_picker(controller_arc, instance_id, runtime, popovers);
@@ -442,6 +343,153 @@ impl DesktopWidgetsController {
                 }
             }
         }
+    }
+
+    fn apply_set_option_action(
+        &mut self,
+        controller_arc: &Arc<Mutex<DesktopWidgetsController>>,
+        instance_id: u64,
+        key: String,
+        value: String,
+        runtime: &Arc<ShellRuntime>,
+    ) {
+        if key == "location_mode" && value != "auto" {
+            self.weather_loc_gen
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        self.mutate_instance_settings(instance_id, |cfg| {
+            cfg.insert(key.clone(), value.clone());
+        });
+        if WEATHER_SHARED_KEYS.contains(&key.as_str()) {
+            self.sync_shared_weather_key(&key, &value);
+        }
+        self.persist_layout();
+        self.sync_popover_settings_snapshot(instance_id, runtime);
+        if key == "location_mode" && value == "auto" {
+            let next_gen = self
+                .weather_loc_gen
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                .wrapping_add(1);
+            spawn_weather_location_detection(
+                controller_arc,
+                Arc::clone(&self.weather_loc_gen),
+                next_gen,
+                instance_id,
+                runtime,
+            );
+        }
+    }
+
+    fn apply_set_card_size_action(&mut self, card_id: u64, size: WidgetSize, runtime: &ShellRuntime) {
+        self.resize_card_in_place(card_id, size);
+        if let Some(ws) = self.build_settings_state_for_card(card_id, runtime.locale()) {
+            runtime.popover_handle.update(move |st, _| {
+                if let PopoverContent::WidgetSettings(cur) = &mut st.content {
+                    cur.current_size = ws.current_size;
+                }
+            });
+        }
+    }
+
+    fn apply_select_weather_city_action(
+        &mut self,
+        instance_id: u64,
+        city: String,
+        lat: f64,
+        lon: f64,
+        runtime: &ShellRuntime,
+    ) {
+        self.weather_loc_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.weather_search_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let lat_s = format!("{lat:.4}");
+        let lon_s = format!("{lon:.4}");
+        let updates = [
+            ("location_mode".to_string(), "manual".to_string()),
+            ("city".to_string(), city.clone()),
+            ("lat".to_string(), lat_s),
+            ("lon".to_string(), lon_s),
+        ];
+        self.apply_shared_weather_updates(instance_id, &updates);
+        self.persist_layout();
+        let selected_hint = match runtime.locale() {
+            UiLocale::ZhCn => format!("已设为 {city}"),
+            UiLocale::ZhTw | UiLocale::ZhHk => format!("已設為 {city}"),
+            UiLocale::EnUs => format!("Selected {city}"),
+        };
+        runtime.popover_handle.update(move |st, _| {
+            if let PopoverContent::WidgetSettings(cur) = &mut st.content
+                && cur.instance_id == instance_id
+            {
+                cur.settings
+                    .insert("location_mode".to_string(), "manual".to_string());
+                cur.settings.insert("city".to_string(), city.clone());
+                cur.weather_search_results.clear();
+                cur.weather_status_hint = Some(selected_hint);
+            }
+        });
+    }
+
+    fn apply_add_reminder_task(&mut self, instance_id: u64, text: &str, runtime: &ShellRuntime) {
+        let loc = runtime.locale();
+        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
+            let mut list = read_tasks_list(cfg, loc);
+            if !text.trim().is_empty() && list.len() < 12 {
+                list.push(text.trim().to_string());
+            }
+            cfg.insert("tasks_list".to_string(), list.join("\n"));
+        });
+    }
+
+    fn apply_remove_reminder_task(
+        &mut self,
+        instance_id: u64,
+        index: usize,
+        runtime: &ShellRuntime,
+    ) {
+        let loc = runtime.locale();
+        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
+            let mut list = read_tasks_list(cfg, loc);
+            if index < list.len() {
+                list.remove(index);
+            }
+            cfg.insert("tasks_list".to_string(), list.join("\n"));
+        });
+    }
+
+    fn apply_add_note_item(&mut self, instance_id: u64, text: &str, runtime: &ShellRuntime) {
+        let loc = runtime.locale();
+        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
+            let mut list = read_notes_raw_list(cfg, loc);
+            if !text.trim().is_empty() && list.len() < 8 {
+                list.insert(0, text.trim().to_string());
+            }
+            cfg.insert("notes_list".to_string(), list.join("\n"));
+        });
+    }
+
+    fn apply_remove_note_item(&mut self, instance_id: u64, index: usize, runtime: &ShellRuntime) {
+        let loc = runtime.locale();
+        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
+            let mut list = read_notes_raw_list(cfg, loc);
+            if index < list.len() && list.len() > 1 {
+                list.remove(index);
+            }
+            cfg.insert("notes_list".to_string(), list.join("\n"));
+        });
+    }
+
+    fn apply_pin_note_item(&mut self, instance_id: u64, index: usize, runtime: &ShellRuntime) {
+        let loc = runtime.locale();
+        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
+            let mut list = read_notes_raw_list(cfg, loc);
+            if index < list.len() && index > 0 {
+                let chosen = list.remove(index);
+                list.insert(0, chosen);
+            }
+            cfg.insert("notes_list".to_string(), list.join("\n"));
+        });
     }
 
     fn mutate_and_sync_setting<F>(
