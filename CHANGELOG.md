@@ -4,6 +4,48 @@ All notable changes to **WindowsEx (`rune-mac-shell`)** are documented in this f
 
 ---
 
+## [v0.1.6] - 2026-12-12
+
+### 全 10 Crate 系统底层与内存安全加固 / Workspace-Wide Memory & Win32 Safety Hardening
+
+- **异步管道与注入卸载零悬垂防护（`shell-win32` + `tray-tap-dll`）**：
+  - `pipe_io` 引入 `OverlappedIoGuard` RAII 守卫，覆盖所有提前返回与栈展开路径的 `CancelIoEx` + `GetOverlappedResult`（含 `ERROR_IO_INCOMPLETE` 排空），杜绝栈上 `OVERLAPPED` 生命周期结束后的异步内核写入隐患。
+  - `tray-tap-dll` 重排自卸载静默屏障：先等待 `in_flight_callbacks() == 0`，再校验同步 `SendMessageTimeoutW(WM_NULL)` 返回值，随后经 `PostThreadMessageW` 排空 `WH_GETMESSAGE` 钩子栈帧并二次复核后才安全卸载；跨进程共享内存全面移除 `&[u8]` 切片别名，切换为原子指针 + Seqlock 快照读取并按 `host_pid` 缓存只读映射视图。
+- **Win32 子类化、FFI 异常边界与跨安全桌面状态自愈（`shell-compositor` + `shell-win32` + `shell-app`）**：
+  - 全部 `SUBCLASSPROC` 持有栈帧级 `Arc` 保活并记录 `owner_tid` 实现跨线程安全解绑；所有 `extern "system"` Win32 回调（含 Stage Manager 双 `WndProc`、低级键盘钩子与 `WinEventProc`）统一补齐 `catch_unwind`（保持 `WinEventProc` 首行快速过滤红线），并将 `WM_NCCREATE` 规范委托给 `DefWindowProcW`。
+  - 修复 `Win+L` 锁屏或 UAC 安全桌面切换吞掉 `VK_LWIN` 抬起事件后误拦截普通 `'X'` 键的粘滞问题；统一 32 位 `HWND` 无符号零扩展（`u32 as usize as isize`）消除高位句柄符号扩展失配；修复 Genie 神奇灯 `GENIE_HLSL` 预乘 Alpha 丢失与无句柄过滤 `PeekMessageW` 误吞消息问题。
+- **小组件沙盒防爆与 IR 边界消毒（`shell-widget-ir` + `shell-widgets` + `shell-ui`）**：
+  - 新增 `WidgetTree::sanitize` / `WidgetBackground::sanitize` 与 `MAX_WIDGET_*` 常量，在 IR 解码与图表渲染双端递归清洗全 17 种节点的 `NaN` / `±Infinity` 非有限浮点数并约束数值区间；`ir_decode` 引入全局 `512` 节点递减预算与 `Ref<Object>` 零拷贝借用，彻底拦截共享引用构造的 `$2^{24}$` 指数级 DAG 内存炸弹；函数探测升级为 `Vm::lookup_function` 精确符号查询，并将宿主日志动态路由至每实例独立槽位以安全共享编译缓存。
+
+### 光学材质与设计组件美学精修 / Liquid Glass Optical & `macos-kit` Polish
+
+- **液态透镜折射与无障碍开关精调（`macos-optical` + `macos-kit`）**：
+  - 重构 `MagnifyLens`（按压态开关液态水滴透镜）边缘折射与内壁混合算法，彻底消除亮/暗色下的白环、黑洞伪影与电光青霓虹噪边；在 Windows「降低透明度（Reduce Transparency）」模式下收敛按压白块至滑轨内部并强化开/关轨道辨识度。
+  - 修复 `MacSegmentedControl` 首帧高亮胶囊定位漂移；优化亮/暗色浮层背景透色平衡与低色度暗部抖动噪点；精修 `MacTooltip`、`MacMenuItem`、`MacPopover` 及无框斑马纹表格的 HIG 留白与图标统一性，并为毛玻璃合成通道接入局部 Scissor 裁剪降低 GPU 填充开销。
+
+### 桌面 Shell 全场景三态视觉与交互升级 / Shell Three-State Visual & UX Refinement
+
+- **实机全表面亮/暗主题与降低透明度实时联动（`shell-app` + `shell-ui`）**：
+  - 启动及系统个性化变更时自动将亮/暗主题、`MotionConfig`、`Reduce Motion` 与 `Reduce Transparency` 实时扇出至主/副屏全部 `MenuBar`、`Dock`、`Popover`、`Spotlight`、`AppsLauncher` 与 `VolumeHud`，并在切换「降低透明度」时即时隐藏或恢复已打开浮层的 DComp 宿主模糊。
+- **MenuBar、Dock、控制中心与菜单排版打磨（`shell-ui`）**：
+  - **MenuBar**：底部分割线改为绝对定位，恢复内容区完整 `28 DIP` 垂直对称居中；全栏胶囊统一为 `22 DIP` 高度与同心 `5 DIP` 圆角（上下各留 `3 DIP` 呼吸边），应用名升级为 `700` 粗体并补齐 `1px` 护眼微阴影，彩色托盘图标补齐连续圆角裁剪。
+  - **Dock 与 Tooltip**：修复亮色模式下分隔竖线隐形问题（改用 `LinearBurn` 深色细线），恢复暗色鱼眼 Tooltip 半透明磨砂质感、高光微边与柔顺淡出，并引入 $C^1$ 双曲正切边界柔化消除首尾边缘跳变。
+  - **控制中心与下拉菜单**：控制中心左列五枚圆形印章锁齐 `X = 24 DIP` 轴线，亮度与音量升级为首尾 `244 DIP` 完全对齐的纯白填充滑轨，修复亮色模式遥测竖分割线反色并收敛底栏至紧凑 `34 DIP`；下拉菜单 `Win+I` 等组合快捷键改为紧凑自然字宽右对齐，无勾选项菜单自动折叠左侧空白勾选槽，移除「退出 Rune Shell」常驻刺眼红色警示态；无头 `--snap` 弹窗画布支持按场景内容（如级联二级子菜单与小组件画廊）动态扩容零裁切。
+- **桌面小组件与 Stage Manager 3D 细节精修**：
+  - 提升暗色桌面小组件玻璃底板对比度（达标 $\ge 4.62:1$），收缩模拟时钟数字圈半径避免 `"10"`/`"11"` 压撞刻度，修复 `ICON_CHECK_CIRCLE` 镂空勾号与等宽数字 `tnum` 排版；优化 `stocks_crypto`、`photos_memories`、`batteries_devices`、`weather_air`、`reminders_tasks` 内置脚本文案、夜间配色与空状态引导；Stage Manager 3D 卡片着色器（WGSL + HLSL）同步补齐亮色微轮廓线与降低透明度高对比实底描边。
+
+### 多屏桌面小组件、交互竞态修复与空闲低功耗治理 / Multi-Monitor Widgets & Idle Power Optimization
+
+- **多显示器桌面小组件与台前调度演进**：支持跨多显示器独立桌面小组件表面、跨屏弹窗路由与智能叠放（`multi_monitor_host`、`monitor_surfaces`、`popover_routing`、`smart_stack`），并拆分重构 Stage Manager 飞行发射与侧栏输入处理模块。
+- **空闲 0Hz 休眠与热路径减负**：移除全屏应用运行时的 `50Hz` 空闲轮询与无鼠标移动时的 `180ms` 沉浸式探测；移除 `widget-worker` 无脏 KV 时的 `250ms` 唤醒上限使其真正进入 `0Hz` 休眠，支持按变更脚本路径精准热重载与隐藏实例延迟编译；托盘悬停探测前置 `35ms` 首行节流与 `2s` TTL 缓存；低级键盘钩子回调解耦至独立工作线程并将空闲等待放宽至 `120ms`。
+- **高频 UI 与网络鲁棒性优化**：`AppsLauncher` 实现按可视行窗口的真视口虚拟化与预缓存检索串；`PopoverState::photo_cache` 增加 16 项上限 LRU 淘汰并在关闭时自动释放纹素内存；菜单确认闪烁期切页自动提交挂起动作；`SwrNetService` 升级为双阻塞工作线程、隔离网络失败状态（不再将空响应缓存为 `"fresh"`）并唤醒全部并发等待实例；天气自动定位与城市搜索补齐 `AtomicU64` 代数守卫。
+
+### 发布产物 / Release Artifacts
+
+- GitHub Releases 提供单文件内嵌版 `WindowsEx-v0.1.6-win64.exe`（及固定链接 `WindowsEx-win64.exe`）、完整便携压缩包 `WindowsEx-v0.1.6-win64.zip`（及固定链接 `WindowsEx-win64.zip`）、校验文件 `SHA256SUMS.txt` 与全桌面演示视频。
+
+---
+
 ## [v0.1.5] - 2026-12-11
 
 ### 新增桌面小组件系统 / Desktop Widgets System (`shell-widget-ir` + `shell-widgets`)

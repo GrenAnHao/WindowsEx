@@ -24,14 +24,14 @@
 
 ## 核心特性
 
-- **100% 对标苹果官方设计规范**：严格依据 [APPLE_LIQUID_GLASS_SPEC.md](docs/APPLE_LIQUID_GLASS_SPEC.md) 与 [MACOS_DESIGN_BASELINE.md](docs/MACOS_DESIGN_BASELINE.md) 打造——区分 `Clear` / `Regular` / `Spotlight` 三级材质、`-135°` 顶光微边、同心圆角秩序、Frame-0 预合成与单采样域模糊（严禁双层模糊浑浊叠加）。
+- **100% 对标苹果官方设计规范**：严格对标 [macOS 27 设计基线](docs/macos27-audit) 与类型化 Liquid Glass 光学契约（[`macos-optical/src/spec.rs`](rune-mac-shell/crates/macos-optical/src/spec.rs)、[`glass_spec.rs`](rune-mac-shell/crates/macos-kit/src/materials/glass_spec.rs)）打造——区分 `Clear` / `Regular` / `Spotlight` 三级材质、`-135°` 顶光微边、同心圆角秩序、Frame-0 预合成与单采样域模糊（严禁双层模糊浑浊叠加）。
 - **纯粹 Rust 与 GPU 硬件加速极致性能**：视图层 `shell-ui` 全量启用 `#![forbid(unsafe_code)]` 且零 `windows*` 依赖；基于 DirectComposition `HostBackdrop` 合成器与 `wgpu`（DirectX 12）`WGSL` + 预编译 `DXBC` 光学着色器，配合可随时反向打断的临界阻尼物理弹簧，实现原生 60fps 丝滑响应。
 - **Liquid Glass MenuBar 与 Dock**：顶部 28 DIP 菜单栏（含 AppBar 工作区预留、实时系统托盘与窗口/工作区操作菜单）；底部悬浮 Dock 支持高斯放大动画、神奇灯最小化/恢复动效、多窗口缩略图预览条、智能自动隐藏、全屏窗口避让与图标拖拽固定/重排。
 - **控制中心与毛玻璃浮层**：Sequoia Bento 风格控制中心（音量、屏幕亮度、Wi-Fi、有线网卡与 `TUN` 代理状态抽屉、蓝牙、GSMTC 媒体播放控制、勿扰模式、台前调度、CPU/内存实时监控与 `简 | 台 | 港 | EN` 切换），以及下拉菜单、Window Fan、下载堆叠面板。
 - **Spotlight 搜索与启动台**：`Alt + Space` 全局呼出聚焦搜索（实时应用/窗口检索与内联表达式计算），支持全屏网格启动台（Launchpad / Apps Launcher）。
 - **WPN 系统通知接管与横幅**：低开销监听 Windows 推送通知（WPN）事件与 `wpndatabase.db` 增量读取，提供 Liquid Glass 悬浮通知横幅与分组通知中心。
 - **多显示器与混合 DPI 支持**：支持副屏独立菜单栏、Dock 跨屏动态迁移、负坐标显示器以及 Per-Monitor DPI v2。
-- **桌面小组件系统与 11 款内置沙盒小组件（v0.1.5）**：基于纯 Rust `rune-script 0.14` 沙盒与声明式 IR（`shell-widget-ir` / `shell-widgets`），提供时钟、天气（Open-Meteo）、设备电量、待办事项、系统遥测、番茄专注、媒体中枢、行情观察、回忆照片、快捷工具与便签等 11 款内置 `.rn` 小组件；支持智能叠放、小组件库、独立设置、通知中心顶部 4 个附属小组件以及 `自动` / `全彩` / `单色融合` / `通透玻璃` / `色调染色` 外观模式。
+- **桌面小组件系统与 11 款内置沙盒小组件（`v0.1.6`）**：基于纯 Rust `rune-script 0.14` 沙盒与声明式 IR（`shell-widget-ir` / `shell-widgets`），提供时钟、天气（Open-Meteo）、设备电量、待办事项、系统遥测、番茄专注、媒体中枢、行情观察、回忆照片、快捷工具与便签等 11 款内置 `.rn` 小组件；支持多显示器桌面画布、智能叠放、小组件库、独立设置、通知中心顶部 4 个附属小组件以及 `自动` / `全彩` / `单色融合` / `通透玻璃` / `色调染色` 外观模式。
 - **无障碍与多语言国际化**：完整响应 Windows「降低透明度」与「减弱动态效果」系统设置、亮/暗主题自适应、Windows MUI 首选语言协商，并支持简体中文（`zh-CN`）、台湾繁体（`zh-TW`）、香港繁体（`zh-HK`）与英文（`en-US`）即时切换。
 - **安全可逆的 `ExplorerGuard` 与全屏截图避让**：不结束 `explorer.exe`、不篡改 `Winlogon` 注册表，支持单文件内嵌 `tray_tap.dll` 部署与微信/QQ/Snipaste/Windows 截图工具浮层自动无闪烁退让。
 
@@ -70,7 +70,7 @@
 | ![控制中心与二级面板](docs/assets/shell-control-center.png) | ![深色、亮色与降低透明度模式对比](docs/assets/shell-themes-accessibility.png) |
 | **主面板 · 蓝牙设备 Sheet · Wi-Fi 密码抽屉** — 单域磨砂玻璃背景、父级景深压暗、实时硬件读数与中文/英文原地切换。 | **暗色玻璃 · 亮色玻璃 · 降低透明度实底** — 自适应深浅背景极性，开启 Windows「降低透明度」后自动切换高对比实色底板。 |
 
-### 桌面小组件与台前调度（`v0.1.5` 无头渲染与全桌面演示）
+### 桌面小组件与台前调度（`v0.1.6` 无头渲染与全桌面演示）
 
 - **全桌面交互演示视频（`2560×1440 @ 60fps` 无头 `--desktop` 录制）**：[windowsex-v0.1.5-desktop-demo.mp4](docs/assets/live/windowsex-v0.1.5-desktop-demo.mp4) —— 演示智能叠放翻页、叠放编辑、小组件库快速上桌、通透玻璃材质切换、通知中心 4 个附属小组件与息屏单色、控制中心中英切换与 Dock 高斯放大。
 
