@@ -40,6 +40,8 @@ const HMON_PRIMARY: isize = 0x1001;
 const HMON_LEFT: isize = 0x2002;
 const HMON_LOWER: isize = 0x3003;
 
+static ESTABLISHED_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn build_three_monitor_topology() -> (
     MonitorTopology,
     DisplayDescriptor,
@@ -187,6 +189,17 @@ fn three_monitor_topology_computes_exact_per_dpi_work_rects_with_origins() {
 
 #[test]
 fn pure_kernel_spi_workarea_isolated_per_monitor_and_established_state_resets_on_restore() {
+    let _serial = ESTABLISHED_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    struct ResetEstablishedGuard;
+    impl Drop for ResetEstablishedGuard {
+        fn drop(&mut self) {
+            set_menubar_workarea_established(false);
+        }
+    }
+    let _reset = ResetEstablishedGuard;
+
     let left_mon = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
     let lower_mon = RECT { left: 0, top: 1440, right: 1920, bottom: 2520 };
     let policy = WorkAreaReservationPolicy::default();
@@ -390,6 +403,10 @@ fn multiple_secondary_tray_hwnds_are_all_collected_hidden_and_restored_in_emerge
 
 #[test]
 fn true_fullscreen_geometry_predicate_and_one_shot_workarea_invariants() {
+    let _serial = ESTABLISHED_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    set_menubar_workarea_established(false);
     let left_mon = (-1920, 0, 0, 1080);
     let left_work_unreserved = (-1920, 0, 0, 1080);
     let left_work_reserved = (-1920, 28, 0, 1080);

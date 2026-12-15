@@ -371,6 +371,7 @@ fn workarea_established_protects_chromium_f11_and_uwp_when_rcwork_top_zero() {
     let _serial = LIVE_TRACKER_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    let _state_guard = crate::explorer_guard::tests::lock_test_state();
     let _guard = ResetEstablishedGuard;
     set_menubar_workarea_established(true);
     assert!(is_menubar_workarea_established());

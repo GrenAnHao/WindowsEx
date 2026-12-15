@@ -40,6 +40,10 @@ use super::policy::{PreExistingZoomedCandidate, try_claim_preexisting_zoomed_rea
 
 /// Evaluates whether a pre-existing `IsZoomed` window is `TrueFullscreen` during startup alignment
 /// using `pre_setup_work_top` captured BEFORE kernel `SPI_SETWORKAREA` mutated `rcWork`.
+///
+/// Explicitly passes `menubar_workarea_established = false` so hot-plug (`epoch >= 2`) setup
+/// evaluates each monitor's pre-setup state without being poisoned by an earlier epoch's global
+/// establishment flag.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub fn is_preexisting_zoomed_true_fullscreen_after_workarea_setup(
@@ -52,15 +56,21 @@ pub fn is_preexisting_zoomed_true_fullscreen_after_workarea_setup(
     is_zoomed: bool,
     style: u32,
 ) -> bool {
-    crate::window_tracker::is_true_fullscreen_window_on_monitor(
+    crate::window_tracker::is_true_fullscreen_window_on_monitor_with_policy(
         d3d_fullscreen_on_monitor,
         ext_rect,
         raw_window_rect,
         monitor_rect,
-        pre_setup_work_top,
+        (
+            monitor_rect.0,
+            pre_setup_work_top,
+            monitor_rect.2,
+            monitor_rect.3,
+        ),
         menubar_px,
         is_zoomed,
         style,
+        false,
     )
 }
 
@@ -419,7 +429,7 @@ pub(super) fn snapshot_preexisting_startup_windows(
             return BOOL(1);
         }
 
-        let is_fs = crate::window_tracker::is_true_fullscreen_window_on_monitor(
+        let is_fs = crate::window_tracker::is_true_fullscreen_window_on_monitor_with_policy(
             d3d_hit,
             (ext_rc.left, ext_rc.top, ext_rc.right, ext_rc.bottom),
             Some((raw_rc.left, raw_rc.top, raw_rc.right, raw_rc.bottom)),
@@ -429,10 +439,16 @@ pub(super) fn snapshot_preexisting_startup_windows(
                 mi.rcMonitor.right,
                 mi.rcMonitor.bottom,
             ),
-            mi.rcWork.top,
+            (
+                mi.rcWork.left,
+                mi.rcWork.top,
+                mi.rcWork.right,
+                mi.rcWork.bottom,
+            ),
             mb_px,
             is_zoomed,
             style,
+            false,
         );
         if is_fs {
             ctx.out.pre_setup_true_fullscreen_monitors.insert(hmon_id);

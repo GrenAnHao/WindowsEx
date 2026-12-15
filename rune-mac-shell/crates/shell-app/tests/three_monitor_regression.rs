@@ -612,10 +612,12 @@ fn f11_fullscreen_with_ws_caption_and_is_zoomed_on_reserved_workarea_is_true_ful
     let f11_probe = MonitorWindowProbe {
         hwnd: 0x8888_0001,
         monitor_id: HMON_RIGHT_PRIMARY,
+        owner_root_hwnd: 0,
         is_visible: true,
         is_iconic: false,
         is_zoomed: true,
         is_foreground: true,
+        is_topmost: false,
         is_own_process: false,
         cloaked: 0,
         class_name: "Chrome_WidgetWin_1",

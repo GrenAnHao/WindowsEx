@@ -7,10 +7,8 @@ mod predicates;
 mod screenshot_overlay;
 
 pub use focus_and_monitors::{
-    FullscreenMonitorWindow, evaluate_fullscreen_monitor_ids, fullscreen_monitor_ids,
-    fullscreen_monitor_ids_ignoring, is_foreground_maximized_on_primary, is_monitor_fullscreen,
-    is_native_popup_menu_open, is_primary_monitor_fullscreen, probe_foreground_window_mode,
-    query_active_focus_monitor,
+    is_foreground_maximized_on_primary, is_monitor_fullscreen, is_native_popup_menu_open,
+    is_primary_monitor_fullscreen, probe_foreground_window_mode, query_active_focus_monitor,
 };
 pub use immersive::{
     ImmersiveHideInput, evaluate_immersive_hide, is_clip_rect_confined_to_window,

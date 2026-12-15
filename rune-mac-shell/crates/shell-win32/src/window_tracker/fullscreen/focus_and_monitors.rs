@@ -6,20 +6,20 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, IsZoomed, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    IsWindow, IsWindowVisible, IsZoomed, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
 };
 use windows::core::{PCWSTR, w};
 
 use super::super::enumerate::{is_shell_desktop_or_taskbar_class, read_window_class};
 use super::super::events::current_process_id_cached;
 use super::monitor_modes::{
-    MonitorWindowMode, query_monitor_window_modes, query_visible_external_pid,
-    query_window_frame_and_raw_rects, query_window_monitor_rects, read_process_exe_name,
+    MonitorWindowMode, query_visible_external_pid, query_window_frame_and_raw_rects,
+    query_window_monitor_rects, read_process_exe_name,
 };
 use super::predicates::{
     is_bottom_aero_snap_rect, is_excluded_tool_or_transparent, is_menubar_workarea_established,
     is_screenshot_or_overlay_exe, is_true_fullscreen_window_on_monitor_with_policy,
-    is_wallpaper_engine_or_lively_exe, rect_covers_monitor_with_tolerance,
+    is_wallpaper_engine_or_lively_exe,
 };
 
 /// Returns `true` if a Win32 native `#32768` popup context menu is currently visible on screen.
@@ -76,32 +76,6 @@ pub fn is_primary_monitor_fullscreen(ignore_hwnds: &[isize]) -> bool {
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let hmon_primary = monitor_from_pt(0, 0, MONITOR_DEFAULTTOPRIMARY);
     hmon_primary != 0 && probe_foreground_window_mode(ignore_hwnds).is_some_and(|(_, hmon_fg, mode)| hmon_fg == hmon_primary && mode.is_fullscreen())
-}
-
-// TEMP_UNTIL_WORKAREA_MERGE: retained strictly until workarea-engine deletes appbar/wnd_proc.rs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FullscreenMonitorWindow<'a> {
-    pub hwnd: isize, pub monitor_id: isize, pub class_name: &'a str, pub exe_name: &'a str,
-    pub style: u32, pub ex_style: u32, pub window_rect: (i32, i32, i32, i32), pub monitor_rect: (i32, i32, i32, i32), pub is_own_process: bool,
-}
-// TEMP_UNTIL_WORKAREA_MERGE
-pub fn evaluate_fullscreen_monitor_ids(windows: &[FullscreenMonitorWindow<'_>], ignore_hwnds: &[isize]) -> Vec<isize> {
-    let mut covered: Vec<isize> = windows.iter().filter(|w| {
-        w.monitor_id != 0 && !w.is_own_process && !ignore_hwnds.contains(&w.hwnd)
-            && !is_shell_desktop_or_taskbar_class(w.class_name)
-            && (w.ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)) == 0 && (w.style & WS_CAPTION.0) == 0
-            && !is_screenshot_or_overlay_exe(w.exe_name) && !is_wallpaper_engine_or_lively_exe(w.exe_name)
-            && rect_covers_monitor_with_tolerance(w.window_rect, w.monitor_rect, 1)
-    }).map(|w| w.monitor_id).collect();
-    covered.sort_unstable();
-    covered.dedup();
-    covered
-}
-// TEMP_UNTIL_WORKAREA_MERGE: called by legacy appbar/wnd_proc.rs until workarea-engine merges.
-pub fn fullscreen_monitor_ids() -> Vec<isize> { fullscreen_monitor_ids_ignoring(&[]) }
-// TEMP_UNTIL_WORKAREA_MERGE
-pub fn fullscreen_monitor_ids_ignoring(ignore_hwnds: &[isize]) -> Vec<isize> {
-    query_monitor_window_modes(ignore_hwnds).into_iter().filter_map(|(h, m)| m.is_fullscreen().then_some(h)).collect()
 }
 
 /// Pure per-monitor fullscreen predicate (`true` iff `hmonitor` appears in `fullscreen_monitors`).

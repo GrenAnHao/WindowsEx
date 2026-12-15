@@ -1,10 +1,9 @@
 //! Pure fullscreen geometry, Aero Snap, workarea-policy truth, and exclusion predicates.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT};
 
-static MENUBAR_WORKAREA_ESTABLISHED: AtomicBool = AtomicBool::new(false);
+pub use crate::appbar::{is_menubar_workarea_established, set_menubar_workarea_established};
 
 const WALLPAPER_EXES: &[&str] = &[
     "wallpaper32.exe", "wallpaper64.exe", "webwallpaper32.exe", "lively.exe", "livelywpf.exe", "lively.cefsharp.exe",
@@ -18,18 +17,6 @@ const OVERLAY_EXES: &[&str] = &[
     "everythingtoolbar.exe", "obs64.exe", "obs32.exe", "bandicam.exe", "evcapture.exe", "captura.exe",
     "licecap.exe", "ocam.exe", "camtasia.exe",
 ];
-
-/// Returns whether top-MenuBar work-area reservation is currently established by the shell.
-#[inline]
-pub fn is_menubar_workarea_established() -> bool {
-    MENUBAR_WORKAREA_ESTABLISHED.load(Ordering::Acquire)
-}
-
-/// Updates whether top-MenuBar work-area reservation is currently established.
-#[inline]
-pub fn set_menubar_workarea_established(established: bool) {
-    MENUBAR_WORKAREA_ESTABLISHED.store(established, Ordering::Release);
-}
 
 #[inline]
 fn exe_filename_lower(exe_name: &str) -> String {

@@ -226,4 +226,38 @@ fn startup_align_action_computes_maximized_and_floating_offsets() {
             required_ext_top: 28,
         }
     );
+
+    // Hot-plug epoch >= 2: even when global MENUBAR_WORKAREA_ESTABLISHED == true from epoch 1,
+    // a pre-existing maximized window on an unreserved monitor (`pre_setup_work_top == mon.top`)
+    // must NOT be misclassified as TrueFullscreen, while F11 (`raw == mon`) remains protected.
+    let _serial = crate::explorer_guard::tests::lock_test_state();
+    struct ResetEstablishedGuard;
+    impl Drop for ResetEstablishedGuard {
+        fn drop(&mut self) {
+            set_menubar_workarea_established(false);
+        }
+    }
+    let _reset = ResetEstablishedGuard;
+    set_menubar_workarea_established(true);
+    let mon_tuple = (-1920, 0, 0, 1080);
+    assert!(!is_preexisting_zoomed_true_fullscreen_after_workarea_setup(
+        false,
+        mon_tuple,
+        Some((-1928, -8, 8, 1088)),
+        mon_tuple,
+        0,
+        28,
+        true,
+        WS_CAPTION.0 | WS_THICKFRAME.0,
+    ));
+    assert!(is_preexisting_zoomed_true_fullscreen_after_workarea_setup(
+        false,
+        mon_tuple,
+        Some(mon_tuple),
+        mon_tuple,
+        0,
+        28,
+        true,
+        WS_CAPTION.0 | WS_THICKFRAME.0,
+    ));
 }
