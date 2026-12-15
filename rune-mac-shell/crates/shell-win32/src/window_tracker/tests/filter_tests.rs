@@ -124,10 +124,12 @@ fn win11_dock_suite2_four_state_classifier_and_six_gate_exclusions() {
     let base = |hwnd: isize, mon: isize, mrc, wrc| MonitorWindowProbe {
         hwnd,
         monitor_id: mon,
+        owner_root_hwnd: 0,
         is_visible: true,
         is_iconic: false,
         is_zoomed: false,
         is_foreground: false,
+        is_topmost: false,
         is_own_process: false,
         cloaked: 0,
         class_name: "Chrome_WidgetWin_1",

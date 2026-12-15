@@ -15,133 +15,6 @@ fn rect_covers_monitor_distinguishes_fullscreen_from_menubar_maximized() {
     }
 }
 
-
-#[test]
-fn fullscreen_candidate_rejects_tool_captioned_and_screenshot_overlays() {
-    let mon = (0, 0, 2560, 1440);
-    // True borderless game/video -> accepted
-    assert!(is_fullscreen_window_candidate(
-        "UnrealWindow",
-        "game.exe",
-        0x9600_0000, // WS_POPUP | WS_VISIBLE (no WS_CAPTION)
-        0,
-        mon,
-        mon,
-    ));
-    // Window with WS_EX_TOOLWINDOW -> rejected
-    assert!(!is_fullscreen_window_candidate(
-        "Overlay",
-        "app.exe",
-        0x9600_0000,
-        WS_EX_TOOLWINDOW.0,
-        mon,
-        mon,
-    ));
-    // Window retaining WS_CAPTION -> rejected
-    assert!(!is_fullscreen_window_candidate(
-        "Chrome_WidgetWin_1",
-        "chrome.exe",
-        0x16CF_0000 | WS_CAPTION.0,
-        0,
-        mon,
-        mon,
-    ));
-    // Snipping Tool / PixPin / ScreenClippingHost -> rejected
-    assert!(!is_fullscreen_window_candidate(
-        "Windows.UI.Core.CoreWindow",
-        "ScreenClippingHost.exe",
-        0x9600_0000,
-        0,
-        mon,
-        mon,
-    ));
-    assert!(!is_fullscreen_window_candidate(
-        "Qt6Widget",
-        "PixPin.exe",
-        0x9600_0000,
-        0,
-        mon,
-        mon,
-    ));
-}
-
-
-#[test]
-fn evaluate_fullscreen_monitor_ids_isolates_monitors_and_rejects_shell_and_maximized() {
-    let mon1 = (0, 0, 2560, 1440);
-    let mon2 = (2560, 0, 4480, 1080);
-
-    let windows = vec![
-        // Primary monitor: ordinary maximized browser (has WS_CAPTION) -> NOT fullscreen.
-        FullscreenMonitorWindow {
-            hwnd: 1,
-            monitor_id: 0x100,
-            class_name: "Chrome_WidgetWin_1",
-            exe_name: "chrome.exe",
-            style: 0x16CF_0000 | WS_CAPTION.0,
-            ex_style: 0,
-            window_rect: mon1,
-            monitor_rect: mon1,
-            is_own_process: false,
-        },
-        // Primary monitor: shell desktop wallpaper covering full monitor -> excluded.
-        FullscreenMonitorWindow {
-            hwnd: 2,
-            monitor_id: 0x100,
-            class_name: "WorkerW",
-            exe_name: "explorer.exe",
-            style: 0x9600_0000,
-            ex_style: 0,
-            window_rect: mon1,
-            monitor_rect: mon1,
-            is_own_process: false,
-        },
-        // Primary monitor: own-process fullscreen overlay -> excluded.
-        FullscreenMonitorWindow {
-            hwnd: 3,
-            monitor_id: 0x100,
-            class_name: "RuneShellOverlay",
-            exe_name: "shell-app.exe",
-            style: 0x9600_0000,
-            ex_style: 0,
-            window_rect: mon1,
-            monitor_rect: mon1,
-            is_own_process: true,
-        },
-        // Secondary monitor: true borderless fullscreen video player -> INCLUDED!
-        FullscreenMonitorWindow {
-            hwnd: 4,
-            monitor_id: 0x200,
-            class_name: "mpv",
-            exe_name: "mpv.exe",
-            style: 0x9600_0000,
-            ex_style: 0,
-            window_rect: mon2,
-            monitor_rect: mon2,
-            is_own_process: false,
-        },
-        // Secondary monitor: duplicate fullscreen window -> deduplicated.
-        FullscreenMonitorWindow {
-            hwnd: 5,
-            monitor_id: 0x200,
-            class_name: "UnrealWindow",
-            exe_name: "game.exe",
-            style: 0x9600_0000,
-            ex_style: 0,
-            window_rect: mon2,
-            monitor_rect: mon2,
-            is_own_process: false,
-        },
-    ];
-
-    assert_eq!(evaluate_fullscreen_monitor_ids(&windows, &[]), vec![0x200]);
-    // Ignoring both fullscreen HWNDs on monitor 2 yields empty set cleanly.
-    assert!(evaluate_fullscreen_monitor_ids(&windows, &[4, 5]).is_empty());
-
-    // Live call must not panic and must never misclassify own process.
-    let _ = fullscreen_monitor_ids();
-}
-
 #[test]
 fn detect_active_screenshot_overlay_handles_tools_and_exclusions() {
     use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
@@ -300,10 +173,12 @@ fn classify_window_ecology_tracks_focused_fullscreen_and_clears_on_desktop_or_ot
                  work_rect: (i32, i32, i32, i32)| MonitorWindowProbe {
         hwnd,
         monitor_id,
+        owner_root_hwnd: 0,
         is_visible: true,
         is_iconic: false,
         is_zoomed,
         is_foreground,
+        is_topmost: false,
         is_own_process: false,
         cloaked: 0,
         class_name: "UnrealWindow",
@@ -385,10 +260,12 @@ fn classify_window_ecology_tracks_occluded_monitors_for_fullscreen_and_zoomed_wi
                  work_rect: (i32, i32, i32, i32)| MonitorWindowProbe {
         hwnd,
         monitor_id,
+        owner_root_hwnd: 0,
         is_visible: true,
         is_iconic: false,
         is_zoomed,
         is_foreground,
+        is_topmost: false,
         is_own_process: false,
         cloaked: 0,
         class_name: "Chrome_WidgetWin_1",
@@ -446,3 +323,244 @@ fn classify_window_ecology_tracks_occluded_monitors_for_fullscreen_and_zoomed_wi
     assert!(!snap_desktop.occluded_monitors.contains(&0x200));
 }
 
+#[test]
+fn workarea_established_protects_chromium_f11_and_uwp_when_rcwork_top_zero() {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_MAXIMIZE, WS_THICKFRAME};
+
+    struct ResetEstablishedGuard;
+    impl Drop for ResetEstablishedGuard {
+        fn drop(&mut self) {
+            set_menubar_workarea_established(false);
+        }
+    }
+
+    let mon = (0, 0, 2560, 1440);
+    let reset_work = (0, 0, 2560, 1440); // Explorer reset rcWork.top back to 0
+    let uwp_raw = (-8, -8, 2568, 1448);
+    let style_captioned_thick = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZE.0;
+
+    // 1. Chromium F11 with IsZoomed + WS_CAPTION|WS_THICKFRAME while Explorer cleared rcWork.top=0:
+    //    menubar_workarea_established=true -> unconditionally TrueFullscreen!
+    assert!(is_true_fullscreen_window_on_monitor_with_policy(
+        false,
+        mon,
+        Some(mon),
+        mon,
+        reset_work,
+        42,
+        true,
+        style_captioned_thick,
+        true,
+    ));
+
+    // 2. UWP ApplicationFrameWindow with -8px raw outer bounds + IsZoomed + WS_CAPTION|WS_THICKFRAME
+    //    while rcWork.top=0: menubar_workarea_established=true -> unconditionally TrueFullscreen!
+    assert!(is_true_fullscreen_window_on_monitor_with_policy(
+        false,
+        mon,
+        Some(uwp_raw),
+        mon,
+        reset_work,
+        42,
+        true,
+        style_captioned_thick,
+        true,
+    ));
+
+    // 3. Global atomic integration: classify_window_ecology respects set_menubar_workarea_established(true).
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = ResetEstablishedGuard;
+    set_menubar_workarea_established(true);
+    assert!(is_menubar_workarea_established());
+
+    let uwp_f11 = MonitorWindowProbe {
+        hwnd: 0x7101,
+        monitor_id: 0x100,
+        owner_root_hwnd: 0,
+        is_visible: true,
+        is_iconic: false,
+        is_zoomed: true,
+        is_foreground: true,
+        is_topmost: false,
+        is_own_process: false,
+        cloaked: 0,
+        class_name: "ApplicationFrameWindow",
+        exe_name: "ApplicationFrameHost.exe",
+        style: style_captioned_thick,
+        ex_style: WS_EX_WINDOWEDGE.0,
+        raw_window_rect: Some(uwp_raw),
+        frame_rect: mon,
+        monitor_rect: mon,
+        work_rect: reset_work,
+        is_behind_desktop_or_wallpaper: false,
+    };
+    let snap = classify_window_ecology(&[uwp_f11], false, None, &[]);
+    assert_eq!(
+        snap.modes.get(&0x100),
+        Some(&MonitorWindowMode::BorderlessFullscreen)
+    );
+}
+
+#[test]
+fn unreserved_workarea_distinguishes_maximized_dwm_overhang_from_f11() {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_MAXIMIZE, WS_THICKFRAME};
+
+    let mon = (0, 0, 2560, 1440);
+    let unreserved_work = (0, 0, 2560, 1440);
+    let taskbar_work = (0, 0, 2560, 1392);
+    let style_captioned_thick = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZE.0;
+    let dwm_overhang_raw = (-8, -8, 2568, 1448);
+
+    // 1. User disabled reserve_menubar_workarea (`established=false`) and taskbar is hidden:
+    //    Normal maximized window with 4-edge DWM overhang is excluded (`false`).
+    assert!(!is_true_fullscreen_window_on_monitor_with_policy(
+        false,
+        mon,
+        Some(dwm_overhang_raw),
+        mon,
+        unreserved_work,
+        42,
+        true,
+        style_captioned_thick,
+        false,
+    ));
+
+    // 2. F11 fullscreen (`raw == mon`) with `WS_CAPTION | WS_THICKFRAME` and `IsZoomed == true`
+    //    under unreserved workarea MUST still be recognized as TrueFullscreen (`true`)!
+    assert!(is_true_fullscreen_window_on_monitor_with_policy(
+        false,
+        mon,
+        Some(mon),
+        mon,
+        unreserved_work,
+        42,
+        true,
+        style_captioned_thick,
+        false,
+    ));
+
+    // 3. When native taskbar reserves bottom (`work_bottom < mon.bottom - 1`), any window covering
+    //    full `mon` down to `mon.bottom` cannot be a normal maximized window -> `true`.
+    assert!(is_true_fullscreen_window_on_monitor_with_policy(
+        false,
+        mon,
+        Some(dwm_overhang_raw),
+        mon,
+        taskbar_work,
+        42,
+        true,
+        style_captioned_thick,
+        false,
+    ));
+
+    // 4. `is_transient_unreserved_maximized_window` has no `|| has_resizable_caption` loophole:
+    //    `raw == mon` with `WS_CAPTION | WS_THICKFRAME` returns `false`, only `raw.top <= mon.top - 4` returns `true`.
+    assert!(!is_transient_unreserved_maximized_window(
+        mon.1,
+        0,
+        42,
+        true,
+        Some(mon),
+        style_captioned_thick,
+    ));
+    assert!(is_transient_unreserved_maximized_window(
+        mon.1,
+        0,
+        42,
+        true,
+        Some(dwm_overhang_raw),
+        style_captioned_thick,
+    ));
+}
+
+#[test]
+fn z_order_owned_popups_and_small_unfocused_topmost_do_not_break_fullscreen() {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+
+    let mon = (0, 0, 2000, 1000); // area = 2,000,000; 30% = 600,000
+    let work = (0, 40, 2000, 1000);
+
+    let fullscreen_f = MonitorWindowProbe {
+        hwnd: 0xF001,
+        monitor_id: 0x100,
+        owner_root_hwnd: 0,
+        is_visible: true,
+        is_iconic: false,
+        is_zoomed: false,
+        is_foreground: false,
+        is_topmost: false,
+        is_own_process: false,
+        cloaked: 0,
+        class_name: "mpv",
+        exe_name: "mpv.exe",
+        style: WS_POPUP.0,
+        ex_style: 0,
+        raw_window_rect: Some(mon),
+        frame_rect: mon,
+        monitor_rect: mon,
+        work_rect: work,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    // 1. GW_OWNER owned control bar (even focused and above F in Z-order) keeps F fullscreen!
+    let owned_ctrl = MonitorWindowProbe {
+        hwnd: 0xA001,
+        owner_root_hwnd: fullscreen_f.hwnd,
+        is_foreground: true,
+        class_name: "mpv_ctrl",
+        frame_rect: (400, 820, 1600, 960),
+        raw_window_rect: Some((400, 820, 1600, 960)),
+        ..fullscreen_f.clone()
+    };
+    let snap_owned = classify_monitor_window_modes(&[owned_ctrl, fullscreen_f.clone()], false, None, &[]);
+    assert_eq!(snap_owned.get(&0x100), Some(&MonitorWindowMode::BorderlessFullscreen));
+
+    // 2. Small (<30%) unfocused WS_EX_TOPMOST patch (e.g. 590,000 px^2 < 600,000 px^2) keeps F fullscreen!
+    let mini_topmost = MonitorWindowProbe {
+        hwnd: 0xB001,
+        owner_root_hwnd: 0,
+        is_foreground: false,
+        is_topmost: true,
+        class_name: "PiPWindow",
+        exe_name: "pip.exe",
+        ex_style: WS_EX_TOPMOST.0,
+        frame_rect: (100, 100, 1100, 690), // 1000 * 590 = 590,000 (29.5%)
+        raw_window_rect: Some((100, 100, 1100, 690)),
+        ..fullscreen_f.clone()
+    };
+    let snap_mini = classify_monitor_window_modes(&[mini_topmost, fullscreen_f.clone()], false, None, &[]);
+    assert_eq!(snap_mini.get(&0x100), Some(&MonitorWindowMode::BorderlessFullscreen));
+
+    // 3. Exactly 30% unfocused topmost patch OR focused topmost OR independent normal app -> exits fullscreen!
+    let large_topmost = MonitorWindowProbe {
+        hwnd: 0xB002,
+        owner_root_hwnd: 0,
+        is_foreground: false,
+        is_topmost: true,
+        class_name: "TopmostPanel",
+        exe_name: "panel.exe",
+        ex_style: WS_EX_TOPMOST.0,
+        frame_rect: (100, 100, 1100, 700), // 1000 * 600 = 600,000 (30.0%)
+        raw_window_rect: Some((100, 100, 1100, 700)),
+        ..fullscreen_f.clone()
+    };
+    let snap_large_top = classify_monitor_window_modes(&[large_topmost, fullscreen_f.clone()], false, None, &[]);
+    assert_eq!(snap_large_top.get(&0x100), Some(&MonitorWindowMode::NormalFloating));
+
+    let independent_fg = MonitorWindowProbe {
+        hwnd: 0xC001,
+        owner_root_hwnd: 0,
+        is_foreground: true,
+        is_topmost: false,
+        class_name: "CabinetWClass",
+        exe_name: "explorer.exe",
+        style: WS_CAPTION.0,
+        frame_rect: (200, 100, 1200, 700),
+        raw_window_rect: Some((200, 100, 1200, 700)),
+        ..fullscreen_f.clone()
+    };
+    let snap_indep = classify_monitor_window_modes(&[independent_fg, fullscreen_f], false, None, &[]);
+    assert_eq!(snap_indep.get(&0x100), Some(&MonitorWindowMode::NormalFloating));
+}

@@ -16,6 +16,159 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::{Result, ShellWin32Error};
 
+use super::super::fullscreen::rect_covers_monitor;
+use super::resize::ScreenRectPx;
+
+// ---------------------------------------------------------------------------
+// Pure Smart Dodge Spec Predicates (Unit-Test & Policy Reference)
+// ---------------------------------------------------------------------------
+
+/// Primary-monitor geometry inputs for side-effect-free Smart Dodge detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockDodgeContext {
+    /// Physical primary monitor bounds (`MONITORINFO::rcMonitor`).
+    pub monitor_rc: ScreenRectPx,
+    /// Physical top MenuBar height in pixels (`(MENUBAR_HEIGHT_DIP * scale).round()`).
+    pub menubar_height_phys: i32,
+    /// Physical screen horizontal span `(left_px, right_px)` of the Dock's resting pill.
+    pub dock_resting_x_range: (i32, i32),
+    /// Physical safe-zone height above `monitor_rc.bottom` occupied by the resting Dock.
+    pub dock_resting_bar_height_phys: i32,
+}
+
+/// Read-only snapshot of a visible, non-minimized, non-cloaked top-level external app window
+/// ordered in Z-order from topmost to bottommost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DodgeWindowCandidate {
+    pub hwnd: isize,
+    pub is_foreground: bool,
+    pub is_zoomed: bool,
+    pub is_on_primary_monitor: bool,
+    pub frame_rect: ScreenRectPx,
+}
+
+/// Returns `true` when `rect` spans the primary monitor's work-area height below the top MenuBar
+/// (`rect.bottom >= monitor_rc.bottom - 2` AND `rect.top <= monitor_rc.top + menubar_height_phys + 2`)
+/// and horizontally overlaps `monitor_rc`.
+#[inline]
+pub const fn rect_spans_workarea_height(
+    rect: ScreenRectPx,
+    monitor_rc: ScreenRectPx,
+    menubar_height_phys: i32,
+) -> bool {
+    if rect.is_empty() || monitor_rc.is_empty() {
+        return false;
+    }
+    let horiz_on_monitor = rect.right > monitor_rc.left && rect.left < monitor_rc.right;
+    let spans_vertical = rect.bottom >= monitor_rc.bottom - 2
+        && rect.top <= monitor_rc.top + menubar_height_phys + 2;
+    horiz_on_monitor && spans_vertical
+}
+
+/// Returns `true` when `fg_rect` intersects the Dock's resting pill horizontally AND vertically
+/// encroaches into the Dock's resting safe zone.
+#[inline]
+pub const fn rect_overlaps_dock_resting_zone(
+    fg_rect: ScreenRectPx,
+    ctx: &DockDodgeContext,
+) -> bool {
+    if fg_rect.is_empty() || ctx.monitor_rc.is_empty() {
+        return false;
+    }
+    let (dock_left, dock_right) = ctx.dock_resting_x_range;
+    if dock_right <= dock_left {
+        return false;
+    }
+    let safe_height = if ctx.dock_resting_bar_height_phys > 0 {
+        ctx.dock_resting_bar_height_phys
+    } else {
+        0
+    };
+    let dock_safe_top = ctx.monitor_rc.bottom - safe_height;
+    let horiz_intersects = fg_rect.right > dock_left && fg_rect.left < dock_right;
+    let vert_encroaches = fg_rect.bottom > dock_safe_top && fg_rect.top < ctx.monitor_rc.bottom;
+    horiz_intersects && vert_encroaches
+}
+
+/// Pure, side-effect-free Smart Dodge decision evaluated over filtered Z-ordered external windows.
+pub fn evaluate_should_dodge_windows(
+    ctx: &DockDodgeContext,
+    candidates: &[DodgeWindowCandidate],
+) -> bool {
+    if ctx.monitor_rc.is_empty() || candidates.is_empty() {
+        return false;
+    }
+    let fg_primary = candidates
+        .iter()
+        .find(|c| c.is_foreground && c.is_on_primary_monitor && !c.frame_rect.is_empty());
+    let topmost_primary = candidates
+        .iter()
+        .find(|c| c.is_on_primary_monitor && !c.frame_rect.is_empty());
+
+    for cand in [fg_primary, topmost_primary].into_iter().flatten() {
+        if cand.is_zoomed
+            || rect_spans_workarea_height(
+                cand.frame_rect,
+                ctx.monitor_rc,
+                ctx.menubar_height_phys,
+            )
+        {
+            return true;
+        }
+    }
+    candidates
+        .iter()
+        .find(|c| c.is_foreground && !c.frame_rect.is_empty())
+        .is_some_and(|fg| rect_overlaps_dock_resting_zone(fg.frame_rect, ctx))
+}
+
+/// Pure Dock dodge predicate that ONLY dodges true fullscreen windows (`rect_covers_monitor`)
+/// or maximized windows (`is_zoomed` / `rect_spans_workarea_height` when `dodge_maximized == true`).
+pub fn evaluate_should_dodge_maximized_windows(
+    ctx: &DockDodgeContext,
+    candidates: &[DodgeWindowCandidate],
+    dodge_maximized: bool,
+) -> bool {
+    if ctx.monitor_rc.is_empty() || candidates.is_empty() {
+        return false;
+    }
+    let mon = (
+        ctx.monitor_rc.left,
+        ctx.monitor_rc.top,
+        ctx.monitor_rc.right,
+        ctx.monitor_rc.bottom,
+    );
+    let fg_primary = candidates
+        .iter()
+        .find(|c| c.is_foreground && c.is_on_primary_monitor && !c.frame_rect.is_empty());
+    let topmost_primary = candidates
+        .iter()
+        .find(|c| c.is_on_primary_monitor && !c.frame_rect.is_empty());
+
+    for cand in [fg_primary, topmost_primary].into_iter().flatten() {
+        let win = (
+            cand.frame_rect.left,
+            cand.frame_rect.top,
+            cand.frame_rect.right,
+            cand.frame_rect.bottom,
+        );
+        if rect_covers_monitor(win, mon) {
+            return true;
+        }
+        if dodge_maximized
+            && (cand.is_zoomed
+                || rect_spans_workarea_height(
+                    cand.frame_rect,
+                    ctx.monitor_rc,
+                    ctx.menubar_height_phys,
+                ))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // Usable Desktop Geometry (Fill / Tile / Center) & Resize Animator
 // ---------------------------------------------------------------------------

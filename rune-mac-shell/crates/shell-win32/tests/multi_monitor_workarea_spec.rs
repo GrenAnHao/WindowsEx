@@ -408,10 +408,12 @@ fn true_fullscreen_geometry_predicate_and_one_shot_workarea_invariants() {
     let transient_explorer = MonitorWindowProbe {
         hwnd: 0x8001,
         monitor_id: HMON_LEFT,
+        owner_root_hwnd: 0,
         is_visible: true,
         is_iconic: false,
         is_zoomed: true,
         is_foreground: true,
+        is_topmost: false,
         is_own_process: false,
         cloaked: 0,
         class_name: "CabinetWClass",
@@ -446,10 +448,12 @@ fn true_fullscreen_geometry_predicate_and_one_shot_workarea_invariants() {
     let f11_from_maximized = MonitorWindowProbe {
         hwnd: 0x8004,
         monitor_id: HMON_LEFT,
+        owner_root_hwnd: 0,
         is_visible: true,
         is_iconic: false,
         is_zoomed: true,
         is_foreground: true,
+        is_topmost: false,
         is_own_process: false,
         cloaked: 0,
         class_name: "Chrome_WidgetWin_1",
@@ -471,10 +475,12 @@ fn true_fullscreen_geometry_predicate_and_one_shot_workarea_invariants() {
     let normal_max_reserved = MonitorWindowProbe {
         hwnd: 0x8005,
         monitor_id: HMON_LEFT,
+        owner_root_hwnd: 0,
         is_visible: true,
         is_iconic: false,
         is_zoomed: true,
         is_foreground: true,
+        is_topmost: false,
         is_own_process: false,
         cloaked: 0,
         class_name: "CabinetWClass",
@@ -620,10 +626,20 @@ fn startup_one_shot_aligns_preexisting_maximized_and_top_overlapping_floating_wi
         }
     );
 
-    // 2. Pre-existing maximized WinUI 3 / UWP / custom-titlebar window on stacked Bottom Secondary
-    //    (`raw.top == 1440` with NO `-8px` border overhang, `WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE`,
-    //    `pre_setup_work_top == 1440`) is NOT misclassified as TrueFullscreen and aligns to `1468`.
+    // 2. Pre-existing maximized window with 8px DWM border overhang (`raw.top == 1432 <= 1440 - 4`)
+    //    on stacked Bottom Secondary (`pre_setup_work_top == 1440`) is NOT misclassified as
+    //    TrueFullscreen and aligns to `1468`, whereas an `F11` window (`raw == mon`) stays protected.
     assert!(!is_preexisting_zoomed_true_fullscreen_after_workarea_setup(
+        false,
+        (0, 1440, 1920, 2520),
+        Some((-8, 1432, 1928, 2528)),
+        (0, 1440, 1920, 2520),
+        1440,
+        28,
+        true,
+        WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZE.0,
+    ));
+    assert!(is_preexisting_zoomed_true_fullscreen_after_workarea_setup(
         false,
         (0, 1440, 1920, 2520),
         Some((0, 1440, 1920, 2520)),

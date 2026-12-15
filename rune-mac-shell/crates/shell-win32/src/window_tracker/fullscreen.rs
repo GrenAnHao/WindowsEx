@@ -21,9 +21,10 @@ pub use monitor_modes::{
     classify_window_ecology, query_monitor_window_modes, query_window_ecology,
 };
 pub use predicates::{
-    is_bottom_aero_snap_rect, is_fullscreen_window_candidate, is_known_screenshot_tool_exe,
+    is_bottom_aero_snap_rect, is_known_screenshot_tool_exe, is_menubar_workarea_established,
     is_screenshot_or_overlay_exe, is_transient_unreserved_maximized_window,
-    is_true_fullscreen_window_on_monitor, rect_covers_monitor, rect_covers_monitor_with_tolerance,
+    is_true_fullscreen_window_on_monitor, is_true_fullscreen_window_on_monitor_with_policy,
+    rect_covers_monitor, rect_covers_monitor_with_tolerance, set_menubar_workarea_established,
 };
 pub use screenshot_overlay::{
     ScreenshotOverlayProbe, ScreenshotOverlayState, detect_active_screenshot_overlay,

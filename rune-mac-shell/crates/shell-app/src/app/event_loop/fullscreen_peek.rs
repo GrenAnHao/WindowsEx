@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use shell_compositor::ensure_menubar_overlay_topmost_interactive;
 use shell_win32::{
@@ -40,11 +40,49 @@ fn wake_secondary_menubar(
     sec_rt.app_handle.wake();
 }
 
+const SELF_HEAL_COOLDOWN_MS: u64 = 250;
+
+type NonFsHealTimers = (Option<u64>, Option<u64>);
+type SecondaryHealMap = BTreeMap<isize, NonFsHealTimers>;
+
+static SECONDARY_NON_FS_SHOW_HEAL: OnceLock<Mutex<SecondaryHealMap>> = OnceLock::new();
+
+#[allow(clippy::too_many_arguments)]
+fn should_trigger_non_fs_show_self_heal(
+    now_ms: u64,
+    is_fullscreen: bool,
+    is_transitioning: bool,
+    has_delayed_show: bool,
+    mb_hwnd: isize,
+    hwnd_visible: bool,
+    invisible_since_ms: &mut Option<u64>,
+    last_heal_ms: &mut Option<u64>,
+) -> bool {
+    if is_fullscreen || is_transitioning || has_delayed_show || mb_hwnd == 0 || hwnd_visible {
+        *invisible_since_ms = None;
+        if !is_fullscreen && hwnd_visible {
+            *last_heal_ms = None;
+        }
+        return false;
+    }
+    let since = *invisible_since_ms.get_or_insert(now_ms);
+    if now_ms.saturating_sub(since) >= SELF_HEAL_COOLDOWN_MS
+        && last_heal_ms.is_none_or(|t| now_ms.saturating_sub(t) >= SELF_HEAL_COOLDOWN_MS)
+    {
+        *last_heal_ms = Some(now_ms);
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) struct PrimaryMenubarFsState {
     pub(super) machine: FullscreenTransitionMachine,
     pub(super) peek: FullscreenOverlayPeek,
     pub(super) peeking: bool,
     pub(super) last_hide_self_heal_ms: Option<u64>,
+    pub(super) non_fs_invisible_since_ms: Option<u64>,
+    pub(super) last_show_self_heal_ms: Option<u64>,
 }
 
 impl PrimaryMenubarFsState {
@@ -54,6 +92,8 @@ impl PrimaryMenubarFsState {
             peek: FullscreenOverlayPeek::new(),
             peeking: false,
             last_hide_self_heal_ms: None,
+            non_fs_invisible_since_ms: None,
+            last_show_self_heal_ms: None,
         }
     }
 }
@@ -69,6 +109,37 @@ pub(super) struct PrimaryMenubarFsCtx<'a> {
     pub(super) runtime: &'a Arc<ShellRuntime>,
     pub(super) menubar_compositor: &'a Arc<Mutex<MenuBarCompositorState>>,
     pub(super) popovers: &'a Arc<Mutex<PopoverController>>,
+}
+
+fn heal_primary_non_fs_visibility(
+    state: &mut PrimaryMenubarFsState,
+    ctx: &PrimaryMenubarFsCtx<'_>,
+) {
+    let mb_hwnd = ctx.runtime.menubar_hwnd();
+    if !should_trigger_non_fs_show_self_heal(
+        ctx.now_ms,
+        ctx.cached_primary_fs,
+        state.machine.is_transitioning(),
+        state.machine.has_delayed_show(),
+        mb_hwnd,
+        is_hwnd_visible(mb_hwnd),
+        &mut state.non_fs_invisible_since_ms,
+        &mut state.last_show_self_heal_ms,
+    ) {
+        return;
+    }
+    state.peeking = false;
+    state.peek.reset();
+    state.machine.set_os_hidden(false);
+    let menu_comp_ui = Arc::clone(ctx.menubar_compositor);
+    ctx.runtime.menubar_handle.update(move |mb_state, _| {
+        mb_state.set_fullscreen_hidden(false);
+        if let Ok(mut comp) = menu_comp_ui.lock() {
+            comp.begin_fullscreen_show();
+            comp.finish_fullscreen_show();
+        }
+    });
+    ctx.runtime.wake_menubar_surface();
 }
 
 pub(super) fn tick_primary_menubar_fullscreen(
@@ -94,7 +165,7 @@ pub(super) fn tick_primary_menubar_fullscreen(
             if is_hwnd_visible(mb_hwnd)
                 && state
                     .last_hide_self_heal_ms
-                    .is_none_or(|t| ctx.now_ms.saturating_sub(t) >= 250)
+                    .is_none_or(|t| ctx.now_ms.saturating_sub(t) >= SELF_HEAL_COOLDOWN_MS)
             {
                 state.last_hide_self_heal_ms = Some(ctx.now_ms);
                 state.machine.set_os_hidden(true);
@@ -108,6 +179,10 @@ pub(super) fn tick_primary_menubar_fullscreen(
                 ctx.runtime.wake_menubar_surface();
             }
         }
+        state.non_fs_invisible_since_ms = None;
+        state.last_show_self_heal_ms = None;
+    } else {
+        heal_primary_non_fs_visibility(state, &ctx);
     }
 }
 
@@ -120,6 +195,8 @@ fn handle_primary_menubar_fs_event(
         FullscreenTransitionEvent::BeginHide => {
             state.peeking = false;
             state.peek.reset();
+            state.non_fs_invisible_since_ms = None;
+            state.last_show_self_heal_ms = None;
             let pop_fs = Arc::clone(ctx.popovers);
             let rt_fs = Arc::clone(ctx.runtime);
             ctx.runtime.popover_handle.update(move |pop_state, _| {
@@ -153,6 +230,8 @@ fn handle_primary_menubar_fs_event(
             state.peek.reset();
             state.peeking = false;
             state.last_hide_self_heal_ms = None;
+            state.non_fs_invisible_since_ms = None;
+            state.last_show_self_heal_ms = None;
             let menu_comp_ui = Arc::clone(ctx.menubar_compositor);
             ctx.runtime.menubar_handle.update(move |mb_state, _| {
                 let _stage = enter_ui_stage(UiStage::WindowLifecycle);
@@ -165,6 +244,8 @@ fn handle_primary_menubar_fs_event(
         }
         FullscreenTransitionEvent::FinishShow => {
             state.last_hide_self_heal_ms = None;
+            state.non_fs_invisible_since_ms = None;
+            state.last_show_self_heal_ms = None;
             let menu_comp_ui = Arc::clone(ctx.menubar_compositor);
             ctx.runtime.menubar_handle.update(move |_state, _| {
                 let _stage = enter_ui_stage(UiStage::WindowLifecycle);
@@ -281,6 +362,56 @@ pub(super) struct SecondaryMenubarsFsCtx<'a> {
     pub(super) secondary_menubar_host: &'a Arc<Mutex<SecondaryMenuBarHost>>,
 }
 
+fn heal_secondary_non_fs_visibility(
+    sec_rt: &Arc<SecondaryMenuBarRuntime>,
+    sec_comp: &Arc<Mutex<MenuBarCompositorState>>,
+    ctx: &SecondaryMenubarsFsCtx<'_>,
+    sec_fs: bool,
+    sec_has_delayed_show: bool,
+) {
+    let transitioning = sec_rt
+        .fs_machine
+        .lock()
+        .map(|m| m.is_transitioning())
+        .unwrap_or(false);
+    let sec_hwnd = sec_rt.menubar_hwnd.load(Ordering::Acquire);
+    let visible = is_hwnd_visible(sec_hwnd);
+    let should_heal = SECONDARY_NON_FS_SHOW_HEAL
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .map(|mut map| {
+            let entry = map.entry(sec_rt.hmonitor).or_insert((None, None));
+            should_trigger_non_fs_show_self_heal(
+                ctx.now_ms,
+                sec_fs,
+                transitioning,
+                sec_has_delayed_show,
+                sec_hwnd,
+                visible,
+                &mut entry.0,
+                &mut entry.1,
+            )
+        })
+        .unwrap_or(false);
+    if !should_heal {
+        return;
+    }
+    sec_rt.fullscreen_active.store(false, Ordering::Release);
+    sec_rt.fullscreen_peeking.store(false, Ordering::Release);
+    if let Ok(mut fsm) = sec_rt.fs_machine.lock() {
+        fsm.set_os_hidden(false);
+    }
+    let comp_ui = Arc::clone(sec_comp);
+    sec_rt.app_handle.update(move |state, _| {
+        state.set_fullscreen_hidden(false);
+        if let Ok(mut c) = comp_ui.lock() {
+            c.begin_fullscreen_show();
+            c.finish_fullscreen_show();
+        }
+    });
+    wake_secondary_menubar(sec_rt, sec_comp);
+}
+
 pub(super) fn tick_secondary_menubars_fullscreen(ctx: SecondaryMenubarsFsCtx<'_>) -> bool {
     let mut any_active_motion = false;
     let sec_menubars = ctx
@@ -341,7 +472,7 @@ pub(super) fn tick_secondary_menubars_fullscreen(ctx: SecondaryMenubarsFsCtx<'_>
                     let sec_hwnd = sec_rt.menubar_hwnd.load(Ordering::Acquire);
                     let prev = sec_rt.last_hide_self_heal_ms.load(Ordering::Acquire);
                     if is_hwnd_visible(sec_hwnd)
-                        && (prev == 0 || ctx.now_ms.saturating_sub(prev) >= 250)
+                        && (prev == 0 || ctx.now_ms.saturating_sub(prev) >= SELF_HEAL_COOLDOWN_MS)
                     {
                         sec_rt
                             .last_hide_self_heal_ms
@@ -360,6 +491,14 @@ pub(super) fn tick_secondary_menubars_fullscreen(ctx: SecondaryMenubarsFsCtx<'_>
                     }
                 }
             }
+            if let Ok(mut tracker) = SECONDARY_NON_FS_SHOW_HEAL
+                .get_or_init(|| Mutex::new(BTreeMap::new()))
+                .lock()
+            {
+                tracker.remove(&sec_rt.hmonitor);
+            }
+        } else {
+            heal_secondary_non_fs_visibility(sec_rt, sec_comp, &ctx, sec_fs, sec_has_delayed_show);
         }
     }
     any_active_motion
@@ -544,4 +683,51 @@ fn tick_secondary_menubar_fs_peek(
         wake_secondary_menubar(sec_rt, sec_comp);
     }
     sec_rt.fullscreen_peeking.load(Ordering::Acquire) || at_top_2dip
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_trigger_non_fs_show_self_heal;
+
+    #[test]
+    fn non_fs_steady_state_show_self_heal_triggers_after_250ms_and_resets_when_visible() {
+        let mut since = None;
+        let mut last = None;
+
+        // While fullscreen or transitioning, never triggers and clears tracking.
+        assert!(!should_trigger_non_fs_show_self_heal(
+            100, true, false, false, 0x1234, false, &mut since, &mut last
+        ));
+        assert!(!should_trigger_non_fs_show_self_heal(
+            200, false, true, false, 0x1234, false, &mut since, &mut last
+        ));
+        assert_eq!(since, None);
+
+        // Non-fullscreen steady state with invisible HWND: starts timer at t=1000.
+        assert!(!should_trigger_non_fs_show_self_heal(
+            1000, false, false, false, 0x1234, false, &mut since, &mut last
+        ));
+        assert_eq!(since, Some(1000));
+        assert!(!should_trigger_non_fs_show_self_heal(
+            1249, false, false, false, 0x1234, false, &mut since, &mut last
+        ));
+        // Triggers at >= 250ms sustained invisibility.
+        assert!(should_trigger_non_fs_show_self_heal(
+            1250, false, false, false, 0x1234, false, &mut since, &mut last
+        ));
+        // Cooldown suppresses duplicate heals within 250ms.
+        assert!(!should_trigger_non_fs_show_self_heal(
+            1400, false, false, false, 0x1234, false, &mut since, &mut last
+        ));
+        // Retries if still stuck invisible after another 250ms.
+        assert!(should_trigger_non_fs_show_self_heal(
+            1500, false, false, false, 0x1234, false, &mut since, &mut last
+        ));
+        // Becoming visible resets both timers.
+        assert!(!should_trigger_non_fs_show_self_heal(
+            1600, false, false, false, 0x1234, true, &mut since, &mut last
+        ));
+        assert_eq!(since, None);
+        assert_eq!(last, None);
+    }
 }

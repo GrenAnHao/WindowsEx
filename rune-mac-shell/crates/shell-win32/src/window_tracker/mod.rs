@@ -60,13 +60,14 @@ pub use fullscreen::{
     classify_monitor_window_modes, classify_window_ecology, detect_active_screenshot_overlay,
     evaluate_fullscreen_monitor_ids, evaluate_immersive_hide, fullscreen_monitor_ids,
     fullscreen_monitor_ids_ignoring, is_bottom_aero_snap_rect, is_clip_rect_confined_to_window,
-    is_foreground_maximized_on_primary, is_fullscreen_window_candidate,
-    is_known_screenshot_tool_exe, is_monitor_fullscreen, is_native_popup_menu_open,
+    is_foreground_maximized_on_primary, is_known_screenshot_tool_exe,
+    is_menubar_workarea_established, is_monitor_fullscreen, is_native_popup_menu_open,
     is_primary_monitor_fullscreen, is_screenshot_or_overlay_exe, is_screenshot_overlay_class,
     is_screenshot_overlay_hwnd_still_active, is_transient_unreserved_maximized_window,
-    is_true_fullscreen_window_on_monitor, probe_foreground_window_mode, query_active_focus_monitor,
-    query_active_screenshot_overlay, query_immersive_hide_snapshot, query_monitor_window_modes,
-    query_window_ecology, rect_covers_monitor, rect_covers_monitor_with_tolerance,
+    is_true_fullscreen_window_on_monitor, is_true_fullscreen_window_on_monitor_with_policy,
+    probe_foreground_window_mode, query_active_focus_monitor, query_active_screenshot_overlay,
+    query_immersive_hide_snapshot, query_monitor_window_modes, query_window_ecology,
+    rect_covers_monitor, rect_covers_monitor_with_tolerance, set_menubar_workarea_established,
 };
 pub(crate) use fullscreen::is_wallpaper_engine_or_lively_exe;
 
@@ -77,11 +78,9 @@ pub use geometry::{
     compute_usable_desktop_window_rect, compute_window_resize_duration_ms,
     compute_window_resize_duration_ms_from_rects, evaluate_should_dodge_maximized_windows,
     evaluate_should_dodge_windows, get_cursor_pos_px, interpolate_window_rect,
-    is_bottom_dock_obstructed, query_primary_usable_desktop_rect,
-    query_should_dodge_maximized_windows, query_should_dodge_windows,
-    query_usable_desktop_rect_for_hwnd, query_usable_desktop_rect_for_hwnd_on_active_dock,
-    rect_overlaps_dock_resting_zone, rect_spans_workarea_height, usable_desktop_rect,
-    usable_desktop_rect_for_monitor,
+    query_primary_usable_desktop_rect, query_usable_desktop_rect_for_hwnd,
+    query_usable_desktop_rect_for_hwnd_on_active_dock, rect_overlaps_dock_resting_zone,
+    rect_spans_workarea_height, usable_desktop_rect, usable_desktop_rect_for_monitor,
 };
 
 pub use registry::{

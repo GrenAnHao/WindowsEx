@@ -963,10 +963,7 @@ mod tests {
     use crate::dock_store::extract_recycle_bin_icon;
     use crate::icons::{DOCK_ICON_SIZE, extract_icon_from_hwnd, extract_icon_from_path};
     use crate::tray::enumerate_toolbar_tray_icons;
-    use crate::window_tracker::{
-        DockDodgeContext, ScreenRectPx, enumerate_taskbar_windows, get_foreground_info,
-        query_should_dodge_windows,
-    };
+    use crate::window_tracker::{enumerate_taskbar_windows, get_foreground_info};
 
     #[test]
     fn gdi_handles_zero_leak_across_200_refresh_decode_and_enum_cycles() {
@@ -1021,13 +1018,6 @@ mod tests {
         }
         let test_hwnd_raw = test_hwnd.0 as isize;
 
-        let dodge_ctx = DockDodgeContext {
-            monitor_rc: ScreenRectPx::new(0, 0, 1920, 1080),
-            menubar_height_phys: 28,
-            dock_resting_x_range: (600, 1320),
-            dock_resting_bar_height_phys: 70,
-        };
-
         let run_one_cycle = || {
             let _tray = enumerate_toolbar_tray_icons();
             let _app_ic = extract_icon_from_path(notepad, DOCK_ICON_SIZE).expect("notepad icon");
@@ -1036,7 +1026,6 @@ mod tests {
             let _rb_full = extract_recycle_bin_icon(false);
             let _wins = enumerate_taskbar_windows();
             let _fg = get_foreground_info();
-            let _dodge = query_should_dodge_windows(&dodge_ctx, &[test_hwnd_raw]);
             let _ = HICON::default();
         };
 
