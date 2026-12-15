@@ -8,11 +8,17 @@ pub use enforce::{
     is_spi_action_allowed_for_hwnd_broadcast, refresh_maximized_windows,
     refresh_maximized_windows_on_monitor, trim_process_working_set,
 };
+pub(crate) use enforce::{
+    send_workarea_setting_change_and_placement,
+};
 #[cfg(test)]
 pub(super) use enforce::SETTING_CHANGE_BROADCAST_TIMEOUT_MS;
 pub use geometry::{
     capture_original_workarea_once, query_all_monitor_workareas, query_monitor_workarea,
     query_primary_workarea, sanitize_captured_monitor_workarea,
+};
+pub(crate) use geometry::{
+    query_monitor_info, read_window_raw_and_ext_rects, rect_tuple, set_kernel_workarea_silent,
 };
 pub use registry::{
     is_workarea_update_in_progress, register_appbar_hwnd, register_extra_emergency_restore_hook,

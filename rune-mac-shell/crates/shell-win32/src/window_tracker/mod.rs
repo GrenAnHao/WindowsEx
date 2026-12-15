@@ -36,7 +36,7 @@ pub use enumerate::{
 };
 pub(crate) use enumerate::{
     has_window_title_nonblocking, normalize_app_id, query_process_exe_and_aumid,
-    query_window_aumid,
+    query_window_aumid, read_window_class,
 };
 #[allow(unused_imports)]
 pub(crate) use enumerate::read_window_title_nonblocking;
@@ -69,7 +69,7 @@ pub use fullscreen::{
     query_monitor_window_modes, query_window_ecology, rect_covers_monitor,
     rect_covers_monitor_with_tolerance, set_menubar_workarea_established,
 };
-pub(crate) use fullscreen::is_wallpaper_engine_or_lively_exe;
+pub(crate) use fullscreen::{is_wallpaper_engine_or_lively_exe, query_visible_external_pid};
 
 pub use geometry::{
     DEFAULT_WINDOW_RESIZE_MAX_MS, DEFAULT_WINDOW_RESIZE_MIN_MS, DesktopWindowPlacement,

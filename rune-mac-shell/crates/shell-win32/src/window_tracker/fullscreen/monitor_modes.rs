@@ -81,8 +81,13 @@ fn is_non_blocking_noactivate(w: &MonitorWindowProbe<'_>) -> bool {
 }
 
 #[inline]
-fn should_exempt_above_fullscreen(w: &MonitorWindowProbe<'_>, fs_hwnd: isize) -> bool {
+fn should_exempt_above_fullscreen(
+    w: &MonitorWindowProbe<'_>,
+    fs_hwnd: isize,
+    fs_owner_root: isize,
+) -> bool {
     (fs_hwnd != 0 && w.owner_root_hwnd == fs_hwnd)
+        || (fs_owner_root != 0 && w.owner_root_hwnd == fs_owner_root)
         || (!w.is_foreground && w.is_topmost && rect_area_i64(w.frame_rect).saturating_mul(100) < rect_area_i64(w.monitor_rect).saturating_mul(30))
 }
 
@@ -114,7 +119,8 @@ pub fn classify_window_ecology(
         if is_fs && seen_first_fs.insert(w.monitor_id) {
             let interrupted = windows[..idx].iter().any(|prev| {
                 prev.monitor_id == w.monitor_id && is_probe_eligible(prev, ignore_hwnds)
-                    && !is_non_blocking_noactivate(prev) && !should_exempt_above_fullscreen(prev, w.hwnd)
+                    && !is_non_blocking_noactivate(prev)
+                    && !should_exempt_above_fullscreen(prev, w.hwnd, w.owner_root_hwnd)
             });
             if !interrupted {
                 modes.insert(w.monitor_id, if is_d3d_fg { MonitorWindowMode::ExclusiveD3DFullscreen } else { MonitorWindowMode::BorderlessFullscreen });
@@ -156,7 +162,7 @@ pub fn classify_monitor_window_modes(
     classify_window_ecology(windows, exclusive_d3d_active, foreground_is_desktop_monitor, ignore_hwnds).modes
 }
 
-pub(super) fn query_visible_external_pid(hwnd: HWND, current_pid: u32) -> Option<u32> {
+pub(crate) fn query_visible_external_pid(hwnd: HWND, current_pid: u32) -> Option<u32> {
     if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() || read_dwm_cloaked(hwnd) != 0 {
         return None;
     }

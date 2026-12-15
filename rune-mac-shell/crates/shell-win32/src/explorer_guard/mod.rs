@@ -27,8 +27,8 @@ pub(crate) use tray_cloak::{
     cloak_tray_hwnd_transparent, is_native_tray_borrowed, with_native_tray_borrow,
 };
 pub(crate) use tray_guard::{
-    is_discoverable_explorer_tray_hwnd, is_own_process_hwnd, notify_tray_guard_display_change,
-    record_tracked_tray_hwnd, rehide_visible_taskbars, wait_for_native_taskbar_autohide_settled,
+    is_own_process_hwnd, notify_tray_guard_display_change, record_tracked_tray_hwnd,
+    rehide_visible_taskbars, wait_for_native_taskbar_autohide_settled,
 };
 pub use workarea::{
     DesktopRestoreReport, broadcast_setting_change_async, capture_original_workarea_once,
@@ -41,7 +41,8 @@ pub use workarea::{
 };
 pub(crate) use workarea::{
     WorkAreaReentrancyGuard, are_shell_taskbars_hidden, mark_workarea_modified,
-    register_hidden_hwnd, unregister_hidden_hwnd,
+    query_monitor_info, read_window_raw_and_ext_rects, rect_tuple, register_hidden_hwnd,
+    send_workarea_setting_change_and_placement, set_kernel_workarea_silent, unregister_hidden_hwnd,
 };
 
 #[cfg(test)]
@@ -54,9 +55,9 @@ use tray_cloak::{
 #[allow(unused_imports)]
 use tray_guard::{
     TRAY_GUARD_SKIP_OWN_PROCESS, TRAY_WIN_EVENT_PROMOTE_CALLS, TaskbarKeepHiddenGuard,
-    clear_tracked_tray_hwnds, enforce_tray_target_on_win_event, is_explorer_exe_path,
-    is_tracked_tray_hwnd, resolve_root_tray_target_hwnd, resolve_tray_target_hwnd,
-    tray_keep_hidden_win_event_proc, verify_tracked_taskbars_hidden_fast,
+    clear_tracked_tray_hwnds, enforce_tray_target_on_win_event, is_discoverable_explorer_tray_hwnd,
+    is_explorer_exe_path, is_tracked_tray_hwnd, resolve_root_tray_target_hwnd,
+    resolve_tray_target_hwnd, tray_keep_hidden_win_event_proc, verify_tracked_taskbars_hidden_fast,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

@@ -30,4 +30,6 @@ pub use screenshot_overlay::{
     query_active_screenshot_overlay,
 };
 #[allow(unused_imports)]
+pub(crate) use monitor_modes::query_visible_external_pid;
+#[allow(unused_imports)]
 pub(crate) use predicates::is_wallpaper_engine_or_lively_exe;

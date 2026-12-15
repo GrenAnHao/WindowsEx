@@ -985,32 +985,36 @@ fn uwp_application_frame_host_reprobe_identity_resolution_emits_shown_again() {
 
 #[test]
 fn synthetic_custom_titlebar_drag_freezes_within_80ms_and_rejects_slow_interval() {
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
 
     let _gui_serial = LIVE_TRACKER_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    struct HookTestReset(HWND);
+    struct HookTestReset(HWND, HWND);
     impl Drop for HookTestReset {
         fn drop(&mut self) {
             super::events::reset_hooks_state_for_test();
             unsafe {
-                if !self.0.0.is_null() {
-                    let _ = DestroyWindow(self.0);
+                for h in [self.0, self.1] {
+                    if !h.0.is_null() {
+                        let _ = DestroyWindow(h);
+                    }
                 }
             }
         }
     }
 
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
-    let hwnd = unsafe {
+    let make_dummy = |title, x, y| unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("STATIC"),
-            w!("shell-win32-synthetic-drag-test"),
+            title,
             WS_POPUP | WS_CAPTION,
-            100,
-            120,
+            x,
+            y,
             360,
             240,
             None,
@@ -1020,15 +1024,20 @@ fn synthetic_custom_titlebar_drag_freezes_within_80ms_and_rejects_slow_interval(
         )
         .expect("CreateWindowExW synthetic drag test window")
     };
-    let _reset = HookTestReset(hwnd);
+    let hwnd = make_dummy(w!("shell-win32-synthetic-drag-test"), 100, 120);
+    let other_hwnd = make_dummy(w!("shell-win32-synthetic-drag-other"), 500, 120);
+    let _reset = HookTestReset(hwnd, other_hwnd);
     let raw = hwnd.0 as isize;
     super::events::reset_hooks_state_for_test();
     super::events::set_synthetic_drag_test_overrides(true, Some(true));
 
-    // 1. Slow interval (> 80ms) must NOT trigger synthetic drag freeze.
+    // 1. Slow interval (> 80ms) must NOT trigger synthetic drag freeze even when window moves.
     assert!(!super::events::try_advance_synthetic_drag_streak_at(
         raw, hwnd, true, 100
     ));
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, 120, 130, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
     assert!(!super::events::try_advance_synthetic_drag_streak_at(
         raw,
         hwnd,
@@ -1037,8 +1046,7 @@ fn synthetic_custom_titlebar_drag_freezes_within_80ms_and_rejects_slow_interval(
     ));
     assert!(!is_effective_drag_active());
 
-    // 2. Live WinEvent sequence on foreground window: 2x LOCATIONCHANGE within 80ms while
-    //    LBUTTON is down activates SYNTHETIC_DRAG_ACTIVE cleanly and freezes further updates.
+    // 2. Stationary window emitting rapid 2x LOCATIONCHANGE while LBUTTON is down must NOT freeze!
     super::events::reset_hooks_state_for_test();
     super::events::set_synthetic_drag_test_overrides(true, Some(true));
     let _ = take_foreground_location_dirty();
@@ -1054,7 +1062,19 @@ fn synthetic_custom_titlebar_drag_freezes_within_80ms_and_rejects_slow_interval(
         windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0,
         windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
     );
+    dispatch_win_event_for_test(
+        EVENT_OBJECT_LOCATIONCHANGE,
+        raw,
+        windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0,
+        windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
+    );
     assert!(!is_effective_drag_active());
+
+    // 3. Live WinEvent sequence on foreground window with actual rect delta within 80ms while
+    //    LBUTTON is down activates SYNTHETIC_DRAG_ACTIVE cleanly and freezes further updates.
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, 160, 150, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
     dispatch_win_event_for_test(
         EVENT_OBJECT_LOCATIONCHANGE,
         raw,
@@ -1064,6 +1084,16 @@ fn synthetic_custom_titlebar_drag_freezes_within_80ms_and_rejects_slow_interval(
     assert!(is_effective_drag_active());
     assert!(super::events::is_synthetic_drag_active_for_test());
     assert!(!is_foreground_location_dirty());
+
+    // 4. Switching foreground away from dragging window clears SYNTHETIC_DRAG_ACTIVE and start size.
+    dispatch_win_event_for_test(
+        EVENT_SYSTEM_FOREGROUND,
+        other_hwnd.0 as isize,
+        windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0,
+        windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
+    );
+    assert!(!is_effective_drag_active());
+    assert_eq!(super::events::take_drag_start_size_changed(raw, 360, 240), None);
 }
 
 #[test]
@@ -1116,6 +1146,9 @@ fn dual_mode_drag_state_heals_on_left_button_release_and_tracks_pure_move_vs_res
     super::events::set_synthetic_drag_test_overrides(true, Some(true));
     dispatch_win_event_for_test(EVENT_SYSTEM_FOREGROUND, raw, obj, child);
     dispatch_win_event_for_test(EVENT_OBJECT_LOCATIONCHANGE, raw, obj, child);
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, 170, 175, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
     dispatch_win_event_for_test(EVENT_OBJECT_LOCATIONCHANGE, raw, obj, child);
     assert!(poll_and_heal_drag_state(true));
     assert!(!poll_and_heal_drag_state(false));

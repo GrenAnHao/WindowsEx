@@ -37,7 +37,7 @@ use super::identity::{
 };
 use super::types::{ForegroundInfo, RunningWindowInfo};
 
-pub(in super::super) fn read_window_class(hwnd: HWND) -> String {
+pub(crate) fn read_window_class(hwnd: HWND) -> String {
     let mut buf = [0u16; 128];
     let len = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
     utf16_slice_to_string(&buf[..len])
@@ -72,7 +72,7 @@ fn read_window_title(hwnd: HWND) -> String {
     read_window_title_nonblocking(hwnd)
 }
 
-pub(in super::super) fn read_dwm_cloaked(hwnd: HWND) -> u32 {
+pub(crate) fn read_dwm_cloaked(hwnd: HWND) -> u32 {
     let mut cloaked: u32 = 0;
     let hr = unsafe {
         DwmGetWindowAttribute(

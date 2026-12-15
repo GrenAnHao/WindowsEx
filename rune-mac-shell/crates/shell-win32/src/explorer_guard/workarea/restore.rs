@@ -11,9 +11,8 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_REMOVE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, IsWindowVisible, PostThreadMessageW, SPI_SETWORKAREA, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW, WM_QUIT,
+    IsWindow, IsWindowVisible, PostThreadMessageW, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ShowWindowAsync, WM_QUIT,
 };
 use windows::core::BOOL;
 
@@ -27,8 +26,9 @@ use super::enforce::{
     refresh_maximized_windows_on_monitor,
 };
 use super::geometry::{
-    STALE_MENUBAR_TOP_INSET_MAX_PX, has_external_top_docked_bar_on_monitor,
+    STALE_MENUBAR_TOP_INSET_MAX_PX, has_external_top_docked_bar_on_monitor, is_valid_rect,
     query_all_monitor_workareas, query_monitor_workarea, sanitize_captured_monitor_workarea,
+    set_kernel_workarea_silent,
 };
 use super::registry::{
     HID_SHELL_WINDOWS, WorkAreaReentrancyGuard, registry, run_extra_emergency_restore_hooks,
@@ -51,27 +51,16 @@ pub(crate) fn wait_for_tray_guard_exit(timeout_ms: u64) -> bool {
 }
 
 /// Applies `SPI_SETWORKAREA` with read-back verification (up to 2 retries) for a single display.
-fn apply_restore_workarea_verified(hmon: isize, mut rect: RECT) -> bool {
-    if rect.right <= rect.left || rect.bottom <= rect.top {
+fn apply_restore_workarea_verified(hmon: isize, rect: RECT) -> bool {
+    if !is_valid_rect(rect) {
         return false;
     }
     for attempt in 0..=2u8 {
-        let spi_ok = unsafe {
-            SystemParametersInfoW(
-                SPI_SETWORKAREA,
-                0,
-                Some(&mut rect as *mut RECT as *mut c_void),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-        }
-        .is_ok();
+        let spi_ok = set_kernel_workarea_silent(rect);
         if hmon == 0 {
             return spi_ok;
         }
-        if let Some(readback) = query_monitor_workarea(hmon)
-            && readback.top == rect.top
-            && readback.bottom == rect.bottom
-        {
+        if query_monitor_workarea(hmon).is_some_and(|rb| rb.top == rect.top && rb.bottom == rect.bottom) {
             return true;
         }
         if attempt < 2 {
@@ -81,6 +70,18 @@ fn apply_restore_workarea_verified(hmon: isize, mut rect: RECT) -> bool {
     false
 }
 
+fn set_native_tray_abm_state(tray_hwnd: HWND, state: usize) {
+    let mut abd = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: tray_hwnd,
+        lParam: LPARAM(state as isize),
+        ..Default::default()
+    };
+    unsafe {
+        let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+    }
+}
+
 /// Captures `Shell_TrayWnd`'s original `ABM_GETSTATE` value (once) and switches the native
 /// Windows taskbar to `ABS_AUTOHIDE` via `SHAppBarMessage(ABM_SETSTATE)` so `explorer.exe`
 /// releases its fixed ~48 DIP bottom WorkArea reservation on primary & secondary monitors.
@@ -88,37 +89,21 @@ pub(in crate::explorer_guard) fn backup_and_enable_native_taskbar_autohide() {
     let Some(tray_hwnd) = find_explorer_primary_tray_hwnd() else {
         return;
     };
-
     let mut get_abd = APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,
         hWnd: tray_hwnd,
         ..Default::default()
     };
     let original_state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut get_abd) };
-
-    // Record the original state BEFORE mutating Explorer so panic / crash / Ctrl+C always restores it.
     {
         let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-        if reg.original_tray_state.is_none() {
-            reg.original_tray_state = Some(original_state);
+        reg.original_tray_state.get_or_insert(original_state);
+        if (original_state & (ABS_AUTOHIDE as usize)) != 0 {
+            return;
         }
+        reg.tray_state_modified = true;
     }
-
-    if (original_state & (ABS_AUTOHIDE as usize)) == 0 {
-        {
-            let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-            reg.tray_state_modified = true;
-        }
-        let mut set_abd = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            hWnd: tray_hwnd,
-            lParam: LPARAM((original_state | (ABS_AUTOHIDE as usize)) as isize),
-            ..Default::default()
-        };
-        unsafe {
-            let _ = SHAppBarMessage(ABM_SETSTATE, &mut set_abd);
-        }
-    }
+    set_native_tray_abm_state(tray_hwnd, original_state | (ABS_AUTOHIDE as usize));
 }
 
 /// Restores `Shell_TrayWnd`'s original `SHAppBarMessage(ABM_SETSTATE)` value if modified.
@@ -132,22 +117,8 @@ pub fn restore_original_tray_state() {
         reg.tray_state_modified = false;
         reg.original_tray_state.take()
     };
-
-    let Some(original_state) = orig_opt else {
-        return;
-    };
-    let Some(tray_hwnd) = find_explorer_primary_tray_hwnd() else {
-        return;
-    };
-
-    let mut set_abd = APPBARDATA {
-        cbSize: size_of::<APPBARDATA>() as u32,
-        hWnd: tray_hwnd,
-        lParam: LPARAM(original_state as isize),
-        ..Default::default()
-    };
-    unsafe {
-        let _ = SHAppBarMessage(ABM_SETSTATE, &mut set_abd);
+    if let (Some(original_state), Some(tray_hwnd)) = (orig_opt, find_explorer_primary_tray_hwnd()) {
+        set_native_tray_abm_state(tray_hwnd, original_state);
     }
 }
 
@@ -155,7 +126,7 @@ pub fn restore_original_tray_state() {
 /// `mon_rc` when the saved rectangle no longer intersects `mon_rc` cleanly after a resolution/DPI
 /// or display-origin change.
 pub(crate) fn clamp_workarea_to_monitor(rect: RECT, mon_rc: RECT) -> RECT {
-    if mon_rc.right <= mon_rc.left || mon_rc.bottom <= mon_rc.top {
+    if !is_valid_rect(mon_rc) {
         return rect;
     }
     let clamped = RECT {
@@ -164,11 +135,7 @@ pub(crate) fn clamp_workarea_to_monitor(rect: RECT, mon_rc: RECT) -> RECT {
         right: rect.right.clamp(mon_rc.left, mon_rc.right),
         bottom: rect.bottom.clamp(mon_rc.top, mon_rc.bottom),
     };
-    if clamped.right > clamped.left && clamped.bottom > clamped.top {
-        clamped
-    } else {
-        mon_rc
-    }
+    if is_valid_rect(clamped) { clamped } else { mon_rc }
 }
 
 /// Restores the saved pre-shell `rcWork` rectangles for **ALL** displays (primary AND every
@@ -198,16 +165,13 @@ pub fn restore_all_original_workareas(_synchronous_broadcast: bool) -> Vec<(isiz
     let _reentrancy_guard = WorkAreaReentrancyGuard::try_enter();
     let mut restored = Vec::with_capacity(per_monitor.len() + 1);
     for (hmon, rect) in per_monitor {
-        if rect.right <= rect.left || rect.bottom <= rect.top {
+        if !is_valid_rect(rect) {
             continue;
         }
-        let effective_rect = if let Some(&(_, mon_rc, _, _)) =
-            live_monitors.iter().find(|(h, _, _, _)| *h == hmon)
-        {
+        let effective_rect = if let Some(&(_, mon_rc, _, _)) = live_monitors.iter().find(|(h, _, _, _)| *h == hmon) {
             clamp_workarea_to_monitor(rect, mon_rc)
         } else if !live_monitors.is_empty() && hmon != 0 {
-            // Monitor was detached before exit; never push its stale coordinates to SPI_SETWORKAREA.
-            continue;
+            continue; // Detached monitor: never push stale coordinates to SPI_SETWORKAREA.
         } else {
             rect
         };
@@ -215,21 +179,12 @@ pub fn restore_all_original_workareas(_synchronous_broadcast: bool) -> Vec<(isiz
         restored.push((hmon, effective_rect));
     }
 
-    if let Some(orig_rect) = orig_opt
-        && orig_rect.right > orig_rect.left
-        && orig_rect.bottom > orig_rect.top
-    {
-        let primary_hmon =
-            unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-        let primary_raw = primary_hmon.0 as isize;
-        let effective_primary = if let Some(&(_, mon_rc, _, _)) = live_monitors
+    if let Some(orig_rect) = orig_opt.filter(|&r| is_valid_rect(r)) {
+        let primary_raw = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }.0 as isize;
+        let effective_primary = live_monitors
             .iter()
             .find(|(h, _, _, is_primary)| *h == primary_raw || *is_primary)
-        {
-            clamp_workarea_to_monitor(orig_rect, mon_rc)
-        } else {
-            orig_rect
-        };
+            .map_or(orig_rect, |&(_, mon_rc, _, _)| clamp_workarea_to_monitor(orig_rect, mon_rc));
         let _ = apply_restore_workarea_verified(primary_raw, effective_primary);
         if !restored.iter().any(|(_, r)| *r == effective_primary) {
             restored.push((primary_raw, effective_primary));

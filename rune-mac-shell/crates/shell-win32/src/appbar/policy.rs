@@ -118,9 +118,7 @@ pub fn compute_top_appbar_rect(
     dpi_y: u32,
 ) -> AppBarRect {
     let effective_dpi = if dpi_y == 0 { 96 } else { dpi_y };
-    let height_px = ((height_dip as f32) * (effective_dpi as f32) / 96.0)
-        .round()
-        .max(1.0) as i32;
+    let height_px = compute_menubar_height_px_for_scale(height_dip as f32, effective_dpi as f32 / 96.0);
     AppBarRect {
         left: monitor_left,
         top: monitor_top,
@@ -132,18 +130,8 @@ pub fn compute_top_appbar_rect(
 }
 
 /// Pure computation of ANY monitor's WorkArea rectangle reserved strictly for its top MenuBar.
-pub fn compute_monitor_workarea_rect(
-    monitor: RECT,
-    menubar_height_dip: u32,
-    dpi_y: u32,
-) -> RECT {
-    let top_bar = compute_top_appbar_rect(
-        monitor.left,
-        monitor.top,
-        monitor.right,
-        menubar_height_dip,
-        dpi_y,
-    );
+pub fn compute_monitor_workarea_rect(monitor: RECT, menubar_height_dip: u32, dpi_y: u32) -> RECT {
+    let top_bar = compute_top_appbar_rect(monitor.left, monitor.top, monitor.right, menubar_height_dip, dpi_y);
     RECT {
         left: monitor.left,
         top: top_bar.bottom.min(monitor.bottom.saturating_sub(1)),
@@ -153,11 +141,7 @@ pub fn compute_monitor_workarea_rect(
 }
 
 /// Pure computation of the primary monitor WorkArea rectangle reserved strictly for the top MenuBar.
-pub fn compute_primary_workarea_rect(
-    monitor: RECT,
-    menubar_height_dip: u32,
-    dpi_y: u32,
-) -> RECT {
+pub fn compute_primary_workarea_rect(monitor: RECT, menubar_height_dip: u32, dpi_y: u32) -> RECT {
     compute_monitor_workarea_rect(monitor, menubar_height_dip, dpi_y)
 }
 
@@ -176,33 +160,15 @@ pub fn compute_desired_workarea_for_monitor(
     }
     let effective_dpi = if dpi == 0 { 96 } else { dpi };
     let top_px = if policy.reserve_top_menubar {
-        ((policy.menubar_height_dip as f32) * (effective_dpi as f32) / 96.0)
-            .round()
-            .max(1.0) as i32
+        compute_menubar_height_px_for_scale(policy.menubar_height_dip as f32, effective_dpi as f32 / 96.0)
     } else {
         0
     };
-    let has_dock = policy.dock_monitor_hmon == hmon
-        || (policy.dock_monitor_hmon == 0 && is_primary);
-    let bottom_px = if policy.reserve_bottom_dock && has_dock {
-        policy.dock_reserve_px.max(0)
-    } else {
-        0
-    };
-    let top = mon_rect
-        .top
-        .saturating_add(top_px)
-        .min(mon_rect.bottom.saturating_sub(1));
-    let bottom = mon_rect
-        .bottom
-        .saturating_sub(bottom_px)
-        .max(top.saturating_add(1));
-    RECT {
-        left: mon_rect.left,
-        top,
-        right: mon_rect.right,
-        bottom,
-    }
+    let has_dock = policy.dock_monitor_hmon == hmon || (policy.dock_monitor_hmon == 0 && is_primary);
+    let bottom_px = if policy.reserve_bottom_dock && has_dock { policy.dock_reserve_px.max(0) } else { 0 };
+    let top = mon_rect.top.saturating_add(top_px).min(mon_rect.bottom.saturating_sub(1));
+    let bottom = mon_rect.bottom.saturating_sub(bottom_px).max(top.saturating_add(1));
+    RECT { left: mon_rect.left, top, right: mon_rect.right, bottom }
 }
 
 /// Computes the effective desired OS `rcWork` rectangle for a monitor, preserving the native
@@ -506,41 +472,33 @@ pub fn compute_preexisting_startup_align_action(
     let pad_bottom = raw_rect.bottom.saturating_sub(ext_rect.bottom).clamp(0, 32);
 
     if is_zoomed {
-        if ext_rect.top >= required_top.saturating_sub(2) {
-            return PreExistingStartupAlignAction::Skip;
-        }
-        return PreExistingStartupAlignAction::RealignMaximized {
-            target_raw_rect: RECT {
-                left: work_rect.left.saturating_sub(pad_left),
-                top: required_top.saturating_sub(pad_top),
-                right: work_rect.right.saturating_add(pad_right),
-                bottom: work_bottom.saturating_add(pad_bottom),
-            },
-            required_ext_top: required_top,
+        return if ext_rect.top >= required_top.saturating_sub(2) {
+            PreExistingStartupAlignAction::Skip
+        } else {
+            PreExistingStartupAlignAction::RealignMaximized {
+                target_raw_rect: RECT {
+                    left: work_rect.left.saturating_sub(pad_left),
+                    top: required_top.saturating_sub(pad_top),
+                    right: work_rect.right.saturating_add(pad_right),
+                    bottom: work_bottom.saturating_add(pad_bottom),
+                },
+                required_ext_top: required_top,
+            }
         };
     }
 
     if !is_preexisting_floating_overlap_candidate(
-        false,
-        false,
-        style,
-        ex_style,
-        ext_rect,
-        mon_rect,
-        eff_menubar,
+        false, false, style, ex_style, ext_rect, mon_rect, eff_menubar,
     ) || ext_rect.top >= required_top.saturating_sub(1)
     {
         return PreExistingStartupAlignAction::Skip;
     }
 
     let dy = required_top.saturating_sub(ext_rect.top);
-    let raw_h = raw_rect.bottom.saturating_sub(raw_rect.top).max(1);
     let new_raw_top = raw_rect.top.saturating_add(dy);
-    let shifted_raw_bottom = new_raw_top.saturating_add(raw_h);
+    let shifted_raw_bottom = new_raw_top.saturating_add(raw_rect.bottom.saturating_sub(raw_rect.top).max(1));
     let max_raw_bottom = work_bottom.saturating_add(pad_bottom);
-    let is_resizable = (style & WS_THICKFRAME.0) != 0;
-
-    let (new_raw_bottom, resize_height) = if is_resizable && shifted_raw_bottom > max_raw_bottom {
+    let (new_raw_bottom, resize_height) = if (style & WS_THICKFRAME.0) != 0 && shifted_raw_bottom > max_raw_bottom {
         let clamped = max_raw_bottom.max(new_raw_top.saturating_add(64));
         (clamped, clamped != shifted_raw_bottom)
     } else {
@@ -548,12 +506,7 @@ pub fn compute_preexisting_startup_align_action(
     };
 
     PreExistingStartupAlignAction::ShiftFloatingBelowMenuBar {
-        target_raw_rect: RECT {
-            left: raw_rect.left,
-            top: new_raw_top,
-            right: raw_rect.right,
-            bottom: new_raw_bottom,
-        },
+        target_raw_rect: RECT { left: raw_rect.left, top: new_raw_top, right: raw_rect.right, bottom: new_raw_bottom },
         resize_height,
     }
 }

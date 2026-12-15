@@ -33,7 +33,8 @@ pub(crate) use hooks::current_process_id_cached;
 #[allow(unused_imports)]
 pub(super) use hooks::{
     SYNTHETIC_DRAG_WINDOW_MS, is_synthetic_drag_active_for_test, reset_hooks_state_for_test,
-    set_synthetic_drag_test_overrides, tracker_hwnd_slot, try_advance_synthetic_drag_streak_at,
+    set_synthetic_drag_test_overrides, take_drag_start_size_changed, tracker_hwnd_slot,
+    try_advance_synthetic_drag_streak_at,
 };
 
 #[cfg(test)]

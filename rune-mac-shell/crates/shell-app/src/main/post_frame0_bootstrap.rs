@@ -439,13 +439,8 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
     match WindowTracker::start_with_lifecycle_callbacks(
         move |snap: &DockSnapshot| {
             handle_window_tracker_snapshot(
-                snap,
-                &rt_tracker,
-                &dock_comp_for_tracker,
-                &last_pre_captured_fg_hwnd,
-                &precap_debouncer,
-                &stop_precap,
-                &last_total_tracked_hwnds,
+                snap, &rt_tracker, &dock_comp_for_tracker, &last_pre_captured_fg_hwnd,
+                &precap_debouncer, &stop_precap, &last_total_tracked_hwnds,
                 &last_tracked_hwnd_fingerprint,
             );
         },
@@ -461,17 +456,13 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
                     !rt_fan.are_window_animations_disabled()
                         && rt_fan.active_foreground_target_hwnd() == Some(h)
                 });
+            } else if size_changed {
+                rt_geo.schedule_window_fan_preview_capture(moved_hwnd);
             }
         },
-        move || {
-            rt_shell.refresh_recycle_bin();
-        },
-        move |ev: &WindowFlashEvent| {
-            let _ = rt_flash.handle_window_flash_event(ev);
-        },
-        move |ev: &WindowLifecycleEvent| {
-            rt_lifecycle.handle_window_lifecycle_event(ev);
-        },
+        move || rt_shell.refresh_recycle_bin(),
+        move |ev: &WindowFlashEvent| { let _ = rt_flash.handle_window_flash_event(ev); },
+        move |ev: &WindowLifecycleEvent| rt_lifecycle.handle_window_lifecycle_event(ev),
     ) {
         Ok(tracker) => {
             let tracker_arc = Arc::new(tracker);

@@ -83,8 +83,12 @@ static DRAG_START_H: AtomicI32 = AtomicI32::new(-1);
 static SYNTHETIC_STREAK_HWND: AtomicIsize = AtomicIsize::new(0);
 static SYNTHETIC_STREAK_FIRST_MS: AtomicU64 = AtomicU64::new(0);
 static SYNTHETIC_STREAK_COUNT: AtomicU32 = AtomicU32::new(0);
-static SYNTHETIC_STREAK_W: AtomicI32 = AtomicI32::new(-1);
-static SYNTHETIC_STREAK_H: AtomicI32 = AtomicI32::new(-1);
+static SYNTHETIC_STREAK_RECT: [AtomicI32; 4] = [
+    AtomicI32::new(0),
+    AtomicI32::new(0),
+    AtomicI32::new(-1),
+    AtomicI32::new(-1),
+];
 #[cfg(test)]
 static TEST_ALLOW_OWN_PID_FOR_WINEVENT: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
@@ -241,13 +245,15 @@ fn is_physical_lbutton_down() -> bool {
     unsafe { ((GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16) & 0x8000) != 0 }
 }
 
-fn query_window_wh(hwnd: HWND) -> Option<(i32, i32)> {
+fn query_window_rect_tuple(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     let mut rc = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
-        Some(((rc.right - rc.left).max(0), (rc.bottom - rc.top).max(0)))
-    } else {
-        None
-    }
+    unsafe { GetWindowRect(hwnd, &mut rc) }
+        .is_ok()
+        .then_some((rc.left, rc.top, rc.right, rc.bottom))
+}
+
+fn query_window_wh(hwnd: HWND) -> Option<(i32, i32)> {
+    query_window_rect_tuple(hwnd).map(|(l, t, r, b)| ((r - l).max(0), (b - t).max(0)))
 }
 
 fn store_drag_start_size(raw: isize, w: i32, h: i32) {
@@ -262,12 +268,29 @@ fn clear_drag_start_size() {
     DRAG_START_H.store(-1, Ordering::Release);
 }
 
+fn store_synthetic_streak_rect(rect: Option<(i32, i32, i32, i32)>) {
+    let vals = rect.unwrap_or((0, 0, -1, -1));
+    SYNTHETIC_STREAK_RECT[0].store(vals.0, Ordering::Release);
+    SYNTHETIC_STREAK_RECT[1].store(vals.1, Ordering::Release);
+    SYNTHETIC_STREAK_RECT[2].store(vals.2, Ordering::Release);
+    SYNTHETIC_STREAK_RECT[3].store(vals.3, Ordering::Release);
+}
+
+fn load_synthetic_streak_rect() -> Option<(i32, i32, i32, i32)> {
+    let (l, t, r, b) = (
+        SYNTHETIC_STREAK_RECT[0].load(Ordering::Acquire),
+        SYNTHETIC_STREAK_RECT[1].load(Ordering::Acquire),
+        SYNTHETIC_STREAK_RECT[2].load(Ordering::Acquire),
+        SYNTHETIC_STREAK_RECT[3].load(Ordering::Acquire),
+    );
+    (r >= l && b >= t).then_some((l, t, r, b))
+}
+
 fn clear_synthetic_streak() {
     SYNTHETIC_STREAK_COUNT.store(0, Ordering::Release);
     SYNTHETIC_STREAK_HWND.store(0, Ordering::Release);
     SYNTHETIC_STREAK_FIRST_MS.store(0, Ordering::Release);
-    SYNTHETIC_STREAK_W.store(-1, Ordering::Release);
-    SYNTHETIC_STREAK_H.store(-1, Ordering::Release);
+    store_synthetic_streak_rect(None);
 }
 
 fn record_drag_start_from_hwnd(raw: isize, hwnd: HWND) {
@@ -278,7 +301,7 @@ fn record_drag_start_from_hwnd(raw: isize, hwnd: HWND) {
     }
 }
 
-pub(super) fn take_drag_start_size_changed(raw: isize, cur_w: i32, cur_h: i32) -> Option<bool> {
+pub(in super::super) fn take_drag_start_size_changed(raw: isize, cur_w: i32, cur_h: i32) -> Option<bool> {
     if raw == 0 {
         return None;
     }
@@ -672,28 +695,33 @@ pub(in super::super) fn try_advance_synthetic_drag_streak_at(
         clear_synthetic_streak();
         return false;
     }
+    let cur_rect = query_window_rect_tuple(hwnd);
     let prev_hwnd = SYNTHETIC_STREAK_HWND.load(Ordering::Acquire);
     let prev_ms = SYNTHETIC_STREAK_FIRST_MS.load(Ordering::Acquire);
     let prev_cnt = SYNTHETIC_STREAK_COUNT.load(Ordering::Acquire);
-    if prev_hwnd == raw && prev_cnt >= 1 && now_ms.saturating_sub(prev_ms) <= SYNTHETIC_DRAG_WINDOW_MS
+    if prev_hwnd == raw
+        && prev_cnt >= 1
+        && now_ms.saturating_sub(prev_ms) <= SYNTHETIC_DRAG_WINDOW_MS
+        && let (Some(prev_rect), Some(cur)) = (load_synthetic_streak_rect(), cur_rect)
     {
-        SYNTHETIC_STREAK_COUNT.store(prev_cnt.saturating_add(1), Ordering::Release);
-        let cached_w = SYNTHETIC_STREAK_W.load(Ordering::Acquire);
-        let cached_h = SYNTHETIC_STREAK_H.load(Ordering::Acquire);
-        if cached_w >= 0 && cached_h >= 0 {
-            store_drag_start_size(raw, cached_w, cached_h);
-        } else {
-            record_drag_start_from_hwnd(raw, hwnd);
+        if cur == prev_rect {
+            SYNTHETIC_STREAK_FIRST_MS.store(now_ms, Ordering::Release);
+            return false;
         }
+        SYNTHETIC_STREAK_COUNT.store(prev_cnt.saturating_add(1), Ordering::Release);
+        store_synthetic_streak_rect(Some(cur));
+        store_drag_start_size(
+            raw,
+            (prev_rect.2 - prev_rect.0).max(0),
+            (prev_rect.3 - prev_rect.1).max(0),
+        );
         WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
         FOREGROUND_LOCATION_DIRTY.store(false, Ordering::Release);
         SYNTHETIC_DRAG_HWND.store(raw, Ordering::Release);
         SYNTHETIC_DRAG_ACTIVE.store(true, Ordering::Release);
         return true;
     }
-    let (w, h) = query_window_wh(hwnd).unwrap_or((-1, -1));
-    SYNTHETIC_STREAK_W.store(w, Ordering::Release);
-    SYNTHETIC_STREAK_H.store(h, Ordering::Release);
+    store_synthetic_streak_rect(cur_rect);
     SYNTHETIC_STREAK_FIRST_MS.store(now_ms, Ordering::Release);
     SYNTHETIC_STREAK_HWND.store(raw, Ordering::Release);
     SYNTHETIC_STREAK_COUNT.store(1, Ordering::Release);
@@ -854,10 +882,14 @@ unsafe fn win_event_proc_inner(event: u32, hwnd: HWND) {
         return;
     }
     if event == EVENT_SYSTEM_FOREGROUND {
-        if SYNTHETIC_DRAG_HWND.load(Ordering::Acquire) != raw {
+        let prev_drag_hwnd = SYNTHETIC_DRAG_HWND.load(Ordering::Acquire);
+        if prev_drag_hwnd != raw {
             SYNTHETIC_DRAG_ACTIVE.store(false, Ordering::Release);
             SYNTHETIC_DRAG_HWND.store(0, Ordering::Release);
             clear_synthetic_streak();
+            if prev_drag_hwnd != 0 && DRAG_START_HWND.load(Ordering::Acquire) == prev_drag_hwnd {
+                clear_drag_start_size();
+            }
         }
         CACHED_FG_ROOT_HWND.store(raw, Ordering::Release);
         EXTERNAL_FOREGROUND_ZORDER_DIRTY.store(true, Ordering::Release);

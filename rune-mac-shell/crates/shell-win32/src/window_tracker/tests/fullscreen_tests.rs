@@ -518,6 +518,23 @@ fn z_order_owned_popups_and_small_unfocused_topmost_do_not_break_fullscreen() {
     let snap_owned = classify_monitor_window_modes(&[owned_ctrl, fullscreen_f.clone()], false, None, &[]);
     assert_eq!(snap_owned.get(&0x100), Some(&MonitorWindowMode::BorderlessFullscreen));
 
+    // 1b. Sibling popup sharing the same non-zero GW_OWNER root host also keeps F fullscreen!
+    let fs_with_host = MonitorWindowProbe {
+        owner_root_hwnd: 0xDEAD_1000,
+        ..fullscreen_f.clone()
+    };
+    let sibling_popup = MonitorWindowProbe {
+        hwnd: 0xA002,
+        owner_root_hwnd: 0xDEAD_1000,
+        is_foreground: true,
+        class_name: "mpv_sibling_popup",
+        frame_rect: (400, 820, 1600, 960),
+        raw_window_rect: Some((400, 820, 1600, 960)),
+        ..fullscreen_f.clone()
+    };
+    let snap_sibling = classify_monitor_window_modes(&[sibling_popup, fs_with_host], false, None, &[]);
+    assert_eq!(snap_sibling.get(&0x100), Some(&MonitorWindowMode::BorderlessFullscreen));
+
     // 2. Small (<30%) unfocused WS_EX_TOPMOST patch (e.g. 590,000 px^2 < 600,000 px^2) keeps F fullscreen!
     let mini_topmost = MonitorWindowProbe {
         hwnd: 0xB001,
