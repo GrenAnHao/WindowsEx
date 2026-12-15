@@ -6,31 +6,31 @@
 //! - Left Secondary:  `[-1920, 0, 0, 1080]`    @ 100% DPI (96 DPI,  scale 1.0)
 //! - Lower Secondary: `[0, 1440, 1920, 2520]`  @ 100% DPI (96 DPI,  scale 1.0)
 
-use std::time::Duration;
-
 use shell_win32::appbar::{
-    AbnPosChangedDecision, AbnPosChangedGuard, DEFAULT_MENUBAR_HEIGHT_DIP,
-    PreExistingStartupAlignAction, PreExistingZoomedCandidate, WM_MENUBAR_APPBAR_CALLBACK,
-    WorkAreaGuardAction, ZoomedPlacementOnceGuard, apply_abm_query_and_setpos_with,
-    compute_monitor_workarea_rect, compute_preexisting_startup_align_action,
-    decide_workarea_guard_action, is_appbar_query_rect_on_target_monitor,
+    DEFAULT_MENUBAR_HEIGHT_DIP, PreExistingStartupAlignAction, PreExistingZoomedCandidate,
+    WorkAreaDriftStatus, WorkAreaReservationPolicy, ZoomedPlacementOnceGuard,
+    compute_desired_workarea_for_monitor, compute_effective_workarea_for_monitor,
+    compute_menubar_height_px_for_scale, compute_monitor_workarea_rect,
+    compute_preexisting_startup_align_action, evaluate_workarea_drift_pure,
+    is_appbar_monitor_fullscreen, is_menubar_workarea_established,
     is_preexisting_floating_overlap_candidate,
     is_preexisting_zoomed_true_fullscreen_after_workarea_setup,
-    realign_preexisting_zoomed_window_once_with,
+    realign_preexisting_zoomed_window_once_with, set_appbar_fullscreen_monitors,
+    set_menubar_workarea_established, should_enforce_policy_workarea,
+    should_skip_drift_reconcile_for_fullscreen,
 };
 use shell_win32::dpi::DisplayDescriptor;
 use shell_win32::explorer_guard::{
-    DiscoveredTrayCandidate, TrayHideRestoreLedger, WorkAreaDriftReason,
-    collect_explorer_tray_hwnds_pure, compute_monitor_menubar_work_rect,
-    compute_topology_menubar_work_rects, evaluate_monitor_workarea_drift, find_drifted_monitors,
-    is_spi_action_allowed_for_hwnd_broadcast,
+    DiscoveredTrayCandidate, TrayHideRestoreLedger, collect_explorer_tray_hwnds_pure,
+    is_spi_action_allowed_for_hwnd_broadcast, restore_desktop_environment_now,
+    restore_original_workarea,
 };
 use shell_win32::monitor_topology::MonitorTopology;
 use shell_win32::window_tracker::{
     MonitorWindowMode, MonitorWindowProbe, classify_monitor_window_modes,
     is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
 };
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_SETANIMATION, SPI_SETWORKAREA, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT, WS_MAXIMIZE, WS_POPUP, WS_THICKFRAME,
@@ -56,310 +56,256 @@ fn build_three_monitor_topology() -> (
 #[test]
 fn three_monitor_topology_computes_exact_per_dpi_work_rects_with_origins() {
     let (topo, primary, left, lower) = build_three_monitor_topology();
+    let policy_24 = WorkAreaReservationPolicy {
+        menubar_height_dip: 24,
+        ..WorkAreaReservationPolicy::default()
+    };
 
     // 1. Exact spec scenario (`menubar_height_dip = 24`):
     //    - Right Primary @ 150%: top = 0 + (24 * 1.5) = 36,   left = 0,     right = 2560, bottom = 1440
     //    - Left Secondary @ 100%: top = 0 + 24 = 24,          left = -1920, right = 0,    bottom = 1080
     //    - Lower Secondary @ 100%: top = 1440 + 24 = 1464,    left = 0,     right = 1920, bottom = 2520
-    let targets_24 = compute_topology_menubar_work_rects(&topo, 24);
+    let targets_24: Vec<_> = topo
+        .monitors()
+        .iter()
+        .map(|m| {
+            let (l, t, r, b) = m.metrics.monitor_rect_px();
+            let mon_rc = RECT { left: l, top: t, right: r, bottom: b };
+            let mb_px = compute_menubar_height_px_for_scale(24.0, m.metrics.scale);
+            let desired = compute_desired_workarea_for_monitor(
+                mon_rc,
+                m.metrics.dpi,
+                m.hmonitor,
+                m.is_primary,
+                &policy_24,
+            );
+            (m.hmonitor, mon_rc, mb_px, desired)
+        })
+        .collect();
     assert_eq!(targets_24.len(), 3);
 
-    let t_primary = targets_24
+    let (_, _, p_mb, p_work) = targets_24
         .iter()
-        .find(|t| t.hmonitor == HMON_PRIMARY)
+        .copied()
+        .find(|t| t.0 == HMON_PRIMARY)
         .expect("primary workarea target");
-    assert_eq!(t_primary.menubar_px, 36);
+    assert_eq!(p_mb, 36);
     assert_eq!(
-        t_primary.desired_work_rect,
-        RECT {
-            left: 0,
-            top: 36,
-            right: 2560,
-            bottom: 1440,
-        }
+        p_work,
+        RECT { left: 0, top: 36, right: 2560, bottom: 1440 }
     );
 
-    let t_left = targets_24
+    let (_, _, l_mb, l_work) = targets_24
         .iter()
-        .find(|t| t.hmonitor == HMON_LEFT)
+        .copied()
+        .find(|t| t.0 == HMON_LEFT)
         .expect("left secondary workarea target");
-    assert_eq!(t_left.menubar_px, 24);
+    assert_eq!(l_mb, 24);
     assert_eq!(
-        t_left.desired_work_rect,
-        RECT {
-            left: -1920,
-            top: 24,
-            right: 0,
-            bottom: 1080,
-        }
+        l_work,
+        RECT { left: -1920, top: 24, right: 0, bottom: 1080 }
     );
 
-    let t_lower = targets_24
+    let (_, _, d_mb, d_work) = targets_24
         .iter()
-        .find(|t| t.hmonitor == HMON_LOWER)
+        .copied()
+        .find(|t| t.0 == HMON_LOWER)
         .expect("lower secondary workarea target");
-    assert_eq!(t_lower.menubar_px, 24);
+    assert_eq!(d_mb, 24);
     assert_eq!(
-        t_lower.desired_work_rect,
-        RECT {
-            left: 0,
-            top: 1464,
-            right: 1920,
-            bottom: 2520,
-        }
+        d_work,
+        RECT { left: 0, top: 1464, right: 1920, bottom: 2520 }
     );
 
-    // Every desired_work_rect must sit strictly inside its own rc_monitor (no cross-monitor bleed).
-    for t in &targets_24 {
-        assert_eq!(t.desired_work_rect.left, t.monitor_rect.left);
-        assert_eq!(t.desired_work_rect.right, t.monitor_rect.right);
-        assert_eq!(t.desired_work_rect.bottom, t.monitor_rect.bottom);
-        assert_eq!(
-            t.desired_work_rect.top,
-            t.monitor_rect.top + t.menubar_px
-        );
-        assert!(t.desired_work_rect.top < t.desired_work_rect.bottom);
+    // Every desired workarea must sit strictly inside its own rc_monitor (no cross-monitor bleed).
+    for (_, mon_rc, mb_px, desired) in &targets_24 {
+        assert_eq!(desired.left, mon_rc.left);
+        assert_eq!(desired.right, mon_rc.right);
+        assert_eq!(desired.bottom, mon_rc.bottom);
+        assert_eq!(desired.top, mon_rc.top + mb_px);
+        assert!(desired.top < desired.bottom);
     }
 
     // Cross-check `appbar::compute_monitor_workarea_rect` matches identically for all 3 displays.
-    for (desc, expected) in [
-        (primary, t_primary.desired_work_rect),
-        (left, t_left.desired_work_rect),
-        (lower, t_lower.desired_work_rect),
-    ] {
+    for (desc, expected) in [(primary, p_work), (left, l_work), (lower, d_work)] {
         let (l, t, r, b) = desc.metrics.monitor_rect_px();
         let via_appbar = compute_monitor_workarea_rect(
-            RECT {
-                left: l,
-                top: t,
-                right: r,
-                bottom: b,
-            },
+            RECT { left: l, top: t, right: r, bottom: b },
             24,
             desc.metrics.dpi,
         );
         assert_eq!(via_appbar, expected);
     }
 
-    // 2. Default macOS MenuBar height (`DEFAULT_MENUBAR_HEIGHT_DIP = 28`):
-    let targets_28 = compute_topology_menubar_work_rects(&topo, DEFAULT_MENUBAR_HEIGHT_DIP);
-    let p28 = targets_28
-        .iter()
-        .find(|t| t.hmonitor == HMON_PRIMARY)
-        .unwrap();
-    let l28 = targets_28
-        .iter()
-        .find(|t| t.hmonitor == HMON_LEFT)
-        .unwrap();
-    let d28 = targets_28
-        .iter()
-        .find(|t| t.hmonitor == HMON_LOWER)
-        .unwrap();
-    assert_eq!(p28.desired_work_rect.top, 42); // 28 * 1.5
-    assert_eq!(l28.desired_work_rect.left, -1920);
-    assert_eq!(l28.desired_work_rect.top, 28);
-    assert_eq!(d28.desired_work_rect.top, 1468); // 1440 + 28
+    // 2. Default macOS MenuBar height (`DEFAULT_MENUBAR_HEIGHT_DIP = 28`) & `--keep-taskbar`:
+    let def_pol = WorkAreaReservationPolicy {
+        menubar_height_dip: DEFAULT_MENUBAR_HEIGHT_DIP,
+        ..WorkAreaReservationPolicy::default()
+    };
+    let keep_pol = WorkAreaReservationPolicy {
+        hide_native_taskbars: false,
+        ..def_pol
+    };
+    let p28 = compute_effective_workarea_for_monitor(
+        RECT { left: 0, top: 0, right: 2560, bottom: 1440 },
+        144,
+        HMON_PRIMARY,
+        true,
+        1440,
+        &def_pol,
+    );
+    let p28_keep = compute_effective_workarea_for_monitor(
+        RECT { left: 0, top: 0, right: 2560, bottom: 1440 },
+        144,
+        HMON_PRIMARY,
+        true,
+        1392,
+        &keep_pol,
+    );
+    let l28 = compute_desired_workarea_for_monitor(
+        RECT { left: -1920, top: 0, right: 0, bottom: 1080 },
+        96,
+        HMON_LEFT,
+        false,
+        &def_pol,
+    );
+    let d28 = compute_desired_workarea_for_monitor(
+        RECT { left: 0, top: 1440, right: 1920, bottom: 2520 },
+        96,
+        HMON_LOWER,
+        false,
+        &def_pol,
+    );
+    assert_eq!(p28.top, 42);
+    assert_eq!(p28.bottom, 1440);
+    assert_eq!(p28_keep.top, 42);
+    assert_eq!(p28_keep.bottom, 1392);
+    assert_eq!(l28.left, -1920);
+    assert_eq!(l28.top, 28);
+    assert_eq!(d28.top, 1468);
 }
 
 #[test]
-fn interior_stacked_monitor_appbar_query_redirection_is_rejected() {
-    let left_mon = RECT {
-        left: -1920,
-        top: 0,
-        right: 0,
-        bottom: 1080,
-    };
-    let lower_mon = RECT {
-        left: 0,
-        top: 1440,
-        right: 1920,
-        bottom: 2520,
-    };
+fn pure_kernel_spi_workarea_isolated_per_monitor_and_established_state_resets_on_restore() {
+    let left_mon = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+    let lower_mon = RECT { left: 0, top: 1440, right: 1920, bottom: 2520 };
+    let policy = WorkAreaReservationPolicy::default();
 
-    // Valid on-monitor AppBar query rects are accepted (including negative X and positive Y).
-    assert!(is_appbar_query_rect_on_target_monitor(
-        RECT {
-            left: -1920,
-            top: 0,
-            right: 0,
-            bottom: 28,
-        },
-        left_mon,
-    ));
-    assert!(is_appbar_query_rect_on_target_monitor(
-        RECT {
-            left: 0,
-            top: 1440,
-            right: 1920,
-            bottom: 1468,
-        },
-        lower_mon,
-    ));
+    let left_work = compute_effective_workarea_for_monitor(left_mon, 96, HMON_LEFT, false, 1080, &policy);
+    let lower_work = compute_effective_workarea_for_monitor(lower_mon, 96, HMON_LOWER, false, 2520, &policy);
+    assert_eq!(left_work, RECT { left: -1920, top: 28, right: 0, bottom: 1080 });
+    assert_eq!(lower_work, RECT { left: 0, top: 1468, right: 1920, bottom: 2520 });
 
-    // If Explorer redirects the lower stacked monitor's interior-seam ABM_QUERYPOS onto the
-    // primary monitor `[0, 28, 2560, 56]`, reject so we NEVER double-deduct the primary monitor.
-    assert!(!is_appbar_query_rect_on_target_monitor(
-        RECT {
-            left: 0,
-            top: 28,
-            right: 2560,
-            bottom: 56,
-        },
-        lower_mon,
-    ));
-    // Redirecting left secondary onto primary `[0, 0, 2560, 28]` is likewise rejected.
-    assert!(!is_appbar_query_rect_on_target_monitor(
-        RECT {
-            left: 0,
-            top: 0,
-            right: 2560,
-            bottom: 28,
-        },
-        left_mon,
-    ));
+    set_menubar_workarea_established(true);
+    assert!(is_menubar_workarea_established());
+    let _ = restore_original_workarea(false);
+    assert!(!is_menubar_workarea_established());
+
+    set_menubar_workarea_established(true);
+    assert!(is_menubar_workarea_established());
+    let _ = restore_desktop_environment_now();
+    assert!(!is_menubar_workarea_established());
 }
 
 #[test]
-fn workarea_drift_detection_and_self_excitation_suppression() {
+fn workarea_drift_detection_self_excitation_suppression_and_zero_runtime_window_mutation() {
     let (_, primary_base, left_base, lower_base) = build_three_monitor_topology();
+    let policy = WorkAreaReservationPolicy {
+        menubar_height_dip: 24,
+        ..WorkAreaReservationPolicy::default()
+    };
 
-    // Simulate: Primary is aligned (`top = 36`), Left secondary was reset by Explorer (`top = 0`),
-    // and Lower secondary was reset by Explorer (`top = 1440`).
     let mut primary = primary_base;
     primary.metrics = primary.metrics.with_work_rect(0, 36, 2560, 1440);
     let mut left = left_base;
     left.metrics = left.metrics.with_work_rect(-1920, 0, 0, 1080);
     let mut lower = lower_base;
     lower.metrics = lower.metrics.with_work_rect(0, 1440, 1920, 2520);
-
     let topo = MonitorTopology::from_descriptors(vec![primary, left, lower]);
 
-    // 1. Direct per-monitor drift evaluation detects top reset on both secondary monitors.
-    let left_target = compute_monitor_menubar_work_rect(&left, 24, None);
-    let left_drift = evaluate_monitor_workarea_drift(
-        left_target.monitor_rect,
-        RECT {
-            left: -1920,
-            top: 0,
-            right: 0,
-            bottom: 1080,
-        },
-        left_target.desired_work_rect,
-        left_target.menubar_px,
+    // 1. Drift evaluation detects top reset on left secondary without touching primary.
+    let left_desired = compute_desired_workarea_for_monitor(
+        RECT { left: -1920, top: 0, right: 0, bottom: 1080 },
+        96,
+        HMON_LEFT,
         false,
-        false,
+        &policy,
     );
+    let left_current = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+    let left_drift = evaluate_workarea_drift_pure(left_current, left_desired, false, false);
     assert_eq!(
         left_drift,
-        WorkAreaDriftReason::TopResetBySystem {
+        WorkAreaDriftStatus::TopResetBySystem {
             actual_top: 0,
             required_top: 24,
         }
     );
     assert!(left_drift.needs_reapply());
-    assert!(left_drift.is_top_reset());
 
     // 2. Self-update suppression (`update_in_progress == true`) blocks self-excitation loop.
-    let suppressed_drift = evaluate_monitor_workarea_drift(
-        left_target.monitor_rect,
-        RECT {
-            left: -1920,
-            top: 0,
-            right: 0,
-            bottom: 1080,
-        },
-        left_target.desired_work_rect,
-        left_target.menubar_px,
-        true,
-        false,
-    );
-    assert_eq!(suppressed_drift, WorkAreaDriftReason::SuppressedSelfUpdate);
+    let suppressed_drift = evaluate_workarea_drift_pure(left_current, left_desired, true, false);
+    assert_eq!(suppressed_drift, WorkAreaDriftStatus::SuppressedSelfUpdate);
     assert!(!suppressed_drift.needs_reapply());
-    assert!(find_drifted_monitors(&topo, 24, &[], true).is_empty());
 
-    // 3. Multi-monitor scan catches BOTH drifted secondary displays even when primary is aligned.
-    let drifted_all = find_drifted_monitors(&topo, 24, &[], false);
-    assert_eq!(drifted_all.len(), 2);
-    assert!(drifted_all.iter().any(|(t, r)| {
-        t.hmonitor == HMON_LEFT
-            && *r
-                == WorkAreaDriftReason::TopResetBySystem {
-                    actual_top: 0,
-                    required_top: 24,
-                }
-    }));
-    assert!(drifted_all.iter().any(|(t, r)| {
-        t.hmonitor == HMON_LOWER
-            && *r
-                == WorkAreaDriftReason::TopResetBySystem {
-                    actual_top: 1440,
-                    required_top: 1464,
-                }
-    }));
+    // 3. Multi-monitor scan catches drifted secondary displays while respecting fullscreen fence.
+    let scan = |fs_mons: &[isize]| -> Vec<isize> {
+        topo.monitors()
+            .iter()
+            .filter_map(|m| {
+                let (l, t, r, b) = m.metrics.monitor_rect_px();
+                let mon_rc = RECT { left: l, top: t, right: r, bottom: b };
+                let (wl, wt, wr, wb) = m.metrics.work_rect_px;
+                let cur = RECT { left: wl, top: wt, right: wr, bottom: wb };
+                let des = compute_desired_workarea_for_monitor(
+                    mon_rc,
+                    m.metrics.dpi,
+                    m.hmonitor,
+                    m.is_primary,
+                    &policy,
+                );
+                let is_fs = fs_mons.contains(&m.hmonitor);
+                evaluate_workarea_drift_pure(cur, des, false, is_fs)
+                    .needs_reapply()
+                    .then_some(m.hmonitor)
+            })
+            .collect()
+    };
+    assert_eq!(scan(&[]), vec![HMON_LEFT, HMON_LOWER]);
+    assert_eq!(scan(&[HMON_LOWER]), vec![HMON_LEFT]);
 
-    // 4. Fullscreen monitor is skipped while non-fullscreen drifted monitor is still caught.
-    let drifted_lower_fs = find_drifted_monitors(&topo, 24, &[HMON_LOWER], false);
-    assert_eq!(drifted_lower_fs.len(), 1);
-    assert_eq!(drifted_lower_fs[0].0.hmonitor, HMON_LEFT);
+    // 4. Keep-taskbar policy enforcement and fullscreen skip matrix.
+    let keep_pol = WorkAreaReservationPolicy {
+        hide_native_taskbars: false,
+        reserve_top_menubar: true,
+        ..policy
+    };
+    assert!(should_enforce_policy_workarea(&keep_pol));
+    assert!(!should_skip_drift_reconcile_for_fullscreen(false, false, false));
+    assert!(should_skip_drift_reconcile_for_fullscreen(true, false, false));
+    set_appbar_fullscreen_monitors(&[HMON_LOWER]);
+    assert!(is_appbar_monitor_fullscreen(HMON_LOWER));
+    set_appbar_fullscreen_monitors(&[]);
 
-    // 5. Anti-reset guard action policy:
-    //    - `update_in_progress = true` -> always NoOp
-    assert_eq!(
-        decide_workarea_guard_action(false, true, false, true, Some(Duration::from_secs(5)), false),
-        WorkAreaGuardAction::NoOp
-    );
-    //    - `any_top_reset = true` -> immediate RewriteWorkAreaOnly even within 500ms bottom cooldown!
-    assert_eq!(
-        decide_workarea_guard_action(
-            false,
-            true,
-            false,
-            false,
-            Some(Duration::from_millis(40)),
-            false,
-        ),
-        WorkAreaGuardAction::RewriteWorkAreaOnly
-    );
-    //    - Burst cap exceeded -> NoOp (deferred to verification timer to prevent spin)
-    assert_eq!(
-        decide_workarea_guard_action(
-            false,
-            true,
-            false,
-            false,
-            Some(Duration::from_millis(40)),
-            true,
-        ),
-        WorkAreaGuardAction::NoOp
-    );
-    //    - Only bottom drift inside 500ms cooldown -> NoOp; after cooldown -> RewriteWorkAreaOnly
-    assert_eq!(
-        decide_workarea_guard_action(
-            false,
-            false,
-            true,
-            false,
-            Some(Duration::from_millis(120)),
-            false,
-        ),
-        WorkAreaGuardAction::NoOp
-    );
-    assert_eq!(
-        decide_workarea_guard_action(
-            false,
-            false,
-            true,
-            false,
-            Some(Duration::from_millis(600)),
-            false,
-        ),
-        WorkAreaGuardAction::RewriteWorkAreaOnly
-    );
-    //    - Topology change -> FullRepositionAll
-    assert_eq!(
-        decide_workarea_guard_action(true, false, false, false, Some(Duration::from_millis(10)), false),
-        WorkAreaGuardAction::FullRepositionAll
-    );
+    // 5. Runtime background drift engine source invariant: zero external window mutation APIs
+    //    and zero ABM_NEW / HWND_BROADCAST calls in executable code.
+    let engine_code: String = include_str!("../src/appbar/engine.rs")
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        "SetWindowPlacement",
+        "SetWindowPos",
+        "refresh_maximized_windows_on_monitor",
+        "SHAppBarMessage",
+        "ABM_NEW",
+        "HWND_BROADCAST",
+    ] {
+        assert!(
+            !engine_code.contains(forbidden),
+            "appbar/engine.rs must contain zero `{forbidden}` calls"
+        );
+    }
 }
 
 #[test]
@@ -444,8 +390,6 @@ fn multiple_secondary_tray_hwnds_are_all_collected_hidden_and_restored_in_emerge
 
 #[test]
 fn true_fullscreen_geometry_predicate_and_one_shot_workarea_invariants() {
-    use std::ffi::c_void;
-
     let left_mon = (-1920, 0, 0, 1080);
     let left_work_unreserved = (-1920, 0, 0, 1080);
     let left_work_reserved = (-1920, 28, 0, 1080);
@@ -561,28 +505,25 @@ fn true_fullscreen_geometry_predicate_and_one_shot_workarea_invariants() {
         WS_POPUP.0,
     ));
 
-    // 4. Per-monitor ABM_QUERYPOS forced `bar_rect` restore + ABN_POSCHANGED short-circuit +
-    //    ZoomedPlacementOnceGuard `<= 1` cap:
-    let bar_rect = RECT {
+    // 4. Pure-kernel drift short-circuit + ZoomedPlacementOnceGuard `<= 1` cap:
+    let expected_work = RECT {
         left: -1920,
-        top: 0,
+        top: 28,
         right: 0,
-        bottom: 28,
+        bottom: 1080,
     };
-    let mut setpos_rc = RECT::default();
-    let _ = apply_abm_query_and_setpos_with(
-        HWND(0x9001 as *mut c_void),
-        WM_MENUBAR_APPBAR_CALLBACK,
-        bar_rect,
-        |abd| abd.rc = RECT::default(),
-        |abd| setpos_rc = abd.rc,
-    );
-    assert_eq!(setpos_rc, bar_rect);
-
-    let mut abn = AbnPosChangedGuard::default();
     assert_eq!(
-        abn.decide(HMON_LEFT, 1, 28, 0, 28, false),
-        AbnPosChangedDecision::ShortCircuitAlreadyAligned
+        evaluate_workarea_drift_pure(expected_work, expected_work, false, false),
+        WorkAreaDriftStatus::Aligned
+    );
+    assert_eq!(
+        evaluate_workarea_drift_pure(
+            RECT { top: 0, ..expected_work },
+            expected_work,
+            false,
+            true
+        ),
+        WorkAreaDriftStatus::SuppressedFullscreen
     );
 
     let mut zoomed_guard = ZoomedPlacementOnceGuard::default();

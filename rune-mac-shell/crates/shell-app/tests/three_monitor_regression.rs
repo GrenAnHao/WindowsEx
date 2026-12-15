@@ -43,18 +43,19 @@ use shell_win32::interaction::{
     CoveredSeamRecallConfig, EdgeSummonSeamInput, compute_cursor_velocity_dip_per_sec,
 };
 use shell_win32::{
-    AbnPosChangedDecision, AbnPosChangedGuard, DisplayDescriptor, DockEdge, DockMigrationAction,
-    DockMigrationConfig, DockMigrationController, DockMigrationInput, EdgeSummonConfig,
-    EdgeSummonGate, EdgeSummonInput, EdgeSummonScenario, MonitorMetrics, MonitorTopology,
-    MonitorWindowMode, MonitorWindowProbe, PinStore, PreExistingZoomedCandidate,
-    ShellSettingsStore, WM_MENUBAR_APPBAR_CALLBACK, ZoomedPlacementOnceGuard,
-    apply_abm_query_and_setpos_with, classify_monitor_window_modes, dispatch_win_event_for_test,
-    is_appbar_monitor_fullscreen, is_foreground_location_dirty,
-    is_preexisting_zoomed_true_fullscreen_after_workarea_setup,
+    DisplayDescriptor, DockEdge, DockMigrationAction, DockMigrationConfig, DockMigrationController,
+    DockMigrationInput, EdgeSummonConfig, EdgeSummonGate, EdgeSummonInput, EdgeSummonScenario,
+    MonitorMetrics, MonitorTopology, MonitorWindowMode, MonitorWindowProbe, PinStore,
+    PreExistingZoomedCandidate, ShellSettingsStore, WorkAreaDriftStatus,
+    WorkAreaReservationPolicy, ZoomedPlacementOnceGuard, classify_monitor_window_modes,
+    compute_effective_workarea_for_monitor, dispatch_win_event_for_test,
+    evaluate_workarea_drift_pure, is_appbar_monitor_fullscreen, is_foreground_location_dirty,
+    is_menubar_workarea_established, is_preexisting_zoomed_true_fullscreen_after_workarea_setup,
     is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
     is_window_movesize_active, realign_preexisting_zoomed_window_once_with,
-    set_appbar_fullscreen_monitors, should_accept_winevent_entry,
-    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
+    set_appbar_fullscreen_monitors, set_menubar_workarea_established, should_accept_winevent_entry,
+    should_skip_drift_reconcile_for_fullscreen, take_external_foreground_zorder_dirty,
+    take_foreground_location_dirty,
 };
 
 use crate::layout::{
@@ -748,10 +749,8 @@ fn win_event_proc_line_one_rejects_objid_cursor_caret_child_controls_and_invalid
 }
 
 #[test]
-fn three_monitor_menubar_origins_abm_querypos_restore_and_abn_poschanged_short_circuit() {
-    use std::ffi::c_void;
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::UI::Shell::ABE_TOP;
+fn three_monitor_menubar_origins_pure_kernel_spi_policy_and_drift_short_circuit() {
+    use windows::Win32::Foundation::RECT;
 
     // 1. Left [-1920, 0, 0, 1080], Right Primary [0, 0, 2560, 1440], Bottom [0, 1440, 2560, 2880]:
     //    MenuBar creation coordinates MUST preserve exact negative-X and stacked-Y origins (zero `.max(0)`).
@@ -762,80 +761,66 @@ fn three_monitor_menubar_origins_abm_querypos_restore_and_abn_poschanged_short_c
     assert_eq!(primary_mb.menubar_pos_px, (0, 0));
     assert_eq!(bottom_mb.menubar_pos_px, (0, 1440));
 
-    // 2. `ABM_QUERYPOS` -> forced `abd.rc = bar_rect` -> `ABM_SETPOS`:
-    //    Simulate Explorer corrupting negative-X `left = -1920` to `0` and bottom stacked `top = 1440` to `0`.
-    let left_bar = RECT {
-        left: -1920,
-        top: 0,
-        right: 0,
-        bottom: 28,
-    };
-    let mut setpos_seen_left = RECT::default();
-    let final_left = apply_abm_query_and_setpos_with(
-        HWND(0xA002 as *mut c_void),
-        WM_MENUBAR_APPBAR_CALLBACK,
-        left_bar,
-        |abd| {
-            abd.rc = RECT {
-                left: 0,
-                top: 0,
-                right: 2560,
-                bottom: 28,
-            };
-        },
-        |abd| {
-            setpos_seen_left = abd.rc;
-        },
-    );
-    assert_eq!(setpos_seen_left, left_bar);
-    assert_eq!(final_left.rc, left_bar);
-    assert_eq!(final_left.uEdge, ABE_TOP);
+    // 2. Pure kernel SPI_SETWORKAREA policy keeps negative-X left and stacked bottom isolated,
+    //    and `--keep-taskbar` preserves native taskbar `rcWork.bottom` when Dock is unreserved.
+    let policy = WorkAreaReservationPolicy::default();
+    let left_mon = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+    let primary_mon = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+    let bottom_mon = RECT { left: 0, top: 1440, right: 2560, bottom: 2880 };
 
-    let bottom_bar = RECT {
-        left: 0,
-        top: 1440,
-        right: 2560,
-        bottom: 1468,
-    };
-    let mut setpos_seen_bottom = RECT::default();
-    let _ = apply_abm_query_and_setpos_with(
-        HWND(0xA003 as *mut c_void),
-        WM_MENUBAR_APPBAR_CALLBACK,
-        bottom_bar,
-        |abd| {
-            abd.rc = RECT::default();
-        },
-        |abd| {
-            setpos_seen_bottom = abd.rc;
-        },
+    let left_work = compute_effective_workarea_for_monitor(
+        left_mon,
+        96,
+        HMON_LEFT_SECONDARY,
+        false,
+        1080,
+        &policy,
     );
-    assert_eq!(setpos_seen_bottom, bottom_bar);
+    assert_eq!(left_work, RECT { left: -1920, top: 28, right: 0, bottom: 1080 });
 
-    // 3. `ABN_POSCHANGED` idempotent equality short-circuit + re-entrancy lock + max 1 retry per epoch.
-    let mut abn_guard = AbnPosChangedGuard::default();
+    let bottom_work = compute_effective_workarea_for_monitor(
+        bottom_mon,
+        96,
+        HMON_BOTTOM_SECONDARY,
+        false,
+        2880,
+        &policy,
+    );
+    assert_eq!(bottom_work, RECT { left: 0, top: 1468, right: 2560, bottom: 2880 });
+
+    let keep_taskbar_policy = WorkAreaReservationPolicy {
+        hide_native_taskbars: false,
+        ..policy
+    };
+    let primary_keep = compute_effective_workarea_for_monitor(
+        primary_mon,
+        144,
+        HMON_RIGHT_PRIMARY,
+        true,
+        1392,
+        &keep_taskbar_policy,
+    );
+    assert_eq!(primary_keep, RECT { left: 0, top: 42, right: 2560, bottom: 1392 });
+
+    // 3. Pure drift evaluation short-circuits aligned rects, blocks self-update & fullscreen.
     assert_eq!(
-        abn_guard.decide(HMON_LEFT_SECONDARY, 1, 28, 0, 28, false),
-        AbnPosChangedDecision::ShortCircuitAlreadyAligned
+        evaluate_workarea_drift_pure(left_work, left_work, false, false),
+        WorkAreaDriftStatus::Aligned
     );
     assert_eq!(
-        abn_guard.decide(HMON_LEFT_SECONDARY, 1, 0, 0, 28, true),
-        AbnPosChangedDecision::BlockedReentrancy
+        evaluate_workarea_drift_pure(left_mon, left_work, true, false),
+        WorkAreaDriftStatus::SuppressedSelfUpdate
     );
     assert_eq!(
-        abn_guard.decide(HMON_LEFT_SECONDARY, 1, 0, 0, 28, false),
-        AbnPosChangedDecision::RetryOnce
+        evaluate_workarea_drift_pure(left_mon, left_work, false, true),
+        WorkAreaDriftStatus::SuppressedFullscreen
     );
-    for _ in 0..50 {
-        assert_eq!(
-            abn_guard.decide(HMON_LEFT_SECONDARY, 1, 0, 0, 28, false),
-            AbnPosChangedDecision::CappedMaxOncePerEpoch
-        );
-    }
-    // New topology epoch resets budget cleanly.
-    abn_guard.reset_for_epoch(2);
     assert_eq!(
-        abn_guard.decide(HMON_LEFT_SECONDARY, 2, 0, 0, 28, false),
-        AbnPosChangedDecision::RetryOnce
+        evaluate_workarea_drift_pure(left_mon, left_work, false, false),
+        WorkAreaDriftStatus::TopResetBySystem {
+            actual_top: 0,
+            required_top: 28,
+        }
     );
 }
 
@@ -894,8 +879,8 @@ fn preexisting_zoomed_on_stacked_seam_aligns_once_and_fullscreen_blocks_abn_work
     ));
 
     // 3. Iron Law 2: `set_appbar_fullscreen_monitors` & `ShellRuntime::update_single_monitor_window_mode`
-    //    track fullscreen displays, and `ABN_POSCHANGED` during fullscreen returns
-    //    `SuppressedTrueFullscreen` without consuming the 1-retry budget!
+    //    track fullscreen displays, blocking drift SPI repair during fullscreen without touching
+    //    external windows, and `is_menubar_workarea_established` toggles cleanly.
     rt.update_single_monitor_window_mode(
         HMON_BOTTOM_SECONDARY,
         MonitorWindowMode::BorderlessFullscreen,
@@ -903,20 +888,20 @@ fn preexisting_zoomed_on_stacked_seam_aligns_once_and_fullscreen_blocks_abn_work
     assert!(rt.is_monitor_fullscreen(HMON_BOTTOM_SECONDARY));
     set_appbar_fullscreen_monitors(&[HMON_BOTTOM_SECONDARY]);
     assert!(is_appbar_monitor_fullscreen(HMON_BOTTOM_SECONDARY));
-    let mut abn_guard = AbnPosChangedGuard::default();
-    assert_eq!(
-        abn_guard.decide_with_fullscreen(HMON_BOTTOM_SECONDARY, 5, 1440, 1440, 28, false, true),
-        AbnPosChangedDecision::SuppressedTrueFullscreen
-    );
-    // Exiting fullscreen leaves the 1-retry budget for epoch 5 intact.
+    assert!(should_skip_drift_reconcile_for_fullscreen(true, false, false));
+
     rt.update_single_monitor_window_mode(HMON_BOTTOM_SECONDARY, MonitorWindowMode::NormalFloating);
     assert!(!rt.is_monitor_fullscreen(HMON_BOTTOM_SECONDARY));
     set_appbar_fullscreen_monitors(&[]);
     assert!(!is_appbar_monitor_fullscreen(HMON_BOTTOM_SECONDARY));
-    assert_eq!(
-        abn_guard.decide_with_fullscreen(HMON_BOTTOM_SECONDARY, 5, 1440, 1440, 28, false, false),
-        AbnPosChangedDecision::RetryOnce
-    );
+    assert!(!should_skip_drift_reconcile_for_fullscreen(false, false, false));
+
+    set_menubar_workarea_established(false);
+    assert!(!is_menubar_workarea_established());
+    set_menubar_workarea_established(true);
+    assert!(is_menubar_workarea_established());
+    set_menubar_workarea_established(false);
+    assert!(!is_menubar_workarea_established());
 }
 
 #[test]
@@ -1014,8 +999,7 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
         let sec_b_handle = sec_app_b.handle();
         move |epoch: u64,
               mb_hwnds: &[(isize, isize)],
-              _dip: u32,
-              _hide_trays: bool,
+              _policy: WorkAreaReservationPolicy,
               stop_opt: Option<&AtomicBool>| {
             // Even when caller passed `stop_flag = None` (like secondary `on_created`), the worker
             // MUST inherit `session_stop` from `ShellRuntime`!
@@ -1026,7 +1010,7 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
             let idx = runs_c.fetch_add(1, Ordering::SeqCst) + 1;
             if idx == 1 {
                 // Simulate `WM_DISPLAYCHANGE` attaching the 3rd stacked monitor while epoch 1 is
-                // running AND firing `request_workarea_setup_with_runner(None, ...)` mid-flight.
+                // running AND firing `request_workarea_setup_with_policy_runner(None, ...)` mid-flight.
                 let _ = rt_c.refresh_monitor_topology(vec![
                     right_primary,
                     left_secondary,
@@ -1048,7 +1032,7 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
             shell_win32::SetupMonitorWorkAreasReport {
                 topology_epoch: epoch,
                 aborted: abort_this,
-                registered_appbars: if abort_this { 0 } else { mb_hwnds.len() },
+                applied_spi_monitors: if abort_this { 0 } else { mb_hwnds.len() },
                 ..Default::default()
             }
         }
@@ -1056,7 +1040,7 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
 
     // 1. Trigger with `None` stop_flag: runs 2-monitor setup (epoch 1), catches trailing 3-monitor
     //    `WM_DISPLAYCHANGE` (epoch 2, simulated `aborted = true` -> rolls back `last_applied_workarea_sig`).
-    rt.request_workarea_setup_with_runner(None, true, make_runner());
+    rt.request_workarea_setup_with_policy_runner(None, true, make_runner());
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline && runs.load(Ordering::SeqCst) < 2 {
         std::thread::sleep(Duration::from_millis(5));
@@ -1069,7 +1053,7 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
     // 2. Because epoch 2 reported `aborted = true`, `last_applied_workarea_sig` rolled back, so a
     //    retry for the 3-monitor topology succeeds (epoch 3), and subsequent duplicate calls for
     //    the same 3-monitor topology no-op with 0 additional runs!
-    rt.request_workarea_setup_with_runner(None, true, make_runner());
+    rt.request_workarea_setup_with_policy_runner(None, true, make_runner());
     let deadline2 = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline2 && runs.load(Ordering::SeqCst) < 3 {
         std::thread::sleep(Duration::from_millis(5));
@@ -1079,7 +1063,7 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
     }
     assert_eq!(runs.load(Ordering::SeqCst), 3);
     for _ in 0..20 {
-        rt.request_workarea_setup_with_runner(None, true, make_runner());
+        rt.request_workarea_setup_with_policy_runner(None, true, make_runner());
     }
     assert_eq!(
         runs.load(Ordering::SeqCst),
@@ -1094,7 +1078,7 @@ fn workarea_setup_coalesces_trailing_display_change_rolls_back_aborted_sig_and_j
     rt.stop_and_join_workarea_setup();
     assert!(session_stop.load(Ordering::Acquire));
     let _ = rt.refresh_monitor_topology(vec![right_primary]);
-    rt.request_workarea_setup_with_runner(None, true, make_runner());
+    rt.request_workarea_setup_with_policy_runner(None, true, make_runner());
     assert_eq!(runs.load(Ordering::SeqCst), 3);
 }
 

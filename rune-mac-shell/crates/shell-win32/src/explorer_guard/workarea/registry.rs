@@ -39,7 +39,7 @@ impl Drop for WorkAreaReentrancyGuard {
     }
 }
 
-/// Returns `true` while `enforce_primary_workarea` is actively calling `SPI_SETWORKAREA` so
+/// Returns `true` while WorkArea `SPI_SETWORKAREA` setup/reconcile is actively running so
 /// re-entrant `WM_SETTINGCHANGE` callbacks cannot trigger a self-excitation loop.
 pub fn is_workarea_update_in_progress() -> bool {
     WORKAREA_UPDATE_IN_PROGRESS.load(Ordering::Acquire)
@@ -61,8 +61,7 @@ pub(crate) fn are_shell_taskbars_hidden() -> bool {
 }
 
 /// Marks system work areas as modified so `restore_original_workarea` and `emergency_restore_all`
-/// ALWAYS restore every display's original `rcWork` (even if `ABM_SETPOS` ran before
-/// `SPI_SETWORKAREA`).
+/// ALWAYS restore every display's original `rcWork`.
 pub(crate) fn mark_workarea_modified() {
     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
     reg.workarea_modified = true;

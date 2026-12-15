@@ -10,7 +10,7 @@ use shell_ui::{
 };
 use shell_win32::{
     DisplayDescriptor, MonitorMetrics, MonitorWindowMode, SystemStatus, TrayIconEntry,
-    enumerate_all_monitor_metrics, install_menubar_appbar_subclass, unregister_menubar_appbar_hwnd,
+    enumerate_all_monitor_metrics,
 };
 
 use crate::layout::ShellWindowLayout;
@@ -259,7 +259,6 @@ fn build_secondary_window_spec(
             created_hwnd_cb.store(hwnd, Ordering::Release);
             rt_created.register_own_hwnd(hwnd);
             rt_created.set_secondary_menubar_hwnd(hmon, hwnd);
-            let _ = install_menubar_appbar_subclass(hwnd, hmon);
             if let Some(sec_rt) = slot_created
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -413,8 +412,6 @@ impl SecondaryMenuBarHost {
             clear_menubar_trigger_rects_for_monitor(hmon);
             shell_rt.unregister_secondary_menubar_handle(hmon);
             if let Some(inst) = self.instances.remove(&hmon) {
-                let sec_hwnd = inst.runtime.menubar_hwnd.load(Ordering::Acquire);
-                unregister_menubar_appbar_hwnd(sec_hwnd);
                 if let Ok(mut comp) = inst.compositor.lock() {
                     comp.detach_hwnd(shell_rt);
                 }
@@ -582,8 +579,6 @@ impl SecondaryMenuBarHost {
         for (hmon, inst) in self.instances.drain() {
             clear_menubar_trigger_rects_for_monitor(hmon);
             shell_rt.unregister_secondary_menubar_handle(hmon);
-            let sec_hwnd = inst.runtime.menubar_hwnd.load(Ordering::Acquire);
-            unregister_menubar_appbar_hwnd(sec_hwnd);
             if let Ok(mut comp) = inst.compositor.lock() {
                 comp.detach_hwnd(shell_rt);
             }

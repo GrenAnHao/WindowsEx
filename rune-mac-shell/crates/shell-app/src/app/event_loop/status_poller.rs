@@ -81,11 +81,6 @@ pub(crate) fn spawn_status_and_media_poller(
                 // shaders, DirectWrite tables, and background Start Menu indexing settle).
                 if tick_count == 4 {
                     let _ = trim_process_working_set();
-                } else if tick_count > 0
-                    && tick_count.is_multiple_of(5)
-                    && shell_win32::is_active_workarea_drifted()
-                {
-                    shell_win32::schedule_debounced_workarea_drift_check();
                 }
 
                 tick_count = tick_count.wrapping_add(1);

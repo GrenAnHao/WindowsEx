@@ -178,6 +178,7 @@ pub(crate) fn clamp_workarea_to_monitor(rect: RECT, mon_rc: RECT) -> RECT {
 /// `SPIF_SENDCHANGE` and NEVER `HWND_BROADCAST` `SPI_SETWORKAREA`), notifying Explorer directly
 /// via non-blocking `SendNotifyMessageW` on exit.
 pub fn restore_all_original_workareas(_synchronous_broadcast: bool) -> Vec<(isize, RECT)> {
+    crate::appbar::set_menubar_workarea_established(false);
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let (orig_opt, per_monitor) = {
         let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -252,6 +253,7 @@ pub fn restore_all_original_workareas(_synchronous_broadcast: bool) -> Vec<(isiz
 /// `SendNotifyMessageW` and dispatches the bounded 80 ms `SendMessageTimeoutW(HWND_BROADCAST, ...)`
 /// asynchronously on the background worker thread.
 pub fn restore_original_workarea(synchronous_broadcast: bool) -> Option<RECT> {
+    crate::appbar::set_menubar_workarea_established(false);
     let orig_primary = {
         let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
         if !reg.workarea_modified {
@@ -276,7 +278,7 @@ pub fn restore_original_workarea(synchronous_broadcast: bool) -> Option<RECT> {
 /// Safe to invoke from any thread, panic hook, console control handler, hotkey
 /// handler, or `Drop` implementation.
 pub fn emergency_restore_all() {
-    crate::appbar::emergency_clear_menubar_appbars();
+    crate::appbar::emergency_clear_menubar_workareas();
 
     // Restore Windows minimize animation (`SPI_SETANIMATION`) and any cloaked (`LWA_ALPHA = 1`)
     // windows before releasing overlays.
@@ -374,6 +376,7 @@ pub struct DesktopRestoreReport {
 /// orphaned MenuBar top work-area inset across all displays back to `rcMonitor.top`, notifies
 /// Explorer non-blockingly, and refreshes maximized windows on repaired monitors.
 pub fn restore_desktop_environment_now() -> DesktopRestoreReport {
+    crate::appbar::set_menubar_workarea_established(false);
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let mut report = DesktopRestoreReport::default();
 

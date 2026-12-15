@@ -9,8 +9,7 @@ use shell_ui::{
     SETTINGS_WINDOW_WIDTH_DIP, SettingsWindowState, SpotlightState, ToastBannerState,
 };
 use shell_win32::{
-    enumerate_all_monitor_metrics, install_menubar_appbar_subclass, log_info,
-    query_monitor_metrics_for_hwnd,
+    enumerate_all_monitor_metrics, log_info, query_monitor_metrics_for_hwnd,
 };
 
 use crate::app::bootstrap::{
@@ -300,7 +299,6 @@ fn handle_menubar_window_created(
     rt_menu_created.set_menubar_hwnd(hwnd);
     let topo = rt_menu_created.refresh_monitor_topology(enumerate_all_monitor_metrics());
     let primary_hmon = rt_menu_created.primary_monitor_id();
-    let _ = install_menubar_appbar_subclass(hwnd, primary_hmon);
     let (app_count, cur_cfg) = {
         let guard = rt_menu_created
             .dock_entries
@@ -339,7 +337,7 @@ fn handle_menubar_window_created(
     if primary_hmon != 0 {
         rt_menu_created.set_active_focus_monitor(primary_hmon);
     }
-    // Note: `enforce_all_monitors_menubar_workarea` is intentionally deferred
+    // Note: `setup_monitor_workareas_once_with_policy` is intentionally deferred
     // to the post-Dock-Frame-0 background bootstrapper so `menubar.on_created`
     // never stalls Dock creation or fights a still-visible native taskbar.
     rt_menu_created.schedule_multi_monitor_reconcile_immediate();

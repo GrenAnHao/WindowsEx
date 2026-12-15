@@ -1,11 +1,11 @@
-//! Per-monitor work-area enforcement, dynamic usable desktop rect calculation, and
-//! asynchronous one-shot topology work-area setup runner.
+//! Per-monitor WorkArea policy state, usable desktop rect calculation, and
+//! asynchronous one-shot pure-kernel `SPI_SETWORKAREA` setup runner.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use shell_win32::{
-    DisplayDescriptor, ScreenRectPx, WorkAreaReservationPolicy,
+    DisplayDescriptor, ScreenRectPx, SetupMonitorWorkAreasReport, WorkAreaReservationPolicy,
     usable_desktop_rect as win32_usable_desktop_rect,
     usable_desktop_rect_for_monitor as win32_usable_desktop_rect_for_monitor,
 };
@@ -42,7 +42,7 @@ where
         &[(isize, isize)],
         WorkAreaReservationPolicy,
         Option<&AtomicBool>,
-    ) -> shell_win32::SetupMonitorWorkAreasReport,
+    ) -> SetupMonitorWorkAreasReport,
 {
     let eff_stop = stop_flag
         .clone()
@@ -70,8 +70,12 @@ where
         .workarea_topology_epoch
         .fetch_add(1, Ordering::AcqRel)
         + 1;
-    let policy = rt.current_workarea_policy();
-    let rep = runner(epoch, &mb_hwnds, policy, Some(eff_stop.as_ref()));
+    let rep = runner(
+        epoch,
+        &mb_hwnds,
+        rt.current_workarea_policy(),
+        Some(eff_stop.as_ref()),
+    );
     if rep.aborted {
         let mut guard = rt
             .workarea_state
@@ -81,28 +85,65 @@ where
         if guard.as_ref() == Some(&cur_sig) {
             *guard = prev_sig_opt;
         }
+    } else {
+        rt.mark_window_event_dirty();
     }
     shell_win32::log_info(format!(
-        "setup_monitor_workareas_once epoch={} aborted={} appbars={} fallback_spi={} zoomed_aligned={} floating_aligned={}",
+        "setup_monitor_workareas_once epoch={} aborted={} applied_spi={} zoomed_aligned={} floating_aligned={}",
         rep.topology_epoch,
         rep.aborted,
-        rep.registered_appbars,
-        rep.fallback_spi_monitors,
+        rep.applied_spi_monitors,
         rep.realigned_zoomed_windows,
         rep.realigned_floating_windows
     ));
-    if !rep.aborted {
-        // Trigger a single clean read-only window-mode refresh so any monitor
-        // temporarily misclassified during Frame-0 boot before Step 4 realigned
-        // pre-existing maximized windows immediately returns to normal mode.
-        rt.mark_window_event_dirty();
-    }
     WorkareaPassControl::Continue
 }
 
+fn run_workarea_worker_loop<R>(rt: &Arc<ShellRuntime>, stop_flag: &Option<Arc<AtomicBool>>, runner: &R)
+where
+    R: Fn(
+        u64,
+        &[(isize, isize)],
+        WorkAreaReservationPolicy,
+        Option<&AtomicBool>,
+    ) -> SetupMonitorWorkAreasReport,
+{
+    struct InFlightReset<'a>(&'a ShellRuntime);
+    impl Drop for InFlightReset<'_> {
+        fn drop(&mut self) {
+            self.0
+                .workarea_setup_in_flight
+                .store(false, Ordering::SeqCst);
+        }
+    }
+    let in_flight_guard = InFlightReset(rt);
+
+    loop {
+        while rt.workarea_setup_dirty.swap(false, Ordering::SeqCst) {
+            match run_workarea_setup_pass(rt, stop_flag, runner) {
+                WorkareaPassControl::Continue => continue,
+                WorkareaPassControl::Break => break,
+                WorkareaPassControl::AbortThread => return,
+            }
+        }
+        rt.workarea_setup_in_flight.store(false, Ordering::SeqCst);
+        if !rt.workarea_setup_dirty.load(Ordering::SeqCst) || rt.shell_quitting.load(Ordering::SeqCst)
+        {
+            std::mem::forget(in_flight_guard);
+            break;
+        }
+        if rt
+            .workarea_setup_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            std::mem::forget(in_flight_guard);
+            break;
+        }
+    }
+}
+
 impl ShellRuntime {
-    /// Configures whether multi-monitor top MenuBar WorkArea enforcement & Explorer reset guarding
-    /// are enabled in this session (`false` in headless or `--keep-workarea` safe soak modes).
     #[allow(dead_code)]
     #[inline]
     pub fn set_enforce_menubar_workarea(&self, enabled: bool) {
@@ -111,7 +152,6 @@ impl ShellRuntime {
             .store(enabled, Ordering::Release);
     }
 
-    /// Returns whether the top MenuBar reserves OS WorkArea across displays (`true` default).
     #[inline]
     pub fn reserve_menubar_workarea(&self) -> bool {
         self.workarea_state
@@ -119,7 +159,6 @@ impl ShellRuntime {
             .load(Ordering::Acquire)
     }
 
-    /// Updates top MenuBar WorkArea reservation, persists to settings, and reapplies WorkArea live.
     pub fn set_reserve_menubar_workarea(&self, enabled: bool) {
         let prev = self
             .workarea_state
@@ -133,8 +172,6 @@ impl ShellRuntime {
         }
     }
 
-    /// Returns whether a permanently visible bottom Dock reserves OS WorkArea (`false` default;
-    /// always yields `false` in effective policy when `dock_auto_hide_enabled == true`).
     #[inline]
     pub fn reserve_dock_workarea(&self) -> bool {
         self.workarea_state
@@ -142,7 +179,6 @@ impl ShellRuntime {
             .load(Ordering::Acquire)
     }
 
-    /// Updates bottom Dock WorkArea reservation, persists to settings, and reapplies WorkArea live.
     pub fn set_reserve_dock_workarea(&self, enabled: bool) {
         let prev = self
             .workarea_state
@@ -156,17 +192,14 @@ impl ShellRuntime {
         }
     }
 
-    /// Computes the live [`WorkAreaReservationPolicy`], guaranteeing `reserve_bottom_dock == false`
-    /// and `dock_reserve_px == 0` whenever the Dock is hidden (`dock_auto_hide_enabled == true`).
     pub fn current_workarea_policy(&self) -> WorkAreaReservationPolicy {
         let reserve_top = self.reserve_menubar_workarea();
         let dock_hidden = self.dock_auto_hide_enabled.load(Ordering::Acquire);
         let reserve_bottom = self.reserve_dock_workarea() && !dock_hidden;
-        let dock_layout = self.current_dock_layout();
         let dock_reserve_px = if reserve_bottom {
             dock_resting_reserve_px_for_pill_height(
                 self.current_dock_pill_height_dip(),
-                dock_layout.scale,
+                self.current_dock_layout().scale,
             )
         } else {
             0
@@ -184,7 +217,6 @@ impl ShellRuntime {
         }
     }
 
-    /// Returns `true` when multi-monitor top MenuBar WorkArea enforcement is active.
     #[allow(dead_code)]
     #[inline]
     pub fn should_enforce_menubar_workarea(&self) -> bool {
@@ -196,8 +228,6 @@ impl ShellRuntime {
             && !self.shell_quitting.load(Ordering::Acquire)
     }
 
-    /// Configures whether native Windows taskbars (`Shell_TrayWnd` + `Shell_SecondaryTrayWnd`)
-    /// should be hidden during one-shot static WorkArea setup.
     #[allow(dead_code)]
     #[inline]
     pub fn set_hide_native_taskbars(&self, enabled: bool) {
@@ -206,7 +236,6 @@ impl ShellRuntime {
             .store(enabled, Ordering::Release);
     }
 
-    /// Records that Dock Frame 0 has presented and native Windows taskbars have been hidden.
     #[allow(dead_code)]
     #[inline]
     pub fn mark_post_frame0_handoff_done(&self) {
@@ -215,7 +244,6 @@ impl ShellRuntime {
             .store(true, Ordering::Release);
     }
 
-    /// Returns `true` after Dock Frame 0 handoff has hidden native taskbars.
     #[allow(dead_code)]
     #[inline]
     pub fn is_post_frame0_handoff_done(&self) -> bool {
@@ -224,9 +252,6 @@ impl ShellRuntime {
             .load(Ordering::Acquire)
     }
 
-    /// Builds `(topology_signature, menubar_hwnds_by_monitor)` once every monitor in the active
-    /// [`MonitorTopology`] has a live non-zero `MenuBar` `HWND`, or `None` while secondary
-    /// `MenuBar` windows are still finishing `on_created`.
     #[allow(dead_code)]
     pub fn complete_workarea_topology_snapshot(
         &self,
@@ -242,18 +267,14 @@ impl ShellRuntime {
         let mut hwnds = Vec::with_capacity(monitors_list.len());
 
         for mon in monitors_list {
-            if mon.hmonitor == 0 {
-                if primary_mb == 0 {
-                    return None;
-                }
-                monitors.push((0, mon.metrics.monitor_rect_px(), mon.metrics.dpi, primary_mb));
-                hwnds.push((0, primary_mb));
-                continue;
-            }
-            let found_hwnd = mb_list
-                .iter()
-                .find_map(|&(hm, h)| (hm == mon.hmonitor && h != 0).then_some(h))
-                .or_else(|| (mon.is_primary && primary_mb != 0).then_some(primary_mb))?;
+            let found_hwnd = if mon.hmonitor == 0 {
+                (primary_mb != 0).then_some(primary_mb)?
+            } else {
+                mb_list
+                    .iter()
+                    .find_map(|&(hm, h)| (hm == mon.hmonitor && h != 0).then_some(h))
+                    .or_else(|| (mon.is_primary && primary_mb != 0).then_some(primary_mb))?
+            };
             monitors.push((
                 mon.hmonitor,
                 mon.metrics.monitor_rect_px(),
@@ -264,18 +285,18 @@ impl ShellRuntime {
         }
         monitors.sort_by_key(|entry| entry.0);
         let policy = self.current_workarea_policy();
-        let sig = WorkAreaTopologySig {
-            monitors,
-            reserve_top_menubar: policy.reserve_top_menubar,
-            reserve_bottom_dock: policy.reserve_bottom_dock,
-            dock_monitor_hmon: policy.dock_monitor_hmon,
-            dock_reserve_px: policy.dock_reserve_px,
-        };
-        Some((sig, hwnds))
+        Some((
+            WorkAreaTopologySig {
+                monitors,
+                reserve_top_menubar: policy.reserve_top_menubar,
+                reserve_bottom_dock: policy.reserve_bottom_dock,
+                dock_monitor_hmon: policy.dock_monitor_hmon,
+                dock_reserve_px: policy.dock_reserve_px,
+            },
+            hwnds,
+        ))
     }
 
-    /// Registers the session-wide shutdown `stop_flag` observed by all background one-shot
-    /// WorkArea initialization runs (including secondary `MenuBar` `on_created` and `WM_DISPLAYCHANGE`).
     #[allow(dead_code)]
     pub fn set_workarea_stop_flag(&self, flag: Arc<AtomicBool>) {
         *self
@@ -285,7 +306,6 @@ impl ShellRuntime {
             .unwrap_or_else(|e| e.into_inner()) = Some(flag);
     }
 
-    /// Returns the registered session-wide WorkArea `stop_flag`, if any.
     #[allow(dead_code)]
     pub fn workarea_stop_flag(&self) -> Option<Arc<AtomicBool>> {
         self.workarea_state
@@ -295,8 +315,6 @@ impl ShellRuntime {
             .clone()
     }
 
-    /// Signals shutdown to any active `shell-app-workarea-setup-once` thread, disables further
-    /// WorkArea setup scheduling, and joins the worker before Explorer restoration runs.
     #[allow(dead_code)]
     pub fn stop_and_join_workarea_setup(&self) {
         self.shell_quitting.store(true, Ordering::SeqCst);
@@ -319,15 +337,12 @@ impl ShellRuntime {
         }
     }
 
-    /// Stores a `Weak<ShellRuntime>` so `&self` preference mutators can asynchronously
-    /// re-apply OS WorkArea whenever toggles change at runtime.
     pub fn register_workarea_runtime_weak(self: &Arc<Self>) {
         if let Ok(mut guard) = self.workarea_state.runtime_weak.lock() {
             *guard = Some(Arc::downgrade(self));
         }
     }
 
-    /// Re-runs WorkArea setup when a live `Arc<ShellRuntime>` is registered and enforcement is active.
     pub fn request_workarea_setup_if_active(&self) {
         let weak_opt = self
             .workarea_state
@@ -342,8 +357,6 @@ impl ShellRuntime {
         }
     }
 
-    /// Runs [`shell_win32::setup_monitor_workareas_once_with_policy`] asynchronously **at most once**
-    /// per distinct display topology & WorkArea reservation signature. No-ops with 0 syscalls when unchanged.
     #[allow(dead_code)]
     pub fn request_workarea_setup_for_topology_if_changed(
         self: &Arc<Self>,
@@ -353,39 +366,6 @@ impl ShellRuntime {
             stop_flag,
             false,
             shell_win32::setup_monitor_workareas_once_with_policy,
-        );
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn request_workarea_setup_with_runner<R>(
-        self: &Arc<Self>,
-        stop_flag: Option<Arc<AtomicBool>>,
-        allow_headless_for_test: bool,
-        runner: R,
-    ) where
-        R: Fn(
-                u64,
-                &[(isize, isize)],
-                u32,
-                bool,
-                Option<&AtomicBool>,
-            ) -> shell_win32::SetupMonitorWorkAreasReport
-            + Send
-            + Sync
-            + 'static,
-    {
-        self.request_workarea_setup_with_policy_runner(
-            stop_flag,
-            allow_headless_for_test,
-            move |epoch, mb_hwnds, policy, stop_opt| {
-                runner(
-                    epoch,
-                    mb_hwnds,
-                    policy.menubar_height_dip,
-                    policy.hide_native_taskbars,
-                    stop_opt,
-                )
-            },
         );
     }
 
@@ -401,7 +381,7 @@ impl ShellRuntime {
                 &[(isize, isize)],
                 WorkAreaReservationPolicy,
                 Option<&AtomicBool>,
-            ) -> shell_win32::SetupMonitorWorkAreasReport
+            ) -> SetupMonitorWorkAreasReport
             + Send
             + Sync
             + 'static,
@@ -432,15 +412,15 @@ impl ShellRuntime {
         let Some((sig, _)) = self.complete_workarea_topology_snapshot() else {
             return;
         };
+        if self
+            .workarea_state
+            .last_applied_workarea_sig
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            == Some(&sig)
         {
-            let prev = self
-                .workarea_state
-                .last_applied_workarea_sig
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if prev.as_ref() == Some(&sig) {
-                return;
-            }
+            return;
         }
 
         self.workarea_setup_dirty.store(true, Ordering::SeqCst);
@@ -474,62 +454,15 @@ impl ShellRuntime {
         }
 
         let rt = Arc::clone(self);
-        let spawned = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("shell-app-workarea-setup-once".into())
-            .spawn(move || {
-                struct InFlightReset<'a>(&'a ShellRuntime);
-                impl Drop for InFlightReset<'_> {
-                    fn drop(&mut self) {
-                        self.0
-                            .workarea_setup_in_flight
-                            .store(false, Ordering::SeqCst);
-                    }
-                }
-                let in_flight_guard = InFlightReset(&rt);
-
-                loop {
-                    while rt.workarea_setup_dirty.swap(false, Ordering::SeqCst) {
-                        match run_workarea_setup_pass(&rt, &stop_flag, &runner) {
-                            WorkareaPassControl::Continue => continue,
-                            WorkareaPassControl::Break => break,
-                            WorkareaPassControl::AbortThread => return,
-                        }
-                    }
-
-                    // Release `workarea_setup_in_flight`, then re-check `workarea_setup_dirty`
-                    // under `SeqCst` so a concurrent `WM_DISPLAYCHANGE` arriving between `swap(false)`
-                    // and `store(false)` can NEVER lose its wakeup!
-                    rt.workarea_setup_in_flight.store(false, Ordering::SeqCst);
-                    if !rt.workarea_setup_dirty.load(Ordering::SeqCst)
-                        || rt.shell_quitting.load(Ordering::SeqCst)
-                    {
-                        std::mem::forget(in_flight_guard);
-                        break;
-                    }
-                    if rt
-                        .workarea_setup_in_flight
-                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                        .is_err()
-                    {
-                        std::mem::forget(in_flight_guard);
-                        break;
-                    }
-                }
-            });
-
-        match spawned {
-            Ok(handle) => {
-                *thread_slot = Some(handle);
-            }
-            Err(_) => {
-                self.workarea_setup_in_flight.store(false, Ordering::SeqCst);
-            }
+            .spawn(move || run_workarea_worker_loop(&rt, &stop_flag, &runner))
+        {
+            Ok(handle) => *thread_slot = Some(handle),
+            Err(_) => self.workarea_setup_in_flight.store(false, Ordering::SeqCst),
         }
     }
 
-    /// Computes dynamic usable desktop rect for the primary monitor layout using the live
-    /// (possibly auto-shrunk) [`Self::current_dock_pill_height_dip`] and `dock_auto_hide_enabled`.
-    /// Deducts Dock reserve ONLY when the singleton Dock currently resides on the primary monitor.
     #[allow(dead_code)]
     pub fn usable_desktop_rect(&self) -> RECT {
         let layout = self.current_layout();
@@ -557,8 +490,6 @@ impl ShellRuntime {
         )
     }
 
-    /// Computes dynamic usable desktop rect for `desc`, deducting MenuBar on every monitor and
-    /// resting Dock reserve ONLY when `desc.hmonitor == active_dock_monitor`.
     #[allow(dead_code)]
     pub fn usable_desktop_rect_for_monitor(&self, desc: &DisplayDescriptor) -> ScreenRectPx {
         let scale = f64::from(desc.metrics.scale).max(0.5);

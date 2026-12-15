@@ -1,7 +1,5 @@
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -22,40 +20,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
     HWND_BROADCAST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SMTO_NORMAL,
     SMTO_NOTIMEOUTIFNOTHUNG, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
-    SendNotifyMessageW, SetWindowPlacement, SetWindowPos, SystemParametersInfoW, WINDOWPLACEMENT,
-    WM_SETTINGCHANGE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageTimeoutW, SendNotifyMessageW, SetWindowPlacement,
+    SetWindowPos, WINDOWPLACEMENT, WM_SETTINGCHANGE, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
 use crate::utf16_slice_to_string;
 
 use super::super::guard::find_all_tray_hwnds;
-use super::super::tray_guard::WORKAREA_EPOCH;
-use super::geometry::{
-    MonitorWorkAreaTarget, capture_original_workarea_once, compute_menubar_height_px_for_scale,
-    compute_monitor_menubar_work_rect, evaluate_monitor_workarea_drift, query_monitor_workarea,
-    query_primary_workarea, query_visible_bottom_taskbar_top_on_monitor,
-};
-use super::registry::{
-    WorkAreaReentrancyGuard, is_workarea_update_in_progress, mark_workarea_modified,
-};
 
 /// Maximum per-window timeout (ms) for asynchronous `HWND_BROADCAST` `WM_SETTINGCHANGE`
 /// notifications dispatched off the UI thread (replaces synchronous 5,000 ms `SPIF_SENDCHANGE`).
-#[allow(dead_code)]
 pub(in crate::explorer_guard) const SETTING_CHANGE_BROADCAST_TIMEOUT_MS: u32 = 80;
 
-#[allow(dead_code)]
 struct SettingChangeBroadcastQueue {
     pending: Vec<u32>,
     in_flight: bool,
 }
 
-#[allow(dead_code)]
 static SETTING_CHANGE_BROADCASTER: OnceLock<Mutex<SettingChangeBroadcastQueue>> = OnceLock::new();
 
-#[allow(dead_code)]
 fn setting_change_queue() -> &'static Mutex<SettingChangeBroadcastQueue> {
     SETTING_CHANGE_BROADCASTER.get_or_init(|| {
         Mutex::new(SettingChangeBroadcastQueue {
@@ -65,12 +50,8 @@ fn setting_change_queue() -> &'static Mutex<SettingChangeBroadcastQueue> {
     })
 }
 
-/// Dispatches `WM_SETTINGCHANGE` for non-WorkArea `spi_action` (e.g. `SPI_SETANIMATION.0` or `0`)
-/// asynchronously on the Windows MTA threadpool (`windows_threading::submit`) via
-/// `SendMessageTimeoutW(..., 80 ms)`, coalescing bursts without keeping an idle OS thread.
-///
-/// Explicitly blocks `SPI_SETWORKAREA.0` from ever reaching `HWND_BROADCAST` so Explorer's hidden
-/// taskbars are never woken to overwrite secondary monitors' `rcWork`.
+/// Dispatches `WM_SETTINGCHANGE` for non-WorkArea `spi_action` asynchronously via `windows_threading::submit`.
+/// Explicitly blocks `SPI_SETWORKAREA.0` from ever reaching `HWND_BROADCAST`.
 pub fn broadcast_setting_change_async(spi_action: u32) {
     if spi_action == SPI_SETWORKAREA.0 {
         return;
@@ -100,9 +81,6 @@ pub fn broadcast_setting_change_async(spi_action: u32) {
                     std::mem::take(&mut state.pending)
                 };
                 for action in pending {
-                    // NEVER broadcast SPI_SETWORKAREA to HWND_BROADCAST: doing so wakes
-                    // explorer.exe's hidden Shell_TrayWnd / Shell_SecondaryTrayWnd and causes
-                    // Explorer to reset secondary monitors' rcWork.top back to rcMonitor.top.
                     if action == SPI_SETWORKAREA.0 {
                         continue;
                     }
@@ -131,8 +109,7 @@ pub const fn is_spi_action_allowed_for_hwnd_broadcast(spi_action: u32) -> bool {
 }
 
 /// Notifies Explorer's tray & shell windows directly via `SendNotifyMessageW` (0 ms wait, NEVER
-/// `HWND_BROADCAST`) strictly during shell shutdown/restoration so Windows Explorer reclaims its
-/// restored native desktop geometry cleanly.
+/// `HWND_BROADCAST`) strictly during shell shutdown/restoration.
 pub(super) fn notify_explorer_workarea_nonblocking() {
     unsafe {
         for raw in find_all_tray_hwnds() {
@@ -156,332 +133,6 @@ pub(super) fn notify_explorer_workarea_nonblocking() {
             );
         }
     }
-}
-
-/// Read-back verification report for a single monitor's `SPI_SETWORKAREA` call.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MonitorWorkAreaApplyReport {
-    pub hmonitor: isize,
-    pub is_primary: bool,
-    pub monitor_rect: RECT,
-    pub desired_work_rect: RECT,
-    pub verified_work_rect: Option<RECT>,
-    pub spi_ok: bool,
-    pub verified_top_matches: bool,
-    pub verified_bottom_matches: bool,
-    pub retries: u8,
-}
-
-const MAX_WORKAREA_VERIFY_RETRIES: u8 = 2;
-
-/// Applies `SPI_SETWORKAREA` for `target` under `PER_MONITOR_AWARE_V2` and immediately verifies
-/// via `GetMonitorInfoW` that BOTH `mi.rcWork.top == target.desired_work_rect.top` AND
-/// `mi.rcWork.bottom == target.desired_work_rect.bottom` (retrying up to 2 times and logging an
-/// error diagnostic if kernel read-back still mismatches). Caller MUST hold
-/// [`WorkAreaReentrancyGuard`] and `ThreadDpiAwarenessGuard::enter_per_monitor_v2()`.
-fn apply_monitor_workarea_verified_inner(
-    target: MonitorWorkAreaTarget,
-) -> (MonitorWorkAreaApplyReport, bool) {
-    let required_top = target.desired_work_rect.top;
-    let required_bottom = target.desired_work_rect.bottom;
-    let before = query_monitor_workarea(target.hmonitor);
-    if before == Some(target.desired_work_rect) {
-        return (
-            MonitorWorkAreaApplyReport {
-                hmonitor: target.hmonitor,
-                is_primary: target.is_primary,
-                monitor_rect: target.monitor_rect,
-                desired_work_rect: target.desired_work_rect,
-                verified_work_rect: before,
-                spi_ok: true,
-                verified_top_matches: true,
-                verified_bottom_matches: true,
-                retries: 0,
-            },
-            false,
-        );
-    }
-
-    let mut spi_ok = false;
-    let mut verified_work_rect = before;
-    let mut verified_top_matches = false;
-    let mut verified_bottom_matches = false;
-    let mut retries = 0u8;
-
-    for attempt in 0..=MAX_WORKAREA_VERIFY_RETRIES {
-        retries = attempt;
-        let mut rc = target.desired_work_rect;
-        spi_ok = unsafe {
-            SystemParametersInfoW(
-                SPI_SETWORKAREA,
-                0,
-                Some(&mut rc as *mut RECT as *mut c_void),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-        }
-        .is_ok();
-
-        verified_work_rect = query_monitor_workarea(target.hmonitor);
-        verified_top_matches = verified_work_rect.is_some_and(|w| w.top == required_top);
-        verified_bottom_matches = verified_work_rect.is_some_and(|w| w.bottom == required_bottom);
-        if spi_ok
-            && verified_top_matches
-            && verified_bottom_matches
-            && verified_work_rect == Some(target.desired_work_rect)
-        {
-            break;
-        }
-        if attempt < MAX_WORKAREA_VERIFY_RETRIES {
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-    }
-
-    if spi_ok {
-        mark_workarea_modified();
-        WORKAREA_EPOCH.fetch_add(1, Ordering::AcqRel);
-    }
-    if !spi_ok || !verified_top_matches || !verified_bottom_matches {
-        crate::logger::log_error(format!(
-            "explorer_guard SPI_SETWORKAREA readback mismatch hmonitor=0x{:x} primary={} mon=({},{},{},{}) desired=({},{},{},{}) readback={:?} spi_ok={} top_ok={} bottom_ok={} retries={}",
-            target.hmonitor,
-            target.is_primary,
-            target.monitor_rect.left,
-            target.monitor_rect.top,
-            target.monitor_rect.right,
-            target.monitor_rect.bottom,
-            target.desired_work_rect.left,
-            target.desired_work_rect.top,
-            target.desired_work_rect.right,
-            target.desired_work_rect.bottom,
-            verified_work_rect.map(|r| (r.left, r.top, r.right, r.bottom)),
-            spi_ok,
-            verified_top_matches,
-            verified_bottom_matches,
-            retries
-        ));
-    }
-
-    (
-        MonitorWorkAreaApplyReport {
-            hmonitor: target.hmonitor,
-            is_primary: target.is_primary,
-            monitor_rect: target.monitor_rect,
-            desired_work_rect: target.desired_work_rect,
-            verified_work_rect,
-            spi_ok,
-            verified_top_matches,
-            verified_bottom_matches,
-            retries,
-        },
-        spi_ok,
-    )
-}
-
-/// Enforces `work_rect` on the monitor identified by `hmonitor` via kernel `SPI_SETWORKAREA`
-/// (`flags = 0`, under `PER_MONITOR_AWARE_V2`, with immediate `GetMonitorInfoW` top & bottom
-/// verification and ZERO `HWND_BROADCAST`).
-pub fn enforce_monitor_workarea(hmonitor: isize, work_rect: RECT) -> bool {
-    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
-    if hmonitor == 0 || work_rect.right <= work_rect.left || work_rect.bottom <= work_rect.top {
-        return false;
-    }
-    let Some(_reentrancy_guard) = WorkAreaReentrancyGuard::try_enter() else {
-        return true;
-    };
-    let _ = capture_original_workarea_once();
-    let mut mi = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let (mon_rc, is_primary) = if unsafe {
-        GetMonitorInfoW(HMONITOR(hmonitor as *mut c_void), &mut mi).as_bool()
-    } {
-        (mi.rcMonitor, (mi.dwFlags & 1) != 0)
-    } else {
-        (work_rect, false)
-    };
-    let target = MonitorWorkAreaTarget {
-        hmonitor,
-        is_primary,
-        monitor_rect: mon_rc,
-        desired_work_rect: work_rect,
-        menubar_px: (work_rect.top - mon_rc.top).max(1),
-    };
-    let (report, _mutated) = apply_monitor_workarea_verified_inner(target);
-    report.spi_ok && report.verified_top_matches && report.verified_bottom_matches
-}
-
-/// Enforces `work_rect` on the primary monitor via kernel `SystemParametersInfoW(SPI_SETWORKAREA)`
-/// (`flags = 0`, under `PER_MONITOR_AWARE_V2`, with immediate `GetMonitorInfoW` read-back
-/// verification and ZERO `HWND_BROADCAST`).
-pub fn enforce_primary_workarea(work_rect: RECT) -> bool {
-    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
-    if work_rect.right <= work_rect.left || work_rect.bottom <= work_rect.top {
-        return false;
-    }
-    let Some(_reentrancy_guard) = WorkAreaReentrancyGuard::try_enter() else {
-        return true;
-    };
-    let _ = capture_original_workarea_once();
-    if query_primary_workarea() == Some(work_rect) {
-        return true;
-    }
-    let primary_hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-    let mut mi = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let mon_rc = if !primary_hmon.is_invalid()
-        && unsafe { GetMonitorInfoW(primary_hmon, &mut mi).as_bool() }
-    {
-        mi.rcMonitor
-    } else {
-        work_rect
-    };
-    let target = MonitorWorkAreaTarget {
-        hmonitor: primary_hmon.0 as isize,
-        is_primary: true,
-        monitor_rect: mon_rc,
-        desired_work_rect: work_rect,
-        menubar_px: (work_rect.top - mon_rc.top).max(1),
-    };
-    let (report, _mutated) = apply_monitor_workarea_verified_inner(target);
-    report.spi_ok && report.verified_top_matches
-}
-
-/// Enforces per-monitor kernel `SPI_SETWORKAREA` (`flags = 0`, under `PER_MONITOR_AWARE_V2`,
-/// ZERO `HWND_BROADCAST`) deducting ONLY each display's own DPI-scaled top MenuBar height across
-/// EVERY attached monitor (primary + all secondary monitors) and verifies `rcWork.top` &
-/// `rcWork.bottom` via `GetMonitorInfoW`.
-pub fn apply_monitor_workareas(
-    menubar_height_dip: f32,
-    skip_fullscreen_monitors: &HashSet<isize>,
-) -> Vec<MonitorWorkAreaApplyReport> {
-    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
-    let Some(_reentrancy_guard) = WorkAreaReentrancyGuard::try_enter() else {
-        return Vec::new();
-    };
-    let _ = capture_original_workarea_once();
-    let topology = crate::monitor_topology::MonitorTopology::enumerate_live();
-    let mut reports = Vec::with_capacity(topology.len());
-
-    for mon in topology.monitors() {
-        if skip_fullscreen_monitors.contains(&mon.hmonitor) {
-            continue;
-        }
-        let (l, t, r, b) = mon.metrics.monitor_rect_px();
-        let mon_rc = RECT {
-            left: l,
-            top: t,
-            right: r,
-            bottom: b,
-        };
-        let visible_tray_top = query_visible_bottom_taskbar_top_on_monitor(&mon_rc);
-        let menubar_px = compute_menubar_height_px_for_scale(menubar_height_dip, mon.metrics.scale);
-        let work_top = t.saturating_add(menubar_px).min(b.saturating_sub(1));
-        let work_bottom = match visible_tray_top {
-            Some(tray_top) if tray_top > work_top && tray_top <= b => tray_top,
-            _ => b,
-        };
-        let target = MonitorWorkAreaTarget {
-            hmonitor: mon.hmonitor,
-            is_primary: mon.is_primary,
-            monitor_rect: mon_rc,
-            desired_work_rect: RECT {
-                left: l,
-                top: work_top,
-                right: r,
-                bottom: work_bottom,
-            },
-            menubar_px,
-        };
-        let (report, _mutated) = apply_monitor_workarea_verified_inner(target);
-        reports.push(report);
-    }
-
-    reports
-}
-
-/// Enforces per-monitor kernel `SPI_SETWORKAREA` deducting ONLY the top MenuBar height on EVERY
-/// attached display (primary AND all secondary monitors, under `PER_MONITOR_AWARE_V2`, respecting
-/// each monitor's own DPI scale and virtual-desktop origin) and verifies every display via
-/// `GetMonitorInfoW` (ZERO `HWND_BROADCAST`).
-pub fn enforce_all_monitors_menubar_workarea_verified(
-    height_dip: u32,
-    skip_fullscreen_monitors: &[isize],
-) -> Vec<MonitorWorkAreaApplyReport> {
-    let skip_set: HashSet<isize> = skip_fullscreen_monitors.iter().copied().collect();
-    apply_monitor_workareas(height_dip as f32, &skip_set)
-}
-
-/// One-shot kernel `SPI_SETWORKAREA` repair helper under `PER_MONITOR_AWARE_V2` (`flags = 0`,
-/// ZERO `HWND_BROADCAST`, ZERO external window coordinate mutation).
-pub fn guard_workarea_against_reset(
-    height_dip: u32,
-    fullscreen_monitors: &[isize],
-) -> Vec<MonitorWorkAreaApplyReport> {
-    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
-    if is_workarea_update_in_progress() {
-        return Vec::new();
-    }
-    let topology = crate::monitor_topology::MonitorTopology::enumerate_live();
-    let mut targets_to_repair = Vec::new();
-
-    for mon in topology.monitors() {
-        if fullscreen_monitors.contains(&mon.hmonitor) {
-            continue;
-        }
-        let (l, t, r, b) = mon.metrics.monitor_rect_px();
-        let mon_rc = RECT {
-            left: l,
-            top: t,
-            right: r,
-            bottom: b,
-        };
-        let visible_tray_top = query_visible_bottom_taskbar_top_on_monitor(&mon_rc);
-        let target = compute_monitor_menubar_work_rect(mon, height_dip, visible_tray_top);
-        let Some(current_work) = query_monitor_workarea(mon.hmonitor) else {
-            continue;
-        };
-        let drift = evaluate_monitor_workarea_drift(
-            target.monitor_rect,
-            current_work,
-            target.desired_work_rect,
-            target.menubar_px,
-            false,
-            false,
-        );
-        if drift.needs_reapply() {
-            targets_to_repair.push(target);
-        }
-    }
-
-    if targets_to_repair.is_empty() {
-        return Vec::new();
-    }
-
-    let Some(_reentrancy_guard) = WorkAreaReentrancyGuard::try_enter() else {
-        return Vec::new();
-    };
-    let _ = capture_original_workarea_once();
-
-    let mut reports = Vec::with_capacity(targets_to_repair.len());
-    for target in targets_to_repair {
-        let (report, _mutated) = apply_monitor_workarea_verified_inner(target);
-        reports.push(report);
-    }
-    reports
-}
-
-/// Enforces per-monitor `SPI_SETWORKAREA` deducting ONLY the top MenuBar height on every
-/// attached monitor (primary AND secondary: `top = mon.top + round(height_dip * dpi_scale)`,
-/// `bottom = mon.bottom`). Returns the number of monitors updated or already aligned.
-pub fn enforce_all_monitors_menubar_workarea(height_dip: u32) -> usize {
-    let reports = enforce_all_monitors_menubar_workarea_verified(height_dip, &[]);
-    reports
-        .iter()
-        .filter(|r| r.verified_top_matches || r.spi_ok)
-        .count()
 }
 
 /// Pure helper computing the exact `SetWindowPos` rectangle `(x, y, width, height)` for a
@@ -510,8 +161,8 @@ pub fn compute_zoomed_window_pos_rect(
     (left, top, (right - left).max(1), (bottom - top).max(1))
 }
 
-/// Immediately refreshes all currently visible, maximized (`IsZoomed != 0`) top-level application
-/// windows on the primary monitor so they snap flush to `target_work`.
+/// Exit/restore-only helper refreshing visible maximized (`IsZoomed != 0`) windows on the primary
+/// monitor so they snap back to `target_work`. Never invoked in runtime background drift repair.
 pub fn refresh_maximized_windows(target_work: RECT) -> usize {
     if target_work.right <= target_work.left || target_work.bottom <= target_work.top {
         return 0;
@@ -543,14 +194,7 @@ fn read_extended_frame_rect(hwnd: HWND) -> Option<RECT> {
     .then_some(ext_rc)
 }
 
-fn is_zoomed_window_fullscreen(
-    hwnd: HWND,
-    win_hmon: HMONITOR,
-    win_rc: RECT,
-    vis: RECT,
-    style: u32,
-    target_work: RECT,
-) -> bool {
+fn is_exit_restore_fullscreen_skip(win_hmon: HMONITOR, win_rc: RECT, vis: RECT) -> bool {
     let mut mi = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -564,28 +208,25 @@ fn is_zoomed_window_fullscreen(
             let fg = unsafe { GetForegroundWindow() };
             !fg.0.is_null() && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } == win_hmon
         };
-    let pre_work_top = if target_work.top > mi.rcMonitor.top {
-        mi.rcMonitor.top
-    } else {
-        mi.rcWork.top
-    };
-    let menubar_px = (target_work.top - mi.rcMonitor.top).max(28);
-    let _ = hwnd;
-    crate::window_tracker::is_true_fullscreen_window_on_monitor(
-        d3d_fs,
+    if d3d_fs {
+        return true;
+    }
+    if !crate::window_tracker::rect_covers_monitor_with_tolerance(
         (vis.left, vis.top, vis.right, vis.bottom),
-        Some((win_rc.left, win_rc.top, win_rc.right, win_rc.bottom)),
         (
             mi.rcMonitor.left,
             mi.rcMonitor.top,
             mi.rcMonitor.right,
             mi.rcMonitor.bottom,
         ),
-        pre_work_top,
-        menubar_px,
-        true,
-        style,
-    )
+        1,
+    ) {
+        return false;
+    }
+    let has_dwm_overhang = win_rc.top <= mi.rcMonitor.top.saturating_sub(4)
+        && win_rc.left <= mi.rcMonitor.left.saturating_sub(4)
+        && win_rc.right >= mi.rcMonitor.right.saturating_add(4);
+    !has_dwm_overhang
 }
 
 fn apply_zoomed_window_realign(
@@ -641,8 +282,8 @@ fn apply_zoomed_window_realign(
     did_refresh
 }
 
-/// Immediately refreshes all currently visible, maximized (`IsZoomed != 0`) top-level application
-/// windows belonging to monitor `target_hmonitor` so they snap flush to `target_work`.
+/// Exit/restore-only helper refreshing visible maximized (`IsZoomed != 0`) top-level windows on
+/// `target_hmonitor` back to `target_work`. Never invoked in runtime background drift repair.
 pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work: RECT) -> usize {
     if target_hmonitor == 0
         || target_work.right <= target_work.left
@@ -650,8 +291,6 @@ pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work:
     {
         return 0;
     }
-
-    let current_pid = unsafe { GetCurrentProcessId() };
 
     struct RefreshCtx {
         current_pid: u32,
@@ -726,7 +365,7 @@ pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work:
             return BOOL(1);
         }
         let vis = ext_opt.unwrap_or(win_rc);
-        if is_zoomed_window_fullscreen(hwnd, win_hmon, win_rc, vis, style, ctx.target_work) {
+        if is_exit_restore_fullscreen_skip(win_hmon, win_rc, vis) {
             return BOOL(1);
         }
 
@@ -750,7 +389,7 @@ pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work:
     }
 
     let mut ctx = RefreshCtx {
-        current_pid,
+        current_pid: unsafe { GetCurrentProcessId() },
         target_hmon: target_hmonitor,
         target_work,
         refreshed: 0,
@@ -765,9 +404,7 @@ pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work:
 }
 
 /// Hints the Windows Memory Manager to trim cold startup/teardown pages from the current process's
-/// working set (`SetProcessWorkingSetSizeEx(GetCurrentProcess(), -1, -1, 0)`), returning unused
-/// one-time initialization slabs (DX12 shader setup, DirectWrite font tables, ICU metadata) to the
-/// OS standby list without capping active working-set growth.
+/// working set (`SetProcessWorkingSetSizeEx(GetCurrentProcess(), -1, -1, 0)`).
 pub fn trim_process_working_set() -> bool {
     unsafe {
         SetProcessWorkingSetSizeEx(

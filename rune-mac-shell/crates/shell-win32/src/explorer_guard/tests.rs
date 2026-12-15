@@ -66,6 +66,9 @@ fn create_test_topmost_dummy(title: windows::core::PCWSTR) -> HWND {
 
 #[test]
 fn emergency_restore_is_idempotent_and_drains_registry() {
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _state_guard = TEST_STATE_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -94,6 +97,7 @@ fn emergency_restore_is_idempotent_and_drains_registry() {
         assert!(reg.hidden_hwnds.is_empty());
         assert!(reg.registered_appbars.is_empty());
     }
+    assert!(!is_appbar_hwnd_registered(fake_hwnd));
 
     // Calling again is completely idempotent and must not panic.
     emergency_restore_all();
@@ -934,6 +938,9 @@ fn tray_keep_hidden_win_event_proc_filters_non_root_own_process_and_hidden_idle_
 
 #[test]
 fn extra_emergency_restore_hooks_deduplicate_survive_panics_and_prevent_reentrancy() {
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _state_guard = TEST_STATE_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
