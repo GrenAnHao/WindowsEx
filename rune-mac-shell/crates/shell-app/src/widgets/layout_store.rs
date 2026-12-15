@@ -11,7 +11,7 @@ use shell_widgets::builtin_widgets;
 use shell_win32::DisplayDescriptor;
 
 const CURRENT_LAYOUT_SCHEMA_VERSION: u32 = 4;
-const BUILTIN_SEED_VERSION: u32 = 16;
+const BUILTIN_SEED_VERSION: u32 = 17;
 const SEED_VERSION_FILENAME: &str = ".builtin_seed_version";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

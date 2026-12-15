@@ -647,3 +647,145 @@ pub fn render(ctx) { 42 }
 
     if all_ok { 0 } else { 1 }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::ElementInfo;
+    use shell_widgets::BatteryDeviceTelemetry;
+
+    fn sample_devices(count: usize) -> Vec<BatteryDeviceTelemetry> {
+        let all = [
+            BatteryDeviceTelemetry {
+                name: "工作站笔记本".to_string(),
+                kind: "laptop".to_string(),
+                percent: 88,
+                charging: true,
+            },
+            BatteryDeviceTelemetry {
+                name: "MX Master 4".to_string(),
+                kind: "mouse".to_string(),
+                percent: 100,
+                charging: false,
+            },
+            BatteryDeviceTelemetry {
+                name: "Keychron K10 Max".to_string(),
+                kind: "keyboard".to_string(),
+                percent: 68,
+                charging: false,
+            },
+            BatteryDeviceTelemetry {
+                name: "AirPods Pro".to_string(),
+                kind: "airpods".to_string(),
+                percent: 72,
+                charging: false,
+            },
+        ];
+        all.into_iter().take(count).collect()
+    }
+
+    fn eval_and_capture(
+        count: usize,
+        size: WidgetSize,
+        mode: WidgetRenderMode,
+        dark: bool,
+        rt_trans: bool,
+    ) -> (WidgetAuditReport, Vec<ElementInfo>) {
+        let src = find_builtin_source("batteries_devices").expect("builtin batteries_devices");
+        let logs = HostLogBuffer::new(false);
+        let compiled = compile_widget_source("batteries_devices", "batteries_devices", src, true, Some(&logs)).unwrap();
+        let mut tel = sample_scene_telemetry_for_locale(UiLocale::ZhCn);
+        tel.batteries = sample_devices(count);
+        tel.dark_mode = dark;
+        tel.reduce_transparency = rt_trans;
+        let res = eval_widget_sandboxed(SandboxEvalRequest {
+            compiled: &compiled,
+            instance_id: 1,
+            generation: 1,
+            size,
+            dev_mode: true,
+            stress_once: None,
+            telemetry: Arc::new(tel),
+            settings: Arc::new(BTreeMap::new()),
+            kv_store: Arc::new(WidgetKvStore::in_memory()),
+            net_service: Arc::new(SwrNetService::new_headless()),
+            logs,
+            action_slot: None,
+        });
+        assert!(res.trap.is_none(), "count={count} size={size:?} trapped: {:?}", res.trap);
+        let tree = res.tree.expect("tree");
+        let spec = AuditEvalSpec {
+            script_arg: "batteries_devices",
+            size,
+            mode,
+            dark,
+            reduce_transparency: rt_trans,
+            locale: UiLocale::ZhCn,
+            png_out: None,
+        };
+        let (cw, ch) = size.dimensions_dip();
+        let pad = 16.0;
+        let mut st = DesktopWidgetsState::new([0.0, 0.0, cw + pad * 2.0, ch + pad * 2.0], dark, rt_trans);
+        st.locale = UiLocale::ZhCn;
+        st.cards.push(DesktopWidgetCardView {
+            card_id: 1,
+            x_dip: pad,
+            y_dip: pad,
+            size,
+            mode_override: Some(mode),
+            smart_rotate_enabled: false,
+            active_index: 0,
+            entries: vec![DesktopWidgetItemView {
+                instance_id: 1,
+                widget_id: "batteries_devices".to_string(),
+                display_name: "电池与外设".to_string(),
+                enabled: true,
+                tree: Some(tree.clone()),
+                health: WidgetHealthState::Ok { render_us: res.render_us },
+                ui_issues: Vec::new(),
+            }],
+        });
+        let mut rt = Runtime::new(st, desktop_widgets_view, (cw + pad * 2.0, ch + pad * 2.0), Env::new(dark, 2.0));
+        rt.frame(0.0);
+        let els = rt.elements();
+        let report = render_and_audit_widget_tree(&spec, &compiled, res.render_us, tree, None);
+        (report, els)
+    }
+
+    fn el_rect(els: &[ElementInfo], key: &str) -> [f32; 4] {
+        els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing `{key}`")).rect
+    }
+
+    #[test]
+    fn batteries_widget_passes_audit_across_device_counts_sizes_and_themes() {
+        for count in 0..=4 {
+            for size in [WidgetSize::Small, WidgetSize::Medium, WidgetSize::Large] {
+                for (dark, rt_trans) in [(true, false), (false, false), (true, true)] {
+                    let (rep, _) = eval_and_capture(count, size, WidgetRenderMode::FullColor, dark, rt_trans);
+                    assert!(rep.ui_issues.is_empty(), "count={count} size={size:?} dark={dark} rt={rt_trans}: {:?}", rep.ui_issues);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batteries_small_3_and_4_devices_align_2x2_columns_within_safe_margin() {
+        let card_bottom = 16.0 + WidgetSize::Small.dimensions_dip().1;
+        let (_, els3) = eval_and_capture(3, WidgetSize::Small, WidgetRenderMode::FullColor, true, false);
+        let r0 = el_rect(&els3, "w1-ring_0");
+        let r2 = el_rect(&els3, "w1-ring_2");
+        let pct2 = el_rect(&els3, "w1-pct_2");
+        assert!(((r0[0] + r0[2] * 0.5) - (r2[0] + r2[2] * 0.5)).abs() < 0.5);
+        assert!(pct2[1] + pct2[3] <= card_bottom - 12.5);
+
+        let (_, els4) = eval_and_capture(4, WidgetSize::Small, WidgetRenderMode::FullColor, true, false);
+        let a0 = el_rect(&els4, "w1-ring_0");
+        let a1 = el_rect(&els4, "w1-ring_1");
+        let a2 = el_rect(&els4, "w1-ring_2");
+        let a3 = el_rect(&els4, "w1-ring_3");
+        let pct3 = el_rect(&els4, "w1-pct_3");
+        assert!(((a0[0] + a0[2] * 0.5) - (a2[0] + a2[2] * 0.5)).abs() < 0.5);
+        assert!(((a1[0] + a1[2] * 0.5) - (a3[0] + a3[2] * 0.5)).abs() < 0.5);
+        assert!(pct3[1] + pct3[3] <= card_bottom - 12.5);
+    }
+}

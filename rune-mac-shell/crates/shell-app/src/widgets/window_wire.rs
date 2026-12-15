@@ -447,9 +447,15 @@ pub(crate) fn sample_scene_telemetry_for_locale(locale: UiLocale) -> HostTelemet
                 charging: true,
             },
             BatteryDeviceTelemetry {
-                name: "AirPods Pro".to_string(),
-                kind: "airpods".to_string(),
-                percent: 72,
+                name: "MX Master 4".to_string(),
+                kind: "mouse".to_string(),
+                percent: 100,
+                charging: false,
+            },
+            BatteryDeviceTelemetry {
+                name: "Keychron K10 Max".to_string(),
+                kind: "keyboard".to_string(),
+                percent: 68,
                 charging: false,
             },
         ],

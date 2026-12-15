@@ -24,6 +24,10 @@ pub fn icon_for_sf_symbol(sym: SfSymbol) -> &'static Icon {
         SfSymbol::Iphone => &ICON_IPHONE,
         SfSymbol::Airpods => &ICON_AIRPODS,
         SfSymbol::Watch => &ICON_WATCH,
+        SfSymbol::Mouse => &ICON_MOUSE,
+        SfSymbol::Keyboard => &ICON_KEYBOARD,
+        SfSymbol::Trackpad => &ICON_TRACKPAD,
+        SfSymbol::Gamepad => &ICON_GAMEPAD,
         SfSymbol::Calendar => &ICON_CALENDAR,
         SfSymbol::Clock => &ICON_CLOCK,
         SfSymbol::CheckCircle => &ICON_CHECK_CIRCLE,
@@ -101,6 +105,10 @@ sf_icon!(ICON_LAPTOP, "sf-laptop", r#"<rect x="4.5" y="5" width="15" height="10.
 sf_icon!(ICON_IPHONE, "sf-iphone", r#"<rect x="7" y="3" width="10" height="18" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.5 6h3M11 18.2h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#);
 sf_icon!(ICON_AIRPODS, "sf-airpods", r#"<path d="M7.5 6a3 3 0 0 1 3 3v7.5a1.5 1.5 0 0 1-3 0V12a3 3 0 0 1 0-6zM16.5 6a3 3 0 0 0-3 3v7.5a1.5 1.5 0 0 0 3 0V12a3 3 0 0 0 0-6z" fill="none" stroke="currentColor" stroke-width="1.7"/>"#);
 sf_icon!(ICON_WATCH, "sf-watch", r#"<rect x="6.5" y="6" width="11" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 3h6M9 21h6M12 9.5v3l2 1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/>"#);
+sf_icon!(ICON_MOUSE, "sf-mouse", r#"<rect x="7" y="3.5" width="10" height="17" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7v3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#);
+sf_icon!(ICON_KEYBOARD, "sf-keyboard", r#"<rect x="2.5" y="6" width="19" height="12" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 9.5h1.6M9.6 9.5h1.6M13.2 9.5h1.6M16.8 9.5h1.2M6 12.3h1.6M9.6 12.3h1.6M13.2 12.3h1.6M16.8 12.3h1.2M8.2 15h7.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#);
+sf_icon!(ICON_TRACKPAD, "sf-trackpad", r#"<rect x="3.5" y="5" width="17" height="14" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 15.2h17M12 15.2v3.8" stroke="currentColor" stroke-width="1.4"/>"#);
+sf_icon!(ICON_GAMEPAD, "sf-gamepad", r#"<rect x="3.5" y="7" width="17" height="10" rx="4.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 10v4M6 12h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="15.2" cy="11" r="1" fill="currentColor"/><circle cx="17.2" cy="13" r="1" fill="currentColor"/>"#);
 sf_icon!(ICON_CALENDAR, "sf-calendar", r#"<rect x="3.5" y="4.5" width="17" height="16" rx="2.8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 9.5h17M8 3v3M16 3v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#);
 sf_icon!(ICON_CLOCK, "sf-clock", r#"<circle cx="12" cy="12" r="8.8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7v5.2l3.4 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/>"#);
 sf_icon!(ICON_CHECK_CIRCLE, "sf-check-circle", r#"<circle cx="12" cy="12" r="8.8" fill="none" stroke="currentColor" stroke-width="1.85"/><path d="M8.2 12.3l2.5 2.5 5.1-5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#);

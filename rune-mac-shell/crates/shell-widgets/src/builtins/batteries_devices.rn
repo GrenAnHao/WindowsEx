@@ -20,6 +20,18 @@ fn device_icon(kind) {
         "iphone"
     } else if kind == "watch" {
         "applewatch"
+    } else if kind == "mouse" {
+        "computermouse"
+    } else if kind == "keyboard" {
+        "keyboard"
+    } else if kind == "trackpad" {
+        "trackpad"
+    } else if kind == "speaker" {
+        "speaker.wave.2"
+    } else if kind == "gamepad" {
+        "gamecontroller"
+    } else if kind == "peripheral" {
+        "battery.100"
     } else {
         "laptopcomputer"
     }
@@ -32,8 +44,18 @@ fn short_device_label(kind) {
         ::host::i18n::tr("手机", "手機", "Phone")
     } else if kind == "watch" {
         ::host::i18n::tr("手表", "手錶", "Watch")
+    } else if kind == "mouse" {
+        ::host::i18n::tr("鼠标", "滑鼠", "Mouse")
+    } else if kind == "keyboard" {
+        ::host::i18n::tr("键盘", "鍵盤", "Keyboard")
     } else if kind == "trackpad" {
         ::host::i18n::tr("触控板", "觸控板", "Trackpad")
+    } else if kind == "speaker" {
+        ::host::i18n::tr("音箱", "喇叭", "Speaker")
+    } else if kind == "gamepad" {
+        ::host::i18n::tr("手柄", "手把", "Gamepad")
+    } else if kind == "peripheral" {
+        ::host::i18n::tr("外设", "周邊", "Device")
     } else {
         ::host::i18n::tr("主机", "主機", "Host")
     }
@@ -208,8 +230,40 @@ pub fn render(ctx) {
             );
         }
 
-        let ring_sz = if count >= 3 { 42.0 } else { 60.0 };
-        let rings = [];
+        if count == 2 {
+            let rings = [];
+            let idx = 0;
+            for d in devs {
+                if idx >= 2 {
+                    break;
+                }
+                let val = (d.percent as f64) / 100.0;
+                let pct = d.percent;
+                let role = ring_role_for(pct, low_thresh);
+                let cell_items = [
+                    ui::ring(`ring_${idx}`, val, 54.0, role, #{ stroke: 5.5, center_icon: device_icon(d.kind) }),
+                    ui::text(`pct_${idx}`, `${pct}%`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
+                ];
+                if show_names {
+                    cell_items.push(ui::text(`lbl_${idx}`, short_device_label(d.kind), "micro", 11.0, "secondary"));
+                }
+                rings.push(ui::col(`dev_${idx}`, 2.0, 0.0, "center", cell_items));
+                idx += 1;
+            }
+            return ui::tree(
+                ui::glass_bg(),
+                15,
+                rel_desktop,
+                ui::col("sm2", 6.0, 14.0, "center", [
+                    ui::spacer("sp_t", 0.0),
+                    ui::row("r0", 10.0, 0.0, "center", rings),
+                    ui::spacer("sp_b", 0.0),
+                ]),
+            );
+        }
+
+        let r0 = [];
+        let r1 = [];
         let idx = 0;
         for d in devs {
             if idx >= 4 {
@@ -218,46 +272,31 @@ pub fn render(ctx) {
             let val = (d.percent as f64) / 100.0;
             let pct = d.percent;
             let role = ring_role_for(pct, low_thresh);
-            let sub = if show_names { short_device_label(d.kind) } else { `${pct}%` };
-            rings.push(ui::col(`dev_${idx}`, 2.0, 0.0, "center", [
-                ui::ring(`ring_${idx}`, val, ring_sz, role, #{ stroke: 5.0, center_icon: device_icon(d.kind) }),
-                ui::text(`pct_${idx}`, `${pct}%`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
-                ui::text(`lbl_${idx}`, sub, "micro", 11.0, "secondary"),
-            ]));
-            idx += 1;
-        }
-
-        if count == 2 {
-            return ui::tree(
-                ui::glass_bg(),
-                15,
-                rel_desktop,
-                ui::col("sm2", 6.0, 14.0, "center", [
-                    ui::spacer("sp_t", 0.0),
-                    ui::row("r0", 12.0, 0.0, "center", rings),
-                    ui::spacer("sp_b", 0.0),
-                ]),
-            );
-        }
-
-        let r0 = [];
-        let r1 = [];
-        let ri = 0;
-        for cell in rings {
-            if ri < 2 {
+            let cell = ui::col(`dev_${idx}`, 2.0, 0.0, "center", [
+                ui::ring(`ring_${idx}`, val, 44.0, role, #{ stroke: 4.5, center_icon: device_icon(d.kind) }),
+                ui::text(`pct_${idx}`, `${pct}%`, "caption", 11.5, #{ role: "primary", bold: true, tabular: true }),
+            ]);
+            if idx < 2 {
                 r0.push(cell);
             } else {
                 r1.push(cell);
             }
-            ri += 1;
+            idx += 1;
+        }
+        if r1.len() == 1 {
+            r1.push(ui::col("empty_3", 0.0, 0.0, "center", []));
         }
         return ui::tree(
             ui::glass_bg(),
             15,
             rel_desktop,
-            ui::col("sm4", 4.0, 14.0, "start", [
-                ui::row("r0", 10.0, 0.0, "center", r0),
-                ui::row("r1", 10.0, 0.0, "center", r1),
+            ui::col("sm4", 0.0, 14.0, "stretch", [
+                ui::spacer("sp_t", 0.0),
+                ui::col("grid2x2", 8.0, 0.0, "stretch", [
+                    ui::row("r0", 10.0, 0.0, "start", r0),
+                    ui::row("r1", 10.0, 0.0, "start", r1),
+                ]),
+                ui::spacer("sp_b", 0.0),
             ]),
         );
     }
@@ -269,6 +308,12 @@ pub fn render(ctx) {
     };
 
     if ctx.size == "large" {
+        let compact_lg = count >= 4;
+        let lring_sz = if compact_lg { 38.0 } else { 44.0 };
+        let sec_pad = if compact_lg { 6.5 } else { 9.0 };
+        let outer_gap = if compact_lg { 6.0 } else { 8.0 };
+        let inner_gap = if compact_lg { 2.0 } else { 3.0 };
+        let foot_pad = if compact_lg { 6.5 } else { 9.0 };
         let children = [
             ui::row("hdr", 6.0, 0.0, "center", [
                 ui::icon("ico", "battery.bolt", 16.0, "positive"),
@@ -287,10 +332,10 @@ pub fn render(ctx) {
             let role = ring_role_for(pct, low_thresh);
             let nm = if show_names { `${d.name}` } else { short_device_label(d.kind) };
             let st = charge_status_for(d.charging, pct);
-            children.push(ui::section(`lsec_${idx}`, 8.0, 9.0, "platter",
+            children.push(ui::section(`lsec_${idx}`, 8.0, sec_pad, "platter",
                 ui::row(`lr_${idx}`, 10.0, 0.0, "center", [
-                    ui::ring(`lring_${idx}`, val, 44.0, role, #{ stroke: 5.0, center_icon: device_icon(d.kind) }),
-                    ui::col(`lcol_${idx}`, 3.0, 0.0, "start", [
+                    ui::ring(`lring_${idx}`, val, lring_sz, role, #{ stroke: 5.0, center_icon: device_icon(d.kind) }),
+                    ui::col(`lcol_${idx}`, inner_gap, 0.0, "start", [
                         ui::row(`lh_${idx}`, 6.0, 0.0, "center", [
                             ui::text(`ln_${idx}`, nm, "body", 12.5, #{ role: "primary", bold: true }),
                             ui::spacer(`ls_${idx}`, 4.0),
@@ -316,7 +361,7 @@ pub fn render(ctx) {
             let unit = ::host::i18n::tr("台设备", "台裝置", "");
             `${pfx} ${idx} ${unit} · ${charge_status_for(first_chg, first_pct)}`
         };
-        children.push(ui::section("foot_sec", 8.0, 9.0, "platter",
+        children.push(ui::section("foot_sec", 8.0, foot_pad, "platter",
             ui::row("foot_r", 8.0, 0.0, "center", [
                 ui::icon("fi", bat_symbol_for(first_chg), 13.5, `${role0}`),
                 ui::text("ft", summary_txt, "caption", 11.5, #{ role: "primary", bold: true, tabular: true }),
@@ -326,7 +371,7 @@ pub fn render(ctx) {
             ui::glass_bg(),
             15,
             rel_desktop,
-            ui::col("lg", 8.0, 14.0, "stretch", children),
+            ui::col("lg", outer_gap, 14.0, "stretch", children),
         );
     }
 
@@ -370,12 +415,14 @@ pub fn render(ctx) {
         let pct = d.percent;
         let val = (pct as f64) / 100.0;
         let role = ring_role_for(pct, low_thresh);
-        let lbl = if show_names { short_device_label(d.kind) } else { ::host::i18n::tr("设备", "裝置", "Device") };
-        med_cards.push(ui::col(`mdev_${midx}`, 4.0, 0.0, "center", [
-            ui::ring(`mring_${midx}`, val, 58.0, role, #{ stroke: 5.5, center_icon: device_icon(d.kind) }),
+        let card_children = [
+            ui::ring(`mring_${midx}`, val, 54.0, role, #{ stroke: 5.5, center_icon: device_icon(d.kind) }),
             ui::text(`mpct_${midx}`, `${pct}%`, "caption", 12.5, #{ role: "primary", bold: true, tabular: true }),
-            ui::text(`mnm_${midx}`, lbl, "micro", 11.0, "secondary"),
-        ]));
+        ];
+        if show_names {
+            card_children.push(ui::text(`mnm_${midx}`, short_device_label(d.kind), "micro", 11.0, "secondary"));
+        }
+        med_cards.push(ui::col(`mdev_${midx}`, 3.0, 0.0, "center", card_children));
         midx += 1;
     }
 

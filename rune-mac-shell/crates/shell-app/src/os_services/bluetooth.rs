@@ -13,7 +13,7 @@
 //! - Custom pairing handles `ConfirmOnly | DisplayPin | ConfirmPinMatch` inline and gracefully
 //!   falls back to `ms-settings:bluetooth` when PIN keyboard input is required.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::{
-    DeviceInformation, DeviceInformationUpdate, DevicePairingKinds,
+    DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DevicePairingKinds,
     DevicePairingRequestedEventArgs, DevicePairingResultStatus, DeviceUnpairingResultStatus,
     DeviceWatcher, DeviceWatcherStatus,
 };
@@ -44,6 +44,8 @@ static BT_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
 
 const PROP_AEP_IS_CONNECTED: &str = "System.Devices.Aep.IsConnected";
 const PROP_AEP_CONTAINER_ID: &str = "System.Devices.Aep.ContainerId";
+const PROP_AEP_CATEGORY: &str = "System.Devices.Aep.Category";
+const PROP_DEVICE_CONTAINER_ID: &str = "System.Devices.ContainerId";
 /// `DEVPKEY_Bluetooth_Battery` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, `0..=100`%).
 const PROP_BT_BATTERY_PERCENT: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
 
@@ -76,6 +78,7 @@ pub struct BluetoothDeviceEntry {
     pub name: String,
     pub connected: bool,
     pub container_id: Option<String>,
+    pub category: Option<String>,
     pub battery_percent: Option<u8>,
 }
 
@@ -134,6 +137,33 @@ fn classify_winrt_radio(kind: RadioKind) -> AirplaneRadioClass {
     }
 }
 
+fn is_concrete_bt_category(cat: &str) -> bool {
+    let t = cat.trim();
+    !t.is_empty() && !t.eq_ignore_ascii_case("unknown")
+}
+
+fn merge_bt_category(existing: Option<String>, incoming: Option<String>) -> Option<String> {
+    let ex = existing.filter(|s| !s.trim().is_empty());
+    let inc = incoming.filter(|s| !s.trim().is_empty());
+    match (ex, inc) {
+        (Some(e), Some(i)) => Some(if !is_concrete_bt_category(&e) && is_concrete_bt_category(&i) {
+            i
+        } else {
+            e
+        }),
+        (Some(e), None) => Some(e),
+        (None, Some(i)) => Some(i),
+        (None, None) => None,
+    }
+}
+
+fn normalize_container_id_key(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('{')
+        .trim_matches('}')
+        .to_ascii_lowercase()
+}
+
 /// Pure merging & deduplication helper combining Classic + BLE dual-mode entries that share a
 /// non-empty `container_id` (OR-ing `connected` state, preferring the primary connected entry),
 /// discarding blank names, and sorting connected devices first then alphabetically.
@@ -151,7 +181,7 @@ pub fn merge_and_sort_bluetooth_devices(
         let normalized_container = entry
             .container_id
             .as_deref()
-            .map(|c| c.trim().to_ascii_lowercase())
+            .map(normalize_container_id_key)
             .filter(|c| !c.is_empty() && c != "00000000-0000-0000-0000-000000000000");
 
         if let Some(ref cid) = normalized_container
@@ -163,12 +193,14 @@ pub fn merge_and_sort_bluetooth_devices(
                 existing.name = trimmed_name.to_string();
             }
             existing.connected |= entry.connected;
+            existing.category = merge_bt_category(existing.category.take(), entry.category);
             existing.battery_percent = existing.battery_percent.or(entry.battery_percent);
             continue;
         }
 
         if let Some(existing) = out.iter_mut().find(|d| d.id == entry.id) {
             existing.connected |= entry.connected;
+            existing.category = merge_bt_category(existing.category.take(), entry.category);
             existing.battery_percent = existing.battery_percent.or(entry.battery_percent);
             continue;
         }
@@ -182,6 +214,7 @@ pub fn merge_and_sort_bluetooth_devices(
             name: trimmed_name.to_string(),
             connected: entry.connected,
             container_id: normalized_container,
+            category: entry.category,
             battery_percent: entry.battery_percent.map(|p| p.min(100)),
         });
     }
@@ -223,12 +256,38 @@ fn extract_aep_is_connected(info: &DeviceInformation) -> bool {
         .unwrap_or(false)
 }
 
-fn extract_aep_container_id(info: &DeviceInformation) -> Option<String> {
+fn extract_container_id_prop(info: &DeviceInformation, prop_name: &str) -> Option<String> {
     let props = info.Properties().ok()?;
-    let val = props.Lookup(&HSTRING::from(PROP_AEP_CONTAINER_ID)).ok()?;
+    let val = props.Lookup(&HSTRING::from(prop_name)).ok()?;
     let pv = val.cast::<IPropertyValue>().ok()?;
     if let Ok(guid) = pv.GetGuid() {
         return Some(format!("{guid:?}"));
+    }
+    pv.GetString()
+        .ok()
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_aep_container_id(info: &DeviceInformation) -> Option<String> {
+    extract_container_id_prop(info, PROP_AEP_CONTAINER_ID)
+}
+
+fn extract_aep_category(info: &DeviceInformation) -> Option<String> {
+    let props = info.Properties().ok()?;
+    let val = props.Lookup(&HSTRING::from(PROP_AEP_CATEGORY)).ok()?;
+    let pv = val.cast::<IPropertyValue>().ok()?;
+    let mut arr = windows::core::Array::<HSTRING>::new();
+    if pv.GetStringArray(&mut arr).is_ok() {
+        let joined: Vec<String> = arr
+            .as_slice()
+            .iter()
+            .map(|s| s.to_string().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !joined.is_empty() {
+            return Some(joined.join(","));
+        }
     }
     pv.GetString()
         .ok()
@@ -274,26 +333,93 @@ fn query_devices_batch_by_aqs(aqs: &HSTRING, additional: &IIterable<HSTRING>) ->
         }
         let connected = extract_aep_is_connected(&info);
         let container_id = extract_aep_container_id(&info);
+        let category = extract_aep_category(&info);
         let battery_percent = extract_bt_battery_percent(&info);
         entries.push(BluetoothDeviceEntry {
             id,
             name,
             connected,
             container_id,
+            category,
             battery_percent,
         });
     }
     entries
 }
 
+fn enrich_bluetooth_battery_from_pnp_on_mta(entries: &mut [BluetoothDeviceEntry]) {
+    let mut seen = HashSet::new();
+    let mut clauses = Vec::new();
+    for entry in entries.iter() {
+        if !entry.connected || entry.battery_percent.is_some() {
+            continue;
+        }
+        let Some(ref cid) = entry.container_id else {
+            continue;
+        };
+        let key = normalize_container_id_key(cid);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        clauses.push(format!("System.Devices.ContainerId:=\"{}\"", format_guid_braced(cid)));
+    }
+    if clauses.is_empty() {
+        return;
+    }
+
+    let aqs = HSTRING::from(clauses.join(" OR "));
+    let additional = IIterable::<HSTRING>::from(vec![
+        HSTRING::from(PROP_DEVICE_CONTAINER_ID),
+        HSTRING::from(PROP_BT_BATTERY_PERCENT),
+    ]);
+    let Ok(collection) =
+        DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+            &aqs,
+            &additional,
+            DeviceInformationKind::Device,
+        )
+        .and_then(|op| op.join())
+    else {
+        return;
+    };
+
+    let mut by_cid: HashMap<String, u8> = HashMap::new();
+    let count = collection.Size().unwrap_or(0);
+    for idx in 0..count {
+        let Ok(info) = collection.GetAt(idx) else {
+            continue;
+        };
+        let Some(pct) = extract_bt_battery_percent(&info) else {
+            continue;
+        };
+        let Some(cid) = extract_container_id_prop(&info, PROP_DEVICE_CONTAINER_ID) else {
+            continue;
+        };
+        by_cid.entry(normalize_container_id_key(&cid)).or_insert(pct);
+    }
+
+    for entry in entries.iter_mut() {
+        if entry.connected
+            && entry.battery_percent.is_none()
+            && let Some(ref cid) = entry.container_id
+            && let Some(&pct) = by_cid.get(&normalize_container_id_key(cid))
+        {
+            entry.battery_percent = Some(pct);
+        }
+    }
+}
+
 /// Batch-enumerates paired (or nearby) Bluetooth Classic + BLE devices on MTA with ZERO N+1
-/// `BluetoothDevice::FromIdAsync` calls by requesting `System.Devices.Aep.IsConnected` and
-/// `System.Devices.Aep.ContainerId` in one query and merging dual-mode devices by `ContainerId`.
+/// `BluetoothDevice::FromIdAsync` calls by requesting `System.Devices.Aep.IsConnected`,
+/// `System.Devices.Aep.ContainerId`, and `System.Devices.Aep.Category` in one query and merging
+/// dual-mode devices by `ContainerId`. Paired devices also enrich `DEVPKEY_Bluetooth_Battery`
+/// via a single batch `DeviceInformationKind::Device` PnP query.
 pub fn enumerate_bluetooth_devices_batch_on_mta(paired: bool) -> Vec<BluetoothDeviceEntry> {
     let _com = MtaComGuard::enter();
     let additional = IIterable::<HSTRING>::from(vec![
         HSTRING::from(PROP_AEP_IS_CONNECTED),
         HSTRING::from(PROP_AEP_CONTAINER_ID),
+        HSTRING::from(PROP_AEP_CATEGORY),
         HSTRING::from(PROP_BT_BATTERY_PERCENT),
     ]);
 
@@ -304,7 +430,11 @@ pub fn enumerate_bluetooth_devices_batch_on_mta(paired: bool) -> Vec<BluetoothDe
     if let Ok(ble_aqs) = BluetoothLEDevice::GetDeviceSelectorFromPairingState(paired) {
         raw.extend(query_devices_batch_by_aqs(&ble_aqs, &additional));
     }
-    merge_and_sort_bluetooth_devices(raw)
+    let mut merged = merge_and_sort_bluetooth_devices(raw);
+    if paired {
+        enrich_bluetooth_battery_from_pnp_on_mta(&mut merged);
+    }
+    merged
 }
 
 /// Reads Bluetooth radio state, Airplane Mode state, and (ONLY when Bluetooth is enabled) paired
@@ -745,6 +875,7 @@ impl BluetoothNearbyScanner {
                                 name: name.trim().to_string(),
                                 connected: extract_aep_is_connected(info),
                                 container_id: extract_aep_container_id(info),
+                                category: extract_aep_category(info),
                                 battery_percent: extract_bt_battery_percent(info),
                             };
                             let merged = {
@@ -890,6 +1021,7 @@ mod tests {
                 name: "AirPods Pro".into(),
                 connected: false,
                 container_id: Some("{11111111-2222-3333-4444-555555555555}".into()),
+                category: Some("Unknown".into()),
                 battery_percent: Some(78),
             },
             BluetoothDeviceEntry {
@@ -897,6 +1029,7 @@ mod tests {
                 name: "AirPods Pro".into(),
                 connected: true,
                 container_id: Some("{11111111-2222-3333-4444-555555555555}".into()),
+                category: Some("Audio.Headphones".into()),
                 battery_percent: None,
             },
             BluetoothDeviceEntry {
@@ -904,6 +1037,7 @@ mod tests {
                 name: "   ".into(),
                 connected: true,
                 container_id: None,
+                category: None,
                 battery_percent: None,
             },
             BluetoothDeviceEntry {
@@ -911,6 +1045,7 @@ mod tests {
                 name: "MX Master 3S".into(),
                 connected: false,
                 container_id: Some("{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}".into()),
+                category: Some("Input.Mouse".into()),
                 battery_percent: Some(65),
             },
         ];
@@ -920,9 +1055,11 @@ mod tests {
         assert_eq!(merged[0].name, "AirPods Pro");
         assert!(merged[0].connected);
         assert_eq!(merged[0].id, "ble-1");
+        assert_eq!(merged[0].category.as_deref(), Some("Audio.Headphones"));
         assert_eq!(merged[0].battery_percent, Some(78));
         assert_eq!(merged[1].name, "MX Master 3S");
         assert!(!merged[1].connected);
+        assert_eq!(merged[1].category.as_deref(), Some("Input.Mouse"));
         assert_eq!(merged[1].battery_percent, Some(65));
     }
 

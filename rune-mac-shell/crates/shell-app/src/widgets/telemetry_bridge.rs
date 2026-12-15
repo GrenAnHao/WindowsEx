@@ -128,11 +128,68 @@ pub fn sample_physical_network_kbps() -> (u32, u32) {
     }
 }
 
-/// Classifies a Bluetooth peripheral display name into a widget icon category (`airpods`,
-/// `watch`, `trackpad`, `iphone`).
-pub fn classify_bt_peripheral_kind(name: &str) -> &'static str {
+fn is_earbuds_name_hint(name: &str, lower: &str) -> bool {
+    lower.contains("airpods")
+        || lower.contains("earbud")
+        || lower.contains("buds")
+        || lower.contains("headphone")
+        || lower.contains("headset")
+        || lower.contains("freebuds")
+        || lower.contains("earphone")
+        || lower.contains("wh-")
+        || lower.contains("wf-")
+        || name.contains("耳机")
+        || name.contains("耳機")
+        || name.contains("耳麦")
+}
+
+/// Classifies a Bluetooth peripheral using Windows `System.Devices.Aep.Category` first, then
+/// display-name heuristics (`mouse`, `keyboard`, `trackpad`, `airpods`, `speaker`, `watch`,
+/// `iphone`, `gamepad`, or `peripheral`).
+pub fn classify_bt_peripheral_kind_with_category(
+    name: &str,
+    aep_category: Option<&str>,
+) -> &'static str {
     let lower = name.to_ascii_lowercase();
-    if lower.contains("watch") || lower.contains("band") || name.contains("手表") || name.contains("手环")
+    if let Some(cat) = aep_category {
+        let cat_lower = cat.trim().to_ascii_lowercase();
+        if !cat_lower.is_empty() && cat_lower != "unknown" {
+            if cat_lower.contains("touchpad") || cat_lower.contains("trackpad") {
+                return "trackpad";
+            } else if cat_lower.contains("mouse") {
+                return "mouse";
+            } else if cat_lower.contains("keyboard") {
+                return "keyboard";
+            } else if cat_lower.contains("headphone")
+                || cat_lower.contains("headset")
+                || cat_lower.contains("earbud")
+                || cat_lower.contains("earphone")
+            {
+                return "airpods";
+            } else if cat_lower.contains("speaker") {
+                return "speaker";
+            } else if cat_lower.contains("audio") {
+                return if is_earbuds_name_hint(name, &lower) {
+                    "airpods"
+                } else {
+                    "speaker"
+                };
+            } else if cat_lower.contains("phone") {
+                return "iphone";
+            } else if cat_lower.contains("watch") || cat_lower.contains("wearable") {
+                return "watch";
+            } else if cat_lower.contains("gaming") || cat_lower.contains("controller") {
+                return "gamepad";
+            }
+        }
+    }
+
+    if lower.contains("watch")
+        || lower.contains("band")
+        || name.contains("手表")
+        || name.contains("手环")
+        || name.contains("手錶")
+        || name.contains("手環")
     {
         "watch"
     } else if lower.contains("iphone")
@@ -140,23 +197,75 @@ pub fn classify_bt_peripheral_kind(name: &str) -> &'static str {
         || lower.contains("pixel")
         || lower.contains("galaxy")
         || name.contains("手机")
+        || name.contains("手機")
     {
         "iphone"
-    } else if lower.contains("mouse")
-        || lower.contains("trackpad")
-        || lower.contains("mx ")
-        || lower.contains("keyboard")
-        || lower.contains("keychron")
-        || lower.contains("deathadder")
-        || lower.contains("viper")
-        || name.contains("鼠标")
-        || name.contains("键盘")
+    } else if lower.contains("trackpad")
+        || lower.contains("touchpad")
         || name.contains("触控板")
+        || name.contains("觸控板")
     {
         "trackpad"
-    } else {
+    } else if lower.contains("keyboard")
+        || lower.contains("keychron")
+        || lower.contains("hhkb")
+        || lower.contains("nuphy")
+        || lower.contains("filco")
+        || lower.contains("leopold")
+        || lower.contains("mx keys")
+        || lower.contains("mx mechanical")
+        || lower.contains("kbd")
+        || name.contains("键盘")
+        || name.contains("鍵盤")
+    {
+        "keyboard"
+    } else if lower.contains("mouse")
+        || lower.contains("mx master")
+        || lower.contains("mx anywhere")
+        || lower.contains("mx vertical")
+        || lower.contains("mx ergo")
+        || lower.contains("mx ")
+        || lower.contains("deathadder")
+        || lower.contains("viper")
+        || lower.contains("basilisk")
+        || lower.contains("superlight")
+        || lower.contains("g pro")
+        || lower.contains("g304")
+        || lower.contains("g502")
+        || name.contains("鼠标")
+        || name.contains("滑鼠")
+    {
+        "mouse"
+    } else if lower.contains("controller")
+        || lower.contains("gamepad")
+        || lower.contains("xbox")
+        || lower.contains("dualsense")
+        || lower.contains("dualshock")
+        || lower.contains("joy-con")
+        || name.contains("手柄")
+        || name.contains("手把")
+    {
+        "gamepad"
+    } else if is_earbuds_name_hint(name, &lower) {
         "airpods"
+    } else if lower.contains("speaker")
+        || lower.contains("homepod")
+        || lower.contains("soundbar")
+        || lower.contains("soundlink")
+        || name.contains("音箱")
+        || name.contains("音响")
+        || name.contains("喇叭")
+    {
+        "speaker"
+    } else {
+        "peripheral"
     }
+}
+
+/// Classifies a Bluetooth peripheral display name into a widget icon category.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn classify_bt_peripheral_kind(name: &str) -> &'static str {
+    classify_bt_peripheral_kind_with_category(name, None)
 }
 
 /// Lock-free pre-sampled OS telemetry & clipboard payload gathered outside widget controller Mutexes.
@@ -201,7 +310,7 @@ pub fn sample_os_telemetry_background(
         .unwrap_or_else(|e| e.into_inner())
         .paired
         .iter()
-        .filter(|d| d.connected && !d.name.trim().is_empty())
+        .filter(|d| d.connected && d.battery_percent.is_some() && !d.name.trim().is_empty())
         .take(3)
         .cloned()
         .collect();
@@ -296,10 +405,14 @@ fn build_battery_telemetry(
         });
     }
     for bt in bt_connected {
+        let Some(pct) = bt.battery_percent else {
+            continue;
+        };
         batteries.push(BatteryDeviceTelemetry {
             name: bt.name.clone(),
-            kind: classify_bt_peripheral_kind(&bt.name).to_string(),
-            percent: bt.battery_percent.unwrap_or(100).min(100),
+            kind: classify_bt_peripheral_kind_with_category(&bt.name, bt.category.as_deref())
+                .to_string(),
+            percent: pct.min(100),
             charging: false,
         });
     }
@@ -524,5 +637,82 @@ pub fn dispatch_host_action(action: HostAction, runtime: &Arc<ShellRuntime>) {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peripheral_classification_separates_mouse_keyboard_trackpad_and_speaker() {
+        assert_eq!(classify_bt_peripheral_kind("MX Master 4"), "mouse");
+        assert_eq!(classify_bt_peripheral_kind("Keychron K10 Max"), "keyboard");
+        assert_eq!(classify_bt_peripheral_kind("MX Keys"), "keyboard");
+        assert_eq!(classify_bt_peripheral_kind("Magic Trackpad"), "trackpad");
+        assert_eq!(classify_bt_peripheral_kind("小爱音箱-9561"), "speaker");
+        assert_eq!(classify_bt_peripheral_kind("Mystery BLE Thing"), "peripheral");
+        assert_eq!(
+            classify_bt_peripheral_kind_with_category("Custom Name", Some("Input.Mouse")),
+            "mouse"
+        );
+        assert_eq!(
+            classify_bt_peripheral_kind_with_category("MX Master 4", Some("Unknown")),
+            "mouse"
+        );
+    }
+
+    #[test]
+    fn battery_telemetry_skips_bt_devices_without_battery_and_uses_real_percent() {
+        let fast = FastTelemetrySample {
+            has_battery: true,
+            battery_percent: Some(92),
+            is_charging: true,
+            ..FastTelemetrySample::default()
+        };
+        let sys = SystemStatus {
+            battery_percent: None,
+            is_charging: false,
+            has_battery: false,
+            volume_percent: None,
+            is_muted: false,
+            memory_load_percent: 0,
+            memory_used_mb: 0,
+            memory_total_mb: 0,
+            cpu_usage_percent: None,
+            formatted_datetime: String::new(),
+        };
+        let bt = vec![
+            BluetoothDeviceEntry {
+                id: "1".into(),
+                name: "MX Master 4".into(),
+                connected: true,
+                container_id: None,
+                category: Some("Input.Mouse".into()),
+                battery_percent: Some(100),
+            },
+            BluetoothDeviceEntry {
+                id: "2".into(),
+                name: "Keychron K10 Max".into(),
+                connected: true,
+                container_id: None,
+                category: Some("Input.Keyboard".into()),
+                battery_percent: Some(68),
+            },
+            BluetoothDeviceEntry {
+                id: "3".into(),
+                name: "小爱音箱-9561".into(),
+                connected: true,
+                container_id: None,
+                category: Some("Unknown".into()),
+                battery_percent: None,
+            },
+        ];
+        let out = build_battery_telemetry(&fast, &sys, &bt, WidgetLocale::ZhCn);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1].kind, "mouse");
+        assert_eq!(out[1].percent, 100);
+        assert_eq!(out[2].kind, "keyboard");
+        assert_eq!(out[2].percent, 68);
     }
 }
