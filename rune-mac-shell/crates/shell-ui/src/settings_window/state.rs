@@ -86,6 +86,7 @@ pub struct SettingsWindowCallbacks {
     pub on_toggle_stage_manager: Option<SettingsSimpleCallback>,
     pub on_toggle_desktop_icons: Option<SettingsSimpleCallback>,
     pub on_toggle_desktop_widgets: Option<SettingsSimpleCallback>,
+    pub on_toggle_game_mode: Option<SettingsSimpleCallback>,
 }
 
 /// Declarative state rendered by [`super::settings_window_view`].
@@ -120,6 +121,7 @@ pub struct SettingsWindowState {
     pub stage_manager_enabled: bool,
     pub desktop_icons_visible: bool,
     pub desktop_widgets_visible: bool,
+    pub game_mode: bool,
     pub callbacks: SettingsWindowCallbacks,
 }
 
@@ -161,6 +163,7 @@ impl SettingsWindowState {
             stage_manager_enabled: false,
             desktop_icons_visible: true,
             desktop_widgets_visible: true,
+            game_mode: false,
             callbacks,
         }
     }

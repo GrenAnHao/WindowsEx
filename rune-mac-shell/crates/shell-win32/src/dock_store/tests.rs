@@ -1097,3 +1097,41 @@ fn shell_settings_v5_to_v6_migration_clamping_and_reset() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn shell_settings_v6_to_v7_game_mode_migration_roundtrip_and_reset() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rune-mac-shell-settings-v7-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create v7 test dir");
+
+    // v6 JSON without `game_mode` migrates to v7 with `game_mode == false` (`DEFAULT_GAME_MODE`).
+    let v6_path = tmp_dir.join("v6_settings.json");
+    std::fs::write(
+        &v6_path,
+        "{\n  \"schema_version\": 6,\n  \"language\": \"en-US\",\n  \"menubar_frosted_bar\": true\n}\n",
+    )
+    .expect("write v6 settings");
+
+    let mut store = ShellSettingsStore::load_or_default_at(v6_path.clone());
+    assert_eq!(store.settings().schema_version, SHELL_SETTINGS_SCHEMA_VERSION);
+    assert_eq!(store.settings().language, "en-US");
+    assert!(store.settings().menubar_frosted_bar);
+    assert_eq!(store.settings().game_mode, DEFAULT_GAME_MODE);
+    assert!(!store.settings().game_mode);
+
+    store.set_game_mode(true).expect("enable game_mode");
+    assert!(store.settings().game_mode);
+    let reloaded = ShellSettingsStore::load_or_default_at(v6_path);
+    assert!(reloaded.settings().game_mode);
+
+    store
+        .reset_to_defaults_preserving_language()
+        .expect("reset preserves language");
+    assert_eq!(store.settings().language, "en-US");
+    assert!(!store.settings().game_mode);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

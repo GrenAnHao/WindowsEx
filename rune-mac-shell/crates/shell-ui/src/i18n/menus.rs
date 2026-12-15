@@ -332,6 +332,7 @@ pub struct QuickSettingsMenuState {
     pub menubar_frosted: bool,
     pub stage_manager_enabled: bool,
     pub desktop_icons_visible: bool,
+    pub game_mode: bool,
 }
 
 /// Builds localized MenuBar `"Settings"` quick-settings items plus the full Settings launcher.
@@ -359,6 +360,8 @@ pub fn build_settings_menu_items(
             .checked(state.stage_manager_enabled),
         PopoverMenuItem::action("settings_menu:desktop_icons", s.menu_show_desktop_icons)
             .checked(state.desktop_icons_visible),
+        PopoverMenuItem::action("settings_menu:game_mode", s.menu_game_mode)
+            .checked(state.game_mode),
         PopoverMenuItem::Separator,
         PopoverMenuItem::action("settings_menu:open_full", s.menu_open_full_settings),
     ]

@@ -1076,3 +1076,103 @@ fn menubar_battery_popover_opens_switches_and_closes_cleanly() {
     assert!(!rt.is_battery_popover_open());
     assert!(!h.popovers.lock().unwrap().is_open());
 }
+
+#[test]
+fn minimized_window_fan_card_hydrates_and_prunes_cached_last_frame_on_frame0() {
+    use shell_ui::RgbaImage;
+    use shell_win32::DockWindowItem;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    use windows::core::PCWSTR;
+
+    struct DummyHwnd(HWND);
+    impl Drop for DummyHwnd {
+        fn drop(&mut self) {
+            if !self.0.0.is_null() {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    let cls: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let title: Vec<u16> = "fan-preview-test\0".encode_utf16().collect();
+    let live_hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(cls.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            160,
+            100,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+    }
+    .expect("create hidden dummy HWND");
+    let mut guard = Some(DummyHwnd(live_hwnd));
+    let min_hwnd = live_hwnd.0 as isize;
+
+    let entry = DockAppEntry {
+        app_id: "app.preview".to_string(),
+        title: "PreviewApp".to_string(),
+        exe_path: Some(PathBuf::from("C:\\Apps\\app.preview.exe")),
+        launch_path: Some(PathBuf::from("C:\\Apps\\app.preview.exe")),
+        hwnds: vec![min_hwnd, 9002],
+        windows: vec![
+            DockWindowItem {
+                hwnd: 9002,
+                title: "Live Window".to_string(),
+                is_active: true,
+                is_minimized: false,
+            },
+            DockWindowItem {
+                hwnd: min_hwnd,
+                title: "Minimized Doc".to_string(),
+                is_active: false,
+                is_minimized: true,
+            },
+        ],
+        is_pinned: true,
+        is_running: true,
+        is_active: true,
+        is_flashing: false,
+        unread_count: 0,
+        first_seen_seq: 1,
+    };
+
+    let h = build_test_harness("window_fan_min_frame0");
+    *h.runtime.dock_entries.write().unwrap() = vec![entry];
+
+    let rgba = [32u8, 128, 220, 255].repeat(320 * 180);
+    let preview = RgbaImage::new(320, 180, rgba).expect("rgba");
+    h.runtime.store_window_fan_preview(min_hwnd, 0, preview);
+
+    let (content, _targets) =
+        popovers::build_window_fan_content("app.preview", UiLocale::ZhCn, &h.runtime)
+            .expect("WindowFan built");
+    let PopoverContent::WindowFan { windows, .. } = content else {
+        panic!("expected PopoverContent::WindowFan");
+    };
+    let min_card = windows
+        .iter()
+        .find(|c| c.hwnd == min_hwnd)
+        .expect("minimized card present");
+    assert!(min_card.is_minimized);
+    assert!(
+        min_card.thumbnail.is_some(),
+        "minimized card must hydrate cached last-live frame on Frame 0"
+    );
+    assert_eq!(min_card.aspect_ratio_milli, Some(563));
+
+    drop(guard.take());
+    h.runtime.prune_dead_window_fan_previews();
+    assert!(h.runtime.peek_window_fan_preview(min_hwnd).is_none());
+}

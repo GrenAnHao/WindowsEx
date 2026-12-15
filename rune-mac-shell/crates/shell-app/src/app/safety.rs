@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use shell_compositor::{GlobalHotkeyGuard, WinXHotkeyGuard};
 use shell_win32::{
-    GenieMinimizeHook, GlobalHotkeyListener, InstanceReplaceListener, TrayTracker, WindowTracker,
+    GenieMinimizeHook, GlobalHotkeyListener, TrayTracker, WindowTracker,
 };
 
 use crate::genie_actor::GenieActorGuard;
@@ -99,7 +99,6 @@ pub(crate) struct LiveServices {
     pub(crate) _stage_manager_hotkey: Option<GlobalHotkeyGuard>,
     pub(crate) _widget_dev_hotkey: Option<GlobalHotkeyGuard>,
     pub(crate) _stage_manager_service: Option<StageManagerService>,
-    pub(crate) _replace_listener: Option<InstanceReplaceListener>,
     pub(crate) _genie_hook: Option<GenieMinimizeHook>,
     pub(crate) _genie_raw_mouse_sub: Option<shell_compositor::RawMouseSubscription>,
     pub(crate) _genie_actor: Option<GenieActorGuard>,
@@ -123,7 +122,6 @@ impl LiveServices {
             _stage_manager_hotkey: None,
             _widget_dev_hotkey: None,
             _stage_manager_service: None,
-            _replace_listener: None,
             _genie_hook: None,
             _genie_raw_mouse_sub: None,
             _genie_actor: None,

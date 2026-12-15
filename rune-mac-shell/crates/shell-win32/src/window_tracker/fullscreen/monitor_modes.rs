@@ -1,6 +1,6 @@
 //! Per-monitor 6-gate window ecology classification (`MonitorWindowMode`) and live Win32 scan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 
@@ -72,6 +72,16 @@ impl MonitorWindowMode {
     }
 }
 
+/// Combined per-monitor window ecology snapshot including which monitor (if any) currently
+/// hosts a true fullscreen window holding foreground focus, plus monitors completely occluded by
+/// a fullscreen or maximized non-desktop window.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MonitorEcologySnapshot {
+    pub modes: BTreeMap<isize, MonitorWindowMode>,
+    pub focused_fullscreen_monitor: Option<isize>,
+    pub occluded_monitors: BTreeSet<isize>,
+}
+
 /// Top-to-bottom Z-order top-level window attributes evaluated by [`classify_monitor_window_modes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorWindowProbe<'a> {
@@ -97,22 +107,19 @@ pub struct MonitorWindowProbe<'a> {
     pub is_behind_desktop_or_wallpaper: bool,
 }
 
-/// Pure 6-gate Win11 per-`HMONITOR` window ecology classifier (expects `windows` in top-to-bottom Z-order):
-/// 1. Visible & not minimized (`is_visible && !is_iconic`)
-/// 2. Not DWM-cloaked (`cloaked == 0`, rejecting suspended background UWP ghost frames)
-/// 3. Not own-process, ignored HWND, shell desktop/taskbar class, or dynamic wallpaper (`WorkerW` / behind `SHELLDLL_DefView`)
-/// 4. Not `WS_EX_TRANSPARENT`, `WS_EX_TOOLWINDOW`, `(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)`, or overlay EXE
-/// 5. Borderless/`F11` `frame_rect` covering `monitor_rect` (±1 px) -> `BorderlessFullscreen` (or Gate 6 `ExclusiveD3DFullscreen`)
-/// 6. Otherwise evaluates active monitor interaction (`Win11MaximizedOrBottomSnap` vs `NormalFloating`).
-pub fn classify_monitor_window_modes(
+/// Pure 6-gate Win11 per-`HMONITOR` window ecology classifier returning per-monitor modes and
+/// which monitor (if any) hosts a true fullscreen window holding foreground focus.
+pub fn classify_window_ecology(
     windows: &[MonitorWindowProbe<'_>],
     exclusive_d3d_active: bool,
     foreground_is_desktop_monitor: Option<isize>,
     ignore_hwnds: &[isize],
-) -> BTreeMap<isize, MonitorWindowMode> {
+) -> MonitorEcologySnapshot {
     let mut modes: BTreeMap<isize, MonitorWindowMode> = BTreeMap::new();
     let mut fg_mode_on_mon: BTreeMap<isize, MonitorWindowMode> = BTreeMap::new();
     let mut topmost_mode_on_mon: BTreeMap<isize, MonitorWindowMode> = BTreeMap::new();
+    let mut zoomed_monitors: BTreeSet<isize> = BTreeSet::new();
+    let mut focused_fullscreen_monitor: Option<isize> = None;
 
     for w in windows {
         if w.monitor_id == 0 {
@@ -185,6 +192,9 @@ pub fn classify_monitor_window_modes(
                     modes.insert(w.monitor_id, MonitorWindowMode::BorderlessFullscreen);
                 }
             }
+            if w.is_foreground {
+                focused_fullscreen_monitor = Some(w.monitor_id);
+            }
             continue;
         }
 
@@ -194,6 +204,9 @@ pub fn classify_monitor_window_modes(
             continue;
         }
 
+        if w.is_zoomed {
+            zoomed_monitors.insert(w.monitor_id);
+        }
         let win_mode = if w.is_zoomed || is_bottom_aero_snap_rect(w.frame_rect, w.work_rect) {
             MonitorWindowMode::Win11MaximizedOrBottomSnap
         } else {
@@ -204,6 +217,10 @@ pub fn classify_monitor_window_modes(
         if w.is_foreground {
             fg_mode_on_mon.insert(w.monitor_id, win_mode);
         }
+    }
+
+    if foreground_is_desktop_monitor.is_some() {
+        focused_fullscreen_monitor = None;
     }
 
     for (mon_id, mode) in &mut modes {
@@ -221,7 +238,42 @@ pub fn classify_monitor_window_modes(
         }
     }
 
-    modes
+    let mut occluded_monitors: BTreeSet<isize> = BTreeSet::new();
+    for (&mon_id, &mode) in &modes {
+        if mode.is_fullscreen()
+            || (zoomed_monitors.contains(&mon_id) && foreground_is_desktop_monitor != Some(mon_id))
+        {
+            occluded_monitors.insert(mon_id);
+        }
+    }
+
+    MonitorEcologySnapshot {
+        modes,
+        focused_fullscreen_monitor,
+        occluded_monitors,
+    }
+}
+
+/// Pure 6-gate Win11 per-`HMONITOR` window ecology classifier (expects `windows` in top-to-bottom Z-order):
+/// 1. Visible & not minimized (`is_visible && !is_iconic`)
+/// 2. Not DWM-cloaked (`cloaked == 0`, rejecting suspended background UWP ghost frames)
+/// 3. Not own-process, ignored HWND, shell desktop/taskbar class, or dynamic wallpaper (`WorkerW` / behind `SHELLDLL_DefView`)
+/// 4. Not `WS_EX_TRANSPARENT`, `WS_EX_TOOLWINDOW`, `(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)`, or overlay EXE
+/// 5. Borderless/`F11` `frame_rect` covering `monitor_rect` (±1 px) -> `BorderlessFullscreen` (or Gate 6 `ExclusiveD3DFullscreen`)
+/// 6. Otherwise evaluates active monitor interaction (`Win11MaximizedOrBottomSnap` vs `NormalFloating`).
+pub fn classify_monitor_window_modes(
+    windows: &[MonitorWindowProbe<'_>],
+    exclusive_d3d_active: bool,
+    foreground_is_desktop_monitor: Option<isize>,
+    ignore_hwnds: &[isize],
+) -> BTreeMap<isize, MonitorWindowMode> {
+    classify_window_ecology(
+        windows,
+        exclusive_d3d_active,
+        foreground_is_desktop_monitor,
+        ignore_hwnds,
+    )
+    .modes
 }
 
 pub(super) fn find_desktop_defview_host_hwnd() -> isize {
@@ -496,7 +548,7 @@ fn to_borrowed_monitor_probes(owned: &[OwnedProbe]) -> Vec<MonitorWindowProbe<'_
 /// Live Win32 per-`HMONITOR` window ecology classifier combining all 6 Win32 gates
 /// (`IsWindowVisible && !IsIconic`, `DWMWA_CLOAKED == 0`, desktop/wallpaper Z-order exclusion,
 /// transparent/overlay exclusion, `DWMWA_EXTENDED_FRAME_BOUNDS ±1px`, `SHQueryUserNotificationState`).
-pub fn query_monitor_window_modes(ignore_hwnds: &[isize]) -> BTreeMap<isize, MonitorWindowMode> {
+pub fn query_window_ecology(ignore_hwnds: &[isize]) -> MonitorEcologySnapshot {
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let current_pid = unsafe { GetCurrentProcessId() };
     let fg = unsafe { GetForegroundWindow() };
@@ -525,16 +577,22 @@ pub fn query_monitor_window_modes(ignore_hwnds: &[isize]) -> BTreeMap<isize, Mon
     }
 
     let borrowed = to_borrowed_monitor_probes(&scan.probes);
-    let mut result = classify_monitor_window_modes(
+    let mut snapshot = classify_window_ecology(
         &borrowed,
         exclusive_d3d_active,
         foreground_is_desktop_monitor,
         ignore_hwnds,
     );
     for desc in crate::dpi::enumerate_all_monitor_metrics() {
-        result
+        snapshot
+            .modes
             .entry(desc.hmonitor)
             .or_insert(MonitorWindowMode::NormalFloating);
     }
-    result
+    snapshot
+}
+
+/// Live Win32 per-`HMONITOR` window mode map (`query_window_ecology(ignore_hwnds).modes`).
+pub fn query_monitor_window_modes(ignore_hwnds: &[isize]) -> BTreeMap<isize, MonitorWindowMode> {
+    query_window_ecology(ignore_hwnds).modes
 }

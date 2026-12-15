@@ -11,7 +11,7 @@ use shell_widgets::builtin_widgets;
 use shell_win32::DisplayDescriptor;
 
 const CURRENT_LAYOUT_SCHEMA_VERSION: u32 = 4;
-const BUILTIN_SEED_VERSION: u32 = 15;
+const BUILTIN_SEED_VERSION: u32 = 16;
 const SEED_VERSION_FILENAME: &str = ".builtin_seed_version";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,19 +308,28 @@ pub fn ensure_builtin_scripts_seeded(scripts_dir: &Path) {
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
-    let force_upgrade = current_ver < BUILTIN_SEED_VERSION;
+    let force_reseed = current_ver != BUILTIN_SEED_VERSION;
+    let mut all_seeded = true;
 
     for spec in builtin_widgets() {
         let dest = scripts_dir.join(format!("{}.rn", spec.id));
-        if (force_upgrade || !dest.exists())
-            && let Err(err) = fs::write(&dest, spec.source)
-        {
-            eprintln!("[shell-app] seed widget script {} failed: {err}", spec.id);
+        if force_reseed || !dest.exists() {
+            let fallback_name = format!("{}.rn", spec.id);
+            if let Err(err) =
+                shell_win32::atomic_write_text_file(&dest, spec.source, &fallback_name)
+            {
+                all_seeded = false;
+                eprintln!("[shell-app] seed widget script {} failed: {err}", spec.id);
+            }
         }
     }
 
-    if force_upgrade {
-        let _ = fs::write(&version_path, BUILTIN_SEED_VERSION.to_string());
+    if force_reseed && all_seeded {
+        let _ = shell_win32::atomic_write_text_file(
+            &version_path,
+            &BUILTIN_SEED_VERSION.to_string(),
+            SEED_VERSION_FILENAME,
+        );
     }
 }
 
@@ -444,17 +453,12 @@ fn load_or_init_layout_with_legacy_grid_flag(path: &Path) -> (WidgetsLayoutFile,
     (layout, false)
 }
 
-/// Atomically writes `widgets_layout.json` via temporary staging file + rename.
+/// Atomically writes `widgets_layout.json` via unique temp file and `MoveFileExW`.
 pub fn save_layout_atomic(path: &Path, layout: &WidgetsLayoutFile) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let serialized = serde_json::to_string_pretty(layout)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    fs::write(&tmp, serialized)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    shell_win32::atomic_write_text_file(path, &serialized, "widgets_layout.json")
+        .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 #[cfg(test)]
@@ -602,6 +606,35 @@ mod tests {
         assert!((loaded.cards[0].x_dip - (loaded.cards[1].x_dip + 344.0) - 16.0).abs() < 0.05);
         assert!((loaded.cards[1].x_dip - (loaded.cards[3].x_dip + 344.0) - 16.0).abs() < 0.05);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_builtin_scripts_reseeds_on_downgrade_and_handles_concurrent_atomic_saves() {
+        let dir = std::env::temp_dir().join(format!("rune-widget-reseed-conc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SEED_VERSION_FILENAME), (BUILTIN_SEED_VERSION + 99).to_string()).unwrap();
+        fs::write(dir.join("weather_air.rn"), "// newer incompatible script").unwrap();
+        ensure_builtin_scripts_seeded(&dir);
+        let reseeded = fs::read_to_string(dir.join("weather_air.rn")).unwrap();
+        assert!(reseeded.contains("reduce_transparency"), "downgrade reseed must overwrite newer script");
+        assert_eq!(fs::read_to_string(dir.join(SEED_VERSION_FILENAME)).unwrap(), BUILTIN_SEED_VERSION.to_string());
+
+        let path = std::sync::Arc::new(dir.join("widgets_layout.json"));
+        let layout = std::sync::Arc::new(default_first_boot_layout());
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let p = path.clone();
+                let l = layout.clone();
+                std::thread::spawn(move || save_layout_atomic(&p, &l))
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        let reloaded = fs::read_to_string(&*path).unwrap();
+        assert!(reloaded.contains("weather_air"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

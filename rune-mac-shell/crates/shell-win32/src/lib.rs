@@ -7,6 +7,7 @@
 pub mod appbar;
 pub mod badges;
 pub mod controls;
+pub mod crash_report;
 pub mod dock_click;
 pub mod dock_store;
 pub mod dpi;
@@ -38,7 +39,8 @@ pub use appbar::{
     ZoomedPlacementOnceGuard, apply_abm_query_and_setpos_with,
     compute_desired_workarea_for_monitor, compute_preexisting_startup_align_action,
     compute_primary_workarea_rect, compute_top_appbar_rect, install_menubar_appbar_subclass,
-    is_appbar_monitor_fullscreen, is_preexisting_floating_overlap_candidate,
+    is_active_workarea_drifted, is_appbar_monitor_fullscreen,
+    is_preexisting_floating_overlap_candidate,
     is_preexisting_zoomed_true_fullscreen_after_workarea_setup,
     realign_preexisting_zoomed_window_once_with, reconcile_active_workareas_if_drifted,
     schedule_debounced_workarea_drift_check, set_appbar_fullscreen_monitors,
@@ -83,12 +85,16 @@ pub use dock_click::{
     restore_all_app_hidden_windows, restore_minimized_window_atomic,
     restore_minimized_window_atomic_with, restore_or_reopen_hwnd, try_activate_restored_hwnd,
 };
+pub use crash_report::{
+    crash_log_path, install_unhandled_exception_filter, record_panic_to_crash_log,
+    write_crash_report, write_crash_report_to,
+};
 pub use dock_store::{
     APPS_LAUNCHER_APP_ID, AppsRecentRecord, AppsRecentStore, AsyncRecycleBinWatcher,
-    DEFAULT_DOCK_ICON_SIZE_DIP, DEFAULT_DOCK_MAGNIFY_PERCENT, DEFAULT_GLASS_BLUR_STRENGTH,
-    DEFAULT_GLASS_REFRACTION_STRENGTH, DEFAULT_LAUNCHPAD_COLUMNS, DEFAULT_LAUNCHPAD_FULLSCREEN,
-    DEFAULT_LAUNCHPAD_ROWS, DEFAULT_MENUBAR_FROSTED_BAR, DEFAULT_MENUBAR_TRAY_HOVER_BG,
-    DEFAULT_MENUBAR_TRAY_SPACING_DIP, DEFAULT_RESERVE_DOCK_WORKAREA,
+    DEFAULT_DOCK_ICON_SIZE_DIP, DEFAULT_DOCK_MAGNIFY_PERCENT, DEFAULT_GAME_MODE,
+    DEFAULT_GLASS_BLUR_STRENGTH, DEFAULT_GLASS_REFRACTION_STRENGTH, DEFAULT_LAUNCHPAD_COLUMNS,
+    DEFAULT_LAUNCHPAD_FULLSCREEN, DEFAULT_LAUNCHPAD_ROWS, DEFAULT_MENUBAR_FROSTED_BAR,
+    DEFAULT_MENUBAR_TRAY_HOVER_BG, DEFAULT_MENUBAR_TRAY_SPACING_DIP, DEFAULT_RESERVE_DOCK_WORKAREA,
     DEFAULT_RESERVE_MENUBAR_WORKAREA, GlassEffectStyle, IconOverrideStore,
     MAX_APPS_LAUNCHER_RECENTS, MAX_DOCK_ICON_SIZE_DIP, MAX_DOCK_MAGNIFY_PERCENT,
     MAX_GLASS_BLUR_STRENGTH, MAX_GLASS_REFRACTION_STRENGTH, MAX_LAUNCHPAD_COLUMNS,
@@ -97,7 +103,8 @@ pub use dock_store::{
     MIN_LAUNCHPAD_COLUMNS, MIN_LAUNCHPAD_ROWS, MIN_MENUBAR_TRAY_SPACING_DIP, PinStore,
     RECENT_STORE_SAVE_DEBOUNCE_MS, RecentAppRecord, RecentAppStore, RecycleBinStatus,
     SHELL_SETTINGS_SCHEMA_VERSION, ShellSettings, ShellSettingsStore, WindowAnimationStyle,
-    decode_apps_recent_json, decode_icon_overrides_json, decode_pins_json, decode_recents_json,
+    atomic_write_bytes_file, atomic_write_text_file, decode_apps_recent_json,
+    decode_icon_overrides_json, decode_pins_json, decode_recents_json,
     decode_settings_json, empty_recycle_bin, encode_apps_recent_json, encode_icon_overrides_json,
     encode_pins_json, encode_recents_json, encode_settings_json, extract_recycle_bin_icon,
     initial_recycle_bin_status, open_recycle_bin, query_recycle_bin, query_recycle_bin_async,
@@ -118,7 +125,7 @@ pub use drop_target::{
 pub use explorer_guard::{
     DesktopRestoreReport, ESCAPE_HOTKEY_ID, ESCAPE_HOTKEY_VK, EscapeHotkeyListener, ExplorerGuard,
     ExplorerGuardOptions, GlobalHotkeyListener, HotkeySpec, InstanceReplaceListener,
-    SPOTLIGHT_DEFAULT_VK, SPOTLIGHT_HOTKEY_ID, capture_desktop_wallpaper_bgra,
+    InstanceStartupLock, SPOTLIGHT_DEFAULT_VK, SPOTLIGHT_HOTKEY_ID, capture_desktop_wallpaper_bgra,
     capture_original_workarea_once, compute_bgra_mean_luma, compute_zoomed_window_pos_rect,
     emergency_restore_all, enforce_all_monitors_menubar_workarea, enforce_monitor_workarea,
     enforce_primary_workarea, find_all_tray_hwnds, find_desktop_listview_hwnd,
@@ -199,7 +206,8 @@ pub use interaction::{
     EdgeSummonGate, EdgeSummonInput, EdgeSummonResult, EdgeSummonScenario,
     FULLSCREEN_SLIDE_SETTLE_MS, FullscreenOverlayPeek, FullscreenOverlayPeekDecision,
     FullscreenOverlayPeekInput, FullscreenTransitionEvent, FullscreenTransitionMachine,
-    HOME_INDICATOR_DOCK_HIDE_DELAY_MS, HOME_INDICATOR_FAST_FLING_VY_DIP_PER_SEC,
+    GameModeLockState, HOME_INDICATOR_DOCK_HIDE_DELAY_MS,
+    HOME_INDICATOR_FAST_FLING_VY_DIP_PER_SEC,
     HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP, HOME_INDICATOR_SEAM_RECHECK_MS,
     HOVER_SWITCH_CLICK_GRACE_MS, HomeIndicatorMonitorGeometry, HomeIndicatorMoveInput,
     HomeIndicatorWakeDecision, HomeIndicatorWakeMachine, MENU_CLICK_VS_DRAG_THRESHOLD_MS,
@@ -295,14 +303,16 @@ pub use window_tracker::{
     DockOrderTracker, DockSnapshot, DockWindowItem, DodgeWindowCandidate, FastTelemetrySample,
     ForegroundInfo,
     ForegroundWindowProps, FullscreenMonitorWindow, HSHELL_FLASH_CODE, ImmersiveHideInput,
-    MonitorWindowMode, MonitorWindowProbe, OFFICIAL_WINDOW_RESIZE_SEC_PER_150PX, PinnedShortcut,
+    MonitorEcologySnapshot, MonitorWindowMode, MonitorWindowProbe,
+    OFFICIAL_WINDOW_RESIZE_SEC_PER_150PX, PinnedShortcut,
     RunningWindowInfo, ScreenRectPx, ScreenshotOverlayProbe, ScreenshotOverlayState,
     ScreenshotWakeCallback, ShortcutTargetMeta, SystemLocale, SystemStatus, TrackedWindowRecord,
     TrayHoverWinEventCallback, WINEVENT_FRAME_COALESCE_MS, WinEventFrameCoalescer,
     WindowFilterInput, WindowFlashEvent, WindowLifecycleCallback, WindowLifecycleEvent,
     WindowRegistry, WindowResizeAnimator, WindowTracker, WindowUpsertOutcome,
     activate_or_toggle_app, apply_window_placement_on_usable_desktop, best_pinned_match,
-    canonical_app_family_stem, classify_monitor_window_modes, close_all_windows,
+    canonical_app_family_stem, classify_monitor_window_modes, classify_window_ecology,
+    close_all_windows,
     close_all_windows_for_app_hwnd, compute_usable_desktop_window_rect,
     compute_window_resize_duration_ms, compute_window_resize_duration_ms_from_rects,
     cycle_foreground_app_windows, detect_active_screenshot_overlay, detect_system_locale,
@@ -335,7 +345,7 @@ pub use window_tracker::{
     normalize_helper_exe_path, normalize_path_key, pinned_match_score,
     probe_foreground_window_mode, promote_launched_window_to_foreground,
     query_active_focus_monitor, query_active_screenshot_overlay, query_immersive_hide_snapshot,
-    query_monitor_window_modes,
+    query_monitor_window_modes, query_window_ecology,
     query_primary_usable_desktop_rect, query_should_dodge_maximized_windows,
     query_should_dodge_windows, query_usable_desktop_rect_for_hwnd,
     query_usable_desktop_rect_for_hwnd_on_active_dock, query_user_preferred_ui_languages,

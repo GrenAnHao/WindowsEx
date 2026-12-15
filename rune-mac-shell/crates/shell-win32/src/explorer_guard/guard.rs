@@ -85,9 +85,12 @@ impl ExplorerGuard {
         HOOKS_INSTALLED.call_once(|| {
             let prev_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |panic_info| {
+                crate::crash_report::record_panic_to_crash_log(panic_info);
                 emergency_restore_all();
                 prev_hook(panic_info);
             }));
+
+            crate::crash_report::install_unhandled_exception_filter();
 
             unsafe {
                 let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), true);

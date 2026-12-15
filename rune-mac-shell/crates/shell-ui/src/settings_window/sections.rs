@@ -728,6 +728,22 @@ pub(super) fn build_windows_tab(
                     }
                 },
             ),
+            settings_toggle_row(
+                ToggleRowSpec {
+                    key: "settings-row-game-mode",
+                    label: strings.settings_game_mode,
+                    hint: Some(strings.settings_game_mode_hint),
+                    checked: s.game_mode,
+                    disabled: false,
+                },
+                theme,
+                |st| {
+                    st.game_mode = !st.game_mode;
+                    if let Some(cb) = &st.callbacks.on_toggle_game_mode {
+                        cb();
+                    }
+                },
+            ),
         ],
         theme,
     );

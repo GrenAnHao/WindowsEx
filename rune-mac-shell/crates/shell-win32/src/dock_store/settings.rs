@@ -6,10 +6,9 @@ use crate::{Result, ShellWin32Error};
 
 use super::json::{JsonCursor, atomic_write_json_file, json_escape_str};
 
-/// Current persisted schema version (`6`: adds Launchpad mode/grid, MenuBar tray spacing/hover,
-/// top/bottom WorkArea reservation toggles, and Liquid Glass refraction intensity with seamless
-/// backward-compatible migration from v1–v5).
-pub const SHELL_SETTINGS_SCHEMA_VERSION: u32 = 6;
+/// Current persisted schema version (`7`: adds optional Game Mode focused fullscreen
+/// suppression, building seamlessly on v1–v6 with backward-compatible migration).
+pub const SHELL_SETTINGS_SCHEMA_VERSION: u32 = 7;
 
 /// Default backdrop blur strength percentage (`100` = `1.00x`).
 pub const DEFAULT_GLASS_BLUR_STRENGTH: u32 = 100;
@@ -55,6 +54,8 @@ pub const DEFAULT_MENUBAR_FROSTED_BAR: bool = false;
 pub const DEFAULT_RESERVE_MENUBAR_WORKAREA: bool = true;
 /// Default bottom Dock WorkArea reservation (`false`: only active when Dock is non-auto-hide).
 pub const DEFAULT_RESERVE_DOCK_WORKAREA: bool = false;
+/// Default Game Mode state (`false`: fullscreen edge-peek stays enabled unless opted in).
+pub const DEFAULT_GAME_MODE: bool = false;
 
 /// Window minimize/restore animation style persisted in `settings.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -248,6 +249,8 @@ pub struct ShellSettings {
     pub reserve_dock_workarea: bool,
     /// Configured Liquid Glass refraction and specular intensity percentage (clamped `0..=150`, default `100`).
     pub glass_refraction_strength: u32,
+    /// Whether Game Mode suppresses edge-peek & Home Indicator while a fullscreen window is focused (`false` default).
+    pub game_mode: bool,
 }
 
 impl Default for ShellSettings {
@@ -282,6 +285,7 @@ impl Default for ShellSettings {
             reserve_menubar_workarea: DEFAULT_RESERVE_MENUBAR_WORKAREA,
             reserve_dock_workarea: DEFAULT_RESERVE_DOCK_WORKAREA,
             glass_refraction_strength: DEFAULT_GLASS_REFRACTION_STRENGTH,
+            game_mode: DEFAULT_GAME_MODE,
         }
     }
 }
@@ -422,6 +426,8 @@ pub fn encode_settings_json(settings: &ShellSettings) -> String {
     out.push_str(if norm.reserve_dock_workarea { "true" } else { "false" });
     out.push_str(",\n  \"glass_refraction_strength\": ");
     out.push_str(&norm.glass_refraction_strength.to_string());
+    out.push_str(",\n  \"game_mode\": ");
+    out.push_str(if norm.game_mode { "true" } else { "false" });
     out.push_str("\n}\n");
     out
 }
@@ -511,6 +517,7 @@ fn apply_decoded_setting_field(
                 .parse_u32()?
                 .clamp(MIN_GLASS_REFRACTION_STRENGTH, MAX_GLASS_REFRACTION_STRENGTH);
         }
+        "game_mode" => out.game_mode = cur.parse_bool()?,
         _ => cur.skip_unknown_value()?,
     }
     Ok(())
@@ -814,6 +821,12 @@ impl ShellSettingsStore {
     /// Updates `dodge_maximized` and atomically saves to disk.
     pub fn set_dodge_maximized(&mut self, enabled: bool) -> Result<()> {
         self.settings.dodge_maximized = enabled;
+        self.save()
+    }
+
+    /// Updates `game_mode` and atomically saves to disk.
+    pub fn set_game_mode(&mut self, enabled: bool) -> Result<()> {
+        self.settings.game_mode = enabled;
         self.save()
     }
 

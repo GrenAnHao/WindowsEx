@@ -36,6 +36,7 @@ fn default_test_migration_config(edge: DockEdge, separate_spaces: bool) -> DockM
         present_ms: 180,
         reduce_motion: false,
         reduce_motion_fade_ms: 75,
+        blocked_fullscreen_monitor: None,
     }
 }
 

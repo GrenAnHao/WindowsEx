@@ -55,18 +55,18 @@ pub use events::{
 pub(crate) use events::current_process_id_cached;
 
 pub use fullscreen::{
-    FullscreenMonitorWindow, ImmersiveHideInput, MonitorWindowMode, MonitorWindowProbe,
-    ScreenshotOverlayProbe, ScreenshotOverlayState, classify_monitor_window_modes,
-    detect_active_screenshot_overlay, evaluate_fullscreen_monitor_ids, evaluate_immersive_hide,
-    fullscreen_monitor_ids, fullscreen_monitor_ids_ignoring, is_bottom_aero_snap_rect,
-    is_clip_rect_confined_to_window, is_foreground_maximized_on_primary,
-    is_fullscreen_window_candidate, is_known_screenshot_tool_exe, is_monitor_fullscreen,
-    is_native_popup_menu_open, is_primary_monitor_fullscreen, is_screenshot_or_overlay_exe,
-    is_screenshot_overlay_class, is_screenshot_overlay_hwnd_still_active,
-    is_transient_unreserved_maximized_window, is_true_fullscreen_window_on_monitor,
-    probe_foreground_window_mode, query_active_focus_monitor, query_active_screenshot_overlay,
-    query_immersive_hide_snapshot, query_monitor_window_modes, rect_covers_monitor,
-    rect_covers_monitor_with_tolerance,
+    FullscreenMonitorWindow, ImmersiveHideInput, MonitorEcologySnapshot, MonitorWindowMode,
+    MonitorWindowProbe, ScreenshotOverlayProbe, ScreenshotOverlayState,
+    classify_monitor_window_modes, classify_window_ecology, detect_active_screenshot_overlay,
+    evaluate_fullscreen_monitor_ids, evaluate_immersive_hide, fullscreen_monitor_ids,
+    fullscreen_monitor_ids_ignoring, is_bottom_aero_snap_rect, is_clip_rect_confined_to_window,
+    is_foreground_maximized_on_primary, is_fullscreen_window_candidate,
+    is_known_screenshot_tool_exe, is_monitor_fullscreen, is_native_popup_menu_open,
+    is_primary_monitor_fullscreen, is_screenshot_or_overlay_exe, is_screenshot_overlay_class,
+    is_screenshot_overlay_hwnd_still_active, is_transient_unreserved_maximized_window,
+    is_true_fullscreen_window_on_monitor, probe_foreground_window_mode, query_active_focus_monitor,
+    query_active_screenshot_overlay, query_immersive_hide_snapshot, query_monitor_window_modes,
+    query_window_ecology, rect_covers_monitor, rect_covers_monitor_with_tolerance,
 };
 pub(crate) use fullscreen::is_wallpaper_engine_or_lively_exe;
 

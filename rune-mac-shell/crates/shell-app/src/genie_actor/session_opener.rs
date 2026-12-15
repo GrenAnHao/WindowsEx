@@ -230,26 +230,28 @@ impl ActorRuntimeState {
         };
 
         let anim_style = current_genie_style(self);
-        let open_res = self
-            .compositor
-            .as_mut()
-            .expect("compositor ensured before launch_reversible_slot")
-            .open_slot(
-                hwnd,
-                GenieSlotOpenParams {
-                    initial_bgra: &snapshot.bgra,
-                    tex_w: snapshot.width,
-                    tex_h: snapshot.height,
-                    initial_live_texture: None,
-                    win: win_rect,
-                    icon: parsed.icon_rect,
-                    look,
-                    initial_u: start_u,
-                    style: anim_style,
-                    reduce_motion: false,
-                    insert_after_hwnd: parsed.dock_hwnd,
-                },
-            );
+        let open_res = if let Some(compositor) = self.compositor.as_mut() {
+            compositor
+                .open_slot(
+                    hwnd,
+                    GenieSlotOpenParams {
+                        initial_bgra: &snapshot.bgra,
+                        tex_w: snapshot.width,
+                        tex_h: snapshot.height,
+                        initial_live_texture: None,
+                        win: win_rect,
+                        icon: parsed.icon_rect,
+                        look,
+                        initial_u: start_u,
+                        style: anim_style,
+                        reduce_motion: false,
+                        insert_after_hwnd: parsed.dock_hwnd,
+                    },
+                )
+                .map_err(|err| err.to_string())
+        } else {
+            Err("compositor unavailable during launch_reversible_slot".to_string())
+        };
         if let Err(err) = open_res {
             eprintln!("[shell-app] GpuGenieCompositor::open_slot failed for 0x{hwnd:X}: {err}");
             if let Some(tok) = cloak_token {

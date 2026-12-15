@@ -315,4 +315,9 @@ fn wire_launchpad_and_workspace_callbacks(
         }
         rt_dw.sync_settings_window_state();
     }));
+
+    let rt_gm = Arc::clone(runtime);
+    cb.on_toggle_game_mode = Some(Arc::new(move || {
+        rt_gm.set_game_mode(!rt_gm.game_mode_enabled());
+    }));
 }

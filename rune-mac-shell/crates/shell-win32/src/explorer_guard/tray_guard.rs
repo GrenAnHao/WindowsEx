@@ -463,6 +463,9 @@ pub(crate) fn rehide_visible_taskbars() {
     }
     if rehid_any {
         schedule_tray_guard_followup();
+        if TRAY_GUARD_SKIP_OWN_PROCESS.load(Ordering::Acquire) {
+            crate::appbar::schedule_debounced_workarea_drift_check();
+        }
     }
     crate::tray::promote_active_tray_proxy_zorder();
 }
@@ -591,6 +594,9 @@ unsafe fn tray_keep_hidden_win_event_proc_inner(event: u32, hwnd: HWND) {
     hide_tray_window_async(target);
     log_rehide_throttled("win_event", raw);
     schedule_tray_guard_followup();
+    if TRAY_GUARD_SKIP_OWN_PROCESS.load(Ordering::Acquire) {
+        crate::appbar::schedule_debounced_workarea_drift_check();
+    }
     #[cfg(test)]
     {
         TRAY_WIN_EVENT_PROMOTE_CALLS.fetch_add(1, Ordering::AcqRel);

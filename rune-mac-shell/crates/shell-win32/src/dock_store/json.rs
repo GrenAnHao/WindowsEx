@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use windows::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -7,7 +8,13 @@ use windows::core::HSTRING;
 
 use crate::{Result, ShellWin32Error};
 
-pub(crate) fn atomic_write_json_file(path: &Path, json: &str, fallback_name: &str) -> Result<()> {
+const HRESULT_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+const HRESULT_SHARING_VIOLATION: i32 = 0x8007_0020_u32 as i32;
+
+/// Atomically writes `bytes` to `path` via a unique sibling staging file and
+/// `MoveFileExW` (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`), retrying
+/// briefly when Windows AV/indexers hold a transient sharing or access lock on `path`.
+pub fn atomic_write_bytes_file(path: &Path, bytes: &[u8], fallback_name: &str) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -31,7 +38,7 @@ pub(crate) fn atomic_write_json_file(path: &Path, json: &str, fallback_name: &st
         _ => PathBuf::from(tmp_name),
     };
 
-    if let Err(e) = std::fs::write(&tmp_path, json) {
+    if let Err(e) = std::fs::write(&tmp_path, bytes) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(ShellWin32Error::InvalidState(format!(
             "write temp {}: {e}",
@@ -41,18 +48,40 @@ pub(crate) fn atomic_write_json_file(path: &Path, json: &str, fallback_name: &st
 
     let wide_src = HSTRING::from(tmp_path.as_os_str());
     let wide_dst = HSTRING::from(path.as_os_str());
-    if let Err(e) = unsafe {
-        MoveFileExW(
-            &wide_src,
-            &wide_dst,
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(ShellWin32Error::win32("MoveFileExW(atomic_write_json_file)", e));
+    const RETRY_DELAYS_MS: [u64; 4] = [15, 30, 60, 120];
+    let mut attempt = 0usize;
+    loop {
+        match unsafe {
+            MoveFileExW(
+                &wide_src,
+                &wide_dst,
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let code = e.code().0;
+                let transient =
+                    code == HRESULT_SHARING_VIOLATION || code == HRESULT_ACCESS_DENIED;
+                if transient && attempt < RETRY_DELAYS_MS.len() {
+                    std::thread::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+                    attempt += 1;
+                    continue;
+                }
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(ShellWin32Error::win32("MoveFileExW(atomic_write_bytes_file)", e));
+            }
+        }
     }
+}
 
-    Ok(())
+/// Atomically writes UTF-8 `text` to `path` via a unique sibling staging file and `MoveFileExW`.
+pub fn atomic_write_text_file(path: &Path, text: &str, fallback_name: &str) -> Result<()> {
+    atomic_write_bytes_file(path, text.as_bytes(), fallback_name)
+}
+
+pub(crate) fn atomic_write_json_file(path: &Path, json: &str, fallback_name: &str) -> Result<()> {
+    atomic_write_text_file(path, json, fallback_name)
 }
 
 pub(crate) fn json_escape_str(s: &str, out: &mut String) {

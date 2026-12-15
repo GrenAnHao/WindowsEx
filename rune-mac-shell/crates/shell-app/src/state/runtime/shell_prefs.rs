@@ -139,6 +139,23 @@ impl ShellRuntime {
         });
     }
 
+    /// Returns whether Game Mode keeps MenuBar, Dock, and Home Indicator hidden without edge-peek
+    /// while a fullscreen game/app holds foreground focus.
+    #[inline]
+    pub fn game_mode_enabled(&self) -> bool {
+        self.shell_prefs.game_mode.load(Ordering::Acquire)
+    }
+
+    /// Persists and applies the Game Mode preference immediately, waking the autohide/fullscreen
+    /// poller to enforce or release surface locks.
+    pub fn set_game_mode(&self, enabled: bool) {
+        self.shell_prefs.game_mode.store(enabled, Ordering::Release);
+        let _ = self.persist_settings_mutation("game_mode", |store| store.set_game_mode(enabled));
+        self.mark_window_event_dirty();
+        self.notify_autohide_poller();
+        self.sync_settings_window_state();
+    }
+
     /// Resets shell preferences back to defaults while preserving the active UI language,
     /// then reapplies everything live across all windows.
     pub fn reset_shell_preferences_to_defaults(&self) {

@@ -425,4 +425,7 @@ pub struct I18nStrings {
     pub settings_reserve_dock_autohide_hint: &'static str,
     pub settings_desktop_icons: &'static str,
     pub settings_desktop_widgets: &'static str,
+    pub menu_game_mode: &'static str,
+    pub settings_game_mode: &'static str,
+    pub settings_game_mode_hint: &'static str,
 }

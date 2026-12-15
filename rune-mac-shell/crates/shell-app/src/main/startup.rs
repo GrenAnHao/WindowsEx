@@ -1,6 +1,7 @@
 //! Early CLI parsing, GPU/logger warm-up, settings/locale loading, and live Win32 safety guards.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -8,9 +9,10 @@ use rune::GpuMemoryPolicy;
 use shell_compositor::register_tracked_dock_hwnd;
 use shell_ui::UiLocale;
 use shell_win32::{
-    HotkeySpec, ShellSettingsStore, capture_original_workarea_once, detect_system_locale,
-    emergency_restore_all, init_shell_logger_with_level, is_previous_shell_instance_active,
-    log_info, log_warn, restore_desktop_environment_now, signal_previous_shell_instance,
+    HotkeySpec, InstanceReplaceListener, InstanceStartupLock, ShellSettingsStore,
+    capture_original_workarea_once, detect_system_locale, emergency_restore_all,
+    init_shell_logger_with_level, is_previous_shell_instance_active, log_info, log_warn,
+    restore_desktop_environment_now, signal_previous_shell_instance,
 };
 
 use crate::app::dock_compositor::{DOCK_VSYNC_ENTER_HINT, DOCK_VSYNC_HANDLES, DOCK_VSYNC_HWND};
@@ -121,18 +123,60 @@ pub(super) fn resolve_launch_config(cli: &ShellCliArgs) -> StartupLaunchConfig {
 
 /// Starts background GPU/optical prewarming, emergency exit restore hook, file logger, and
 /// signals any existing live shell-app instance to exit cleanly.
+/// Cloneable handle used to attach [`ShellRuntime`] once `build_shell_surface_apps` constructs it.
+#[derive(Clone)]
+pub(super) struct EarlyReplaceBinder {
+    runtime_slot: Arc<Mutex<Option<Arc<crate::state::ShellRuntime>>>>,
+    replace_requested: Arc<AtomicBool>,
+}
+
+impl EarlyReplaceBinder {
+    pub(super) fn bind_runtime(&self, runtime: Arc<crate::state::ShellRuntime>) {
+        if let Ok(mut guard) = self.runtime_slot.lock() {
+            *guard = Some(Arc::clone(&runtime));
+        }
+        if self.replace_requested.load(Ordering::Acquire) {
+            runtime.quit_shell();
+        }
+    }
+}
+
+/// Early single-instance replace guard keeping `Local\RuneMacShellReplaceEvent` alive from
+/// process startup until full teardown + `emergency_restore_all()` finish on exit.
+pub(super) struct EarlyReplaceGuard {
+    _listener: InstanceReplaceListener,
+    binder: EarlyReplaceBinder,
+}
+
+impl EarlyReplaceGuard {
+    pub(super) fn binder(&self) -> EarlyReplaceBinder {
+        self.binder.clone()
+    }
+
+    pub(super) fn is_replace_requested(&self) -> bool {
+        self.binder.replace_requested.load(Ordering::Acquire)
+    }
+}
+
 pub(super) fn init_live_gpu_logger_and_handoff(
     dpi_v2_ok: bool,
     cli: &ShellCliArgs,
     benchmark_startup_ms: Option<u64>,
-) {
-    // Begin warming the single shared DX12 GPU device + pipelines on a background thread
-    // immediately after `set_gpu_memory_policy` and `OleThreadGuard::init`, running in
-    // parallel with settings/pin loads, `ExplorerGuard::engage`, and `EventLoop::build`.
-    rune::warm_gpu_with(rune::wgpu::Features::empty(), |d| {
-        macos_optical::prewarm_optical_pipelines(d)
-    });
-    rune::fast_exit(emergency_restore_all);
+) -> Option<EarlyReplaceGuard> {
+    let _startup_lock = if benchmark_startup_ms.is_none() {
+        let lock = InstanceStartupLock::acquire_with_timeout(Duration::from_millis(4_000));
+        if signal_previous_shell_instance() {
+            let deadline = std::time::Instant::now() + Duration::from_millis(2_500);
+            while is_previous_shell_instance_active() && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(25));
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+        lock
+    } else {
+        None
+    };
+
     init_shell_logger_with_level(
         true,
         cli.debug_log
@@ -140,18 +184,59 @@ pub(super) fn init_live_gpu_logger_and_handoff(
             || benchmark_startup_ms.is_some()
             || cfg!(debug_assertions),
     );
-    if benchmark_startup_ms.is_none() && signal_previous_shell_instance() {
-        log_info("signaled previous shell-app instance to exit cleanly");
-        let deadline = std::time::Instant::now() + Duration::from_millis(2_500);
-        while is_previous_shell_instance_active() && std::time::Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(25));
+
+    let replace_guard = if benchmark_startup_ms.is_none() {
+        let binder = EarlyReplaceBinder {
+            runtime_slot: Arc::new(Mutex::new(None)),
+            replace_requested: Arc::new(AtomicBool::new(false)),
+        };
+        let runtime_slot = Arc::clone(&binder.runtime_slot);
+        let replace_requested = Arc::clone(&binder.replace_requested);
+        match InstanceReplaceListener::start(move || {
+            replace_requested.store(true, Ordering::Release);
+            log_info("received replace signal; exiting gracefully");
+            let rt_opt = runtime_slot.lock().ok().and_then(|g| g.clone());
+            if let Some(rt) = rt_opt {
+                let _ = thread::Builder::new()
+                    .name("shell-replace-exit-watchdog".into())
+                    .spawn(|| {
+                        thread::sleep(Duration::from_millis(750));
+                        emergency_restore_all();
+                        std::process::exit(0);
+                    });
+                rt.quit_shell();
+            } else {
+                emergency_restore_all();
+                std::process::exit(0);
+            }
+        }) {
+            Ok(listener) => Some(EarlyReplaceGuard {
+                _listener: listener,
+                binder,
+            }),
+            Err(err) => {
+                log_warn(format!("early InstanceReplaceListener::start failed: {err}"));
+                None
+            }
         }
-        thread::sleep(Duration::from_millis(120));
-    }
+    } else {
+        None
+    };
+    drop(_startup_lock);
+
+    // Begin warming the single shared DX12 GPU device + pipelines on a background thread
+    // immediately after single-instance handoff settles, running in parallel with
+    // settings/pin loads, `ExplorerGuard::engage`, and `EventLoop::build`.
+    rune::warm_gpu_with(rune::wgpu::Features::empty(), |d| {
+        macos_optical::prewarm_optical_pipelines(d)
+    });
+    rune::fast_exit(emergency_restore_all);
+
     log_info(format!(
         "shell-app starting dpi_v2_ok={dpi_v2_ok} pid={}",
         std::process::id()
     ));
+    replace_guard
 }
 
 /// Loads persistent user settings and resolves the initial UI locale and Dock auto-hide state.

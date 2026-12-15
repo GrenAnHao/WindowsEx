@@ -160,7 +160,7 @@ fn card_inner_surface(
             .h_full()
             .pixels_fit(thumb_px, SurfaceFit::Fill)
             .surface_anchor(Align::Center, Align::Start)
-            .opacity(if card.is_minimized { 0.80 } else { 1.0 });
+            .opacity(1.0);
         inner = inner.child(img);
     } else {
         let fallback_icon = if let Some(icon_px) = ctx.icons.get(&card.hwnd) {
@@ -189,7 +189,7 @@ fn card_inner_surface(
                 .h_full()
                 .pb(18.0)
                 .center()
-                .opacity(if card.is_minimized { 0.72 } else { 0.96 })
+                .opacity(0.96)
                 .child(fallback_icon),
         );
     }
@@ -219,7 +219,7 @@ fn card_inner_surface(
                         .key(format!("window-fan-title-{idx}"))
                         .truncate()
                         .font(TextStyle::new(12.0, if card.is_active { 660.0 } else { 580.0 }))
-                        .color(Color::WHITE.alpha(if card.is_minimized { 0.84 } else { 0.98 })),
+                        .color(Color::WHITE.alpha(0.98)),
                 ),
         );
     inner = inner.child(title_scrim);

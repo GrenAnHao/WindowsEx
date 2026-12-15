@@ -30,6 +30,7 @@ use super::controller::{
     DesktopWidgetsController, default_item_view_with_locale, localized_widget_display_name,
     register_widgets_controller,
 };
+use super::frame_sync::{DesktopWidgetsFrameDrawnCache, handle_desktop_widgets_frame_drawn_cached};
 use super::layout_store::default_first_boot_layout;
 use super::popover_routing::build_desktop_widgets_callbacks_for_monitor;
 
@@ -96,8 +97,9 @@ pub fn build_desktop_widgets_app(
         )
     };
     let app = App::new(app_spec)
-        .compositor(macos_optical::OpticalCompositor::new())
         .frame_latency(1)
+        .ambient_fps(20.0)
+        .unfocused_fps(20.0)
         .init(move || {
             let mut st = DesktopWidgetsState::new(work_area_dip, dark, reduce_transparency);
             st.dev_mode = dev_mode;
@@ -127,12 +129,14 @@ pub fn build_desktop_widgets_window_spec(
         let ctrl_drawn = Arc::clone(controller);
         let slot_drawn = Arc::clone(&surface_slot);
         let wake_drawn = surface_wake.clone();
+        let cache_drawn = Arc::new(Mutex::new(DesktopWidgetsFrameDrawnCache::default()));
         app = app.on_frame_drawn(move |rt| {
-            DesktopWidgetsController::handle_desktop_widgets_frame_drawn(
+            handle_desktop_widgets_frame_drawn_cached(
                 rt,
                 &ctrl_drawn,
                 &slot_drawn,
                 &wake_drawn,
+                &cache_drawn,
             );
         });
     }

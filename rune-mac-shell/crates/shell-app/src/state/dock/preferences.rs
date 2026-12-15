@@ -199,6 +199,14 @@ impl ShellRuntime {
         self.shell_prefs
             .launchpad_rows
             .store(norm.launchpad_rows as u8, Ordering::Release);
+        let prev_game_mode = self
+            .shell_prefs
+            .game_mode
+            .swap(norm.game_mode, Ordering::AcqRel);
+        if prev_game_mode != norm.game_mode {
+            self.mark_window_event_dirty();
+            self.notify_autohide_poller();
+        }
         if let Some(client) = self.genie_client() {
             client.set_animation_style(norm.window_animation_style);
         }

@@ -52,7 +52,7 @@ pub(super) fn render_progress_ring(
         0.65
     };
 
-    let track_pts = circle_arc_points(c, c, r, 1.0, 64);
+    let track_pts = circle_arc_points(c, c, r, 1.0, 48);
     let mut shape = Shape::new().stroke_with(
         track_pts,
         true,
@@ -61,7 +61,8 @@ pub(super) fn render_progress_ring(
         scale_alpha(track_col, track_alpha),
     );
     if clamped > 0.01 {
-        let arc_pts = circle_arc_points(c, c, r, clamped, 64);
+        let arc_segs = ((clamped * 48.0).ceil() as usize).clamp(6, 48);
+        let arc_pts = circle_arc_points(c, c, r, clamped, arc_segs);
         shape = shape.stroke_with(arc_pts, clamped >= 0.999, sw, LineCap::Round, fg_col);
     }
 
@@ -354,7 +355,8 @@ pub(super) fn render_analog_clock(
         widget_clock_dial_styled_colors(spec.dial_style, dark, is_vibrant);
 
     let (hr_f, min_f, sec_f) = resolve_clock_angles(&spec);
-    let shape = build_clock_face_shape(
+    let ticks_shape = build_clock_ticks_shape(d, c, r, tick_major, tick_minor);
+    let hands_shape = build_clock_hands_shape(
         d,
         c,
         r,
@@ -362,7 +364,8 @@ pub(super) fn render_analog_clock(
         hr_f,
         min_f,
         sec_f,
-        (dial_fill, dial_rim, tick_major, tick_minor, hand_col, second_col, pivot_col),
+        hand_col,
+        second_col,
     );
 
     let mut container = el()
@@ -371,8 +374,17 @@ pub(super) fn render_analog_clock(
         .role("img")
         .label(format!("Analog clock {:02}:{:02}", spec.hour, spec.minute))
         .child(
-            canvas(shape)
-                .key(format!("{key}-cv"))
+            el().key(format!("{key}-dial"))
+                .absolute(c - r, c - r)
+                .size(r * 2.0, r * 2.0)
+                .radius(r)
+                .fill(dial_fill)
+                .border(1.1, dial_rim)
+                .a11y_hidden(),
+        )
+        .child(
+            canvas(ticks_shape)
+                .key(format!("{key}-ticks"))
                 .size(d, d)
                 .absolute(0.0, 0.0)
                 .a11y_hidden(),
@@ -401,6 +413,35 @@ pub(super) fn render_analog_clock(
             );
         }
     }
+
+    let pivot_outer_r = (d * 0.046).clamp(2.2, 3.6);
+    container = container
+        .child(
+            canvas(hands_shape)
+                .key(format!("{key}-cv"))
+                .size(d, d)
+                .absolute(0.0, 0.0)
+                .a11y_hidden(),
+        )
+        .child(
+            el().key(format!("{key}-pivot-outer"))
+                .absolute(c - pivot_outer_r, c - pivot_outer_r)
+                .size(pivot_outer_r * 2.0, pivot_outer_r * 2.0)
+                .radius(pivot_outer_r)
+                .fill(pivot_col)
+                .a11y_hidden(),
+        );
+    if spec.show_seconds {
+        let pivot_inner_r = (d * 0.024).clamp(1.2, 2.0);
+        container = container.child(
+            el().key(format!("{key}-pivot-inner"))
+                .absolute(c - pivot_inner_r, c - pivot_inner_r)
+                .size(pivot_inner_r * 2.0, pivot_inner_r * 2.0)
+                .radius(pivot_inner_r)
+                .fill(second_col)
+                .a11y_hidden(),
+        );
+    }
     container
 }
 
@@ -424,24 +465,14 @@ fn resolve_clock_angles(spec: &AnalogClockSpec<'_>) -> (f32, f32, f32) {
     (hr_f, min_f, sec_f)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_clock_face_shape(
+fn build_clock_ticks_shape(
     d: f32,
     c: f32,
     r: f32,
-    show_seconds: bool,
-    hr_f: f32,
-    min_f: f32,
-    sec_f: f32,
-    cols: (Color, Color, Color, Color, Color, Color, Color),
+    tick_major: Color,
+    tick_minor: Color,
 ) -> Shape {
-    let (dial_fill, dial_rim, tick_major, tick_minor, hand_col, second_col, pivot_col) = cols;
-    let fill_pts = circle_fill_points(c, c, r, 64);
-    let rim_pts = circle_arc_points(c, c, r, 1.0, 64);
-    let mut shape = Shape::new()
-        .fill(fill_pts, dial_fill)
-        .stroke_with(rim_pts, true, 1.1, LineCap::Round, dial_rim);
-
+    let mut shape = Shape::new();
     // 60 crisp minute/hour tick marks around perimeter (Apple Watch / macOS Clock craft).
     for tick in 0..60 {
         let ang = (tick as f32) * (std::f32::consts::TAU / 60.0) - FRAC_PI_2;
@@ -470,7 +501,22 @@ fn build_clock_face_shape(
             if major { tick_major } else { tick_minor },
         );
     }
+    shape
+}
 
+#[allow(clippy::too_many_arguments)]
+fn build_clock_hands_shape(
+    d: f32,
+    c: f32,
+    r: f32,
+    show_seconds: bool,
+    hr_f: f32,
+    min_f: f32,
+    sec_f: f32,
+    hand_col: Color,
+    second_col: Color,
+) -> Shape {
+    let mut shape = Shape::new();
     let hr_ang = (hr_f / 12.0) * std::f32::consts::TAU - FRAC_PI_2;
     let min_ang = (min_f / 60.0) * std::f32::consts::TAU - FRAC_PI_2;
     let tail = r * 0.12;
@@ -521,13 +567,6 @@ fn build_clock_face_shape(
             second_col,
         );
     }
-
-    let pivot_outer = circle_fill_points(c, c, (d * 0.046).clamp(2.2, 3.6), 16);
-    shape = shape.fill(pivot_outer, pivot_col);
-    if show_seconds {
-        let pivot_inner = circle_fill_points(c, c, (d * 0.024).clamp(1.2, 2.0), 12);
-        shape = shape.fill(pivot_inner, second_col);
-    }
     shape
 }
 
@@ -574,16 +613,6 @@ fn circle_arc_points(cx: f32, cy: f32, r: f32, fraction: f32, base_steps: usize)
         .map(|i| {
             let t = i as f32 / steps as f32;
             let a = -FRAC_PI_2 + sweep * t;
-            [cx + r * a.cos(), cy + r * a.sin()]
-        })
-        .collect()
-}
-
-fn circle_fill_points(cx: f32, cy: f32, r: f32, steps: usize) -> Vec<[f32; 2]> {
-    let n = steps.max(8);
-    (0..n)
-        .map(|i| {
-            let a = (i as f32 / n as f32) * std::f32::consts::TAU - FRAC_PI_2;
             [cx + r * a.cos(), cy + r * a.sin()]
         })
         .collect()

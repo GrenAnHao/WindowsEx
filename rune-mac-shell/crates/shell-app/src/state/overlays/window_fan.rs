@@ -2,6 +2,11 @@
 
 use std::sync::atomic::Ordering;
 
+use shell_ui::RgbaImage;
+use shell_win32::{DockAppEntry, WindowBgraSnapshot};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+
+use super::window_preview_cache::capture_window_fan_thumbnail_wgc_first;
 use crate::state::runtime::ShellRuntime;
 
 /// Seam-crossing grace duration (ms) keeping an open Window Fan alive while the pointer travels
@@ -246,5 +251,70 @@ impl ShellRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .active_fan()
             .map(|(h, id)| (h, id.to_string()))
+    }
+
+    pub(crate) fn capture_and_cache_window_fan_thumbnail(
+        &self,
+        hwnd: isize,
+        shared_d3d: Option<&ID3D11Device>,
+    ) -> Option<RgbaImage> {
+        capture_window_fan_thumbnail_wgc_first(hwnd, shared_d3d, &self.window_fan.preview_cache)
+    }
+
+    pub(crate) fn refresh_window_fan_minimized_from_bgra(
+        &self,
+        hwnd: isize,
+        snap: &WindowBgraSnapshot,
+    ) -> Option<RgbaImage> {
+        self.window_fan.preview_cache.store_bgra_snapshot(hwnd, snap)
+    }
+
+    pub fn peek_window_fan_preview(&self, hwnd: isize) -> Option<(RgbaImage, u16)> {
+        self.window_fan
+            .preview_cache
+            .peek(hwnd)
+            .map(|entry| (entry.image, entry.aspect_ratio_milli))
+    }
+
+    pub fn store_window_fan_preview(&self, hwnd: isize, pid: u32, image: RgbaImage) {
+        self.window_fan.preview_cache.store_rgba(hwnd, pid, image);
+    }
+
+    pub fn store_window_fan_preview_from_bgra(&self, hwnd: isize, snap: &WindowBgraSnapshot) {
+        let _ = self.window_fan.preview_cache.store_bgra_snapshot(hwnd, snap);
+    }
+
+    pub fn prune_dead_window_fan_previews(&self) {
+        self.window_fan.preview_cache.prune_dead();
+    }
+
+    pub fn schedule_window_fan_preview_capture(&self, hwnd: isize) {
+        self.window_fan
+            .preview_capturer
+            .schedule(hwnd, &self.window_fan.preview_cache);
+    }
+
+    pub fn warm_visible_window_fan_previews_once(&self, apps: &[DockAppEntry]) {
+        if apps.is_empty()
+            || self
+                .window_fan
+                .preview_warmed_once
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+        let mut scheduled = 0usize;
+        for entry in apps {
+            for w in &entry.windows {
+                if !w.is_minimized && w.hwnd != 0 {
+                    self.schedule_window_fan_preview_capture(w.hwnd);
+                    scheduled += 1;
+                    if scheduled >= 8 {
+                        return;
+                    }
+                }
+            }
+        }
     }
 }

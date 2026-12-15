@@ -122,12 +122,9 @@ pub fn load_or_init_motion_config_at(
 /// Writes `cfg` to `path` cleanly and returns the resulting file `(mtime, len)` (if readable).
 pub fn persist_motion_config_at(path: Option<&Path>, cfg: &MotionConfig) -> Option<(SystemTime, u64)> {
     let p = path?;
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     match cfg.to_json_string_pretty() {
         Ok(json) => {
-            if let Err(err) = fs::write(p, json) {
+            if let Err(err) = shell_win32::atomic_write_text_file(p, &json, "motion_config.json") {
                 eprintln!("[shell-app] write motion_config.json failed ({}): {err}", p.display());
             }
         }

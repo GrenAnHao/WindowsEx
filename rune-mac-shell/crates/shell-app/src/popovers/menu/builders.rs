@@ -352,6 +352,7 @@ pub(crate) fn build_settings_popover_content(
             .stage_manager_handle()
             .is_some_and(|sm| sm.current_config().enabled),
         desktop_icons_visible: runtime.desktop_icons_visible.load(Ordering::Acquire),
+        game_mode: runtime.game_mode_enabled(),
     };
     let mut items = build_settings_menu_items(locale, quick_state);
     let insert_pos = items

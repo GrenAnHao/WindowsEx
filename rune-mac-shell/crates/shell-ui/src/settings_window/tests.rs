@@ -70,9 +70,17 @@ fn settings_window_tabs_render_across_themes_and_emit_callbacks() {
 }
 
 #[test]
-fn settings_windows_tab_shows_autohide_hint_when_dock_autohide_enabled() {
+fn settings_windows_tab_shows_autohide_hint_and_toggles_game_mode() {
+    let game_mode_hits = Arc::new(AtomicUsize::new(0));
+    let gm_cb = Arc::clone(&game_mode_hits);
     let mut st = SettingsWindowState {
         dock_auto_hide: true,
+        callbacks: SettingsWindowCallbacks {
+            on_toggle_game_mode: Some(Arc::new(move || {
+                gm_cb.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..Default::default()
+        },
         ..Default::default()
     };
     st.select_tab(SettingsTab::Windows);
@@ -82,6 +90,25 @@ fn settings_windows_tab_shows_autohide_hint_when_dock_autohide_enabled() {
     assert!(rt.find("settings-row-reserve-dock").is_some());
     assert!(rt.find("settings-row-stage-manager").is_some());
     assert!(rt.find("settings-row-desktop-widgets").is_some());
+
+    let (gx, gy) = rt
+        .find("settings-row-game-mode")
+        .expect("game mode toggle row");
+    assert!(!rt.state.game_mode);
+    rt.pointer_down(gx, gy);
+    rt.pointer_up(gx, gy);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.game_mode);
+    assert_eq!(game_mode_hits.load(Ordering::SeqCst), 1);
+
+    for (dark, rt_flag) in [(true, false), (false, false), (true, true)] {
+        rt.update(|s, _| {
+            s.dark = dark;
+            s.reduce_transparency = rt_flag;
+        });
+        rt.frame(0.0);
+        assert!(rt.find("settings-row-game-mode").is_some());
+    }
 }
 
 #[test]

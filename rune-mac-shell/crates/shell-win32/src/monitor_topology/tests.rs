@@ -525,3 +525,93 @@ fn win11_dock_suite1_topology_mixed_dpi_overhang_locks_and_unplug() {
         ]
     ));
 }
+
+#[test]
+fn blocked_fullscreen_monitor_suppresses_cross_monitor_dock_summon() {
+    let (topo, primary, right) = dual_horizontal_mixed_dpi();
+    let mut ctrl = DockMigrationController::new(primary.hmonitor);
+    let blocked_cfg = DockMigrationConfig {
+        blocked_fullscreen_monitor: Some(right.hmonitor),
+        ..DockMigrationConfig::default()
+    };
+    let fs = [right.hmonitor];
+
+    // Dwell & push on blocked secondary monitor's exposed bottom edge must emit zero migration actions.
+    for (t, dy) in [(100, 0), (400, 36), (900, 0), (1500, 0)] {
+        let actions = ctrl.tick(
+            &topo,
+            &blocked_cfg,
+            DockMigrationInput {
+                now_ms: t,
+                cursor_px: Some((3500, 1079)),
+                raw_mouse_dy_px: dy,
+                raw_mouse_is_absolute: false,
+                mouse_button_down: false,
+                window_movesize_active: false,
+                dock_currently_visible: true,
+                fullscreen_monitors: &fs,
+            },
+        );
+        assert!(actions.is_empty(), "blocked monitor must not summon Dock at t={t}: {actions:?}");
+        assert_eq!(ctrl.active_dock_monitor(), primary.hmonitor);
+    }
+
+    // Covered vertical seam above a lower monitor must also remain silent when blocked.
+    let upper = DisplayDescriptor::from_raw(0x3001, 0, -1080, 1920, 0, 96, false);
+    let lower = DisplayDescriptor::from_raw(0x3002, 0, 0, 2560, 1440, 144, true);
+    let stacked = MonitorTopology::from_descriptors(vec![upper, lower]);
+    let mut stacked_ctrl = DockMigrationController::new(lower.hmonitor);
+    let stacked_blocked = DockMigrationConfig {
+        blocked_fullscreen_monitor: Some(upper.hmonitor),
+        ..DockMigrationConfig::default()
+    };
+    for (t, cy) in [(100, -3), (250, -3), (650, -3), (1200, -3)] {
+        let actions = stacked_ctrl.tick(
+            &stacked,
+            &stacked_blocked,
+            DockMigrationInput {
+                now_ms: t,
+                cursor_px: Some((960, cy)),
+                raw_mouse_dy_px: 0,
+                raw_mouse_is_absolute: false,
+                mouse_button_down: false,
+                window_movesize_active: false,
+                dock_currently_visible: true,
+                fullscreen_monitors: &[upper.hmonitor],
+            },
+        );
+        assert!(actions.is_empty(), "blocked covered seam must not summon Dock: {actions:?}");
+    }
+
+    // Clearing blocked_fullscreen_monitor restores normal fullscreen summon on right monitor.
+    let unblocked_cfg = DockMigrationConfig::default();
+    let _ = ctrl.tick(
+        &topo,
+        &unblocked_cfg,
+        DockMigrationInput {
+            now_ms: 2000,
+            cursor_px: Some((3500, 1079)),
+            raw_mouse_dy_px: 0,
+            raw_mouse_is_absolute: false,
+            mouse_button_down: false,
+            window_movesize_active: false,
+            dock_currently_visible: true,
+            fullscreen_monitors: &fs,
+        },
+    );
+    let summon = ctrl.tick(
+        &topo,
+        &unblocked_cfg,
+        DockMigrationInput {
+            now_ms: 2500,
+            cursor_px: Some((3500, 1079)),
+            raw_mouse_dy_px: 0,
+            raw_mouse_is_absolute: false,
+            mouse_button_down: false,
+            window_movesize_active: false,
+            dock_currently_visible: true,
+            fullscreen_monitors: &fs,
+        },
+    );
+    assert!(!summon.is_empty(), "clearing block must restore normal fullscreen summon");
+}

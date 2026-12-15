@@ -17,8 +17,8 @@ pub use immersive::{
     query_immersive_hide_snapshot,
 };
 pub use monitor_modes::{
-    MonitorWindowMode, MonitorWindowProbe, classify_monitor_window_modes,
-    query_monitor_window_modes,
+    MonitorEcologySnapshot, MonitorWindowMode, MonitorWindowProbe, classify_monitor_window_modes,
+    classify_window_ecology, query_monitor_window_modes, query_window_ecology,
 };
 pub use predicates::{
     is_bottom_aero_snap_rect, is_fullscreen_window_candidate, is_known_screenshot_tool_exe,

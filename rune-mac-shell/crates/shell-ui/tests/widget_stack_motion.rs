@@ -5,8 +5,8 @@ use std::time::Duration;
 use rune::{Env, Runtime, WheelEvent};
 use shell_ui::widget_renderer::{
     DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsState, WidgetGalleryTemplate,
-    approx_linear_to_srgb_rgb, desktop_widgets_poll, desktop_widgets_view, resolve_role_color,
-    resolve_widget_palette, wcag_contrast_ratio,
+    approx_linear_to_srgb_rgb, audit_widget_elements, desktop_widgets_poll, desktop_widgets_view,
+    resolve_role_color, resolve_widget_palette, wcag_contrast_ratio,
 };
 use shell_ui::{
     POPOVER_SHADOW_MARGIN_DIP, PopoverCallbacks, PopoverContent, PopoverState, StackEditorAction,
@@ -668,4 +668,286 @@ fn four_render_modes_guarantee_wcag_aa_foreground_contrast_across_dark_and_light
             }
         }
     }
+}
+
+fn make_clock_or_gauge_card(
+    card_id: u64,
+    x_dip: f32,
+    root: KeyedWidgetNode,
+    size: WidgetSize,
+) -> DesktopWidgetCardView {
+    let tree = WidgetTree {
+        manifest_id: "test_widget".to_string(),
+        size,
+        background: WidgetBackground::SystemGlass,
+        next_refresh_secs: 60,
+        smart_relevance_score: 0.85,
+        skeleton_loading: false,
+        root,
+    };
+    DesktopWidgetCardView {
+        card_id,
+        x_dip,
+        y_dip: 44.0,
+        size,
+        mode_override: None,
+        smart_rotate_enabled: false,
+        active_index: 0,
+        entries: vec![DesktopWidgetItemView {
+            instance_id: 10,
+            widget_id: "test_widget".to_string(),
+            display_name: "Test".to_string(),
+            enabled: true,
+            tree: Some(tree),
+            health: WidgetHealthState::Ok { render_us: 20 },
+            ui_issues: Vec::new(),
+        }],
+    }
+}
+
+#[test]
+fn tiered_clock_sweep_paces_focused_15hz_unfocused_1hz_and_occluded_0hz() {
+    let clk = KeyedWidgetNode::new(
+        "clk",
+        WidgetNode::AnalogClock {
+            hour: 10,
+            minute: 30,
+            second: 15,
+            diameter_dip: 120.0,
+            show_seconds: true,
+            dial_style: "auto".to_string(),
+            sweep_seconds: true,
+            live: true,
+        },
+    );
+    let mut st = DesktopWidgetsState::new([0.0, 0.0, 1280.0, 800.0], true, false);
+    st.clock_live_enabled = true;
+    st.desktop_focused = true;
+    st.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(1, 24.0, clk, WidgetSize::Small)]);
+    let mut rt = Runtime::new(st, desktop_widgets_view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.poll = Some(desktop_widgets_poll);
+    rt.frame(1.0 / 60.0);
+
+    let focused_delta = rt.wake_deadline().expect("focused sweep wake") - rt.clock;
+    assert!(
+        (0.016..=0.08).contains(&focused_delta),
+        "focused sweep must wake around 15 Hz, got delta={focused_delta}"
+    );
+
+    rt.update(|s, _| s.desktop_focused = false);
+    rt.frame(0.1);
+    let unfocused_delta = rt.wake_deadline().expect("unfocused tick wake") - rt.clock;
+    assert!(
+        (0.018..=1.05).contains(&unfocused_delta),
+        "unfocused sweep falls back to 1 Hz, got delta={unfocused_delta}"
+    );
+
+    // Hovering unfocused clock card immediately wakes once and then maintains 15 Hz sweep.
+    rt.pointer_move(100.0, 120.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let hover_delta = rt.wake_deadline().expect("hovered sweep wake") - rt.clock;
+    assert!(
+        (0.016..=0.08).contains(&hover_delta),
+        "hovered sweep must resume 15 Hz, got delta={hover_delta}"
+    );
+
+    rt.update(|s, _| {
+        s.set_surface_occluded(true);
+    });
+    rt.frame(0.1);
+    assert_eq!(rt.wake_deadline(), None, "occluded surface must sleep at 0 Hz");
+}
+
+#[test]
+fn value_springs_deadband_snap_unfocused_occluded_and_20hz_focused() {
+    let ring_node = |v: f32| {
+        KeyedWidgetNode::new(
+            "ring",
+            WidgetNode::ProgressRing {
+                value_01: v,
+                diameter_dip: 72.0,
+                stroke_dip: 6.0,
+                role: SemanticRole::Accent,
+                center_label: Some("50%".to_string()),
+                center_icon: None,
+            },
+        )
+    };
+    let mut st = DesktopWidgetsState::new([0.0, 0.0, 1280.0, 800.0], true, false);
+    st.desktop_focused = true;
+    st.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(
+        1,
+        24.0,
+        ring_node(0.40),
+        WidgetSize::Small,
+    )]);
+    let mut rt = Runtime::new(st, desktop_widgets_view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.poll = Some(desktop_widgets_poll);
+    rt.frame(0.016);
+    assert_eq!(rt.wake_deadline(), None);
+
+    // 1. Small 0.8% telemetry jitter snaps within deadband -> 0 animation wakeups.
+    rt.update(|s, _| {
+        s.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(
+            1,
+            24.0,
+            ring_node(0.408),
+            WidgetSize::Small,
+        )]);
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.wake_deadline(), None, "deadband jitter must not animate");
+
+    // 2. Large change while desktop focused animates at 20 Hz and settles cleanly to None.
+    rt.update(|s, _| {
+        s.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(
+            1,
+            24.0,
+            ring_node(0.85),
+            WidgetSize::Small,
+        )]);
+    });
+    rt.frame(0.05);
+    let step_delta = rt.wake_deadline().expect("20 Hz value transition wake") - rt.clock;
+    assert!(
+        (0.04..=0.06).contains(&step_delta),
+        "value spring should pace at 20 Hz (50ms), got {step_delta}"
+    );
+    for _ in 0..25 {
+        rt.frame(0.05);
+    }
+    assert_eq!(rt.wake_deadline(), None, "settled value spring returns to 0 Hz");
+    assert!(
+        (rt.state.value_springs.get("w10-ring").unwrap().pos - 0.85).abs() < 0.01,
+        "value spring converged to target"
+    );
+
+    // 3. Large change while desktop unfocused snaps directly with 0 animation frames.
+    rt.update(|s, _| {
+        s.desktop_focused = false;
+        s.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(
+            1,
+            24.0,
+            ring_node(0.20),
+            WidgetSize::Small,
+        )]);
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.wake_deadline(), None, "unfocused telemetry change must snap directly");
+
+    // 4. Mid-flight value spring snaps immediately upon surface occlusion.
+    rt.update(|s, _| {
+        s.desktop_focused = true;
+        s.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(
+            1,
+            24.0,
+            ring_node(0.90),
+            WidgetSize::Small,
+        )]);
+    });
+    rt.frame(0.05);
+    assert!(rt.wake_deadline().is_some());
+    rt.update(|s, _| {
+        s.set_surface_occluded(true);
+    });
+    rt.frame(0.05);
+    assert_eq!(rt.wake_deadline(), None, "occlusion must snap springs and sleep at 0 Hz");
+    assert!((rt.state.value_springs.get("w10-ring").unwrap().pos - 0.90).abs() < 1e-4);
+}
+
+#[test]
+fn interactive_card_snap_keeps_immediate_vsync_wake_when_visible() {
+    let text_node = KeyedWidgetNode::new(
+        "t",
+        WidgetNode::Text {
+            value: "Hi".to_string(),
+            font: FontRole::Body,
+            size_dip: 14.0,
+            bold: true,
+            tabular_nums: false,
+            max_lines: 1,
+            role: SemanticRole::Primary,
+        },
+    );
+    let mut st = DesktopWidgetsState::new([0.0, 0.0, 1280.0, 800.0], true, false);
+    st.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(
+        1,
+        24.0,
+        text_node.clone(),
+        WidgetSize::Small,
+    )]);
+    st.sync_cards_preserving_motion(vec![make_clock_or_gauge_card(
+        1,
+        240.0,
+        text_node,
+        WidgetSize::Small,
+    )]);
+    let mut rt = Runtime::new(st, desktop_widgets_view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.poll = Some(desktop_widgets_poll);
+    rt.frame(1.0 / 60.0);
+    let due = rt.wake_deadline().expect("interactive snap uses VSync");
+    assert!(due <= rt.clock + 0.025, "expected immediate VSync wake, got due={due}");
+}
+
+#[test]
+fn split_clock_dial_and_progress_ring_render_with_zero_audit_issues() {
+    let root = KeyedWidgetNode::new(
+        "row",
+        WidgetNode::Row {
+            gap_dip: 16.0,
+            padding_dip: 14.0,
+            align: shell_widget_ir::CrossAlign::Center,
+            children: vec![
+                KeyedWidgetNode::new(
+                    "clk",
+                    WidgetNode::AnalogClock {
+                        hour: 10,
+                        minute: 10,
+                        second: 30,
+                        diameter_dip: 112.0,
+                        show_seconds: true,
+                        dial_style: "auto".to_string(),
+                        sweep_seconds: true,
+                        live: false,
+                    },
+                ),
+                KeyedWidgetNode::new(
+                    "ring",
+                    WidgetNode::ProgressRing {
+                        value_01: 0.65,
+                        diameter_dip: 72.0,
+                        stroke_dip: 6.0,
+                        role: SemanticRole::Accent,
+                        center_label: Some("65%".to_string()),
+                        center_icon: None,
+                    },
+                ),
+            ],
+        },
+    );
+    let card = make_clock_or_gauge_card(1, 24.0, root, WidgetSize::Medium);
+    let tree = card.entries[0].tree.clone().unwrap();
+    let palette = resolve_widget_palette(&tree.background, WidgetRenderMode::FullColor, true, false, false, false);
+
+    let mut st = DesktopWidgetsState::new([0.0, 0.0, 800.0, 400.0], true, false);
+    st.sync_cards_preserving_motion(vec![card]);
+    let mut rt = Runtime::new(st, desktop_widgets_view, (800.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    assert!(rt.presented("w10-clk-dial").is_some(), "clock native dial missing");
+    assert!(rt.presented("w10-clk-ticks").is_some(), "clock ticks canvas missing");
+    assert!(rt.presented("w10-clk-cv").is_some(), "clock hands canvas missing");
+    assert!(rt.presented("w10-clk-pivot-outer").is_some(), "clock outer pivot missing");
+    assert!(rt.presented("w10-clk-pivot-inner").is_some(), "clock inner pivot missing");
+    assert!(rt.presented("w10-ring").is_some(), "progress ring missing");
+
+    let issues = audit_widget_elements(
+        [24.0, 44.0, 344.0, 164.0],
+        WidgetSize::Medium,
+        palette.effective_bg_rgb,
+        &tree,
+        &rt.elements(),
+    );
+    assert!(issues.is_empty(), "unexpected audit issues: {issues:?}");
 }

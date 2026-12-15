@@ -325,13 +325,33 @@ fn install_tap_getmessage_hook(
     connect_ov: &OVERLAPPED,
 ) -> Result<(OwnedHModule, OwnedHook), AttachAttemptResult> {
     let dll_wide = HSTRING::from(dll_path.as_os_str());
-    let Ok(raw_mod) =
-        (unsafe { LoadLibraryExW(&dll_wide, None, LOAD_WITH_ALTERED_SEARCH_PATH) })
-    else {
-        cancel_and_drain_overlapped(pipe, connect_ov);
-        return Err(AttachAttemptResult::HardDegrade(
-            "LoadLibraryExW(tray_tap.dll) failed",
-        ));
+    const RETRY_DELAYS_MS: [u64; 3] = [50, 100, 150];
+    const HRESULT_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+    const HRESULT_SHARING_VIOLATION: i32 = 0x8007_0020_u32 as i32;
+    let mut attempt = 0usize;
+    let raw_mod = loop {
+        match unsafe { LoadLibraryExW(&dll_wide, None, LOAD_WITH_ALTERED_SEARCH_PATH) } {
+            Ok(hmod) => break hmod,
+            Err(err) => {
+                let code = err.code().0;
+                let transient =
+                    code == HRESULT_SHARING_VIOLATION || code == HRESULT_ACCESS_DENIED;
+                if transient && attempt < RETRY_DELAYS_MS.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+                    attempt += 1;
+                    continue;
+                }
+                crate::logger::log_warn(format!(
+                    "install_tap_getmessage_hook LoadLibraryExW({}) failed after {} attempts: {err}",
+                    dll_path.display(),
+                    attempt + 1
+                ));
+                cancel_and_drain_overlapped(pipe, connect_ov);
+                return Err(AttachAttemptResult::HardDegrade(
+                    "LoadLibraryExW(tray_tap.dll) failed",
+                ));
+            }
+        }
     };
     let host_hmod = OwnedHModule(raw_mod);
 

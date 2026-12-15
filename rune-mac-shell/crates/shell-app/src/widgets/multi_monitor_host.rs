@@ -18,6 +18,7 @@ use crate::popovers::PopoverController;
 use crate::state::ShellRuntime;
 
 use super::controller::DesktopWidgetsController;
+use super::frame_sync::{DesktopWidgetsFrameDrawnCache, handle_desktop_widgets_frame_drawn_cached};
 use super::layout_store::monitor_key_for_descriptor;
 use super::monitor_surfaces::SecondaryWidgetSurfaceEntry;
 use super::popover_routing::build_desktop_widgets_callbacks_for_monitor;
@@ -195,12 +196,14 @@ impl SecondaryDesktopWidgetsHost {
         let ctrl_drawn = Arc::clone(controller);
         let slot_drawn = Arc::clone(&surface_slot);
         let wake_drawn = surface_wake.clone();
+        let cache_drawn = Arc::new(Mutex::new(DesktopWidgetsFrameDrawnCache::default()));
         sec_app = sec_app.on_frame_drawn(move |rt| {
-            DesktopWidgetsController::handle_desktop_widgets_frame_drawn(
+            handle_desktop_widgets_frame_drawn_cached(
                 rt,
                 &ctrl_drawn,
                 &slot_drawn,
                 &wake_drawn,
+                &cache_drawn,
             );
         });
 

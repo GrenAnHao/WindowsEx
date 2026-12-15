@@ -79,14 +79,8 @@ pub(super) fn save_config_to_disk(cfg: &StageManagerConfig) {
     let Some(path) = config_file_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
     let json = encode_stage_config_json(cfg);
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = shell_win32::atomic_write_text_file(&path, &json, "stage_manager.json");
 }
 
 /// Lock-free runtime handle cloned across UI callbacks, hotkey listener, Dock click router, and safety teardown.

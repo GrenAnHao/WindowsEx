@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rune::{Cx, El, ElementInfo, Pixels, TextEdit, Tx, el};
+use rune::{Cx, El, ElementInfo, Pixels, TextEdit, Tx, WakeKey, el};
 use shell_widget_ir::{
     KeyedWidgetNode, UiAuditIssue, WidgetAppearancePolicy, WidgetCategory, WidgetHealthState,
     WidgetNode, WidgetRenderMode, WidgetSize, WidgetTree,
@@ -198,6 +198,7 @@ pub struct DesktopWidgetsState {
     pub aod_mode: bool,
     pub dev_mode: bool,
     pub wireframe_on: bool,
+    pub surface_occluded: bool,
     pub locale: UiLocale,
     pub work_area: [f32; 4],
     pub now_s: f64,
@@ -238,6 +239,7 @@ impl DesktopWidgetsState {
             aod_mode: false,
             dev_mode: false,
             wireframe_on: false,
+            surface_occluded: false,
             locale: UiLocale::ZhCn,
             work_area,
             now_s: 0.0,
@@ -304,6 +306,7 @@ impl DesktopWidgetsState {
             .map(|c| (c.card_id, c.clone()))
             .collect();
         let reduce = self.reduce_motion;
+        let snap_values = reduce || self.surface_occluded || !self.desktop_focused;
         let mut live_card_ids = HashSet::with_capacity(next_cards.len());
         let mut live_val_keys = HashSet::new();
 
@@ -370,7 +373,7 @@ impl DesktopWidgetsState {
                 collect_tree_value_springs(
                     entry.instance_id,
                     &tree.root,
-                    reduce,
+                    snap_values,
                     &mut self.value_springs,
                     &mut live_val_keys,
                 );
@@ -542,29 +545,52 @@ impl DesktopWidgetsState {
         out
     }
 
+    /// Updates whether the host desktop surface is completely occluded by a fullscreen or
+    /// maximized window. When occluded, snaps active value springs and halts poll wakeups.
+    pub fn set_surface_occluded(&mut self, occluded: bool) -> bool {
+        if self.surface_occluded == occluded {
+            return false;
+        }
+        self.surface_occluded = occluded;
+        if occluded {
+            for sp in self.value_springs.values_mut() {
+                sp.snap_to(sp.target);
+            }
+        }
+        true
+    }
+
     /// Commits any active IME composition, flushes edited scratchpad text, and blurs focus.
     pub fn blur_and_flush_focused_notepad(&mut self, tx: &mut Tx) -> bool {
         flush_and_blur_focused_notepad(self, tx, false)
     }
 }
 
-/// Exact-deadline poll driving real-time VSync clock sweep, spring grid snap, stack flip,
-/// smooth metric bars, Smart Stack dot auto-hide (`1.8s`), and Dev Mode 2Hz flash blink with
-/// **0 idle wakeups** once springs settle and no live sweep clock is active.
+const SWEEP_CLOCK_HZ: f64 = 15.0;
+const AMBIENT_WIDGET_STEP_SECS: f64 = 1.0 / 20.0;
+const VALUE_SPRING_DEADBAND: f32 = 0.015;
+const VALUE_SPRING_POS_EPS: f32 = 0.005;
+const VALUE_SPRING_VEL_EPS: f32 = 0.04;
+const WIDGET_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x5749_4447_4554);
+
+/// Exact-deadline poll driving tiered ambient clock sweep (`15 Hz` focused / `1 Hz` unfocused /
+/// `0 Hz` occluded), 20 Hz telemetry/shimmer transitions, interactive VSync springs, Smart Stack
+/// dot auto-hide (`1.8s`), and Dev Mode 2Hz flash blink.
 pub fn desktop_widgets_poll(s: &mut DesktopWidgetsState, now: f64, tx: &mut Tx) -> bool {
     let prev_now = s.now_s;
     s.now_s = now;
-    let dt = if prev_now > 0.0 && now > prev_now {
+    let dt_interactive = if prev_now > 0.0 && now > prev_now {
         (now - prev_now).clamp(1.0 / 360.0, 0.05) as f32
     } else {
         1.0 / 120.0
     };
-    let mut dirty = step_motion_springs(s, dt);
-    let mut vsync_needed = springs_active(s);
-    if !s.reduce_motion && !s.aod_mode && any_card_skeleton_loading(s) {
-        dirty = true;
-        vsync_needed = true;
-    }
+    let dt_ambient = if prev_now > 0.0 && now > prev_now {
+        (now - prev_now).clamp(1.0 / 360.0, 0.12) as f32
+    } else {
+        AMBIENT_WIDGET_STEP_SECS as f32
+    };
+    let mut dirty = step_motion_springs(s, dt_interactive, dt_ambient);
+    let interactive_vsync = !s.surface_occluded && interactive_springs_active(s);
 
     let expired_dots: Vec<u64> = s
         .dots_visible_until
@@ -579,6 +605,18 @@ pub fn desktop_widgets_poll(s: &mut DesktopWidgetsState, now: f64, tx: &mut Tx) 
     let mut next_wake: Option<f64> = s.dots_visible_until.values().copied().fold(None, |acc, t| {
         Some(acc.map_or(t, |cur: f64| cur.min(t)))
     });
+
+    if !s.surface_occluded && value_springs_active(s) {
+        let val_wake = now + AMBIENT_WIDGET_STEP_SECS;
+        next_wake = Some(next_wake.map_or(val_wake, |cur| cur.min(val_wake)));
+    }
+    if !s.surface_occluded && !s.reduce_motion && !s.aod_mode && any_card_skeleton_loading(s) {
+        if prev_now <= 0.0 || (prev_now * 20.0).floor() != (now * 20.0).floor() {
+            dirty = true;
+        }
+        let skel_wake = now + AMBIENT_WIDGET_STEP_SECS;
+        next_wake = Some(next_wake.map_or(skel_wake, |cur| cur.min(skel_wake)));
+    }
 
     if let Some((_id, _rect, deadline)) = s.flash_rect {
         if now > deadline {
@@ -596,34 +634,48 @@ pub fn desktop_widgets_poll(s: &mut DesktopWidgetsState, now: f64, tx: &mut Tx) 
         }
     }
 
-    if let Some(any_sweep) = active_live_clock_sweep(s) {
-        let unix_secs_f = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64());
-        let sod = (unix_secs_f + f64::from(s.local_utc_offset_secs)).rem_euclid(86_400.0);
-        if any_sweep && !s.reduce_motion {
-            s.live_clock_secs_of_day = Some(sod);
-            dirty = true;
-            vsync_needed = true;
-        } else {
-            let floored = sod.floor();
-            if s.live_clock_secs_of_day.map(f64::floor) != Some(floored) {
-                s.live_clock_secs_of_day = Some(floored);
-                dirty = true;
+    if !s.surface_occluded {
+        if let Some(any_sweep) = active_live_clock_sweep(s) {
+            let unix_secs_f = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
+            let sod = (unix_secs_f + f64::from(s.local_utc_offset_secs)).rem_euclid(86_400.0);
+            let use_sweep =
+                any_sweep && !s.reduce_motion && (s.desktop_focused || s.hovered_card_id.is_some());
+            if use_sweep {
+                let slot = (sod * SWEEP_CLOCK_HZ).floor();
+                let quantized_sod = slot / SWEEP_CLOCK_HZ;
+                if s.live_clock_secs_of_day != Some(quantized_sod) {
+                    s.live_clock_secs_of_day = Some(quantized_sod);
+                    dirty = true;
+                }
+                let rem = ((1.0 - (sod * SWEEP_CLOCK_HZ).fract()) / SWEEP_CLOCK_HZ)
+                    .clamp(0.018, 1.0 / SWEEP_CLOCK_HZ);
+                let sweep_wake = now + rem;
+                next_wake = Some(next_wake.map_or(sweep_wake, |cur| cur.min(sweep_wake)));
+            } else {
+                let floored = sod.floor();
+                if s.live_clock_secs_of_day != Some(floored) {
+                    s.live_clock_secs_of_day = Some(floored);
+                    dirty = true;
+                }
+                let rem = (1.0 - sod.fract()).clamp(0.02, 1.0);
+                let tick_wake = now + rem;
+                next_wake = Some(next_wake.map_or(tick_wake, |cur| cur.min(tick_wake)));
             }
-            let rem = (1.0 - sod.fract()).clamp(0.02, 1.0);
-            let tick_wake = now + rem;
-            next_wake = Some(next_wake.map_or(tick_wake, |cur| cur.min(tick_wake)));
+        } else if s.live_clock_secs_of_day.is_some() {
+            s.live_clock_secs_of_day = None;
         }
-    } else if s.live_clock_secs_of_day.is_some() {
-        s.live_clock_secs_of_day = None;
     }
 
-    if vsync_needed {
+    if interactive_vsync {
+        tx.cancel_wake(WIDGET_POLL_WAKE_KEY);
         tx.instant();
         tx.wake_after(Duration::ZERO);
     } else if let Some(t) = next_wake {
-        tx.wake_at(t);
+        tx.wake_at_key(WIDGET_POLL_WAKE_KEY, t);
+    } else {
+        tx.cancel_wake(WIDGET_POLL_WAKE_KEY);
     }
     dirty
 }
@@ -631,7 +683,7 @@ pub fn desktop_widgets_poll(s: &mut DesktopWidgetsState, now: f64, tx: &mut Tx) 
 fn collect_tree_value_springs(
     inst_id: u64,
     node: &KeyedWidgetNode,
-    reduce_motion: bool,
+    instant_snap: bool,
     springs: &mut BTreeMap<String, AnalyticSpring1D>,
     keep_keys: &mut HashSet<String>,
 ) {
@@ -645,33 +697,37 @@ fn collect_tree_value_springs(
             };
             keep_keys.insert(key.clone());
             if let Some(sp) = springs.get_mut(&key) {
-                if reduce_motion {
+                if instant_snap || (sp.pos - v).abs() < VALUE_SPRING_DEADBAND {
                     sp.snap_to(v);
                 } else {
                     sp.retarget_unit_progress(v);
                 }
             } else {
-                springs.insert(key, AnalyticSpring1D::normalized(v));
+                springs.insert(
+                    key,
+                    AnalyticSpring1D::with_tolerance(v, VALUE_SPRING_POS_EPS, VALUE_SPRING_VEL_EPS),
+                );
             }
         }
         WidgetNode::Column { children, .. }
         | WidgetNode::Row { children, .. }
         | WidgetNode::ZStack { children } => {
             for c in children {
-                collect_tree_value_springs(inst_id, c, reduce_motion, springs, keep_keys);
+                collect_tree_value_springs(inst_id, c, instant_snap, springs, keep_keys);
             }
         }
         WidgetNode::CardSection { child, .. } => {
-            collect_tree_value_springs(inst_id, child, reduce_motion, springs, keep_keys);
+            collect_tree_value_springs(inst_id, child, instant_snap, springs, keep_keys);
         }
         _ => {}
     }
 }
 
-fn step_motion_springs(s: &mut DesktopWidgetsState, dt: f32) -> bool {
+fn step_motion_springs(s: &mut DesktopWidgetsState, dt_interactive: f32, dt_ambient: f32) -> bool {
     let mut changed = false;
     let dragging_id = s.drag_session.as_ref().map(|d| d.card_id);
-    let reduce = s.reduce_motion;
+    let snap_interactive = s.reduce_motion || s.surface_occluded;
+    let snap_values = snap_interactive || !s.desktop_focused;
 
     for (&id, (sx, sy)) in &mut s.card_pos_springs {
         if dragging_id == Some(id) {
@@ -681,26 +737,28 @@ fn step_motion_springs(s: &mut DesktopWidgetsState, dt: f32) -> bool {
             }
             continue;
         }
-        if reduce {
+        if snap_interactive {
             if !sx.settled || !sy.settled {
                 sx.snap_to(sx.target);
                 sy.snap_to(sy.target);
                 changed = true;
             }
         } else {
-            changed |= sx.step(SPRING_WIDGET_GRID_SNAP, dt);
-            changed |= sy.step(SPRING_WIDGET_GRID_SNAP, dt);
+            changed |= sx.step(SPRING_WIDGET_GRID_SNAP, dt_interactive);
+            changed |= sy.step(SPRING_WIDGET_GRID_SNAP, dt_interactive);
         }
     }
 
     for tr in s.stack_relay_transitions.values_mut() {
-        if reduce {
+        if snap_interactive {
             if !tr.spring.settled {
                 tr.spring.snap_to(tr.spring.target);
                 changed = true;
             }
         } else {
-            changed |= tr.spring.step_unit_progress(SPRING_WIDGET_STACK_RELAY, dt);
+            changed |= tr
+                .spring
+                .step_unit_progress(SPRING_WIDGET_STACK_RELAY, dt_interactive);
         }
     }
     s.stack_relay_transitions
@@ -717,37 +775,40 @@ fn step_motion_springs(s: &mut DesktopWidgetsState, dt: f32) -> bool {
             .stack_dots_opacity
             .entry(id)
             .or_insert_with(|| AnalyticSpring1D::normalized(0.0));
-        if reduce {
+        if snap_interactive {
             if (sp.pos - target).abs() > 0.0 || !sp.settled {
                 sp.snap_to(target);
                 changed = true;
             }
         } else {
             sp.retarget_unit_progress(target);
-            changed |= sp.step_unit_progress(SPRING_WIDGET_DOTS_REVEAL, dt);
+            changed |= sp.step_unit_progress(SPRING_WIDGET_DOTS_REVEAL, dt_interactive);
         }
     }
 
     for sp in s.value_springs.values_mut() {
-        if reduce {
+        if snap_values {
             if !sp.settled {
                 sp.snap_to(sp.target);
                 changed = true;
             }
         } else {
-            changed |= sp.step_unit_progress(SPRING_WIDGET_VALUE_SMOOTH, dt);
+            changed |= sp.step_unit_progress(SPRING_WIDGET_VALUE_SMOOTH, dt_ambient);
         }
     }
     changed
 }
 
-fn springs_active(s: &DesktopWidgetsState) -> bool {
+fn interactive_springs_active(s: &DesktopWidgetsState) -> bool {
     s.card_pos_springs
         .values()
         .any(|(sx, sy)| !sx.settled || !sy.settled)
         || s.stack_relay_transitions.values().any(|tr| !tr.spring.settled)
         || s.stack_dots_opacity.values().any(|sp| !sp.settled)
-        || s.value_springs.values().any(|sp| !sp.settled)
+}
+
+fn value_springs_active(s: &DesktopWidgetsState) -> bool {
+    s.value_springs.values().any(|sp| !sp.settled)
 }
 
 fn any_card_skeleton_loading(s: &DesktopWidgetsState) -> bool {
@@ -839,34 +900,35 @@ mod tests {
     }
 
     #[test]
-    fn poll_wakes_on_vsync_for_sweep_clock_1hz_for_tick_and_sleeps_when_idle() {
+    fn poll_paces_sweep_clock_unfocused_tick_and_occluded_idle() {
         let mut st = DesktopWidgetsState::new([0.0, 0.0, 1280.0, 800.0], true, false);
         st.clock_live_enabled = true;
+        st.desktop_focused = true;
         let mut rt = Runtime::new(st, desktop_widgets_view, (1280.0, 800.0), Env::new(true, 1.0));
         rt.poll = Some(desktop_widgets_poll);
         rt.frame(0.0);
         assert_eq!(rt.wake_deadline(), None);
 
-        rt.update(|s, tx| {
+        rt.update(|s, _| {
             s.sync_cards_preserving_motion(vec![make_clock_card(true, 40.0)]);
-            tx.wake_after(Duration::ZERO);
         });
         rt.frame(1.0 / 60.0);
-        let sweep_due = rt.wake_deadline().expect("sweep clock requests immediate VSync wake");
-        assert!(sweep_due <= rt.clock + 0.025);
+        let sweep_due = rt.wake_deadline().expect("focused sweep schedules ~15Hz wake");
+        let delta = sweep_due - rt.clock;
+        assert!((0.016..=0.08).contains(&delta), "unexpected sweep delta {delta}");
         assert!(rt.state.live_clock_secs_of_day.is_some());
 
-        rt.update(|s, _| {
-            s.sync_cards_preserving_motion(vec![make_clock_card(false, 40.0)]);
-        });
-        for _ in 0..3 {
-            rt.frame(1.0 / 60.0);
-        }
-        let tick_due = rt.wake_deadline().expect("tick clock schedules 1Hz wake");
-        assert!(tick_due >= rt.clock);
-        assert!(tick_due <= rt.clock + 1.05);
+        rt.update(|s, _| s.desktop_focused = false);
+        rt.frame(0.1);
+        let bg_due = rt.wake_deadline().expect("unfocused sweep drops to 1Hz");
+        assert!(bg_due >= rt.clock && bg_due <= rt.clock + 1.05);
+
+        rt.update(|s, _| { s.set_surface_occluded(true); });
+        rt.frame(0.2);
+        assert_eq!(rt.wake_deadline(), None);
 
         rt.update(|s, _| {
+            s.set_surface_occluded(false);
             s.aod_mode = true;
         });
         rt.frame(1.1);
@@ -918,7 +980,7 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("w70-skeleton-root").is_some(), "unhydrated card must render skeleton");
         assert!(rt.find("w7-chrome-settings").is_none(), "floating hover gear button must be removed");
-        assert!(rt.wake_deadline().is_some_and(|d| d <= rt.clock + 0.025), "shimmer wakes on VSync");
+        assert!(rt.wake_deadline().is_some_and(|d| d <= rt.clock + 0.075), "shimmer wakes at 20Hz");
 
         let mismatched = make_clock_card(false, 24.0).entries[0].tree.clone();
         rt.update(|s, _| s.sync_cards_preserving_motion(vec![make_card(mismatched, WidgetSize::Medium)]));

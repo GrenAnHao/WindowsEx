@@ -9,8 +9,7 @@ use shell_ui::{MenuBarBackdropMode, MotionConfig};
 use shell_win32::{
     ImmersiveHideInput, MonitorWindowMode, evaluate_immersive_hide,
     is_foreground_location_dirty, probe_foreground_window_mode, query_active_focus_monitor,
-    query_immersive_hide_snapshot, query_monitor_window_modes,
-    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
+    query_immersive_hide_snapshot, query_window_ecology, take_foreground_location_dirty,
 };
 
 use crate::multi_monitor::{
@@ -26,6 +25,16 @@ use super::super::menubar_compositor::MenuBarCompositorState;
 
 const FOREGROUND_LOCATION_COOLDOWN_MS: u64 = 120;
 
+#[derive(Clone, Copy)]
+pub(super) struct TopmostImmersiveTickInput {
+    pub(super) now_ms: u64,
+    pub(super) external_fg_dirty: bool,
+    pub(super) dirty: bool,
+    pub(super) discrete_due: bool,
+    pub(super) cursor_moved: bool,
+    pub(super) window_movesize_active: bool,
+}
+
 pub(super) struct WindowEcologyState {
     pub(super) initial_modes_seeded: bool,
     pub(super) last_fg_location_probe_ms: Option<u64>,
@@ -38,9 +47,11 @@ pub(super) struct WindowEcologyState {
     pub(super) cached_dock_fs: bool,
     pub(super) cached_fs_vec: Vec<isize>,
     pub(super) cached_fs_monitors: HashSet<isize>,
+    pub(super) cached_focused_fs_monitor: Option<isize>,
     pub(super) cached_menubar_mode: MenuBarBackdropMode,
     pub(super) cached_immersive_snap: Option<ImmersiveHideInput>,
     pub(super) last_immersive_probe_ms: Option<u64>,
+    pub(super) last_d3d_fullscreen: bool,
     pub(super) cached_should_dodge: bool,
 }
 
@@ -58,9 +69,11 @@ impl WindowEcologyState {
             cached_dock_fs: false,
             cached_fs_vec: Vec::new(),
             cached_fs_monitors: HashSet::new(),
+            cached_focused_fs_monitor: None,
             cached_menubar_mode: MenuBarBackdropMode::TahoeTransparent,
             cached_immersive_snap: None,
             last_immersive_probe_ms: None,
+            last_d3d_fullscreen: false,
             cached_should_dodge: false,
         }
     }
@@ -103,26 +116,37 @@ impl WindowEcologyState {
         if modes_refreshed {
             self.sync_primary_modes_and_menubar_backdrop(runtime, menubar_compositor);
         }
+        if modes_refreshed || discrete_due {
+            crate::widgets::sync_widgets_visibility_from_ecology(runtime);
+        }
         modes_refreshed
     }
 
     fn query_and_cache_all_modes(&mut self, runtime: &ShellRuntime, own_hwnds: &[isize]) {
-        let mode_map = query_monitor_window_modes(own_hwnds);
-        let fs_vec: Vec<isize> = mode_map
+        let ecology = query_window_ecology(own_hwnds);
+        let fs_vec: Vec<isize> = ecology
+            .modes
             .iter()
             .filter_map(|(&hmon, &mode)| mode.is_fullscreen().then_some(hmon))
             .collect();
         self.cached_fs_monitors = fs_vec.iter().copied().collect();
+        self.cached_focused_fs_monitor = ecology.focused_fullscreen_monitor;
         runtime.set_fullscreen_monitors(fs_vec.clone());
-        runtime.set_monitor_window_modes(&mode_map);
+        runtime.set_focused_fullscreen_monitor(ecology.focused_fullscreen_monitor);
+        runtime.set_monitor_window_modes(&ecology.modes);
+        let _ = runtime.set_occluded_monitors(&ecology.occluded_monitors);
         self.cached_fs_vec = fs_vec;
-        self.cached_monitor_modes = mode_map;
+        self.cached_monitor_modes = ecology.modes;
     }
 
     fn probe_foreground_location_mode(&mut self, runtime: &ShellRuntime, now_ms: u64) -> bool {
         self.last_fg_location_probe_ms = Some(now_ms);
         let own_hwnds = runtime.own_hwnds_vec();
         let Some((fg_hwnd, fg_hmon, next_mode)) = probe_foreground_window_mode(&own_hwnds) else {
+            if self.cached_focused_fs_monitor.is_some() {
+                self.query_and_cache_all_modes(runtime, &own_hwnds);
+                return true;
+            }
             return false;
         };
         runtime.set_active_focus_monitor(fg_hmon);
@@ -136,8 +160,21 @@ impl WindowEcologyState {
             .on_probe(fg_hwnd, fg_hmon, next_mode)
         {
             ForegroundLocationUpdate::SingleMonitor { hmonitor, mode } => {
-                if self.cached_monitor_modes.get(&hmonitor).copied() == Some(mode) {
-                    return false;
+                let next_focused_fs = mode.is_fullscreen().then_some(hmonitor);
+                let focus_fs_changed = self.cached_focused_fs_monitor != next_focused_fs;
+                if focus_fs_changed {
+                    self.cached_focused_fs_monitor = next_focused_fs;
+                    runtime.set_focused_fullscreen_monitor(next_focused_fs);
+                }
+                let mode_unchanged =
+                    self.cached_monitor_modes.get(&hmonitor).copied() == Some(mode);
+                if mode_unchanged {
+                    return focus_fs_changed;
+                }
+                let was_fs = self.cached_fs_monitors.contains(&hmonitor);
+                if !mode.is_fullscreen() && was_fs {
+                    self.query_and_cache_all_modes(runtime, &own_hwnds);
+                    return true;
                 }
                 self.cached_monitor_modes.insert(hmonitor, mode);
                 if mode.is_fullscreen() {
@@ -145,6 +182,7 @@ impl WindowEcologyState {
                     if !self.cached_fs_vec.contains(&hmonitor) {
                         self.cached_fs_vec.push(hmonitor);
                     }
+                    let _ = runtime.update_single_monitor_occlusion(hmonitor, true);
                 } else {
                     self.cached_fs_monitors.remove(&hmonitor);
                     self.cached_fs_vec.retain(|&m| m != hmonitor);
@@ -215,12 +253,16 @@ impl WindowEcologyState {
     pub(super) fn update_topmost_and_immersive(
         &mut self,
         runtime: &ShellRuntime,
-        now_ms: u64,
-        dirty: bool,
-        discrete_due: bool,
-        cursor_moved: bool,
-        window_movesize_active: bool,
+        input: TopmostImmersiveTickInput,
     ) -> bool {
+        let TopmostImmersiveTickInput {
+            now_ms,
+            external_fg_dirty,
+            dirty,
+            discrete_due,
+            cursor_moved,
+            window_movesize_active,
+        } = input;
         if window_movesize_active || runtime.is_screenshot_yield_active() {
             return self
                 .cached_immersive_snap
@@ -230,7 +272,7 @@ impl WindowEcologyState {
         // `EVENT_SYSTEM_MINIMIZEEND` arriving within `< 16 ms` into a single topmost check.
         // Each call passes through `shell_compositor::needs_topmost_raise` (`0` SetWindowPos
         // when already above all non-Topmost external windows).
-        if take_external_foreground_zorder_dirty() || dirty {
+        if external_fg_dirty || dirty {
             self.topmost_coalescer.note_event(now_ms);
         }
         if self.topmost_coalescer.take_due(now_ms) {
@@ -252,7 +294,12 @@ impl WindowEcologyState {
                     .is_some_and(evaluate_immersive_hide));
         if immersive_probe_due {
             let own_hwnds = runtime.own_hwnds_vec();
-            self.cached_immersive_snap = Some(query_immersive_hide_snapshot(&own_hwnds));
+            let snap = query_immersive_hide_snapshot(&own_hwnds);
+            if snap.is_d3d_fullscreen != self.last_d3d_fullscreen {
+                self.last_d3d_fullscreen = snap.is_d3d_fullscreen;
+                runtime.mark_window_event_dirty();
+            }
+            self.cached_immersive_snap = Some(snap);
             self.last_immersive_probe_ms = Some(now_ms);
         }
         self.cached_immersive_snap

@@ -6,6 +6,7 @@ pub mod audit_cli;
 pub mod controller;
 pub mod dev_mode;
 pub mod drag_handoff;
+pub mod frame_sync;
 pub mod layout_store;
 pub mod monitor_surfaces;
 pub mod multi_monitor_host;
@@ -21,6 +22,8 @@ pub use audit_cli::run_widget_audit_cli;
 pub use controller::{DesktopWidgetsController, resolve_widgets_controller};
 #[allow(unused_imports)]
 pub use dev_mode::{build_widget_inspector_content, start_widget_dev_hotkey};
+#[allow(unused_imports)]
+pub use frame_sync::sync_widgets_visibility_from_ecology;
 #[allow(unused_imports)]
 pub use multi_monitor_host::SecondaryDesktopWidgetsHost;
 #[allow(unused_imports)]

@@ -1,13 +1,14 @@
 //! Multi-monitor topology, active Dock placement, window-mode tracking, raw mouse delta
 //! handles, Dock anchor preferences, and debounced multi-monitor reconciliation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use shell_ui::{DOCK_BOTTOM_MARGIN_DIP, DOCK_PILL_HEIGHT_DIP};
 use shell_win32::{
-    DisplayDescriptor, DockEdge, MonitorMetrics, MonitorTopology, MonitorWindowMode,
+    DisplayDescriptor, DockEdge, GameModeLockState, MonitorMetrics, MonitorTopology,
+    MonitorWindowMode,
 };
 
 use crate::layout::ShellWindowLayout;
@@ -139,6 +140,37 @@ impl ShellRuntime {
             .contains(&hmonitor)
     }
 
+    /// Returns the `HMONITOR` currently hosting a focused true-fullscreen window (`None` if none).
+    #[inline]
+    pub fn focused_fullscreen_monitor(&self) -> Option<isize> {
+        let raw = self
+            .monitor_tracking
+            .focused_fullscreen_monitor
+            .load(Ordering::Acquire);
+        (raw != 0).then_some(raw)
+    }
+
+    /// Publishes the `HMONITOR` currently hosting a focused true-fullscreen window (`None` when
+    /// desktop, normal window, or unfocused).
+    #[inline]
+    pub fn set_focused_fullscreen_monitor(&self, hmonitor: Option<isize>) {
+        self.monitor_tracking
+            .focused_fullscreen_monitor
+            .store(hmonitor.unwrap_or(0), Ordering::Release);
+    }
+
+    /// Returns the current [`GameModeLockState`] combining user preference and focused fullscreen display.
+    #[inline]
+    pub fn game_mode_lock_state(&self) -> GameModeLockState {
+        GameModeLockState::new(self.game_mode_enabled(), self.focused_fullscreen_monitor())
+    }
+
+    /// Returns `true` when Game Mode is actively locking `monitor_id` (or the focused single display).
+    #[inline]
+    pub fn is_game_mode_locked_on_monitor(&self, monitor_id: isize) -> bool {
+        self.game_mode_lock_state().locks_monitor(monitor_id)
+    }
+
     /// Publishes the latest per-`HMONITOR` Gate 6 window ecology snapshot so newly created
     /// secondary MenuBars and background keep-alive paths observe consistent modes with zero
     /// synchronous Win32 window scans on the UI thread.
@@ -197,6 +229,58 @@ impl ShellRuntime {
         if !self.is_headless {
             shell_win32::set_appbar_fullscreen_monitors(&fs);
         }
+    }
+
+    /// Replaces the tracked set of completely occluded monitors; returns `true` when it changed.
+    pub fn set_occluded_monitors(&self, occluded: &BTreeSet<isize>) -> bool {
+        let mut guard = self
+            .monitor_tracking
+            .occluded_monitors
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let same = guard.len() == occluded.len() && occluded.iter().all(|id| guard.contains(id));
+        if same {
+            return false;
+        }
+        guard.clear();
+        guard.extend(occluded.iter().copied());
+        true
+    }
+
+    /// Updates occlusion state for a single monitor; returns `true` when it changed.
+    pub fn update_single_monitor_occlusion(&self, hmonitor: isize, occluded: bool) -> bool {
+        if hmonitor == 0 {
+            return false;
+        }
+        let mut guard = self
+            .monitor_tracking
+            .occluded_monitors
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if occluded {
+            guard.insert(hmonitor)
+        } else {
+            guard.remove(&hmonitor)
+        }
+    }
+
+    /// Returns whether `hmonitor` is currently completely occluded by a fullscreen or maximized window.
+    #[allow(dead_code)]
+    pub fn is_monitor_occluded(&self, hmonitor: isize) -> bool {
+        self.monitor_tracking
+            .occluded_monitors
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&hmonitor)
+    }
+
+    /// Returns a cloned snapshot of all currently occluded `HMONITOR` handles.
+    pub fn occluded_monitors_snapshot(&self) -> HashSet<isize> {
+        self.monitor_tracking
+            .occluded_monitors
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Records the primary MenuBar's raw mouse `ΣΔy` atomic accumulator handle.

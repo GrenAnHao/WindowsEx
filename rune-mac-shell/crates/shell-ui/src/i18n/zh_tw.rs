@@ -411,4 +411,7 @@ pub static ZH_TW_STRINGS: I18nStrings = I18nStrings {
     settings_reserve_dock_autohide_hint: "Dock 自動隱藏時不會佔用底部工作區",
     settings_desktop_icons: "顯示桌面圖示",
     settings_desktop_widgets: "顯示桌面小工具",
+    menu_game_mode: "遊戲模式",
+    settings_game_mode: "遊戲模式",
+    settings_game_mode_hint: "全螢幕遊戲取得焦點時保持隱藏選單列、Dock 與底部指示條，並停用邊緣喚醒",
 };

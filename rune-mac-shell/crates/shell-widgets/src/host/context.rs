@@ -15,7 +15,9 @@ pub type HostExecSlot = Arc<Mutex<Option<HostExecContext>>>;
 
 /// Helper cloning the currently active [`HostExecContext`] inside native module callbacks.
 pub fn current_exec_ctx(slot: &HostExecSlot) -> Option<HostExecContext> {
-    slot.lock().ok().and_then(|g| g.clone())
+    slot.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// Immutable snapshot wrapper + scoped capability state injected per script execution.

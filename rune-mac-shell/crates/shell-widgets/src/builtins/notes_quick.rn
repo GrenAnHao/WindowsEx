@@ -106,8 +106,9 @@ pub fn render(ctx) {
         300
     };
 
+    let dark_mode = ctx.get("dark_mode") == Some(true);
     let bg = if paper_tint == "warm" {
-        if ctx.dark_mode {
+        if dark_mode {
             ui::gradient([48, 42, 28], [34, 30, 20], 180.0)
         } else {
             ui::gradient([254, 249, 224], [248, 237, 194], 180.0)
@@ -115,7 +116,7 @@ pub fn render(ctx) {
     } else if paper_tint == "glass" {
         ui::glass_bg()
     } else {
-        if ctx.dark_mode {
+        if dark_mode {
             ui::gradient([36, 36, 40], [27, 27, 31], 180.0)
         } else {
             ui::gradient([255, 253, 247], [248, 244, 234], 180.0)

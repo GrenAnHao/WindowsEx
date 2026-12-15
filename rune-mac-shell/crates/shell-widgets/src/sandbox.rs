@@ -68,7 +68,12 @@ pub fn eval_widget_sandboxed(req: SandboxEvalRequest<'_>) -> SandboxEvalResult {
     if let Some(cap) = &req.compiled.capture_io {
         let _ = cap.drain_utf8();
     }
-    if let Ok(mut guard) = req.compiled.exec_slot.lock() {
+    {
+        let mut guard = req
+            .compiled
+            .exec_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = Some(exec_ctx);
     }
 
@@ -87,7 +92,12 @@ pub fn eval_widget_sandboxed(req: SandboxEvalRequest<'_>) -> SandboxEvalResult {
         )
     };
 
-    if let Ok(mut guard) = req.compiled.exec_slot.lock() {
+    {
+        let mut guard = req
+            .compiled
+            .exec_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = None;
     }
 
@@ -186,13 +196,20 @@ fn execute_widget_entry(
                     &["on_action"],
                     (ctx_action, slot_id.to_string()),
                     &compiled.sources,
+                    &compiled.source_text,
                 );
                 if res.is_err() {
                     heap_used = WIDGET_HEAP_LIMIT_BYTES.saturating_sub(limit::get());
                     return res;
                 }
             }
-            let res = run_vm_call(&mut vm, &["render"], (ctx_render,), &compiled.sources);
+            let res = run_vm_call(
+                &mut vm,
+                &["render"],
+                (ctx_render,),
+                &compiled.sources,
+                &compiled.source_text,
+            );
             heap_used = WIDGET_HEAP_LIMIT_BYTES.saturating_sub(limit::get());
             res
         }),
@@ -210,16 +227,23 @@ fn run_vm_call<T>(
     entry: &[&str],
     args: T,
     sources: &rune_script::Sources,
+    source_text: &str,
 ) -> Result<Value, WidgetRuntimeTrap>
 where
     T: rune_script::runtime::GuardedArgs + rune_script::runtime::Args,
 {
     let mut exec = vm
         .execute(entry, args)
-        .map_err(|e| vm_error_to_trap(&e, None, 0, Some(sources)))?;
+        .map_err(|e| vm_error_to_trap(&e, None, 0, Some(sources), source_text))?;
     match exec.complete().into_result() {
         Ok(val) => Ok(val),
-        Err(err) => Err(vm_error_to_trap(&err, Some(exec.vm()), 0, Some(sources))),
+        Err(err) => Err(vm_error_to_trap(
+            &err,
+            Some(exec.vm()),
+            0,
+            Some(sources),
+            source_text,
+        )),
     }
 }
 
@@ -281,9 +305,10 @@ fn vm_error_to_trap(
     vm_opt: Option<&Vm>,
     heap_bytes: usize,
     sources_opt: Option<&rune_script::Sources>,
+    source_text: &str,
 ) -> WidgetRuntimeTrap {
-    let msg = err.to_string();
-    let lower = msg.to_ascii_lowercase();
+    let raw_msg = err.to_string();
+    let lower = raw_msg.to_ascii_lowercase();
     let kind = if lower.contains("limited") {
         TrapKind::BudgetExceeded
     } else if lower.contains("alloc")
@@ -305,9 +330,11 @@ fn vm_error_to_trap(
         Vec::new()
     };
 
+    let message = enrich_missing_index_message(&raw_msg, &frames, source_text);
+
     WidgetRuntimeTrap {
         kind,
-        message: msg,
+        message,
         frames,
         ops_used: if kind == TrapKind::BudgetExceeded {
             WIDGET_OP_BUDGET
@@ -316,6 +343,28 @@ fn vm_error_to_trap(
         },
         heap_bytes,
     }
+}
+
+fn enrich_missing_index_message(
+    raw_msg: &str,
+    frames: &[StackFrame],
+    source_text: &str,
+) -> String {
+    if !raw_msg.contains("Missing index by static string slot") {
+        return raw_msg.to_string();
+    }
+    let Some(line_num) = frames.first().map(|f| f.line).filter(|&l| l > 0) else {
+        return raw_msg.to_string();
+    };
+    let Some(line_src) = source_text
+        .lines()
+        .nth((line_num - 1) as usize)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return raw_msg.to_string();
+    };
+    format!("{raw_msg} (line {line_num}: {line_src})")
 }
 
 fn extract_frames_from_location(
@@ -377,5 +426,97 @@ fn apply_text_cut_stress(node: &mut KeyedWidgetNode) {
         }
         WidgetNode::CardSection { child, .. } => apply_text_cut_stress(child),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use rune_script::runtime::Object;
+    use rune_script::{ToValue, Vm};
+    use shell_widget_ir::WidgetSize;
+
+    use super::*;
+    use crate::builtins::find_builtin_source;
+    use crate::compile_widget_source;
+    use crate::host::{HostExecContext, HostLogBuffer, SwrNetService, WidgetKvStore};
+
+    fn dummy_exec_ctx(compiled: &CompiledWidget) -> HostExecContext {
+        HostExecContext {
+            instance_id: 1,
+            generation: 1,
+            dev_mode: compiled.debug_info_enabled,
+            manifest: Arc::clone(&compiled.manifest),
+            telemetry: Arc::new(HostTelemetrySnapshot::default()),
+            settings: Arc::new(BTreeMap::new()),
+            actions_out: Arc::new(Mutex::new(Vec::new())),
+            logs: HostLogBuffer::new(compiled.debug_info_enabled),
+            kv_store: Arc::new(WidgetKvStore::in_memory()),
+            net_service: Arc::new(SwrNetService::new_headless()),
+        }
+    }
+
+    #[test]
+    fn hardened_builtins_render_with_legacy_ctx_omitting_theme_flags() {
+        for id in ["weather_air", "photos_memories", "notes_quick"] {
+            let src = find_builtin_source(id).expect("builtin widget source exists");
+            let compiled = compile_widget_source(&format!("{id}.rn"), id, src, true, None)
+                .expect("builtin compiles");
+            {
+                let mut slot = compiled.exec_slot.lock().unwrap();
+                *slot = Some(dummy_exec_ctx(&compiled));
+            }
+            let mut legacy_ctx = Object::new();
+            let _ = legacy_ctx.insert("size".try_into().unwrap(), "small".to_value().unwrap());
+            let _ = legacy_ctx.insert("instance_id".try_into().unwrap(), 1_i64.to_value().unwrap());
+            let _ = legacy_ctx.insert("generation".try_into().unwrap(), 1_i64.to_value().unwrap());
+            let _ = legacy_ctx.insert("dev_mode".try_into().unwrap(), false.to_value().unwrap());
+            let _ = legacy_ctx.insert("locale".try_into().unwrap(), "zh-CN".to_value().unwrap());
+
+            let mut vm = Vm::new(Arc::clone(&compiled.runtime), Arc::clone(&compiled.unit));
+            let res = run_vm_call(
+                &mut vm,
+                &["render"],
+                (legacy_ctx,),
+                &compiled.sources,
+                &compiled.source_text,
+            );
+            assert!(res.is_ok(), "{id} trapped on legacy ctx: {:?}", res.err());
+        }
+    }
+
+    #[test]
+    fn missing_index_trap_includes_source_line_and_exec_slot_recovers_from_poison() {
+        let src = "pub fn manifest() { #{ id: \"m\", name: \"M\", sizes: [\"small\"] } }\npub fn render(ctx) {\n    if ctx.nonexistent_flag { ui::tree(ui::glass_bg(), 60, 0.5, ui::text(\"a\", \"ok\", \"body\", 12.0, \"primary\")) } else { ui::tree(ui::glass_bg(), 60, 0.5, ui::text(\"b\", \"no\", \"body\", 12.0, \"primary\")) }\n}\n";
+        let compiled = compile_widget_source("m.rn", "m", src, true, None).expect("compiles");
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = compiled.exec_slot.lock().unwrap();
+            panic!("poison exec_slot");
+        }));
+
+        let res = eval_widget_sandboxed(SandboxEvalRequest {
+            compiled: &compiled,
+            instance_id: 7,
+            generation: 1,
+            size: WidgetSize::Small,
+            dev_mode: true,
+            stress_once: None,
+            telemetry: Arc::new(HostTelemetrySnapshot::default()),
+            settings: Arc::new(BTreeMap::new()),
+            kv_store: Arc::new(WidgetKvStore::in_memory()),
+            net_service: Arc::new(SwrNetService::new_headless()),
+            logs: HostLogBuffer::new(true),
+            action_slot: None,
+        });
+        let trap = res.trap.expect("missing field access must trap");
+        assert!(
+            trap.message.contains("Missing index by static string slot")
+                && trap.message.contains("line 3: if ctx.nonexistent_flag"),
+            "unexpected trap message: {}",
+            trap.message
+        );
     }
 }

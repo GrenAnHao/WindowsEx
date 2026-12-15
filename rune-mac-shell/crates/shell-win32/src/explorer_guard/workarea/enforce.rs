@@ -16,13 +16,15 @@ use windows::Win32::System::Memory::{
     SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetShellWindow, GetWindowLongPtrW,
-    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, HWND_BROADCAST, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SMTO_NOTIMEOUTIFNOTHUNG,
-    SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW, SendNotifyMessageW,
-    SetWindowPlacement, SystemParametersInfoW, WINDOWPLACEMENT, WM_SETTINGCHANGE, WS_CAPTION,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetShellWindow,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
+    HWND_BROADCAST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SMTO_NORMAL,
+    SMTO_NOTIMEOUTIFNOTHUNG, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
+    SendNotifyMessageW, SetWindowPlacement, SetWindowPos, SystemParametersInfoW, WINDOWPLACEMENT,
+    WM_SETTINGCHANGE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
@@ -527,6 +529,118 @@ pub fn refresh_maximized_windows(target_work: RECT) -> usize {
     refresh_maximized_windows_on_monitor(primary_hmon.0 as isize, target_work)
 }
 
+fn read_extended_frame_rect(hwnd: HWND) -> Option<RECT> {
+    let mut ext_rc = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut ext_rc as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok()
+    .then_some(ext_rc)
+}
+
+fn is_zoomed_window_fullscreen(
+    hwnd: HWND,
+    win_hmon: HMONITOR,
+    win_rc: RECT,
+    vis: RECT,
+    style: u32,
+    target_work: RECT,
+) -> bool {
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(win_hmon, &mut mi).as_bool() } {
+        return false;
+    }
+    let d3d_fs = unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+        && {
+            let fg = unsafe { GetForegroundWindow() };
+            !fg.0.is_null() && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } == win_hmon
+        };
+    let pre_work_top = if target_work.top > mi.rcMonitor.top {
+        mi.rcMonitor.top
+    } else {
+        mi.rcWork.top
+    };
+    let menubar_px = (target_work.top - mi.rcMonitor.top).max(28);
+    let _ = hwnd;
+    crate::window_tracker::is_true_fullscreen_window_on_monitor(
+        d3d_fs,
+        (vis.left, vis.top, vis.right, vis.bottom),
+        Some((win_rc.left, win_rc.top, win_rc.right, win_rc.bottom)),
+        (
+            mi.rcMonitor.left,
+            mi.rcMonitor.top,
+            mi.rcMonitor.right,
+            mi.rcMonitor.bottom,
+        ),
+        pre_work_top,
+        menubar_px,
+        true,
+        style,
+    )
+}
+
+fn apply_zoomed_window_realign(
+    hwnd: HWND,
+    target_work: RECT,
+    target_rect: (i32, i32, i32, i32),
+    fallback_rc: RECT,
+) -> bool {
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_SETTINGCHANGE,
+            WPARAM(SPI_SETWORKAREA.0 as usize),
+            LPARAM(0),
+            SMTO_NORMAL | SMTO_ABORTIFHUNG,
+            30,
+            None,
+        )
+    };
+
+    let mut wp = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let mut did_refresh = unsafe { GetWindowPlacement(hwnd, &mut wp) }.is_ok()
+        && unsafe { SetWindowPlacement(hwnd, &wp) }.is_ok();
+
+    let after_vis = read_extended_frame_rect(hwnd).unwrap_or_else(|| {
+        let mut raw_after = fallback_rc;
+        let _ = unsafe { GetWindowRect(hwnd, &mut raw_after) };
+        raw_after
+    });
+
+    let (x, y, w, h) = target_rect;
+    if (after_vis.top < target_work.top.saturating_sub(2)
+        || after_vis.bottom > target_work.bottom.saturating_add(2))
+        && unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+            )
+        }
+        .is_ok()
+    {
+        did_refresh = true;
+    }
+
+    did_refresh
+}
+
 /// Immediately refreshes all currently visible, maximized (`IsZoomed != 0`) top-level application
 /// windows belonging to monitor `target_hmonitor` so they snap flush to `target_work`.
 pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work: RECT) -> usize {
@@ -606,66 +720,30 @@ pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work:
         if unsafe { GetWindowRect(hwnd, &mut win_rc) }.is_err() {
             return BOOL(1);
         }
-        let mut ext_rc = RECT::default();
-        let ext_opt = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_EXTENDED_FRAME_BOUNDS,
-                &mut ext_rc as *mut RECT as *mut c_void,
-                size_of::<RECT>() as u32,
-            )
-        }
-        .is_ok()
-        .then_some(ext_rc);
-
-        // Never touch a TrueFullscreen or F11-transitioning window (whether borderless `!WS_CAPTION`
-        // or maximized `F11` retaining `WS_CAPTION | WS_MAXIMIZE` whose `vis.top <= mi.rcMonitor.top + 1`
-        // without the classic DWM `-4..-8 px` overhanging caption border).
+        let ext_opt = read_extended_frame_rect(hwnd);
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
         if (style & WS_CAPTION.0) == 0 {
             return BOOL(1);
         }
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetMonitorInfoW(win_hmon, &mut mi).as_bool() } {
-            let vis = ext_opt.unwrap_or(win_rc);
-            let covers_mon = crate::window_tracker::rect_covers_monitor_with_tolerance(
-                (vis.left, vis.top, vis.right, vis.bottom),
-                (
-                    mi.rcMonitor.left,
-                    mi.rcMonitor.top,
-                    mi.rcMonitor.right,
-                    mi.rcMonitor.bottom,
-                ),
-                1,
-            );
-            let is_standard_overhanging_zoomed = (style & WS_CAPTION.0) == WS_CAPTION.0
-                && win_rc.top <= mi.rcMonitor.top.saturating_sub(4);
-            if !is_standard_overhanging_zoomed
-                && (covers_mon || vis.top <= mi.rcMonitor.top.saturating_add(1))
-            {
-                return BOOL(1);
-            }
+        let vis = ext_opt.unwrap_or(win_rc);
+        if is_zoomed_window_fullscreen(hwnd, win_hmon, win_rc, vis, style, ctx.target_work) {
+            return BOOL(1);
         }
 
-        let (x, y, w, h) = compute_zoomed_window_pos_rect(ctx.target_work, win_rc, ext_opt);
+        let target_rect @ (x, y, w, h) =
+            compute_zoomed_window_pos_rect(ctx.target_work, win_rc, ext_opt);
+        let already_inside_work = vis.top >= ctx.target_work.top.saturating_sub(1)
+            && vis.bottom <= ctx.target_work.bottom.saturating_add(1);
         if win_rc.left == x
             && win_rc.top == y
             && (win_rc.right - win_rc.left) == w
             && (win_rc.bottom - win_rc.top) == h
+            && already_inside_work
         {
             return BOOL(1);
         }
 
-        let mut wp = WINDOWPLACEMENT {
-            length: size_of::<WINDOWPLACEMENT>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetWindowPlacement(hwnd, &mut wp) }.is_ok()
-            && unsafe { SetWindowPlacement(hwnd, &wp) }.is_ok()
-        {
+        if apply_zoomed_window_realign(hwnd, ctx.target_work, target_rect, win_rc) {
             ctx.refreshed += 1;
         }
         BOOL(1)

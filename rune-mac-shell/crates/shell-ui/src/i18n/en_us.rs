@@ -411,4 +411,7 @@ pub static EN_US_STRINGS: I18nStrings = I18nStrings {
     settings_reserve_dock_autohide_hint: "Bottom space is never reserved while Dock Auto-Hide is on",
     settings_desktop_icons: "Show Desktop Icons",
     settings_desktop_widgets: "Show Desktop Widgets",
+    menu_game_mode: "Game Mode",
+    settings_game_mode: "Game Mode",
+    settings_game_mode_hint: "Keep Menu Bar, Dock, and Home Indicator hidden without edge-peek while a fullscreen game is focused",
 };

@@ -283,3 +283,166 @@ fn detect_active_screenshot_overlay_handles_tools_and_exclusions() {
     assert!(neg.covered_monitors.is_empty());
 }
 
+#[test]
+fn classify_window_ecology_tracks_focused_fullscreen_and_clears_on_desktop_or_other_monitor() {
+    let mon1 = (0, 0, 2560, 1440);
+    let work1 = (0, 42, 2560, 1440);
+    let mon2 = (2560, 0, 4480, 1080);
+    let work2 = (2560, 28, 4480, 1080);
+
+    let probe = |hwnd: isize,
+                 monitor_id: isize,
+                 is_foreground: bool,
+                 is_zoomed: bool,
+                 style: u32,
+                 frame_rect: (i32, i32, i32, i32),
+                 monitor_rect: (i32, i32, i32, i32),
+                 work_rect: (i32, i32, i32, i32)| MonitorWindowProbe {
+        hwnd,
+        monitor_id,
+        is_visible: true,
+        is_iconic: false,
+        is_zoomed,
+        is_foreground,
+        is_own_process: false,
+        cloaked: 0,
+        class_name: "UnrealWindow",
+        exe_name: "game.exe",
+        style,
+        ex_style: 0,
+        raw_window_rect: Some(frame_rect),
+        frame_rect,
+        monitor_rect,
+        work_rect,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    // 1. Borderless fullscreen game in foreground on monitor 1 -> focused_fullscreen_monitor = Some(0x100).
+    let focused_game = probe(10, 0x100, true, false, 0x9600_0000, mon1, mon1, work1);
+    let snap_fg = classify_window_ecology(std::slice::from_ref(&focused_game), false, None, &[]);
+    assert_eq!(
+        snap_fg.modes.get(&0x100),
+        Some(&MonitorWindowMode::BorderlessFullscreen)
+    );
+    assert_eq!(snap_fg.focused_fullscreen_monitor, Some(0x100));
+
+    // 2. Exclusive D3D fullscreen in foreground on monitor 1 -> ExclusiveD3DFullscreen + focused Some(0x100).
+    let snap_d3d = classify_window_ecology(std::slice::from_ref(&focused_game), true, None, &[]);
+    assert_eq!(
+        snap_d3d.modes.get(&0x100),
+        Some(&MonitorWindowMode::ExclusiveD3DFullscreen)
+    );
+    assert_eq!(snap_d3d.focused_fullscreen_monitor, Some(0x100));
+
+    // 3. Fullscreen window on monitor 1 loses focus to normal window on monitor 2 -> mode stays fullscreen,
+    //    but focused_fullscreen_monitor clears to None.
+    let unfocused_game = probe(10, 0x100, false, false, 0x9600_0000, mon1, mon1, work1);
+    let mon2_normal = probe(
+        20,
+        0x200,
+        true,
+        false,
+        0x16CF_0000,
+        (2700, 100, 3600, 900),
+        mon2,
+        work2,
+    );
+    let snap_other = classify_window_ecology(&[mon2_normal, unfocused_game.clone()], false, None, &[]);
+    assert_eq!(
+        snap_other.modes.get(&0x100),
+        Some(&MonitorWindowMode::BorderlessFullscreen)
+    );
+    assert_eq!(snap_other.focused_fullscreen_monitor, None);
+
+    // 4. Desktop focused -> clears focused_fullscreen_monitor to None even if window flag were stale.
+    let snap_desktop = classify_window_ecology(&[focused_game], false, Some(0x100), &[]);
+    assert_eq!(snap_desktop.focused_fullscreen_monitor, None);
+
+    // 5. Ordinary maximized window below MenuBar work area -> Win11MaximizedOrBottomSnap, never fullscreen.
+    let maximized = probe(30, 0x100, true, true, 0x16CF_0000, work1, mon1, work1);
+    let snap_max = classify_window_ecology(&[maximized], false, None, &[]);
+    assert_eq!(
+        snap_max.modes.get(&0x100),
+        Some(&MonitorWindowMode::Win11MaximizedOrBottomSnap)
+    );
+    assert_eq!(snap_max.focused_fullscreen_monitor, None);
+}
+
+#[test]
+fn classify_window_ecology_tracks_occluded_monitors_for_fullscreen_and_zoomed_windows() {
+    let mon1 = (0, 0, 2560, 1440);
+    let work1 = (0, 42, 2560, 1440);
+    let mon2 = (2560, 0, 5120, 1440);
+    let work2 = (2560, 42, 5120, 1440);
+
+    let probe = |hwnd: isize,
+                 monitor_id: isize,
+                 is_foreground: bool,
+                 is_zoomed: bool,
+                 style: u32,
+                 frame_rect: (i32, i32, i32, i32),
+                 monitor_rect: (i32, i32, i32, i32),
+                 work_rect: (i32, i32, i32, i32)| MonitorWindowProbe {
+        hwnd,
+        monitor_id,
+        is_visible: true,
+        is_iconic: false,
+        is_zoomed,
+        is_foreground,
+        is_own_process: false,
+        cloaked: 0,
+        class_name: "Chrome_WidgetWin_1",
+        exe_name: "chrome.exe",
+        style,
+        ex_style: 0,
+        raw_window_rect: Some(frame_rect),
+        frame_rect,
+        monitor_rect,
+        work_rect,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    // 1. Fullscreen window -> occluded_monitors contains monitor 1.
+    let fs_win = probe(1, 0x100, true, false, 0x9600_0000, mon1, mon1, work1);
+    let snap_fs = classify_window_ecology(&[fs_win], false, None, &[]);
+    assert!(snap_fs.occluded_monitors.contains(&0x100));
+
+    // 2. Maximized window (is_zoomed = true) -> occluded_monitors contains monitor 1.
+    let zoomed = probe(2, 0x100, true, true, 0x16CF_0000, work1, mon1, work1);
+    let snap_zoom = classify_window_ecology(std::slice::from_ref(&zoomed), false, None, &[]);
+    assert!(snap_zoom.occluded_monitors.contains(&0x100));
+
+    // 3. Bottom half Aero-Snap (is_zoomed = false) -> Win11MaximizedOrBottomSnap for dock, NOT occluded.
+    let half_snap = probe(
+        3,
+        0x200,
+        true,
+        false,
+        0x16CF_0000,
+        (2560, 42, 3840, 1440),
+        mon2,
+        work2,
+    );
+    let snap_half = classify_window_ecology(&[half_snap], false, None, &[]);
+    assert_eq!(
+        snap_half.modes.get(&0x200),
+        Some(&MonitorWindowMode::Win11MaximizedOrBottomSnap)
+    );
+    assert!(!snap_half.occluded_monitors.contains(&0x200));
+
+    // 4. Floating window -> NOT occluded; Win+D / desktop focused on monitor 1 -> NOT occluded.
+    let floating = probe(
+        4,
+        0x200,
+        true,
+        false,
+        0x16CF_0000,
+        (2700, 120, 3500, 900),
+        mon2,
+        work2,
+    );
+    let snap_desktop = classify_window_ecology(&[zoomed, floating], false, Some(0x100), &[]);
+    assert!(!snap_desktop.occluded_monitors.contains(&0x100));
+    assert!(!snap_desktop.occluded_monitors.contains(&0x200));
+}
+

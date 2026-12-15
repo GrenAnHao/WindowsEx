@@ -11,7 +11,7 @@ use shell_compositor::{
 };
 use shell_win32::{
     ComGuard, DEFAULT_SPOTLIGHT_SCAN_DELAY_MS, DockSnapshot, GenieMinimizeHook,
-    GlobalHotkeyListener, HotkeySpec, InstanceReplaceListener, TrayTracker, WindowFlashEvent,
+    GlobalHotkeyListener, HotkeySpec, TrayTracker, WindowFlashEvent,
     WindowLifecycleEvent, WindowTracker, cycle_foreground_app_windows, log_info, log_warn,
     prune_dead_app_hidden_hwnds, query_recycle_bin_async, take_pending_genie_recapture_hwnd,
 };
@@ -170,33 +170,6 @@ fn start_desktop_widgets_service(
 }
 
 fn start_replace_and_primary_hotkeys(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveServices>>) {
-    // 0. Clean replacement handoff listener (`Local\RuneMacShellReplaceEvent`)
-    if ctx.benchmark_startup_ms.is_none() && !ctx.stop_boot.load(Ordering::Acquire) {
-        let rt_replace = Arc::clone(&ctx.rt_boot);
-        match InstanceReplaceListener::start(move || {
-            log_info("received replace signal; exiting gracefully");
-            let _ = thread::Builder::new()
-                .name("shell-replace-exit-watchdog".into())
-                .spawn(|| {
-                    thread::sleep(Duration::from_millis(750));
-                    shell_win32::emergency_restore_all();
-                    std::process::exit(0);
-                });
-            rt_replace.quit_shell();
-        }) {
-            Ok(listener) => {
-                if !ctx.stop_boot.load(Ordering::Acquire)
-                    && let Ok(mut svc) = services_arc.lock()
-                {
-                    svc._replace_listener = Some(listener);
-                }
-            }
-            Err(err) => {
-                eprintln!("[shell-app] InstanceReplaceListener::start failed: {err}");
-            }
-        }
-    }
-
     // 1. Multi-Hotkey Listener: Ctrl+Alt+Shift+Q (Escape) + Alt+Space (Spotlight)
     if !ctx.stop_boot.load(Ordering::Acquire) {
         let rt_escape = Arc::clone(&ctx.rt_boot);
@@ -429,11 +402,14 @@ impl DebouncedForegroundPreCapturer {
                 };
                 if let Some(h) = ready_hwnd
                     && !stop.load(Ordering::Acquire)
-                    && !rt.are_window_animations_disabled()
                     && rt.active_foreground_target_hwnd() == Some(h)
-                    && let Some(client) = rt.genie_client()
                 {
-                    client.pre_capture(h);
+                    rt.schedule_window_fan_preview_capture(h);
+                    if !rt.are_window_animations_disabled()
+                        && let Some(client) = rt.genie_client()
+                    {
+                        client.pre_capture(h);
+                    }
                 }
             }
         });
@@ -472,13 +448,15 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
         move || {
             rt_geo.mark_window_event_dirty();
             let moved_hwnd = take_pending_genie_recapture_hwnd();
-            if moved_hwnd != 0
-                && !rt_geo.are_window_animations_disabled()
-                && let Some(fg) = rt_geo.active_foreground_target_hwnd()
-                && moved_hwnd == fg
-                && let Some(client) = rt_geo.genie_client()
-            {
-                client.pre_capture_moved(fg);
+            if moved_hwnd != 0 {
+                rt_geo.schedule_window_fan_preview_capture(moved_hwnd);
+                if !rt_geo.are_window_animations_disabled()
+                    && let Some(fg) = rt_geo.active_foreground_target_hwnd()
+                    && moved_hwnd == fg
+                    && let Some(client) = rt_geo.genie_client()
+                {
+                    client.pre_capture_moved(fg);
+                }
             }
         },
         move || {
@@ -534,10 +512,12 @@ fn handle_window_tracker_snapshot(
     }
     let prev_hwnds = last_total_tracked_hwnds.swap(total_hwnds, Ordering::AcqRel);
     let prev_fp = last_tracked_hwnd_fingerprint.swap(fp, Ordering::AcqRel);
-    if (total_hwnds < prev_hwnds || fp != prev_fp)
-        && let Some(client) = rt_tracker.genie_client()
-    {
-        client.prune_dead_windows();
+    rt_tracker.warm_visible_window_fan_previews_once(&snap.apps);
+    if total_hwnds < prev_hwnds || fp != prev_fp {
+        rt_tracker.prune_dead_window_fan_previews();
+        if let Some(client) = rt_tracker.genie_client() {
+            client.prune_dead_windows();
+        }
     }
     rt_tracker.update_from_snapshot(snap);
     sync_dock_snapshot_layout_and_ui(snap, rt_tracker, dock_comp_for_tracker);
@@ -660,17 +640,18 @@ fn sync_menubar_foreground_from_snapshot(
         is_own_fg,
         manageable_fg,
     ) {
-        if !app_name.is_empty()
-            && snap.foreground.hwnd != 0
-            && !rt_tracker.are_window_animations_disabled()
-            && last_pre_captured_fg_hwnd.swap(snap.foreground.hwnd, Ordering::AcqRel)
-                != snap.foreground.hwnd
-        {
-            precap_debouncer.schedule(
-                snap.foreground.hwnd,
-                Arc::clone(rt_tracker),
-                Arc::clone(stop_precap),
-            );
+        if !app_name.is_empty() && snap.foreground.hwnd != 0 {
+            let prev_fg = last_pre_captured_fg_hwnd.swap(snap.foreground.hwnd, Ordering::AcqRel);
+            if prev_fg != snap.foreground.hwnd {
+                if prev_fg != 0 {
+                    rt_tracker.schedule_window_fan_preview_capture(prev_fg);
+                }
+                precap_debouncer.schedule(
+                    snap.foreground.hwnd,
+                    Arc::clone(rt_tracker),
+                    Arc::clone(stop_precap),
+                );
+            }
         }
         rt_tracker.broadcast_to_all_menubars_if(move |state| {
             if state.active_app_name == app_name && state.active_window_title == window_title {
@@ -833,25 +814,31 @@ fn start_background_pollers(
     svc_stop_flag: &Arc<AtomicBool>,
 ) {
     if !ctx.stop_boot.load(Ordering::Acquire) {
-        let handle = spawn_status_and_media_poller(
+        match spawn_status_and_media_poller(
             Arc::clone(svc_stop_flag),
             Arc::clone(&ctx.rt_boot),
             Arc::clone(&ctx.pop_boot),
-        );
-        if !ctx.stop_boot.load(Ordering::Acquire)
-            && let Ok(mut svc) = services_arc.lock()
-        {
-            svc.status_thread = Some(handle);
-        } else {
-            svc_stop_flag.store(true, Ordering::Release);
-            ctx.rt_boot.notify_status_worker();
-            let _ = handle.join();
+        ) {
+            Ok(handle) => {
+                if !ctx.stop_boot.load(Ordering::Acquire)
+                    && let Ok(mut svc) = services_arc.lock()
+                {
+                    svc.status_thread = Some(handle);
+                } else {
+                    svc_stop_flag.store(true, Ordering::Release);
+                    ctx.rt_boot.notify_status_worker();
+                    let _ = handle.join();
+                }
+            }
+            Err(err) => {
+                log_warn(format!("spawn shell-app-status-ticker failed: {err}"));
+            }
         }
     }
 
     // 5. Fullscreen suspension + cross-monitor Dock migration + Smart Auto-Hide
     if !ctx.stop_boot.load(Ordering::Acquire) {
-        let handle = spawn_autohide_and_fullscreen_poller(
+        match spawn_autohide_and_fullscreen_poller(
             Arc::clone(svc_stop_flag),
             Arc::clone(&ctx.rt_boot),
             Arc::clone(&ctx.menu_comp_boot),
@@ -863,14 +850,20 @@ fn start_background_pollers(
             Arc::clone(&ctx.home_ind_boot),
             Arc::clone(&ctx.hud_boot),
             Arc::clone(&ctx.hud_vis_boot),
-        );
-        if !ctx.stop_boot.load(Ordering::Acquire)
-            && let Ok(mut svc) = services_arc.lock()
-        {
-            svc.autohide_thread = Some(handle);
-        } else {
-            svc_stop_flag.store(true, Ordering::Release);
-            let _ = handle.join();
+        ) {
+            Ok(handle) => {
+                if !ctx.stop_boot.load(Ordering::Acquire)
+                    && let Ok(mut svc) = services_arc.lock()
+                {
+                    svc.autohide_thread = Some(handle);
+                } else {
+                    svc_stop_flag.store(true, Ordering::Release);
+                    let _ = handle.join();
+                }
+            }
+            Err(err) => {
+                log_warn(format!("spawn shell-app-fullscreen-autohide failed: {err}"));
+            }
         }
     }
 }
@@ -917,6 +910,9 @@ fn start_genie_services(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
             match GenieMinimizeHook::start_without_mouse_ll(
                 Arc::clone(&anim_disabled_flag),
                 move |trigger| {
+                    if let Some(ref snap) = trigger.snapshot {
+                        rt_genie.store_window_fan_preview_from_bgra(trigger.hwnd, snap);
+                    }
                     if rt_genie.are_window_animations_disabled() {
                         return;
                     }

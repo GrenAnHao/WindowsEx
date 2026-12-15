@@ -3,10 +3,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Threading::{
-    CreateEventW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW, ResetEvent,
-    SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW,
+    ReleaseMutex, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
     TranslateMessage, WM_HOTKEY, WM_QUIT,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::raii::OwnedHandle;
 use crate::{Result, ShellWin32Error};
@@ -492,6 +492,49 @@ pub fn signal_previous_shell_instance() -> bool {
         }
     }
     false
+}
+
+const INSTANCE_STARTUP_MUTEX_NAME: &str = "Local\\RuneMacShellStartupMutex";
+
+/// Inter-process startup mutex serializing double-click or relaunch instance handoff before
+/// GPU/UI initialization and early `InstanceReplaceListener` registration.
+pub struct InstanceStartupLock {
+    handle: OwnedHandle,
+}
+
+impl std::fmt::Debug for InstanceStartupLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstanceStartupLock").finish_non_exhaustive()
+    }
+}
+
+impl InstanceStartupLock {
+    /// Acquires `Local\RuneMacShellStartupMutex`, waiting up to `timeout`.
+    pub fn acquire_with_timeout(timeout: std::time::Duration) -> Option<Self> {
+        Self::acquire_named_with_timeout(INSTANCE_STARTUP_MUTEX_NAME, timeout)
+    }
+
+    /// Acquires the named Win32 mutex, waiting up to `timeout` (recovering `WAIT_ABANDONED`).
+    pub fn acquire_named_with_timeout(name: &str, timeout: std::time::Duration) -> Option<Self> {
+        let wide_name = HSTRING::from(name);
+        let raw = unsafe { CreateMutexW(None, false, &wide_name) }.ok()?;
+        let handle = OwnedHandle::from_raw(raw)?;
+        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        let wait = unsafe { WaitForSingleObject(handle.0, timeout_ms) };
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            Some(Self { handle })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for InstanceStartupLock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.handle.0);
+        }
+    }
 }
 
 /// Listens for `Local\RuneMacShellReplaceEvent` on a background thread so a newly launched

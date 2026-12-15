@@ -18,6 +18,7 @@ mod startup_align;
 mod startup_setup;
 mod subclass;
 mod wnd_proc;
+mod workarea_drift;
 
 #[cfg(test)]
 mod tests;
@@ -35,8 +36,11 @@ pub use geometry::{
 pub use host::MenuBarAppBar;
 pub use startup_setup::{
     SetupMonitorWorkAreasReport, is_preexisting_zoomed_true_fullscreen_after_workarea_setup,
-    reconcile_active_workareas_if_drifted, schedule_debounced_workarea_drift_check,
     setup_monitor_workareas_once, setup_monitor_workareas_once_with_policy,
+};
+pub use workarea_drift::{
+    is_active_workarea_drifted, reconcile_active_workareas_if_drifted,
+    schedule_debounced_workarea_drift_check,
 };
 pub use subclass::{
     WM_MENUBAR_APPBAR_CALLBACK, install_menubar_appbar_subclass, is_appbar_monitor_fullscreen,
@@ -55,9 +59,12 @@ use host::{
     take_appbar_state,
 };
 #[cfg(test)]
-use startup_setup::should_skip_drift_reconcile_for_fullscreen;
+pub(crate) use workarea_drift::WORKAREA_DRIFT_RECONCILE_CALLS;
 #[cfg(test)]
-pub(crate) use startup_setup::WORKAREA_DRIFT_RECONCILE_CALLS;
+use workarea_drift::{
+    compute_expected_drift_workarea, should_enforce_policy_workarea,
+    should_skip_drift_reconcile_for_fullscreen,
+};
 #[cfg(test)]
 use subclass::{
     claim_and_realign_zoomed_for_active_epoch_with, claim_and_realign_zoomed_unlocked_with,

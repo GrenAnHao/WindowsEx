@@ -10,12 +10,13 @@ use shell_ui::{
     is_virtual_apps_launcher_id,
 };
 use shell_win32::{
-    MinAnimateSuppressor, capture_window_rgba_thumbnail, downscale_bgra_to_rgba_thumbnail,
-    focus_specific_hwnd, restore_or_reopen_hwnd,
+    MinAnimateSuppressor, focus_specific_hwnd, restore_or_reopen_hwnd,
+    window_snapshot_body_is_dead,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
 
+use crate::os_services::live_window_capture::create_shared_wgc_d3d11_device;
 use crate::state::ShellRuntime;
 
 use super::controller::{ActivePopoverSource, PopoverController, PopoverMonitorContext};
@@ -52,6 +53,11 @@ pub fn build_window_fan_content(
         };
         let mut card = WindowFanCard::new(w.hwnd, title, w.is_active, w.is_minimized)
             .with_app_icon(fallback_icon.clone());
+        if let Some((cached_img, aspect_milli)) = runtime.peek_window_fan_preview(w.hwnd) {
+            card = card
+                .with_thumbnail(Some(cached_img))
+                .with_aspect_ratio(f32::from(aspect_milli) / 1000.0);
+        }
         if !w.is_minimized && w.hwnd != 0 {
             let mut rc = RECT::default();
             if unsafe { GetWindowRect(HWND(w.hwnd as *mut _), &mut rc) }.is_ok() {
@@ -89,24 +95,33 @@ pub fn spawn_window_fan_thumbnail_worker(
     }
     crate::os_services::thread_pool::submit_mta(move || {
         let genie_client = runtime.genie_client();
+        let needs_live_capture = targets
+            .iter()
+            .take(WINDOW_FAN_MAX_CARDS)
+            .any(|&(_, is_min)| !is_min);
+        let shared_d3d = needs_live_capture
+            .then(|| create_shared_wgc_d3d11_device().ok())
+            .flatten();
         for (hwnd, is_minimized) in targets.into_iter().take(WINDOW_FAN_MAX_CARDS) {
             if runtime.current_fan_request_id() != req_id {
                 return;
             }
-            let thumb_raw: Option<(u32, u32, Vec<u8>)> = if is_minimized {
+            let thumb_img: Option<RgbaImage> = if is_minimized {
+                if runtime.peek_window_fan_preview(hwnd).is_some() {
+                    continue;
+                }
                 genie_client
                     .as_ref()
                     .and_then(|client| client.load_preview_snapshot(hwnd))
-                    .and_then(|snap| downscale_bgra_to_rgba_thumbnail(&snap, 384, 260))
+                    .filter(|s| !window_snapshot_body_is_dead(s.width, s.height, s.w_px, &s.bgra))
+                    .and_then(|snap| runtime.refresh_window_fan_minimized_from_bgra(hwnd, &snap))
             } else {
-                capture_window_rgba_thumbnail(hwnd, 384, 260)
+                runtime.capture_and_cache_window_fan_thumbnail(hwnd, shared_d3d.as_ref())
             };
             if runtime.current_fan_request_id() != req_id {
                 return;
             }
-            if let Some((w, h, rgba)) = thumb_raw
-                && let Some(img) = RgbaImage::new(w, h, rgba)
-            {
+            if let Some(img) = thumb_img {
                 let rt_check = Arc::clone(&runtime);
                 runtime.popover_handle.update_if(move |state, _| {
                     if rt_check.current_fan_request_id() != req_id {

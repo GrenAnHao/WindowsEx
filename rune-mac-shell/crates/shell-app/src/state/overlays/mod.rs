@@ -7,6 +7,7 @@ mod notifications;
 mod popover_flags;
 mod settings_window;
 mod window_fan;
+mod window_preview_cache;
 
 #[cfg(test)]
 pub(super) use notification_match::{
@@ -15,4 +16,7 @@ pub(super) use notification_match::{
 pub use window_fan::{
     WINDOW_FAN_SEAM_GRACE_MS, WindowFanAction, WindowFanHoverMachine, WindowFanHoveredSlot,
     WindowFanTickInput,
+};
+pub(in crate::state) use window_preview_cache::{
+    WindowPreviewBackgroundCapturer, WindowPreviewCache,
 };

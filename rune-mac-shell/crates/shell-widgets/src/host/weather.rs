@@ -461,7 +461,9 @@ pub fn install_weather_module(
     let s_loc = exec_slot.clone();
     m.function("auto_location", move || -> VmResult<Object> {
         let Some(host) = current_exec_ctx(&s_loc) else {
-            return VmResult::Ok(Object::new());
+            return VmResult::Ok(auto_location_to_rune_object(
+                "error", false, "", "", 0.0, 0.0,
+            ));
         };
         if let Err(err) = host.require_permission("net.http") {
             return VmResult::Err(VmError::panic(err));
@@ -558,60 +560,85 @@ pub fn install_weather_module(
             ),
         };
         let is_loading = final_status == "loading" && host.net_service.is_live();
-        let mut obj = Object::new();
-        let _ = obj.insert("status".try_into().unwrap(), final_status.as_str().to_value().unwrap());
-        let _ = obj.insert("is_loading".try_into().unwrap(), is_loading.to_value().unwrap());
-        let _ = obj.insert("city".try_into().unwrap(), chosen.name.as_str().to_value().unwrap());
-        let _ = obj.insert("region".try_into().unwrap(), chosen.admin.as_str().to_value().unwrap());
-        let _ = obj.insert("lat".try_into().unwrap(), chosen.lat.to_value().unwrap());
-        let _ = obj.insert("lon".try_into().unwrap(), chosen.lon.to_value().unwrap());
-        VmResult::Ok(obj)
+        VmResult::Ok(auto_location_to_rune_object(
+            &final_status,
+            is_loading,
+            &chosen.name,
+            &chosen.admin,
+            chosen.lat,
+            chosen.lon,
+        ))
     })
     .build()?;
 
     m.function("forecast", move |lat: f64, lon: f64| -> VmResult<Object> {
-        let Some(host) = current_exec_ctx(&exec_slot) else {
-            return VmResult::Ok(Object::new());
-        };
-        if let Err(err) = host.require_permission("net.http") {
-            return VmResult::Err(VmError::panic(err));
-        }
-        let lat_c = lat.clamp(-85.0, 85.0);
-        let lon_c = lon.clamp(-180.0, 180.0);
-        let url = format!(
-            "https://api.open-meteo.com/v1/forecast?latitude={lat_c:.4}&longitude={lon_c:.4}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7"
-        );
-        let (swr_status, body_opt, _) = host.net_service.get_json_for_instance(
-            host.instance_id,
-            &url,
-            FORECAST_TTL_SECS,
-            &host.manifest.allow_domains,
-        );
-
-        let tel = &host.telemetry;
-        let loc = WidgetLocale::from_tag(&tel.locale);
-        let is_day_fallback = (6..19).contains(&tel.hour);
-        let parsed = body_opt.as_deref().and_then(|b| {
-            parse_open_meteo_forecast_for_locale(b, tel.year, tel.month, tel.day, tel.hour, loc)
-                .ok()
-        });
-        let (eff_status, data) = match parsed {
-            Some(d) => (swr_status, d),
-            None => (
-                if swr_status == "loading" {
-                    "loading".to_string()
-                } else {
-                    "fallback".to_string()
-                },
-                fallback_weather_forecast(tel.hour, tel.weekday_sun0, is_day_fallback, loc),
-            ),
-        };
-        let is_loading = eff_status == "loading" && host.net_service.is_live();
-        VmResult::Ok(forecast_to_rune_object(&eff_status, is_loading, &data))
+        eval_weather_forecast(&exec_slot, lat, lon)
     })
     .build()?;
 
     ctx.install(m)
+}
+
+fn eval_weather_forecast(exec_slot: &HostExecSlot, lat: f64, lon: f64) -> VmResult<Object> {
+    let Some(host) = current_exec_ctx(exec_slot) else {
+        return VmResult::Ok(forecast_to_rune_object(
+            "error",
+            false,
+            &fallback_weather_forecast(12, 1, true, WidgetLocale::ZhCn),
+        ));
+    };
+    if let Err(err) = host.require_permission("net.http") {
+        return VmResult::Err(VmError::panic(err));
+    }
+    let lat_c = lat.clamp(-85.0, 85.0);
+    let lon_c = lon.clamp(-180.0, 180.0);
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat_c:.4}&longitude={lon_c:.4}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7"
+    );
+    let (swr_status, body_opt, _) = host.net_service.get_json_for_instance(
+        host.instance_id,
+        &url,
+        FORECAST_TTL_SECS,
+        &host.manifest.allow_domains,
+    );
+
+    let tel = &host.telemetry;
+    let loc = WidgetLocale::from_tag(&tel.locale);
+    let is_day_fallback = (6..19).contains(&tel.hour);
+    let parsed = body_opt.as_deref().and_then(|b| {
+        parse_open_meteo_forecast_for_locale(b, tel.year, tel.month, tel.day, tel.hour, loc).ok()
+    });
+    let (eff_status, data) = match parsed {
+        Some(d) => (swr_status, d),
+        None => (
+            if swr_status == "loading" {
+                "loading".to_string()
+            } else {
+                "fallback".to_string()
+            },
+            fallback_weather_forecast(tel.hour, tel.weekday_sun0, is_day_fallback, loc),
+        ),
+    };
+    let is_loading = eff_status == "loading" && host.net_service.is_live();
+    VmResult::Ok(forecast_to_rune_object(&eff_status, is_loading, &data))
+}
+
+fn auto_location_to_rune_object(
+    status: &str,
+    is_loading: bool,
+    city: &str,
+    region: &str,
+    lat: f64,
+    lon: f64,
+) -> Object {
+    let mut obj = Object::new();
+    let _ = obj.insert("status".try_into().unwrap(), status.to_value().unwrap());
+    let _ = obj.insert("is_loading".try_into().unwrap(), is_loading.to_value().unwrap());
+    let _ = obj.insert("city".try_into().unwrap(), city.to_value().unwrap());
+    let _ = obj.insert("region".try_into().unwrap(), region.to_value().unwrap());
+    let _ = obj.insert("lat".try_into().unwrap(), lat.to_value().unwrap());
+    let _ = obj.insert("lon".try_into().unwrap(), lon.to_value().unwrap());
+    obj
 }
 
 fn forecast_to_rune_object(status: &str, is_loading: bool, d: &ParsedWeatherForecast) -> Object {

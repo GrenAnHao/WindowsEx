@@ -27,6 +27,7 @@ mod mailbox;
 mod readback;
 mod session;
 
+pub use d3d11::create_shared_wgc_d3d11_device;
 pub use frame::{AcquiredWgcFrame, compute_visible_crop};
 pub use readback::check_frame_has_visible_content;
 pub use session::{

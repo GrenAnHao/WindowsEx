@@ -332,6 +332,21 @@ fn settings_dock_scene_rt(state: &mut SettingsWindowState) {
     state.dock_magnify_percent = 100;
 }
 
+fn settings_windows_scene_dark(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, false, SettingsTab::Windows);
+    state.game_mode = true;
+}
+
+fn settings_windows_scene_light(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, false, false, SettingsTab::Windows);
+    state.game_mode = true;
+}
+
+fn settings_windows_scene_rt(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, true, SettingsTab::Windows);
+    state.game_mode = false;
+}
+
 fn seed_settings_menu_scene(
     state: &mut PopoverState,
     dark: bool,
@@ -348,6 +363,7 @@ fn seed_settings_menu_scene(
             launchpad_fullscreen: true,
             menubar_frosted: true,
             desktop_icons_visible: true,
+            game_mode: true,
             ..Default::default()
         },
     );
@@ -383,6 +399,9 @@ fn build_settings_window_app(
             ("settings-dock-dark", settings_dock_scene_dark),
             ("settings-dock-light", settings_dock_scene_light),
             ("settings-dock-rt", settings_dock_scene_rt),
+            ("settings-windows-dark", settings_windows_scene_dark),
+            ("settings-windows-light", settings_windows_scene_light),
+            ("settings-windows-rt", settings_windows_scene_rt),
         ],
         ..AppSpec::new(
             "Rune Settings",

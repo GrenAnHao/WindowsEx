@@ -82,6 +82,12 @@ pub(super) fn create_bgra_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceCo
     Err(last_err)
 }
 
+/// Creates a multithread-protected BGRA `ID3D11Device` suitable for sharing across
+/// `Windows.Graphics.Capture` single-frame thumbnail/preview captures.
+pub fn create_shared_wgc_d3d11_device() -> Result<ID3D11Device, String> {
+    create_bgra_d3d11_device().map(|(device, _ctx)| device)
+}
+
 pub(super) fn wrap_d3d11_as_winrt_device(device: &ID3D11Device) -> Result<IDirect3DDevice, String> {
     let dxgi_device: IDXGIDevice = device
         .cast()

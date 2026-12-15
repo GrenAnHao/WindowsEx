@@ -125,8 +125,9 @@ pub fn render_desktop_widget_card(state: &DesktopWidgetsState, card: &DesktopWid
         .shadow(2.0, 5.0, contact_shadow_col)
         .shadow_outside()
         .on_hover_change(move |s: &mut DesktopWidgetsState, inside, tx| {
+            let needs_sweep_wake = inside && !s.desktop_focused;
             update_card_hover_state(s, card_id, has_multi_pages, inside);
-            if has_multi_pages {
+            if has_multi_pages || needs_sweep_wake {
                 tx.wake_after(std::time::Duration::ZERO);
             }
         })

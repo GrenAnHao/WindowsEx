@@ -8,12 +8,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::client_types::resolve_tray_tap_dll_path_from_exe;
 
 static EMBEDDED_TRAY_TAP_DLL: RwLock<Option<&'static [u8]>> = RwLock::new(None);
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Registers the compile-time embedded `tray_tap.dll` byte slice for on-demand extraction.
 pub fn register_embedded_tray_tap_dll(bytes: &'static [u8]) {
@@ -181,28 +179,15 @@ pub fn materialize_embedded_tray_tap_dll_in(
         return Ok(dest);
     }
 
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = cache_dir.join(format!(
-        "tray_tap-{tag}.{}.{seq}.tmp",
-        std::process::id()
-    ));
-    fs::write(&tmp, dll_bytes)?;
-
-    if let Err(first_err) = fs::rename(&tmp, &dest) {
+    if let Err(err) = crate::dock_store::atomic_write_bytes_file(&dest, dll_bytes, &file_name) {
         if file_matches_bytes(&dest, dll_bytes) {
-            let _ = fs::remove_file(&tmp);
             cleanup_stale_cached_dlls(cache_dir, &file_name);
             return Ok(dest);
         }
-        let _ = fs::remove_file(&dest);
-        if let Err(retry_err) = fs::rename(&tmp, &dest) {
-            let _ = fs::remove_file(&tmp);
-            return Err(if retry_err.kind() == io::ErrorKind::NotFound {
-                first_err
-            } else {
-                retry_err
-            });
-        }
+        return Err(io::Error::other(format!(
+            "materialize {} failed: {err}",
+            dest.display()
+        )));
     }
 
     cleanup_stale_cached_dlls(cache_dir, &file_name);

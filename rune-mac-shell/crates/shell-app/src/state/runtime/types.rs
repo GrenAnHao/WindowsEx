@@ -232,6 +232,9 @@ pub(in crate::state) struct DockAttentionState {
 pub(in crate::state) struct WindowFanRuntimeState {
     pub(in crate::state) window_fan_machine: Mutex<WindowFanHoverMachine>,
     pub(in crate::state) fan_request_id: AtomicU64,
+    pub(in crate::state) preview_cache: Arc<crate::state::overlays::WindowPreviewCache>,
+    pub(in crate::state) preview_capturer: crate::state::overlays::WindowPreviewBackgroundCapturer,
+    pub(in crate::state) preview_warmed_once: AtomicBool,
 }
 
 impl Default for WindowFanRuntimeState {
@@ -239,6 +242,9 @@ impl Default for WindowFanRuntimeState {
         Self {
             window_fan_machine: Mutex::new(WindowFanHoverMachine::new()),
             fan_request_id: AtomicU64::new(0),
+            preview_cache: Arc::new(crate::state::overlays::WindowPreviewCache::default()),
+            preview_capturer: crate::state::overlays::WindowPreviewBackgroundCapturer::default(),
+            preview_warmed_once: AtomicBool::new(false),
         }
     }
 }
@@ -260,7 +266,9 @@ pub(in crate::state) struct WorkareaRuntimeState {
 pub(in crate::state) struct MonitorTrackingState {
     pub(in crate::state) monitor_topology: RwLock<MonitorTopology>,
     pub(in crate::state) fullscreen_monitors: RwLock<Vec<isize>>,
+    pub(in crate::state) focused_fullscreen_monitor: AtomicIsize,
     pub(in crate::state) monitor_window_modes: RwLock<HashMap<isize, MonitorWindowMode>>,
+    pub(in crate::state) occluded_monitors: RwLock<HashSet<isize>>,
     pub(in crate::state) multi_monitor_reconcile_due_ms: AtomicU64,
     pub(in crate::state) raw_mouse_dy_handle: Mutex<Option<Arc<AtomicI32>>>,
     pub(in crate::state) raw_mouse_abs_handle: Mutex<Option<Arc<AtomicBool>>>,
@@ -271,7 +279,9 @@ impl MonitorTrackingState {
         Self {
             monitor_topology: RwLock::new(initial_topology),
             fullscreen_monitors: RwLock::new(Vec::new()),
+            focused_fullscreen_monitor: AtomicIsize::new(0),
             monitor_window_modes: RwLock::new(HashMap::new()),
+            occluded_monitors: RwLock::new(HashSet::new()),
             multi_monitor_reconcile_due_ms: AtomicU64::new(0),
             raw_mouse_dy_handle: Mutex::new(None),
             raw_mouse_abs_handle: Mutex::new(None),
@@ -290,6 +300,7 @@ pub(in crate::state) struct RuntimeShellPrefs {
     pub(in crate::state) launchpad_fullscreen: AtomicBool,
     pub(in crate::state) launchpad_columns: AtomicU8,
     pub(in crate::state) launchpad_rows: AtomicU8,
+    pub(in crate::state) game_mode: AtomicBool,
 }
 
 impl RuntimeShellPrefs {
@@ -305,6 +316,7 @@ impl RuntimeShellPrefs {
             launchpad_fullscreen: AtomicBool::new(cfg.launchpad_fullscreen),
             launchpad_columns: AtomicU8::new(cfg.launchpad_columns as u8),
             launchpad_rows: AtomicU8::new(cfg.launchpad_rows as u8),
+            game_mode: AtomicBool::new(cfg.game_mode),
         }
     }
 }

@@ -18,6 +18,9 @@ fn main() {
             "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
             manifest.display()
         );
+        // Reserve 8 MiB on the main thread stack (MSVC default 1 MiB risks overflow in deep
+        // DComp/Winit/Rune startup frames on Windows 11).
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
 
     build_and_stage_tray_tap_dll(&manifest_dir, &out_dir, &target_os);

@@ -38,6 +38,7 @@ pub use edge_summon::{
 pub use fullscreen::{
     FULLSCREEN_SLIDE_SETTLE_MS, FullscreenOverlayPeek, FullscreenOverlayPeekDecision,
     FullscreenOverlayPeekInput, FullscreenTransitionEvent, FullscreenTransitionMachine,
+    GameModeLockState,
 };
 pub use home_indicator::{
     HomeIndicatorMonitorGeometry, HomeIndicatorMoveInput, HomeIndicatorWakeDecision,

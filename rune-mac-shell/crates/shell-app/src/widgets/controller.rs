@@ -93,6 +93,8 @@ pub struct DesktopWidgetsController {
         HashMap<isize, super::monitor_surfaces::SecondaryWidgetSurfaceEntry>,
     pub(crate) last_active_worker_instances: std::collections::HashSet<u64>,
     pub(crate) last_nc_open_for_worker: bool,
+    pub(crate) occluded_monitors: std::collections::HashSet<isize>,
+    pub(crate) screenshot_yield_active: bool,
     pub(crate) stack_manual_hold_until: HashMap<u64, std::time::Instant>,
     pub(crate) stack_last_auto_rotate_at: HashMap<u64, std::time::Instant>,
     pub(crate) next_id: u64,
@@ -155,6 +157,8 @@ impl DesktopWidgetsController {
             secondary_surfaces: HashMap::new(),
             last_active_worker_instances: std::collections::HashSet::new(),
             last_nc_open_for_worker: false,
+            occluded_monitors: std::collections::HashSet::new(),
+            screenshot_yield_active: false,
             stack_manual_hold_until: HashMap::new(),
             stack_last_auto_rotate_at: HashMap::new(),
             next_id: 500,
@@ -459,7 +463,8 @@ impl DesktopWidgetsController {
                 return;
             };
             ctrl.sync_active_worker_instances(nc_open);
-            let active_any = (ctrl.layout.show_desktop_widgets && ctrl.has_any_active_visible_cards())
+            let active_any = (ctrl.layout.show_desktop_widgets
+                && ctrl.has_any_unoccluded_visible_cards())
                 || nc_open;
             if !active_any {
                 ctrl.sync_appearance_flags_when_idle(runtime);
@@ -672,66 +677,6 @@ impl DesktopWidgetsController {
         }
         if changed_issues {
             self.sync_all_monitor_surfaces(false);
-        }
-    }
-
-    /// UI-thread `on_frame_drawn` handler: never blocks on controller lock and never calls `SetWindowPos`.
-    pub fn handle_desktop_widgets_frame_drawn(
-        rt: &rune::Runtime<DesktopWidgetsState>,
-        controller: &Arc<Mutex<Self>>,
-        surface_slot: &Arc<Mutex<Option<DesktopWidgetsSurfaceController>>>,
-        wake: &DesktopWidgetsSurfaceWakeHandle,
-    ) {
-        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::BoundsSync);
-        let (ctrl_bd_disabled, ctrl_bd_style) = controller
-            .try_lock()
-            .map(|mut ctrl| {
-                if rt.state.dev_mode {
-                    ctrl.audit_dev_mode_frame(rt);
-                }
-                (ctrl.backdrop_disabled, ctrl.backdrop_style)
-            })
-            .unwrap_or((false, None));
-        let show_cards = !rt.state.cards.is_empty();
-        let has_preview = rt.state.external_drag_preview.is_some();
-        let hit_rects = if show_cards {
-            rt.state.compute_hit_rects_dip()
-        } else {
-            Vec::new()
-        };
-        let editable_rects: Vec<[f32; 4]> = if show_cards {
-            rt.elements()
-                .iter()
-                .filter_map(|el| {
-                    let is_pad = el.key.as_deref().is_some_and(|k| k.ends_with("-notepad-box"));
-                    (is_pad && el.rect[2] > 4.0 && el.rect[3] > 4.0).then_some(el.rect)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let backdrop_specs = if show_cards || has_preview {
-            rt.state.compute_backdrop_regions()
-        } else {
-            Vec::new()
-        };
-        let dpi_scale = wake.cached_dpi_scale();
-        if let Ok(mut guard) = surface_slot.try_lock()
-            && let Some(surf) = guard.as_mut()
-        {
-            if let Some(style) = ctrl_bd_style {
-                surf.set_backdrop_style(style);
-            }
-            if let Ok(needs_sync) = surf.sync_frame_drawn_ui(
-                &hit_rects,
-                &editable_rects,
-                &backdrop_specs,
-                dpi_scale,
-                rt.state.reduce_transparency || ctrl_bd_disabled,
-            ) && needs_sync
-            {
-                let _ = wake.post_sync();
-            }
         }
     }
 

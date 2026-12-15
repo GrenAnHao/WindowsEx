@@ -1126,3 +1126,34 @@ fn tray_guard_rehide_paths_never_call_synchronous_workarea_reconcile() {
         "tray re-hide paths must never synchronously invoke reconcile_active_workareas_if_drifted"
     );
 }
+
+#[test]
+fn instance_startup_lock_serializes_concurrent_acquirers() {
+    let lock_name = format!("Local\\RuneMacShellStartupTest_{}", std::process::id());
+    let first = crate::explorer_guard::InstanceStartupLock::acquire_named_with_timeout(
+        &lock_name,
+        std::time::Duration::from_millis(500),
+    )
+    .expect("first startup lock acquisition should succeed");
+
+    let lock_name_thread = lock_name.clone();
+    let handle = std::thread::spawn(move || {
+        let blocked = crate::explorer_guard::InstanceStartupLock::acquire_named_with_timeout(
+            &lock_name_thread,
+            std::time::Duration::from_millis(40),
+        );
+        assert!(blocked.is_none(), "second acquirer must block while first holds lock");
+        crate::explorer_guard::InstanceStartupLock::acquire_named_with_timeout(
+            &lock_name_thread,
+            std::time::Duration::from_millis(1_500),
+        )
+        .is_some()
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    drop(first);
+    assert!(
+        handle.join().expect("startup lock test thread"),
+        "second acquirer should acquire lock once first releases"
+    );
+}

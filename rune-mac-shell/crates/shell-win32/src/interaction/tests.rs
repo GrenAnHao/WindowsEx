@@ -641,3 +641,25 @@ fn fullscreen_transition_machine_survives_ten_toggle_cycles_with_peek_and_rapid_
         assert!(!fsm.is_os_hidden());
     }
 }
+
+#[test]
+fn game_mode_lock_state_isolates_enabled_and_focused_monitor() {
+    let off = GameModeLockState::new(false, Some(0x100));
+    assert!(!off.is_active());
+    assert!(!off.locks_monitor(0x100));
+    assert!(!off.locks_monitor(0));
+    assert_eq!(off.blocked_monitor(), None);
+
+    let on_no_focus = GameModeLockState::new(true, None);
+    assert!(!on_no_focus.is_active());
+    assert!(!on_no_focus.locks_monitor(0x100));
+    assert!(!on_no_focus.locks_monitor(0));
+    assert_eq!(on_no_focus.blocked_monitor(), None);
+
+    let on_mon1 = GameModeLockState::new(true, Some(0x100));
+    assert!(on_mon1.is_active());
+    assert!(on_mon1.locks_monitor(0x100));
+    assert!(on_mon1.locks_monitor(0));
+    assert!(!on_mon1.locks_monitor(0x200));
+    assert_eq!(on_mon1.blocked_monitor(), Some(0x100));
+}

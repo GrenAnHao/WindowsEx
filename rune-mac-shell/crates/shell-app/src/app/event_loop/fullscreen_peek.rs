@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use shell_compositor::ensure_menubar_overlay_topmost_interactive;
 use shell_win32::{
     FullscreenOverlayPeek, FullscreenOverlayPeekInput, FullscreenTransitionEvent,
-    FullscreenTransitionMachine, MonitorWindowMode, is_cursor_at_top_wake_edge,
+    FullscreenTransitionMachine, GameModeLockState, MonitorWindowMode, is_cursor_at_top_wake_edge,
 };
 
 use crate::layout::ShellWindowLayout;
@@ -61,6 +61,7 @@ impl PrimaryMenubarFsState {
 pub(super) struct PrimaryMenubarFsCtx<'a> {
     pub(super) now_ms: u64,
     pub(super) cached_primary_fs: bool,
+    pub(super) game_mode_lock: GameModeLockState,
     pub(super) mb_fs_exit_delay_ms: u64,
     pub(super) wake_dwell_ms: u64,
     pub(super) cursor_opt: Option<(i32, i32)>,
@@ -83,7 +84,11 @@ pub(super) fn tick_primary_menubar_fullscreen(
         handle_primary_menubar_fs_event(state, event, &ctx);
     }
     if ctx.cached_primary_fs && !state.machine.is_transitioning() {
-        tick_primary_menubar_fs_peek(state, &ctx);
+        if ctx.game_mode_lock.locks_monitor(ctx.runtime.primary_monitor_id()) {
+            dismiss_primary_menubar_fs_peek_if_open(state, &ctx);
+        } else {
+            tick_primary_menubar_fs_peek(state, &ctx);
+        }
         if !state.peeking {
             let mb_hwnd = ctx.runtime.menubar_hwnd();
             if is_hwnd_visible(mb_hwnd)
@@ -172,6 +177,36 @@ fn handle_primary_menubar_fs_event(
     }
 }
 
+fn dismiss_primary_menubar_fs_peek_if_open(
+    state: &mut PrimaryMenubarFsState,
+    ctx: &PrimaryMenubarFsCtx<'_>,
+) {
+    state.peek.reset();
+    if !state.peeking {
+        return;
+    }
+    state.peeking = false;
+    state.machine.set_os_hidden(true);
+    state.last_hide_self_heal_ms = None;
+    let pop_fs = Arc::clone(ctx.popovers);
+    let rt_fs = Arc::clone(ctx.runtime);
+    ctx.runtime.popover_handle.update(move |pop_state, _| {
+        if !rt_fs.is_dock_popover_open()
+            && let Ok(mut pop) = pop_fs.lock()
+        {
+            pop.close_with_state(pop_state, &rt_fs);
+        }
+    });
+    let mc_ui = Arc::clone(ctx.menubar_compositor);
+    ctx.runtime.menubar_handle.update(move |mb_state, _| {
+        mb_state.set_fullscreen_hidden(true);
+        if let Ok(mut comp) = mc_ui.lock() {
+            comp.finish_fullscreen_hide();
+        }
+    });
+    ctx.runtime.wake_menubar_surface();
+}
+
 fn tick_primary_menubar_fs_peek(state: &mut PrimaryMenubarFsState, ctx: &PrimaryMenubarFsCtx<'_>) {
     let monitor = ctx.layout.monitor_bounds_px();
     let primary_scale = (ctx.layout.scale as f32).max(0.5);
@@ -238,6 +273,7 @@ pub(super) struct SecondaryMenubarsFsCtx<'a> {
     pub(super) modes_refreshed: bool,
     pub(super) cached_primary_mode: MonitorWindowMode,
     pub(super) cached_monitor_modes: &'a BTreeMap<isize, MonitorWindowMode>,
+    pub(super) game_mode_lock: GameModeLockState,
     pub(super) mb_fs_exit_delay_ms: u64,
     pub(super) wake_dwell_ms: u64,
     pub(super) cursor_opt: Option<(i32, i32)>,
@@ -296,7 +332,9 @@ pub(super) fn tick_secondary_menubars_fullscreen(ctx: SecondaryMenubarsFsCtx<'_>
                 .map(|m| m.is_transitioning())
                 .unwrap_or(false);
             if sec_fs && !transitioning {
-                if tick_secondary_menubar_fs_peek(sec_rt, sec_comp, &ctx) {
+                if ctx.game_mode_lock.locks_monitor(sec_rt.hmonitor) {
+                    dismiss_secondary_menubar_fs_peek_if_open(sec_rt, sec_comp);
+                } else if tick_secondary_menubar_fs_peek(sec_rt, sec_comp, &ctx) {
                     any_active_motion = true;
                 }
                 if !sec_rt.fullscreen_peeking.load(Ordering::Acquire) {
@@ -416,6 +454,30 @@ fn handle_secondary_menubar_fs_event(
             wake_secondary_menubar(sec_rt, sec_comp);
         }
     }
+}
+
+fn dismiss_secondary_menubar_fs_peek_if_open(
+    sec_rt: &Arc<SecondaryMenuBarRuntime>,
+    sec_comp: &Arc<Mutex<MenuBarCompositorState>>,
+) {
+    if let Ok(mut pk) = sec_rt.fs_peek.lock() {
+        pk.reset();
+    }
+    if !sec_rt.fullscreen_peeking.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    if let Ok(mut fsm) = sec_rt.fs_machine.lock() {
+        fsm.set_os_hidden(true);
+    }
+    sec_rt.last_hide_self_heal_ms.store(0, Ordering::Release);
+    let comp_ui = Arc::clone(sec_comp);
+    sec_rt.app_handle.update(move |state, _| {
+        state.set_fullscreen_hidden(true);
+        if let Ok(mut c) = comp_ui.lock() {
+            c.finish_fullscreen_hide();
+        }
+    });
+    wake_secondary_menubar(sec_rt, sec_comp);
 }
 
 fn tick_secondary_menubar_fs_peek(

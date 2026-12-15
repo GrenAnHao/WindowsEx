@@ -205,6 +205,9 @@ fn centralized_bcp47_negotiation_and_formatters() {
         assert!(!s.menu_shell_settings.is_empty());
         assert!(!s.cc_open_settings.is_empty());
         assert!(!s.settings_window_title.is_empty());
+        assert!(!s.menu_game_mode.is_empty());
+        assert!(!s.settings_game_mode.is_empty());
+        assert!(!s.settings_game_mode_hint.is_empty());
         let apple = build_apple_menu_items_with_search_hotkey(loc, false, "Alt+Space");
         assert!(
             !apple
@@ -220,6 +223,7 @@ fn centralized_bcp47_negotiation_and_formatters() {
                 menubar_frosted: true,
                 stage_manager_enabled: false,
                 desktop_icons_visible: true,
+                game_mode: true,
                 ..Default::default()
             },
         );
@@ -228,6 +232,13 @@ fn centralized_bcp47_negotiation_and_formatters() {
                 .iter()
                 .any(|it| it.effective_id(false) == Some("settings_menu:dock_autohide"))
         );
+        assert!(quick.iter().any(|it| {
+            matches!(
+                it,
+                crate::popover::PopoverMenuItem::Action { id, checked: true, .. }
+                    if id == "settings_menu:game_mode"
+            )
+        }));
         assert!(
             quick
                 .iter()

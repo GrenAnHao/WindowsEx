@@ -3,8 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -21,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SPI_SETWORKAREA,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW, WS_CAPTION,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW,
 };
 
 use crate::explorer_guard::{
@@ -44,8 +43,8 @@ use super::startup_align::{
 };
 use super::subclass::{
     AbnReentrancyGuard, PerMonitorAppBarEntry, WM_MENUBAR_APPBAR_CALLBACK,
-    active_workarea_policy, is_appbar_monitor_fullscreen, is_workarea_setup_aborted,
-    menubar_appbar_registry, set_active_workarea_policy, unregister_menubar_appbar_hwnd,
+    is_appbar_monitor_fullscreen, is_workarea_setup_aborted, menubar_appbar_registry,
+    set_active_workarea_policy, unregister_menubar_appbar_hwnd,
 };
 
 const INTERIOR_SEAM_FALLBACK_DELAY_MS: u64 = 120;
@@ -726,159 +725,4 @@ pub fn setup_monitor_workareas_once(
         policy,
         stop_flag,
     )
-}
-
-const WORKAREA_DRIFT_COOLDOWN_MS: u64 = 500;
-static WORKAREA_DRIFT_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
-static LAST_WORKAREA_DRIFT_RECONCILE_MS: AtomicU64 = AtomicU64::new(0);
-static DEBOUNCED_WORKAREA_DRIFT_PENDING: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-pub(crate) static WORKAREA_DRIFT_RECONCILE_CALLS: AtomicU64 = AtomicU64::new(0);
-
-fn drift_now_ms() -> u64 {
-    let start = WORKAREA_DRIFT_EPOCH.get_or_init(std::time::Instant::now);
-    (start.elapsed().as_millis() as u64).max(1)
-}
-
-#[inline]
-pub(super) fn should_skip_drift_reconcile_for_fullscreen(
-    appbar_fs: bool,
-    live_mode_fs: bool,
-    fg_entering_or_active_fs: bool,
-) -> bool {
-    appbar_fs || live_mode_fs || fg_entering_or_active_fs
-}
-
-fn foreground_window_entering_fullscreen_on_monitor(target_hmon: isize, mon_rect: RECT) -> bool {
-    let fg = unsafe { GetForegroundWindow() };
-    if fg.0.is_null()
-        || !unsafe { IsWindow(Some(fg)) }.as_bool()
-        || !unsafe { IsWindowVisible(fg) }.as_bool()
-        || unsafe { IsIconic(fg) }.as_bool()
-    {
-        return false;
-    }
-    let fg_hmon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
-    if fg_hmon.is_invalid() || (fg_hmon.0 as isize) != target_hmon {
-        return false;
-    }
-    let mut raw_rc = RECT::default();
-    if unsafe { GetWindowRect(fg, &mut raw_rc) }.is_err() {
-        return false;
-    }
-    let frame_rc = read_window_extended_bounds_px(fg).map_or(raw_rc, |(_, ext_rc)| ext_rc);
-    if frame_rc.top > mon_rect.top.saturating_add(1) {
-        return false;
-    }
-    let style = unsafe { GetWindowLongPtrW(fg, GWL_STYLE) } as u32;
-    let is_standard_overhanging_zoomed = (style & WS_CAPTION.0) == WS_CAPTION.0
-        && raw_rc.top <= mon_rect.top.saturating_sub(4);
-    (style & WS_CAPTION.0) == 0 || !is_standard_overhanging_zoomed
-}
-
-/// Coalesced, debounced background check repairing `rcWork` drift (`500 ms` settle window).
-///
-/// Safe to invoke when native tray borrows release or on `WM_SETTINGCHANGE(SPI_SETWORKAREA)`
-/// without running synchronously inside WinEvent hooks or fighting `F11` fullscreen transitions.
-pub fn schedule_debounced_workarea_drift_check() {
-    if !are_shell_taskbars_hidden() {
-        return;
-    }
-    if DEBOUNCED_WORKAREA_DRIFT_PENDING
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
-    if thread::Builder::new()
-        .name("shell-win32-workarea-drift".into())
-        .spawn(|| {
-            struct ResetPending;
-            impl Drop for ResetPending {
-                fn drop(&mut self) {
-                    DEBOUNCED_WORKAREA_DRIFT_PENDING.store(false, Ordering::Release);
-                }
-            }
-            let _reset = ResetPending;
-            thread::sleep(Duration::from_millis(WORKAREA_DRIFT_COOLDOWN_MS));
-            reconcile_active_workareas_if_drifted();
-        })
-        .is_err()
-    {
-        DEBOUNCED_WORKAREA_DRIFT_PENDING.store(false, Ordering::Release);
-    }
-}
-
-/// Repairs any monitor whose live kernel `rcWork` drifted from the currently active
-/// [`WorkAreaReservationPolicy`] (for instance after Explorer transiently wakes `Shell_TrayWnd`
-/// during a tray UIAutomation borrow and leaves a 48px bottom taskbar reservation behind).
-pub fn reconcile_active_workareas_if_drifted() {
-    #[cfg(test)]
-    WORKAREA_DRIFT_RECONCILE_CALLS.fetch_add(1, Ordering::AcqRel);
-    let Some(_wa_guard) = crate::explorer_guard::WorkAreaReentrancyGuard::try_enter() else {
-        return;
-    };
-    let Some(policy) = active_workarea_policy() else {
-        return;
-    };
-    if !policy.hide_native_taskbars || !are_shell_taskbars_hidden() {
-        return;
-    }
-    let now_ms = drift_now_ms();
-    let prev_ms = LAST_WORKAREA_DRIFT_RECONCILE_MS.load(Ordering::Acquire);
-    if prev_ms != 0 && now_ms.saturating_sub(prev_ms) < WORKAREA_DRIFT_COOLDOWN_MS {
-        return;
-    }
-    LAST_WORKAREA_DRIFT_RECONCILE_MS.store(now_ms, Ordering::Release);
-
-    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
-    let live_modes = crate::window_tracker::query_monitor_window_modes(&[]);
-    let topology = MonitorTopology::enumerate_live();
-    for mon in topology.monitors() {
-        let (l, t, r, b) = mon.metrics.monitor_rect_px();
-        let mon_rect = RECT {
-            left: l,
-            top: t,
-            right: r,
-            bottom: b,
-        };
-        let appbar_fs = is_appbar_monitor_fullscreen(mon.hmonitor);
-        let live_fs = live_modes
-            .get(&mon.hmonitor)
-            .is_some_and(|m| m.is_fullscreen());
-        let fg_fs = foreground_window_entering_fullscreen_on_monitor(mon.hmonitor, mon_rect);
-        if should_skip_drift_reconcile_for_fullscreen(appbar_fs, live_fs, fg_fs) {
-            continue;
-        }
-        let desired = compute_desired_workarea_for_monitor(
-            mon_rect,
-            mon.metrics.dpi,
-            mon.hmonitor,
-            mon.is_primary,
-            &policy,
-        );
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !unsafe { GetMonitorInfoW(HMONITOR(mon.hmonitor as *mut c_void), &mut mi).as_bool() } {
-            continue;
-        }
-        if mi.rcWork != desired {
-            let mut work_rect = desired;
-            if unsafe {
-                SystemParametersInfoW(
-                    SPI_SETWORKAREA,
-                    0,
-                    Some(&mut work_rect as *mut RECT as *mut c_void),
-                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-                )
-            }
-            .is_ok()
-            {
-                mark_workarea_modified();
-                let _ = refresh_maximized_windows_on_monitor(mon.hmonitor, desired);
-            }
-        }
-    }
 }

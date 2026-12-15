@@ -129,6 +129,7 @@ impl WidgetRuntimeHandle {
 
         let join_handle = thread::Builder::new()
             .name("widget-worker".to_string())
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 run_worker_loop(rx, net_w, kv_store, dev_mode, on_update);
             })

@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use shell_ui::MotionConfig;
 use shell_win32::{
     DockMigrationAction, DockMigrationConfig, DockMigrationController, DockMigrationInput,
-    FullscreenOverlayPeekInput, FullscreenTransitionMachine, MonitorTopology, MonitorWindowMode,
+    FullscreenOverlayPeekInput, FullscreenTransitionMachine, GameModeLockState, MonitorTopology,
+    MonitorWindowMode,
 };
 
 use crate::apps_launcher::AppsLauncherController;
@@ -30,6 +31,7 @@ pub(super) struct DockMigrationTickCtx<'a> {
     pub(super) window_movesize_active: bool,
     pub(super) user_auto_hide: bool,
     pub(super) reduce_motion: bool,
+    pub(super) game_mode_lock: GameModeLockState,
     pub(super) motion_cfg: &'a MotionConfig,
     pub(super) topology: &'a MonitorTopology,
     pub(super) runtime: &'a Arc<ShellRuntime>,
@@ -50,7 +52,12 @@ pub(super) fn tick_dock_migration_and_wake(mut ctx: DockMigrationTickCtx<'_>) {
         *ctx.migration_ctrl = DockMigrationController::new(rt_active_dock);
     }
 
-    let mig_cfg = build_dock_migration_config(ctx.runtime, ctx.motion_cfg, ctx.reduce_motion);
+    let mig_cfg = build_dock_migration_config(
+        ctx.runtime,
+        ctx.motion_cfg,
+        ctx.reduce_motion,
+        ctx.game_mode_lock,
+    );
     let mig_input = DockMigrationInput {
         now_ms: ctx.now_ms,
         cursor_px: ctx.cursor_opt,
@@ -75,6 +82,7 @@ fn build_dock_migration_config(
     runtime: &ShellRuntime,
     motion_cfg: &MotionConfig,
     reduce_motion: bool,
+    game_mode_lock: GameModeLockState,
 ) -> DockMigrationConfig {
     DockMigrationConfig {
         edge: runtime.dock_position(),
@@ -93,6 +101,7 @@ fn build_dock_migration_config(
         present_ms: u64::from(motion_cfg.tunables.dock_monitor_present_ms),
         reduce_motion,
         reduce_motion_fade_ms: 75,
+        blocked_fullscreen_monitor: game_mode_lock.blocked_monitor(),
     }
 }
 
@@ -192,6 +201,9 @@ fn handle_dock_migration_action(
 }
 
 fn handle_home_indicator_dock_wake(monitor_id: isize, ctx: &mut DockMigrationTickCtx<'_>) {
+    if ctx.game_mode_lock.locks_monitor(monitor_id) {
+        return;
+    }
     let current_dock_hmon = ctx.runtime.active_dock_monitor();
     ctx.dock_state.same_mon_edge_gate.reset();
     if monitor_id == current_dock_hmon {

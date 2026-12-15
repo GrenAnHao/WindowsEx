@@ -17,7 +17,7 @@ pub use guard::{
 };
 pub use hotkeys::{
     ESCAPE_HOTKEY_ID, ESCAPE_HOTKEY_VK, EscapeHotkeyListener, GlobalHotkeyListener, HotkeySpec,
-    InstanceReplaceListener, SPOTLIGHT_DEFAULT_VK, SPOTLIGHT_HOTKEY_ID,
+    InstanceReplaceListener, InstanceStartupLock, SPOTLIGHT_DEFAULT_VK, SPOTLIGHT_HOTKEY_ID,
     is_previous_shell_instance_active, parse_hotkey_spec, register_escape_hotkey,
     signal_previous_shell_instance, unregister_escape_hotkey,
 };

@@ -140,6 +140,7 @@ impl ShellRuntime {
             .read()
             .map(|w| w.show_desktop_widgets)
             .unwrap_or(true);
+        let game_mode = self.game_mode_enabled();
 
         self.update_settings_window(move |st| {
             st.dark = dark;
@@ -169,6 +170,7 @@ impl ShellRuntime {
             st.stage_manager_enabled = stage_manager_enabled;
             st.desktop_icons_visible = desktop_icons_visible;
             st.desktop_widgets_visible = desktop_widgets_visible;
+            st.game_mode = game_mode;
         });
     }
 }

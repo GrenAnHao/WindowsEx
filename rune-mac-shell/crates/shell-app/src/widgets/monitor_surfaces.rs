@@ -221,6 +221,12 @@ impl DesktopWidgetsController {
             .collect()
     }
 
+    /// Returns whether `monitor_id` is currently occluded by a fullscreen/maximized window or screenshot yield.
+    #[inline]
+    pub(crate) fn is_monitor_occluded(&self, monitor_id: isize) -> bool {
+        self.screenshot_yield_active || self.occluded_monitors.contains(&monitor_id)
+    }
+
     /// Returns `true` when at least one card is mounted on any currently connected display.
     pub fn has_any_active_visible_cards(&self) -> bool {
         let displays = self.active_displays();
@@ -232,6 +238,81 @@ impl DesktopWidgetsController {
             )
             .is_some()
         })
+    }
+
+    /// Returns `true` when at least one card sits on a connected AND unoccluded display.
+    pub fn has_any_unoccluded_visible_cards(&self) -> bool {
+        if self.screenshot_yield_active {
+            return false;
+        }
+        let displays = self.active_displays();
+        self.layout.cards.iter().any(|pcard| {
+            resolve_monitor_id_for_card_key(
+                pcard.monitor_key.as_deref(),
+                &displays,
+                self.primary_monitor_id,
+            )
+            .is_some_and(|mon_id| !self.is_monitor_occluded(mon_id))
+        })
+    }
+
+    /// Applies updated per-monitor occlusion, screenshot yield, and desktop focus flags, waking only
+    /// monitors that unocclude or change focus while keeping occluded monitors sleeping at 0 Hz.
+    pub(crate) fn apply_ecology_visibility_state(
+        &mut self,
+        occluded_monitors: HashSet<isize>,
+        screenshot_yield: bool,
+        desktop_focused: bool,
+    ) {
+        let prev_yield = self.screenshot_yield_active;
+        let prev_occluded = std::mem::replace(&mut self.occluded_monitors, occluded_monitors);
+        let prev_focused = self.desktop_focused;
+        self.screenshot_yield_active = screenshot_yield;
+        self.desktop_focused = desktop_focused;
+        let focus_changed = prev_focused != desktop_focused;
+        let ecology_changed = prev_yield != screenshot_yield || prev_occluded != self.occluded_monitors;
+        if !focus_changed && !ecology_changed {
+            return;
+        }
+
+        let policy = self.layout.appearance_policy;
+        let primary_was_occ = prev_yield || prev_occluded.contains(&self.primary_monitor_id);
+        let primary_now_occ = self.is_monitor_occluded(self.primary_monitor_id);
+        if (primary_was_occ != primary_now_occ || focus_changed)
+            && let Some(handle) = &self.app_handle
+        {
+            handle.update_if(move |st, tx| {
+                let occ_changed = st.set_surface_occluded(primary_now_occ);
+                let focus_dirty = st.desktop_focused != desktop_focused || st.appearance_policy != policy;
+                st.desktop_focused = desktop_focused;
+                st.appearance_policy = policy;
+                if !primary_now_occ && (occ_changed || focus_dirty) {
+                    tx.wake_after(Duration::ZERO);
+                    return true;
+                }
+                false
+            });
+        }
+
+        for (&sec_id, sec) in &self.secondary_surfaces {
+            let sec_was_occ = prev_yield || prev_occluded.contains(&sec_id);
+            let sec_now_occ = self.is_monitor_occluded(sec_id);
+            if sec_was_occ != sec_now_occ || focus_changed {
+                sec.app_handle.update_if(move |st, tx| {
+                    let occ_changed = st.set_surface_occluded(sec_now_occ);
+                    let focus_dirty = st.desktop_focused != desktop_focused || st.appearance_policy != policy;
+                    st.desktop_focused = desktop_focused;
+                    st.appearance_policy = policy;
+                    if !sec_now_occ && (occ_changed || focus_dirty) {
+                        tx.wake_after(Duration::ZERO);
+                        return true;
+                    }
+                    false
+                });
+            }
+        }
+
+        self.sync_active_worker_instances(self.last_nc_open_for_worker);
     }
 
     /// Updates the known primary `HMONITOR` handle when display topology refreshes.
@@ -473,12 +554,14 @@ impl DesktopWidgetsController {
             Vec::new()
         };
         let primary_work_area = self.work_area_dip;
+        let primary_occluded = self.is_monitor_occluded(self.primary_monitor_id);
         if let Some(handle) = &self.app_handle {
             handle.update(move |st, tx| {
                 st.reduce_motion = r_motion;
                 st.local_utc_offset_secs = utc_off;
                 st.clock_live_enabled = true;
                 st.locale = locale;
+                st.set_surface_occluded(primary_occluded);
                 st.sync_cards_preserving_motion(primary_cards);
                 st.appearance_policy = policy;
                 st.dark = dark;
@@ -488,7 +571,9 @@ impl DesktopWidgetsController {
                 st.wireframe_on = wire;
                 st.work_area = primary_work_area;
                 st.aod_mode = aod;
-                tx.wake_after(Duration::ZERO);
+                if !primary_occluded {
+                    tx.wake_after(Duration::ZERO);
+                }
             });
         }
 
@@ -499,6 +584,7 @@ impl DesktopWidgetsController {
             } else {
                 Vec::new()
             };
+            let sec_occluded = self.is_monitor_occluded(sec_id);
             if let Some(sec) = self.secondary_surfaces.get(&sec_id) {
                 let sec_work_area = sec.work_area_dip;
                 sec.app_handle.update(move |st, tx| {
@@ -506,6 +592,7 @@ impl DesktopWidgetsController {
                     st.local_utc_offset_secs = utc_off;
                     st.clock_live_enabled = true;
                     st.locale = locale;
+                    st.set_surface_occluded(sec_occluded);
                     st.sync_cards_preserving_motion(sec_cards);
                     st.appearance_policy = policy;
                     st.dark = dark;
@@ -515,7 +602,9 @@ impl DesktopWidgetsController {
                     st.wireframe_on = wire;
                     st.work_area = sec_work_area;
                     st.aod_mode = aod;
-                    tx.wake_after(Duration::ZERO);
+                    if !sec_occluded {
+                        tx.wake_after(Duration::ZERO);
+                    }
                 });
             }
         }
@@ -550,12 +639,14 @@ impl DesktopWidgetsController {
             };
             let primary_hits = compute_hit_rects_for_cards(&primary_cards);
             let primary_work_area = self.work_area_dip;
+            let primary_occluded = self.is_monitor_occluded(self.primary_monitor_id);
             if let Some(handle) = &self.app_handle {
                 handle.update(move |st, tx| {
                     st.reduce_motion = r_motion;
                     st.local_utc_offset_secs = utc_off;
                     st.clock_live_enabled = true;
                     st.locale = locale;
+                    st.set_surface_occluded(primary_occluded);
                     st.sync_cards_preserving_motion(primary_cards);
                     st.appearance_policy = policy;
                     st.dark = dark;
@@ -565,7 +656,9 @@ impl DesktopWidgetsController {
                     st.wireframe_on = wire;
                     st.work_area = primary_work_area;
                     st.aod_mode = aod;
-                    tx.wake_after(Duration::ZERO);
+                    if !primary_occluded {
+                        tx.wake_after(Duration::ZERO);
+                    }
                 });
             }
             let primary_has_preview =
@@ -587,6 +680,7 @@ impl DesktopWidgetsController {
         };
         let sec_hits = compute_hit_rects_for_cards(&sec_cards);
         let sec_has_preview = self.active_preview_monitor_id == Some(monitor_id);
+        let sec_occluded = self.is_monitor_occluded(monitor_id);
         if let Some(sec) = self.secondary_surfaces.get(&monitor_id) {
             let sec_work_area = sec.work_area_dip;
             let sec_target = WidgetMonitorTarget {
@@ -602,6 +696,7 @@ impl DesktopWidgetsController {
                 st.local_utc_offset_secs = utc_off;
                 st.clock_live_enabled = true;
                 st.locale = locale;
+                st.set_surface_occluded(sec_occluded);
                 st.sync_cards_preserving_motion(sec_cards);
                 st.appearance_policy = policy;
                 st.dark = dark;
@@ -611,7 +706,9 @@ impl DesktopWidgetsController {
                 st.wireframe_on = wire;
                 st.work_area = sec_work_area;
                 st.aod_mode = aod;
-                tx.wake_after(Duration::ZERO);
+                if !sec_occluded {
+                    tx.wake_after(Duration::ZERO);
+                }
             });
             sec.surface_wake.publish_target(DesktopWidgetsSurfaceTarget {
                 visible: (show && !sec_hits.is_empty()) || sec_has_preview,
@@ -634,13 +731,14 @@ impl DesktopWidgetsController {
         if self.layout.show_desktop_widgets {
             let displays = self.active_displays();
             for pcard in &self.layout.cards {
-                if resolve_monitor_id_for_card_key(
+                let Some(mon_id) = resolve_monitor_id_for_card_key(
                     pcard.monitor_key.as_deref(),
                     &displays,
                     self.primary_monitor_id,
-                )
-                .is_none()
-                {
+                ) else {
+                    continue;
+                };
+                if self.is_monitor_occluded(mon_id) {
                     continue;
                 }
                 if pcard.entries.is_empty() {

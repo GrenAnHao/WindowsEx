@@ -1067,3 +1067,83 @@ fn should_skip_drift_reconcile_for_fullscreen_covers_all_truth_table_cases() {
         );
     }
 }
+
+#[test]
+fn primary_abm_registration_remains_enabled_with_hidden_native_taskbars() {
+    assert!(should_register_abm_appbar_for_monitor(true, true));
+    assert!(should_register_abm_appbar_for_monitor(true, false));
+    assert!(!should_register_abm_appbar_for_monitor(false, true));
+    assert!(!should_register_abm_appbar_for_monitor(false, false));
+}
+
+#[test]
+fn drift_policy_and_maximized_edge_fullscreen_distinction() {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME};
+
+    let mon_rc = (0, 0, 2048, 1152);
+    let mon_rect = RECT {
+        left: mon_rc.0,
+        top: mon_rc.1,
+        right: mon_rc.2,
+        bottom: mon_rc.3,
+    };
+
+    // Visible native taskbar preserves bottom OS claim while enforcing top MenuBar reserve.
+    let unhidden_pol = WorkAreaReservationPolicy {
+        reserve_top_menubar: true,
+        menubar_height_dip: 28,
+        reserve_bottom_dock: false,
+        dock_monitor_hmon: 0,
+        dock_reserve_px: 0,
+        hide_native_taskbars: false,
+    };
+    assert!(should_enforce_policy_workarea(&unhidden_pol));
+    let unhidden_expected = compute_expected_drift_workarea(mon_rect, 144, 1, true, 1104, &unhidden_pol);
+    assert_eq!(unhidden_expected.top, 42);
+    assert_eq!(unhidden_expected.bottom, 1104);
+
+    // Maximized Edge (`WS_CAPTION | WS_THICKFRAME`, `IsZoomed`) under drifted `rcWork` must NOT
+    // be misclassified as TrueFullscreen regardless of bottom claim (`1114`) or full screen (`1152`).
+    let edge_style = WS_CAPTION.0 | WS_THICKFRAME.0;
+    assert!(!crate::window_tracker::is_true_fullscreen_window_on_monitor(
+        false,
+        (0, 0, 2048, 1114),
+        Some((0, 0, 2048, 1114)),
+        mon_rc,
+        0,
+        42,
+        true,
+        edge_style,
+    ));
+    assert!(!crate::window_tracker::is_true_fullscreen_window_on_monitor(
+        false,
+        mon_rc,
+        Some(mon_rc),
+        mon_rc,
+        0,
+        42,
+        true,
+        edge_style,
+    ));
+    // Borderless `F11` (`style = 0`) OR post-reservation fullscreen (`work_top = 42`) IS fullscreen.
+    assert!(crate::window_tracker::is_true_fullscreen_window_on_monitor(
+        false,
+        mon_rc,
+        Some(mon_rc),
+        mon_rc,
+        0,
+        42,
+        true,
+        0,
+    ));
+    assert!(crate::window_tracker::is_true_fullscreen_window_on_monitor(
+        false,
+        mon_rc,
+        Some(mon_rc),
+        mon_rc,
+        42,
+        42,
+        true,
+        edge_style,
+    ));
+}

@@ -109,6 +109,10 @@ fn main() {
         return;
     };
 
+    // Safety Guard #1: install panic, Ctrl+C, and unhandled Win32 SEH crash handlers before any
+    // GPU initialization, single-instance handoff, settings load, or Explorer mutation runs.
+    ExplorerGuard::install_panic_and_ctrlc_hooks();
+
     // Lock the main UI thread into OLE STA before GPU/DX12 drivers or WinRT Composition can
     // implicitly initialize COM as MTA (`COINIT_MULTITHREADED`) and break Dock `RegisterDragDrop`.
     let _ole_main_guard = match OleThreadGuard::init() {
@@ -131,22 +135,22 @@ fn main() {
     let is_headless = cli.is_headless();
     let launch_cfg = startup::resolve_launch_config(&cli);
 
-    if !is_headless {
+    let _early_replace_guard = if !is_headless {
         startup::init_live_gpu_logger_and_handoff(
             dpi_v2_ok,
             &cli,
             launch_cfg.benchmark_startup_ms,
-        );
-    }
+        )
+    } else {
+        None
+    };
 
     let (settings_store, initial_locale, initial_dock_auto_hide) =
         startup::load_initial_settings_and_locale(&cli, is_headless);
 
-    // Safety Guard #1: ALWAYS install panic + Ctrl+C/close/logoff/shutdown restoration hooks and
-    // capture the original primary monitor `SPI_GETWORKAREA` BEFORE touching Explorer or AppBars.
-    // Atomic Handoff (Req 2): engage `ExplorerGuard` with `defer_taskbar_hide: true` so the
-    // native Windows taskbar stays visible until Dock Frame 0 finishes `surface.present()`!
-    ExplorerGuard::install_panic_and_ctrlc_hooks();
+    // Capture original primary monitor `SPI_GETWORKAREA` BEFORE touching Explorer or AppBars, and
+    // engage `ExplorerGuard` with `defer_taskbar_hide: true` so the native Windows taskbar stays
+    // visible until Dock Frame 0 finishes `surface.present()`.
     startup::setup_live_wpn_and_workarea_guards(&cli, is_headless, launch_cfg.wpn_takeover_enabled);
 
     let _explorer_guard: Option<Arc<ExplorerGuard>> = if cli.should_engage_explorer_guard() {
@@ -168,6 +172,19 @@ fn main() {
 
     let hosts = ShellHostBundle::new(launch_cfg.hotkey_label.clone(), is_headless);
     let hosts_for_factory = hosts.clone();
+    let replace_binder = _early_replace_guard
+        .as_ref()
+        .map(startup::EarlyReplaceGuard::binder);
+
+    if _early_replace_guard
+        .as_ref()
+        .is_some_and(startup::EarlyReplaceGuard::is_replace_requested)
+    {
+        if !is_headless {
+            emergency_restore_all();
+        }
+        return;
+    }
 
     let run_result = rune::try_run_windows_with_args(
         RunOptions::default(),
@@ -184,6 +201,9 @@ fn main() {
                 hide_native_taskbars_on_frame0,
                 &hosts_for_factory,
             );
+            if let Some(ref binder) = replace_binder {
+                binder.bind_runtime(Arc::clone(&surface.runtime));
+            }
             let tray_hover_session = ui_callbacks::wire_all_ui_callbacks(
                 is_headless,
                 launch_cfg.is_virtual_desktop,
@@ -215,9 +235,12 @@ fn main() {
     if !is_headless {
         emergency_restore_all();
     }
+    drop(_early_replace_guard);
 
     if let Err(err) = run_result {
-        eprintln!("[shell-app] runtime exited with error: {err}");
+        let msg = err.to_string();
+        shell_win32::write_crash_report("runtime_error", &msg);
+        eprintln!("[shell-app] runtime exited with error: {msg}");
         std::process::exit(1);
     }
 }

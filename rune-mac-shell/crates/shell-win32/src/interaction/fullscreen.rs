@@ -276,3 +276,42 @@ impl FullscreenOverlayPeek {
         }
     }
 }
+
+/// Optional Game Mode suppression policy evaluated against the currently focused fullscreen display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GameModeLockState {
+    pub enabled: bool,
+    pub focused_fullscreen_monitor: Option<isize>,
+}
+
+impl GameModeLockState {
+    #[inline]
+    pub const fn new(enabled: bool, focused_fullscreen_monitor: Option<isize>) -> Self {
+        Self {
+            enabled,
+            focused_fullscreen_monitor,
+        }
+    }
+
+    #[inline]
+    pub const fn is_active(self) -> bool {
+        self.enabled && self.focused_fullscreen_monitor.is_some()
+    }
+
+    #[inline]
+    pub const fn locks_monitor(self, monitor_id: isize) -> bool {
+        match (self.enabled, self.focused_fullscreen_monitor) {
+            (true, Some(focused)) => monitor_id == 0 || focused == monitor_id,
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub const fn blocked_monitor(self) -> Option<isize> {
+        if self.enabled {
+            self.focused_fullscreen_monitor
+        } else {
+            None
+        }
+    }
+}

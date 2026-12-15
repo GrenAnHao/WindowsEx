@@ -361,6 +361,9 @@ pub(super) fn handle_menubar_abn_poschanged(hwnd: HWND) {
         )
     };
     if decision != AbnPosChangedDecision::RetryOnce {
+        if decision == AbnPosChangedDecision::CappedMaxOncePerEpoch {
+            super::workarea_drift::schedule_debounced_workarea_drift_check();
+        }
         return;
     }
 

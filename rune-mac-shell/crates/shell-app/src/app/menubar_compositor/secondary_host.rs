@@ -271,6 +271,7 @@ fn build_secondary_window_spec(
             let on_display_change: Arc<dyn Fn(DisplayChangeKind) + Send + Sync> =
                 Arc::new(move |kind: DisplayChangeKind| {
                     if kind == DisplayChangeKind::SettingChangeWorkArea {
+                        shell_win32::schedule_debounced_workarea_drift_check();
                         return;
                     }
                     let Some(rt_ui) = rt_disp.upgrade() else {

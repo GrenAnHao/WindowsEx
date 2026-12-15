@@ -411,4 +411,7 @@ pub static ZH_CN_STRINGS: I18nStrings = I18nStrings {
     settings_reserve_dock_autohide_hint: "程序坞自动隐藏时不会占用底部工作区",
     settings_desktop_icons: "显示桌面图标",
     settings_desktop_widgets: "显示桌面小组件",
+    menu_game_mode: "游戏模式",
+    settings_game_mode: "游戏模式",
+    settings_game_mode_hint: "全屏游戏获得焦点时保持隐藏菜单栏、程序坞和底部横条，并禁用边缘呼出",
 };

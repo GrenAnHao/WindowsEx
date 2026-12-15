@@ -115,8 +115,9 @@ pub fn render(ctx) {
         return ui::tree(bg, refresh, 0.78, ui::col("root", 4.0, pad, "start", rows));
     }
 
+    let reduce_transparency = ctx.get("reduce_transparency") == Some(true);
     let idx = (base_idx_for_theme(cfg_theme) + offset) % 4;
-    let bg = if ctx.reduce_transparency {
+    let bg = if reduce_transparency {
         ui::glass_bg()
     } else if idx == 0 {
         ui::gradient([46, 40, 58], [24, 22, 34], 155.0)
@@ -128,8 +129,8 @@ pub fn render(ctx) {
         ui::gradient([28, 34, 58], [15, 19, 34], 155.0)
     };
 
-    let text_role = if ctx.reduce_transparency { "primary" } else { "on_color" };
-    let sub_role = if ctx.reduce_transparency { "secondary" } else { "on_color" };
+    let text_role = if reduce_transparency { "primary" } else { "on_color" };
+    let sub_role = if reduce_transparency { "secondary" } else { "on_color" };
 
     let default_title = if is_small {
         ::host::i18n::tr("未选择相册", "未選擇相簿", "No Photo Folder")

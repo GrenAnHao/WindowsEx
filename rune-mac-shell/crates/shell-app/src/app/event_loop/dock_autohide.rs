@@ -10,8 +10,8 @@ use shell_win32::interaction::{CoveredSeamRecallConfig, EdgeSummonSeamInput};
 use shell_win32::{
     EdgeSummonConfig, EdgeSummonGate, EdgeSummonInput, EdgeSummonScenario, FullscreenOverlayPeek,
     FullscreenOverlayPeekInput, FullscreenTransitionEvent, FullscreenTransitionMachine,
-    HOME_INDICATOR_DOCK_HIDE_DELAY_MS, HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP, MonitorTopology,
-    MonitorWindowMode, ScreenRectPx, SubOverlayHoldLock,
+    GameModeLockState, HOME_INDICATOR_DOCK_HIDE_DELAY_MS, HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP,
+    MonitorTopology, MonitorWindowMode, ScreenRectPx, SubOverlayHoldLock,
     compute_expanded_dock_keep_open_rect_px_with_margin, is_native_popup_menu_open,
 };
 
@@ -61,6 +61,7 @@ pub(super) struct DockAutohideTickCtx<'a> {
     pub(super) cached_dock_fs: bool,
     pub(super) cached_dock_mode: MonitorWindowMode,
     pub(super) cached_should_dodge: bool,
+    pub(super) game_mode_lock: GameModeLockState,
     pub(super) is_migrating: bool,
     pub(super) motion_cfg: &'a MotionConfig,
     pub(super) topology: &'a MonitorTopology,
@@ -286,12 +287,56 @@ fn handle_dock_fs_transition_event(
     }
 }
 
+fn dismiss_dock_fs_peek_for_game_mode(
+    state: &mut DockAutohideState,
+    ctx: &DockAutohideTickCtx<'_>,
+) {
+    state.same_mon_edge_gate.reset();
+    state.fs_peek.reset();
+    if state.fs_peeking {
+        state.fs_peeking = false;
+        ctx.runtime
+            .dock_currently_hidden
+            .store(true, Ordering::Release);
+        ctx.runtime.dock_peek_active.store(false, Ordering::Release);
+        ctx.runtime.set_dock_hide_progress(1.0);
+        ctx.runtime.set_dock_drag_active(false);
+        ctx.runtime.set_dock_drag_click_suppressed(false);
+        let pop_fs = Arc::clone(ctx.popovers);
+        let rt_fs = Arc::clone(ctx.runtime);
+        ctx.runtime.popover_handle.update(move |pop_state, _| {
+            if rt_fs.is_dock_popover_open()
+                && let Ok(mut pop) = pop_fs.lock()
+            {
+                pop.close_with_state(pop_state, &rt_fs);
+            }
+        });
+        let dc_ui = Arc::clone(ctx.dock_compositor);
+        ctx.runtime.dock_handle.update(move |dock_state, _| {
+            dock_state.cancel_drag();
+            dock_state.snap_auto_hidden(true);
+            let resting = dock_state.current_resting_bounds();
+            if let Ok(mut comp) = dc_ui.lock() {
+                comp.set_fullscreen_hidden(true, true, resting);
+            }
+        });
+    }
+    let dock_hwnd = ctx.runtime.dock_hwnd();
+    if dock_hwnd != 0 && ctx.runtime.should_apply_dock_click_through(true) {
+        let _ = sync_window_click_through_ex_style(dock_hwnd, true);
+    }
+}
+
 fn tick_dock_fullscreen_peek(
     state: &mut DockAutohideState,
     ctx: &DockAutohideTickCtx<'_>,
     probe: &DockEdgeProbe,
 ) -> bool {
     if ctx.cached_dock_fs && !state.fs_machine.is_transitioning() {
+        if ctx.game_mode_lock.locks_monitor(ctx.runtime.active_dock_monitor()) {
+            dismiss_dock_fs_peek_for_game_mode(state, ctx);
+            return false;
+        }
         let at_bottom_4dip = ctx.cursor_opt.is_some_and(|pt| {
             crate::state::is_cursor_at_bottom_wake_edge(
                 pt,

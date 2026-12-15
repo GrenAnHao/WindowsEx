@@ -304,6 +304,8 @@ pub struct DockMigrationConfig {
     pub present_ms: u64,
     pub reduce_motion: bool,
     pub reduce_motion_fade_ms: u64,
+    /// Optional `HMONITOR` currently locked by Game Mode (suppresses cross-monitor Dock summon).
+    pub blocked_fullscreen_monitor: Option<isize>,
 }
 
 impl Default for DockMigrationConfig {
@@ -323,6 +325,7 @@ impl Default for DockMigrationConfig {
             present_ms: 210,
             reduce_motion: false,
             reduce_motion_fade_ms: 75,
+            blocked_fullscreen_monitor: None,
         }
     }
 }
@@ -556,6 +559,11 @@ impl DockMigrationController {
         self.last_cursor = Some((cx, cy, input.now_ms));
 
         if target.hmonitor == self.active_dock_monitor {
+            self.dwell = None;
+            return actions;
+        }
+
+        if cfg.blocked_fullscreen_monitor == Some(target.hmonitor) {
             self.dwell = None;
             return actions;
         }

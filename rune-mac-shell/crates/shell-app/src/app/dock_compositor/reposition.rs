@@ -165,8 +165,8 @@ pub(crate) fn reassert_non_fullscreen_menubars_topmost(runtime: &ShellRuntime) {
 /// `HomeIndicator` overlay via `ensure_shell_overlay_topmost`'s idempotent `needs_topmost_raise`
 /// precheck.
 pub(crate) fn reassert_visible_home_indicators_topmost(runtime: &ShellRuntime) {
-    for (_hmon, hi_hwnd) in runtime.all_home_indicator_hwnds_with_monitors() {
-        if hi_hwnd == 0 {
+    for (hmon, hi_hwnd) in runtime.all_home_indicator_hwnds_with_monitors() {
+        if hi_hwnd == 0 || runtime.is_game_mode_locked_on_monitor(hmon) {
             continue;
         }
         let visible = unsafe {

@@ -173,6 +173,14 @@ fn live_settings_setters_persist_without_reentrant_settings_store_deadlock() {
     rt.set_launchpad_grid(6, 4);
     rt.set_reserve_menubar_workarea(false);
     rt.set_reserve_dock_workarea(false);
+    rt.set_game_mode(true);
+    assert!(rt.game_mode_enabled());
+    rt.set_focused_fullscreen_monitor(Some(0x100));
+    let lock = rt.game_mode_lock_state();
+    assert!(lock.is_active());
+    assert!(lock.locks_monitor(0x100));
+    assert!(!lock.locks_monitor(0x200));
+    assert!(rt.is_game_mode_locked_on_monitor(0x100));
 
     assert!(
         rt.motion_state
@@ -199,8 +207,18 @@ fn live_settings_setters_persist_without_reentrant_settings_store_deadlock() {
     assert_eq!((saved.launchpad_columns, saved.launchpad_rows), (6, 4));
     assert!(!saved.reserve_menubar_workarea);
     assert!(!saved.reserve_dock_workarea);
+    assert!(saved.game_mode);
 
+    let mut reloaded_cfg = saved.clone();
+    reloaded_cfg.game_mode = false;
+    rt.apply_live_dock_settings_from_struct(&reloaded_cfg);
+    assert!(!rt.game_mode_enabled());
+    assert!(!rt.game_mode_lock_state().is_active());
+
+    rt.set_game_mode(true);
+    assert!(rt.game_mode_enabled());
     rt.reset_shell_preferences_to_defaults();
+    assert!(!rt.game_mode_enabled());
     let after_reset = ShellSettingsStore::load_or_default_at(settings_path.clone());
     let reset = after_reset.settings();
     assert_eq!(
@@ -209,6 +227,7 @@ fn live_settings_setters_persist_without_reentrant_settings_store_deadlock() {
     );
     assert!(!reset.menubar_frosted_bar);
     assert!(reset.reserve_menubar_workarea);
+    assert!(!reset.game_mode);
 
     let _ = fs::remove_file(pin_path);
     let _ = fs::remove_file(settings_path);

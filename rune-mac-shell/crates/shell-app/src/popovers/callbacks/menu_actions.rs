@@ -343,6 +343,7 @@ fn dispatch_settings_menu_action(
             runtime.sync_settings_window_state();
         }
         "settings_menu:desktop_icons" => toggle_desktop_icons_async(runtime),
+        "settings_menu:game_mode" => runtime.set_game_mode(!runtime.game_mode_enabled()),
         _ => {
             if let Some(raw_lang) = action_id.strip_prefix("settings_menu:lang:")
                 && let Some(target_locale) = UiLocale::from_code(raw_lang)

@@ -25,7 +25,7 @@ use shell_ui::{
 };
 use shell_win32::interaction::compute_cursor_velocity_dip_per_sec;
 use shell_win32::{
-    DisplayDescriptor, HomeIndicatorMonitorGeometry, HomeIndicatorMoveInput,
+    DisplayDescriptor, GameModeLockState, HomeIndicatorMonitorGeometry, HomeIndicatorMoveInput,
     HomeIndicatorWakeDecision, HomeIndicatorWakeMachine, compute_home_indicator_geometry,
     enumerate_all_monitor_metrics, log_info,
 };
@@ -185,6 +185,13 @@ struct IndicatorSyncEnv {
     light_bg: bool,
     reduce_tp: bool,
     reduce_motion: bool,
+}
+
+struct IndicatorVisibilityInput {
+    dock_expanded_here: bool,
+    immersive_hidden: bool,
+    force_immediate_hide: bool,
+    waking_suppressed: bool,
 }
 
 /// Manages lightweight per-display `HomeIndicator` overlay windows across all connected monitors.
@@ -431,6 +438,7 @@ impl HomeIndicatorHost {
         hmon: isize,
         inst: &mut HomeIndicatorInstance,
         env: &IndicatorSyncEnv,
+        force_immediate_hide: bool,
         ui_ops: &mut Vec<PendingUiOp>,
         wake_requests: &mut Vec<isize>,
     ) -> bool {
@@ -443,7 +451,7 @@ impl HomeIndicatorHost {
             env.cursor_opt,
             bottom,
             env.left_button_down,
-            env.immersive_hidden,
+            env.immersive_hidden || force_immediate_hide,
         );
         match decision {
             HomeIndicatorWakeDecision::WakeNow => {
@@ -479,17 +487,17 @@ impl HomeIndicatorHost {
     fn update_instance_visibility(
         inst: &mut HomeIndicatorInstance,
         mono_ms: u64,
-        dock_expanded_here: bool,
-        immersive_hidden: bool,
-        waking_suppressed: bool,
+        vis: IndicatorVisibilityInput,
         ui_ops: &mut Vec<PendingUiOp>,
         win32_actions: &mut Vec<(HomeIndicatorSurfaceAction, Option<isize>)>,
     ) -> bool {
-        let want_visible = !dock_expanded_here && !immersive_hidden && !waking_suppressed;
+        let effective_immersive = vis.immersive_hidden || vis.force_immediate_hide;
+        let want_visible =
+            !vis.dock_expanded_here && !effective_immersive && !vis.waking_suppressed;
         let prev_want_visible = inst.want_visible;
         let prev_immersive = inst.immersive_hidden;
         inst.want_visible = want_visible;
-        inst.immersive_hidden = immersive_hidden;
+        inst.immersive_hidden = effective_immersive;
 
         let mut needs_fast_tick = false;
         if want_visible {
@@ -519,7 +527,7 @@ impl HomeIndicatorHost {
                 });
             }
             if has_surface && (!was_surface_visible || (!prev_want_visible && prev_immersive)) {
-                if prev_immersive && !immersive_hidden {
+                if prev_immersive && !effective_immersive {
                     ui_ops.push(PendingUiOp::SetImmersiveSuppressed(
                         inst.ui_handle.clone(),
                         false,
@@ -530,7 +538,14 @@ impl HomeIndicatorHost {
             }
         } else {
             inst.pending_recheck_deadline_ms = None;
-            if !prev_immersive && immersive_hidden && prev_want_visible {
+            if vis.force_immediate_hide {
+                inst.waking_dock_until_ms = None;
+                inst.hide_window_after_ms = None;
+                inst.wake_machine.reset();
+                if let Some(ref surface) = inst.surface {
+                    surface.prepare_release_hit_keep_visible();
+                }
+            } else if !prev_immersive && vis.immersive_hidden && prev_want_visible {
                 if let Some(ref surface) = inst.surface {
                     surface.prepare_release_hit_keep_visible();
                 }
@@ -540,7 +555,7 @@ impl HomeIndicatorHost {
                     inst.ui_handle.clone(),
                     true,
                 ));
-            } else if !inst.was_dock_expanded_here && dock_expanded_here && prev_want_visible {
+            } else if !inst.was_dock_expanded_here && vis.dock_expanded_here && prev_want_visible {
                 if let Some(ref surface) = inst.surface {
                     surface.prepare_release_hit_keep_visible();
                 }
@@ -567,7 +582,7 @@ impl HomeIndicatorHost {
             }
         }
 
-        inst.was_dock_expanded_here = dock_expanded_here;
+        inst.was_dock_expanded_here = vis.dock_expanded_here;
         needs_fast_tick
     }
 
@@ -602,6 +617,7 @@ impl HomeIndicatorHost {
         mono_ms: u64,
         cursor_opt: Option<(i32, i32)>,
         immersive_hidden: bool,
+        game_mode_lock: GameModeLockState,
         fs_monitors: &HashSet<isize>,
     ) -> bool {
         let entries: Vec<(isize, Arc<Mutex<HomeIndicatorInstance>>)> = {
@@ -643,6 +659,7 @@ impl HomeIndicatorHost {
         for (hmon, inst_arc) in entries {
             let mut inst = inst_arc.lock().unwrap_or_else(|e| e.into_inner());
             let is_fs_here = fs_monitors.contains(&hmon);
+            let force_immediate_hide = game_mode_lock.locks_monitor(hmon);
 
             Self::sync_instance_visual_flags(&mut inst, &env, is_fs_here, &mut ui_ops);
 
@@ -650,6 +667,7 @@ impl HomeIndicatorHost {
                 hmon,
                 &mut inst,
                 &env,
+                force_immediate_hide,
                 &mut ui_ops,
                 &mut wake_requests,
             ) {
@@ -672,9 +690,12 @@ impl HomeIndicatorHost {
             if Self::update_instance_visibility(
                 &mut inst,
                 mono_ms,
-                dock_expanded_here,
-                immersive_hidden,
-                waking_suppressed,
+                IndicatorVisibilityInput {
+                    dock_expanded_here,
+                    immersive_hidden,
+                    force_immediate_hide,
+                    waking_suppressed,
+                },
                 &mut ui_ops,
                 &mut win32_actions,
             ) {
@@ -731,6 +752,9 @@ fn build_pointer_event_hook(
             let Some(rt) = rt_weak.upgrade() else {
                 return;
             };
+            if rt.is_game_mode_locked_on_monitor(hmon) {
+                return;
+            }
             let mono_ms = monotonic_now_ms();
             let left_button_down = is_left_mouse_button_down();
             let prev_sample = rt.last_cursor_sample();

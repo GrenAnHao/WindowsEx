@@ -106,9 +106,11 @@ pub(super) const MAX_IMMEDIATE_TOP_RESET_REWRITES_PER_WINDOW: u32 = 4;
 #[inline]
 pub const fn should_register_abm_appbar_for_monitor(
     is_primary: bool,
-    native_taskbars_hidden: bool,
+    _native_taskbars_hidden: bool,
 ) -> bool {
-    is_primary && !native_taskbars_hidden
+    // Primary monitor always registers an official ABM top AppBar so Explorer
+    // respects the top MenuBar clearance even when native taskbars are hidden or awoken.
+    is_primary
 }
 
 /// Physical & logical geometry reserved by the top MenuBar AppBar.
