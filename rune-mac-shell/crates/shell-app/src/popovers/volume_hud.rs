@@ -74,7 +74,10 @@ impl VolumeHudController {
             eprintln!("[shell-app] VolumeHud configure_hud_overlay_window failed: {err}");
         }
         self.dpi_scale = get_hwnd_dpi_scale(hwnd);
-        match HostBackdropController::attach_with_style(hwnd, BackdropStyle::popover()) {
+        let init_style = runtime
+            .resolved_backdrop_style(BackdropStyle::popover())
+            .unwrap_or_else(BackdropStyle::popover);
+        match HostBackdropController::attach_with_style(hwnd, init_style) {
             Ok(mut controller) => {
                 let _ = controller.hide();
                 self.backdrop = Some(controller);
@@ -83,7 +86,10 @@ impl VolumeHudController {
         }
         if self.pending_show && !runtime.is_control_center_open() {
             self.pending_show = false;
-            self.present_live(runtime.effective_reduce_transparency());
+            self.present_live(
+                runtime.effective_backdrop_disabled(),
+                runtime.resolved_backdrop_style(BackdropStyle::popover()),
+            );
         } else {
             self.pending_show = false;
             self.set_visible(false);
@@ -121,6 +127,9 @@ impl VolumeHudController {
         let cfg = runtime.current_motion_config();
         let rm = runtime.effective_reduce_motion();
         let rt_flag = runtime.effective_reduce_transparency();
+        let bd_disabled = runtime.effective_backdrop_disabled();
+        let bd_style = runtime.resolved_backdrop_style(BackdropStyle::popover());
+        let ui_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
         let is_headless = runtime.is_headless;
         let dark = runtime.effective_dark_theme();
 
@@ -146,6 +155,7 @@ impl VolumeHudController {
             state.set_motion_config(cfg);
             state.set_reduce_motion(rm);
             state.set_reduce_transparency(rt_flag);
+            state.set_glass_effect_style(ui_glass);
             if was_visible {
                 state.switch_content(content);
             } else {
@@ -177,7 +187,7 @@ impl VolumeHudController {
             return;
         }
         self.hud_handle.show();
-        self.present_live(rt_flag);
+        self.present_live(bd_disabled, bd_style);
     }
 
     /// Immediately clears & hides the Volume HUD (no 250ms translucent empty-glass fade-out).
@@ -204,15 +214,27 @@ impl VolumeHudController {
         }
     }
 
-    pub fn sync_reduce_transparency_backdrop(&mut self, reduce_transparency: bool) {
+    pub fn sync_reduce_transparency_backdrop(
+        &mut self,
+        backdrop_disabled: bool,
+        runtime: &ShellRuntime,
+    ) {
+        let style = runtime.resolved_backdrop_style(BackdropStyle::popover());
         if self.visible && self.hwnd != 0 {
-            self.present_live(reduce_transparency);
+            self.present_live(backdrop_disabled, style);
+        } else if let (Some(bd), Some(s)) = (self.backdrop.as_mut(), style) {
+            let _ = bd.set_style(s);
         }
     }
 
-    fn present_live(&mut self, reduce_transparency: bool) {
+    fn present_live(&mut self, backdrop_disabled: bool, backdrop_style: Option<BackdropStyle>) {
         if self.hwnd == 0 {
             return;
+        }
+        if !backdrop_disabled
+            && let (Some(bd), Some(style)) = (self.backdrop.as_mut(), backdrop_style)
+        {
+            let _ = bd.set_style(style);
         }
         self.dpi_scale = get_hwnd_dpi_scale(self.hwnd).max(0.5);
         let monitor = get_primary_monitor_bounds_px();
@@ -241,7 +263,7 @@ impl VolumeHudController {
                 wh.set_position((outer_px.left, outer_px.top));
             }
             let mut hidden_backdrop = None;
-            let active_backdrop = if reduce_transparency {
+            let active_backdrop = if backdrop_disabled {
                 if let Some(bd) = self.backdrop.as_mut() {
                     let _ = bd.hide();
                 }
@@ -265,7 +287,7 @@ impl VolumeHudController {
                 wh.resize_instant((VOLUME_HUD_WIDTH_DIP, VOLUME_HUD_HEIGHT_DIP));
                 wh.set_position((rect_px.left, rect_px.top));
             }
-            let backdrop = if reduce_transparency {
+            let backdrop = if backdrop_disabled {
                 if let Some(bd) = self.backdrop.as_mut() {
                     let _ = bd.hide();
                 }

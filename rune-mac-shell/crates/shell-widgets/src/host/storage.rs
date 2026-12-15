@@ -217,6 +217,12 @@ fn ensure_loaded(inner: &mut KvInner, widget_id: &str) {
     inner.byte_sizes.insert(widget_id.to_string(), size);
 }
 
+/// Returns the instance-isolated KV storage namespace for `(widget_id, instance_id)`.
+#[inline]
+pub fn instance_kv_namespace(widget_id: &str, instance_id: u64) -> String {
+    format!("{widget_id}__{instance_id}")
+}
+
 /// Installs `::host::storage::{get_str, set_str, remove, clear}` gated on `"storage.kv"`.
 pub fn install_storage_module(
     ctx: &mut rune_script::Context,
@@ -232,7 +238,8 @@ pub fn install_storage_module(
         if let Err(err) = host.require_permission("storage.kv") {
             return VmResult::Err(VmError::panic(err));
         }
-        VmResult::Ok(host.kv_store.get_value(&host.manifest.id, key))
+        let ns = instance_kv_namespace(&host.manifest.id, host.instance_id);
+        VmResult::Ok(host.kv_store.get_value(&ns, key))
     })
     .build()?;
 
@@ -244,7 +251,8 @@ pub fn install_storage_module(
         if let Err(err) = host.require_permission("storage.kv") {
             return VmResult::Err(VmError::panic(err));
         }
-        if let Err(err) = host.kv_store.set_value(&host.manifest.id, key, val) {
+        let ns = instance_kv_namespace(&host.manifest.id, host.instance_id);
+        if let Err(err) = host.kv_store.set_value(&ns, key, val) {
             return VmResult::Err(VmError::panic(err));
         }
         VmResult::Ok(())
@@ -259,7 +267,8 @@ pub fn install_storage_module(
         if let Err(err) = host.require_permission("storage.kv") {
             return VmResult::Err(VmError::panic(err));
         }
-        host.kv_store.remove_key(&host.manifest.id, key);
+        let ns = instance_kv_namespace(&host.manifest.id, host.instance_id);
+        host.kv_store.remove_key(&ns, key);
         VmResult::Ok(())
     })
     .build()?;
@@ -271,7 +280,8 @@ pub fn install_storage_module(
         if let Err(err) = host.require_permission("storage.kv") {
             return VmResult::Err(VmError::panic(err));
         }
-        host.kv_store.clear_widget(&host.manifest.id);
+        let ns = instance_kv_namespace(&host.manifest.id, host.instance_id);
+        host.kv_store.clear_widget(&ns);
         VmResult::Ok(())
     })
     .build()?;

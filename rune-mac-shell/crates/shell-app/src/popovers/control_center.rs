@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use shell_compositor::MenuSurfaceSubclass;
 use shell_ui::{
     AboutPcState, AudioOutputDeviceItem, BluetoothDeviceViewItem, ControlCenterNetworkKind,
-    ControlCenterState, EthernetAdapterViewItem, NetworkMenuState, NetworkMenuTab, UiLocale,
-    WifiNetworkViewItem,
+    ControlCenterState, EthernetAdapterViewItem, NetworkMenuState, NetworkMenuTab, RgbaImage,
+    UiLocale, WifiNetworkViewItem,
 };
 use shell_win32::{MenuSessionEvent, PopoverReleaseHit};
 
@@ -43,6 +43,7 @@ pub fn apply_locale_everywhere(
     if let Ok(mut pop) = popovers.lock() {
         pop.refresh_open_for_locale(locale, runtime, popovers);
     }
+    runtime.sync_settings_window_state();
 }
 
 /// Maps `window_x_dip` across a cached Control Center slider rect `(x, y, w, h)` into `[0.0, 1.0]`
@@ -350,6 +351,7 @@ fn build_bluetooth_section(runtime: &ShellRuntime) -> BluetoothControlSection {
 struct MediaPlaybackSection {
     title: Option<String>,
     artist: Option<String>,
+    artwork: Option<RgbaImage>,
     is_playing: bool,
     can_prev: bool,
     can_next: bool,
@@ -367,9 +369,13 @@ fn build_media_playback_section(runtime: &ShellRuntime) -> MediaPlaybackSection 
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if media_live.active {
+        let artwork = media_live
+            .thumbnail_rgba
+            .and_then(|(w, h, rgba)| RgbaImage::new(w, h, rgba));
         MediaPlaybackSection {
             title: (!media_live.title.is_empty()).then_some(media_live.title),
             artist: (!media_live.artist.is_empty()).then_some(media_live.artist),
+            artwork,
             is_playing: media_live.is_playing,
             can_prev: media_live.can_prev,
             can_next: media_live.can_next,
@@ -378,6 +384,7 @@ fn build_media_playback_section(runtime: &ShellRuntime) -> MediaPlaybackSection 
         MediaPlaybackSection {
             title: (!media_legacy.title.is_empty()).then_some(media_legacy.title),
             artist: (!media_legacy.artist.is_empty()).then_some(media_legacy.artist),
+            artwork: None,
             is_playing: media_legacy.is_playing,
             can_prev: media_legacy.can_prev,
             can_next: media_legacy.can_next,
@@ -386,10 +393,84 @@ fn build_media_playback_section(runtime: &ShellRuntime) -> MediaPlaybackSection 
         MediaPlaybackSection {
             title: None,
             artist: None,
+            artwork: None,
             is_playing: false,
             can_prev: false,
             can_next: false,
         }
+    }
+}
+
+/// Synchronizes `MEDIA_ARTWORK_PHOTO_KEY` inside `runtime.popover_handle` from
+/// `runtime.last_media_playback` so Notification Center and Widget Gallery show live cover art.
+pub fn sync_popover_media_artwork_from_runtime(runtime: &ShellRuntime) {
+    let artwork = {
+        let guard = runtime
+            .last_media_playback
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.active.then(|| guard.thumbnail_rgba.clone()).flatten()
+    };
+    runtime.popover_handle.update(move |st, tx| {
+        if let Some((w, h, rgba)) = artwork {
+            st.set_photo_rgba(
+                shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY.to_string(),
+                w,
+                h,
+                rgba,
+            );
+        } else {
+            st.remove_photo_rgba(shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY);
+        }
+        if st.is_open {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+    });
+}
+
+/// Generates a deterministic 128×128 straight-alpha RGBA8 album cover for offline `--snap` scenes.
+pub fn sample_media_artwork_for_snap() -> RgbaImage {
+    const SIDE: u32 = 128;
+    let mut rgba = vec![0u8; (SIDE * SIDE * 4) as usize];
+    let cx = 64.0_f32;
+    let cy = 54.0_f32;
+    for y in 0..SIDE {
+        let v = y as f32 / (SIDE - 1) as f32;
+        for x in 0..SIDE {
+            let u = x as f32 / (SIDE - 1) as f32;
+            let mut r = 24.0 + v * 92.0 + (1.0 - u) * 28.0;
+            let mut g = 28.0 + (1.0 - v) * 32.0 + u * 26.0;
+            let mut b = 88.0 + (1.0 - v) * 110.0 + v * 36.0;
+
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let dist = dx.hypot(dy);
+            if dist <= 34.0 {
+                let glow = (1.0 - dist / 34.0).powf(0.45);
+                let ring = if (23.0..=26.0).contains(&dist) { 0.80 } else { 1.0 };
+                r = (252.0 * ring) * glow + r * (1.0 - glow);
+                g = (206.0 * ring - dy * 0.4).clamp(0.0, 255.0) * glow + g * (1.0 - glow);
+                b = (128.0 * ring) * glow + b * (1.0 - glow);
+            }
+            if v > 0.72 {
+                let wave = 0.74 + 0.04 * (u * std::f32::consts::TAU * 1.5).sin();
+                if v > wave {
+                    r *= 0.24;
+                    g *= 0.22;
+                    b *= 0.34;
+                }
+            }
+            let idx = ((y * SIDE + x) * 4) as usize;
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    RgbaImage {
+        width: SIDE,
+        height: SIDE,
+        rgba,
     }
 }
 
@@ -464,6 +545,7 @@ pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState 
         energy_saver_enabled,
         media_title: media.title,
         media_artist: media.artist,
+        media_artwork: media.artwork,
         media_is_playing: media.is_playing,
         media_can_prev: media.can_prev,
         media_can_next: media.can_next,
@@ -476,6 +558,13 @@ pub fn build_control_center_state(runtime: &ShellRuntime) -> ControlCenterState 
         desktop_icons_visible: runtime.desktop_icons_visible.load(Ordering::Acquire),
         reduce_motion: runtime.effective_reduce_motion(),
         do_not_disturb: runtime.is_do_not_disturb(),
+        window_animation_style: crate::state::win32_to_ui_anim_style(
+            runtime.window_animation_style(),
+        ),
+        glass_effect_style: crate::state::win32_to_ui_glass_style(runtime.glass_effect_style()),
+        glass_blur_strength: runtime.glass_blur_strength(),
+        glass_refraction_strength: runtime.glass_refraction_strength(),
+        dock_magnify_enabled: runtime.dock_magnify_percent() > 100,
         locale: runtime.locale(),
         stage_manager: runtime.stage_manager_handle().map(|sm| sm.current_config()),
     }

@@ -129,8 +129,10 @@ fn decode_node_value(
         "section" | "card_section" => decode_section(&obj, ctx, depth)?,
         "text" => decode_text(&obj, ctx),
         "icon" => decode_icon(&obj, ctx),
+        "image" => decode_image(&obj, ctx),
         "button" => decode_button(&obj, ctx),
         "toggle" => decode_toggle(&obj, ctx),
+        "notepad" => decode_notepad(&obj, ctx),
         "ring" | "progress_ring" => decode_ring(&obj),
         "gauge" | "linear_gauge" => WidgetNode::LinearGauge {
             value_01: read_f32(&obj, "value").unwrap_or(0.0).clamp(0.0, 1.0),
@@ -307,6 +309,29 @@ fn decode_icon(obj: &Object, ctx: &DecodeCtx<'_>) -> WidgetNode {
     }
 }
 
+fn decode_image(obj: &Object, ctx: &DecodeCtx<'_>) -> WidgetNode {
+    let source = read_string(obj, "source").unwrap_or_default();
+    let width_dip = read_f32(obj, "w").unwrap_or(40.0).clamp(16.0, 256.0);
+    let height_dip = read_f32(obj, "h").unwrap_or(40.0).clamp(16.0, 256.0);
+    let radius_dip = read_f32(obj, "radius").unwrap_or(8.0).clamp(0.0, 48.0);
+    let fallback_icon = read_string(obj, "fallback")
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            SfSymbol::from_name(&s).unwrap_or_else(|| {
+                ctx.logs
+                    .push_warn("ir", format!("unknown SF symbol `{s}`"));
+                SfSymbol::MusicNote
+            })
+        });
+    WidgetNode::Image {
+        source,
+        width_dip,
+        height_dip,
+        radius_dip,
+        fallback_icon,
+    }
+}
+
 fn decode_button(obj: &Object, ctx: &DecodeCtx<'_>) -> WidgetNode {
     let label = read_string(obj, "label").unwrap_or_else(|| "Action".to_string());
     if contains_forbidden_emoji(&label) {
@@ -345,6 +370,53 @@ fn decode_toggle(obj: &Object, ctx: &DecodeCtx<'_>) -> WidgetNode {
         label,
         checked: read_bool(obj, "checked").unwrap_or(false),
         token: CallbackToken::new(ctx.instance_id, ctx.generation, slot_id),
+    }
+}
+
+fn decode_notepad(obj: &Object, ctx: &DecodeCtx<'_>) -> WidgetNode {
+    let text = read_string(obj, "text").unwrap_or_default();
+    let placeholder = read_string(obj, "placeholder").unwrap_or_default();
+    let slot_id = read_string(obj, "slot_id").unwrap_or_else(|| "save_note".to_string());
+    let title = read_string(obj, "title").unwrap_or_default();
+    if contains_forbidden_emoji(&title) {
+        ctx.logs.push_warn(
+            "ir",
+            format!("forbidden emoji/PUA in notepad title `{title}`"),
+        );
+    }
+    let compact = read_bool(obj, "compact").unwrap_or(false);
+    let show_copy = read_bool(obj, "show_copy").unwrap_or(false);
+    let show_clear = read_bool(obj, "show_clear").unwrap_or(false);
+    let copied = read_bool(obj, "copied").unwrap_or(false);
+    let copy_token = show_copy.then(|| {
+        let s = read_string(obj, "copy_slot").unwrap_or_else(|| "note_copy".to_string());
+        CallbackToken::new(ctx.instance_id, ctx.generation, s)
+    });
+    let clear_token = show_clear.then(|| {
+        let s = read_string(obj, "clear_slot").unwrap_or_else(|| "note_clear".to_string());
+        CallbackToken::new(ctx.instance_id, ctx.generation, s)
+    });
+    let raw_fs = read_f32(obj, "font_size").unwrap_or(12.5);
+    if raw_fs < 11.0 {
+        ctx.logs.push_warn(
+            "ir",
+            format!("notepad font_size {raw_fs:.1} below HIG 11.0 DIP legibility floor; clamped to 11.0"),
+        );
+    }
+    WidgetNode::NotePad {
+        text,
+        placeholder,
+        slot_id,
+        font_size_dip: raw_fs.clamp(11.0, 24.0),
+        min_height_dip: read_f32(obj, "min_h").unwrap_or(72.0).clamp(36.0, 280.0),
+        role: read_role(obj, "role", SemanticRole::Primary),
+        title,
+        compact,
+        show_copy,
+        show_clear,
+        copied,
+        copy_token,
+        clear_token,
     }
 }
 

@@ -1062,3 +1062,35 @@ fn squircle_icon_generation_encoding_changes_and_stays_finite() {
         assert!(lo.is_finite() && hi.is_finite(), "non-finite encoding for generation {g}");
     }
 }
+
+#[test]
+fn invisible_or_degenerate_optical_sites_are_skipped_cleanly() {
+    let spec = LiquidGlassSpec {
+        frost_radius: 18.0,
+        ..LiquidGlassSpec::default()
+    };
+    let Some((rgba, _renderer, _gpu)) = render_view(120, 120, 1.5, spec, |s, _| {
+        el().w_full()
+            .h_full()
+            .fill(Color::BLACK)
+            .child(
+                MacosOpticalElExt::liquid_glass(
+                    el().absolute(10.0, 10.0).size(80.0, 80.0).opacity(0.0),
+                    *s,
+                ),
+            )
+            .child(
+                MacosOpticalElExt::liquid_glass(
+                    el().absolute(20.0, 20.0).size(0.0, 40.0),
+                    *s,
+                ),
+            )
+    }) else {
+        return;
+    };
+    let center = px_at(&rgba, 120, 50, 50);
+    assert!(
+        center[0] <= 2 && center[1] <= 2 && center[2] <= 2,
+        "skipped optical sites must leave black background untouched, got {center:?}"
+    );
+}

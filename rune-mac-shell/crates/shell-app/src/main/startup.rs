@@ -142,7 +142,7 @@ pub(super) fn init_live_gpu_logger_and_handoff(
     );
     if benchmark_startup_ms.is_none() && signal_previous_shell_instance() {
         log_info("signaled previous shell-app instance to exit cleanly");
-        let deadline = std::time::Instant::now() + Duration::from_millis(1_500);
+        let deadline = std::time::Instant::now() + Duration::from_millis(2_500);
         while is_previous_shell_instance_active() && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(25));
         }

@@ -19,11 +19,12 @@ use rune::{
     row, text,
 };
 
+use crate::appearance::GlassEffectStyle;
 use crate::colors::{
-    FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow, apply_glass_surface,
-    apply_popover_dual_hairline_bezel_with_accessibility, fallback_monogram,
-    fallback_tile_gradient, fg_muted, fg_primary, fg_secondary, toast_banner_body_hover_fill,
-    toast_banner_close_pill_border, toast_banner_close_pill_fill,
+    FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow,
+    apply_popover_dual_hairline_bezel_with_accessibility, apply_unified_glass_surface,
+    fallback_monogram, fallback_tile_gradient, fg_muted, fg_primary, fg_secondary,
+    toast_banner_body_hover_fill, toast_banner_close_pill_border, toast_banner_close_pill_fill,
     toast_banner_close_pill_hover_fill,
 };
 use crate::i18n::UiLocale;
@@ -172,6 +173,8 @@ struct ToastCardRenderCtx {
     scale: f32,
     reduce_motion: bool,
     reduce_transparency: bool,
+    glass_effect_style: GlassEffectStyle,
+    glass_refraction_strength: u32,
     locale: UiLocale,
     now_unix_secs: i64,
     shadow_margin_dip: f32,
@@ -402,7 +405,7 @@ fn render_toast_card(slot: &ToastBannerSlot, rctx: &ToastCardRenderCtx) -> El {
 
     // Tier 3 Liquid Glass card shell (`Dark 0.88->0.85` / `Light 0.91->0.88`, `Reduce Transparency >= 0.98`),
     // calibrated two-layer floating shadow (`FloatingElevation::Panel`), and DPI-crisp dual-hairline bezel.
-    let card_shell = apply_glass_surface(
+    let card_shell = apply_unified_glass_surface(
         el().key(format!("{key_prefix}-shell"))
             .w(TOAST_BANNER_WIDTH_DIP)
             .min_h(TOAST_BANNER_MIN_HEIGHT_DIP)
@@ -411,15 +414,20 @@ fn render_toast_card(slot: &ToastBannerSlot, rctx: &ToastCardRenderCtx) -> El {
         GlassMaterialVariant::NotificationBanner,
         dark,
         reduce_transparency,
+        rctx.glass_effect_style,
+        rctx.glass_refraction_strength,
     );
-    let card_shell = apply_floating_elevation_shadow(card_shell, FloatingElevation::Panel, dark);
-    let card_shell = apply_popover_dual_hairline_bezel_with_accessibility(
-        card_shell,
-        rctx.scale,
-        dark,
-        reduce_transparency,
-    )
-    .on_layout(move |state: &mut ToastBannerState, rect: [f32; 4]| {
+    let mut card_shell = apply_floating_elevation_shadow(card_shell, FloatingElevation::Panel, dark);
+    if reduce_transparency || rctx.glass_effect_style != GlassEffectStyle::LiquidGlass {
+        card_shell = apply_popover_dual_hairline_bezel_with_accessibility(
+            card_shell,
+            rctx.scale,
+            dark,
+            reduce_transparency,
+        );
+    }
+    let card_shell = card_shell
+        .on_layout(move |state: &mut ToastBannerState, rect: [f32; 4]| {
         state.update_measured_card_height(instance_id, rect[3]);
     })
     .motion(Spring::NONE)
@@ -489,6 +497,8 @@ pub fn toast_banner_view(s: &ToastBannerState, cx: &mut Cx<ToastBannerState>) ->
         scale,
         reduce_motion: rm,
         reduce_transparency: rt,
+        glass_effect_style: s.glass_effect_style,
+        glass_refraction_strength: s.glass_refraction_strength,
         locale: s.locale,
         now_unix_secs: s.now_unix_secs,
         shadow_margin_dip: margin,

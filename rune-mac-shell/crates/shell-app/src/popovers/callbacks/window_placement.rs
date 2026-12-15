@@ -79,6 +79,7 @@ pub fn animate_window_placement(
     let dock_auto_hide = runtime.dock_auto_hide_enabled.load(Ordering::Acquire);
     let dock_pill_height_dip = runtime.current_dock_pill_height_dip();
     let active_dock_hmon = runtime.active_dock_monitor();
+    let rt_stage = Arc::clone(runtime);
     crate::os_services::thread_pool::submit_mta(move || {
         let hwnd = HWND(target_hwnd as *mut std::ffi::c_void);
         if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
@@ -120,6 +121,9 @@ pub fn animate_window_placement(
         );
         if duration_ms == 0 {
             set_window_rect_px(hwnd, to_rect);
+            if let Some(sm) = rt_stage.stage_manager_handle() {
+                sm.notify_active_window_geometry_changed(target_hwnd);
+            }
             return;
         }
         let start = Instant::now();
@@ -132,6 +136,9 @@ pub fn animate_window_placement(
                 break;
             }
             thread::sleep(Duration::from_millis(8));
+        }
+        if let Some(sm) = rt_stage.stage_manager_handle() {
+            sm.notify_active_window_geometry_changed(target_hwnd);
         }
     });
 }

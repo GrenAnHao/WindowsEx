@@ -85,6 +85,8 @@ pub use model::{
     PopoverMenuActionCallback, PopoverMenuItem, PopoverNotificationIdCallback,
     PopoverSheetChangedCallback, PopoverSimpleCallback, PopoverStageAnimModeCallback,
     PopoverStageSpringPresetCallback, PopoverStackEditorCallback, PopoverState,
+    PopoverBlurStrengthCallback, PopoverGlassEffectStyleCallback,
+    PopoverWindowAnimationStyleCallback,
     PopoverSubmenuChangedCallback, PopoverVolumeCallback, PopoverWidgetAddCallback,
     PopoverWidgetCategoryCallback, PopoverWidgetDevCallback, PopoverWidgetDragCallback,
     PopoverWidgetDragEvent, PopoverWidgetDragSource, PopoverWidgetNodeCallback,

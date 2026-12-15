@@ -320,3 +320,13 @@ fn pack_tray_click_messages_with_anchor_uses_menubar_bottom_for_contextmenu_and_
     assert!(left_msgs.iter().all(|m| m.wparam == anchor_wp));
     assert_eq!(left_msgs[2].lparam as u32 & 0xFFFF, NIN_SELECT);
 }
+
+#[test]
+fn wake_v4_probe_only_triggers_when_version_unverified_and_zero_without_reaction() {
+    use super::super::click::should_probe_v4_wake;
+    assert!(should_probe_v4_wake(false, 0, false));
+    assert!(!should_probe_v4_wake(false, 0, true));
+    assert!(!should_probe_v4_wake(true, 0, false));
+    assert!(!should_probe_v4_wake(false, NOTIFYICON_VERSION_4, false));
+    assert!(!should_probe_v4_wake(true, NOTIFYICON_VERSION_4, false));
+}

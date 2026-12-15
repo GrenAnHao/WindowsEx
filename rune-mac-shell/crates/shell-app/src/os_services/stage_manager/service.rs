@@ -151,6 +151,15 @@ impl StageManagerHandle {
         self.bus.post(BusEvent::HotkeyToggleStageManager);
     }
 
+    /// Notifies Stage Manager that active window geometry may have changed (e.g. maximize/restore
+    /// or Snap via `Win+Up`), passing `0` to inspect all active-stage windows across monitors.
+    pub fn notify_active_window_geometry_changed(&self, hwnd: isize) {
+        if !self.is_enabled() {
+            return;
+        }
+        self.bus.post(BusEvent::ActiveWindowGeometryChanged(hwnd));
+    }
+
     pub fn register_own_hwnd(&self, hwnd: isize) {
         if hwnd != 0
             && let Ok(mut set) = self.own_hwnds.lock()

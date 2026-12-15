@@ -35,9 +35,9 @@ pub mod window_style;
 use std::fmt;
 
 pub use backdrop::{
-    BackdropRegion, BackdropStyle, HostBackdropController, PhysicalBackdropRegion,
-    generate_apple_continuous_contour, generate_squircle_contour, release_thread_backdrop_state,
-    saturation_color_matrix,
+    BackdropGlassPreset, BackdropRegion, BackdropStyle, HostBackdropController,
+    PhysicalBackdropRegion, generate_apple_continuous_contour, generate_squircle_contour,
+    release_thread_backdrop_state, saturation_color_matrix,
 };
 pub use desktop_widgets::{
     DesktopWidgetsSurfaceController, DesktopWidgetsSurfaceTarget, DesktopWidgetsSurfaceWakeHandle,
@@ -47,11 +47,11 @@ pub use desktop_widgets::{
     widget_backdrop_specs_to_regions, widget_hit_rects_dip_to_px,
 };
 pub use genie::{
-    GENIE_MESH_ROWS, GENIE_OVERLAY_EX_STYLE_BITS, GenieAnimationCallbacks, GenieHandoffCallback,
-    GenieHandoffReadyPoll, GenieHandoffStrategy, GenieLiveFramePoll, GenieLook, GenieRect,
-    GenieSessionController, GenieSessionFrame, GenieSessionStep, GenieSlotOpenParams,
-    GpuGenieCompositor, GpuGenieOverlay, HANDOFF_HOLD_DWM_ACRYLIC_COVER_MS, HandoffHoldConfig,
-    HandoffHoldFsm, HandoffPhase, HandoffReleaseReason, LiveTextureUpdate,
+    GENIE_MESH_ROWS, GENIE_OVERLAY_EX_STYLE_BITS, GenieAnimationCallbacks, GenieAnimationStyle,
+    GenieHandoffCallback, GenieHandoffReadyPoll, GenieHandoffStrategy, GenieLiveFramePoll,
+    GenieLook, GenieRect, GenieSessionController, GenieSessionFrame, GenieSessionStep,
+    GenieSlotOpenParams, GpuGenieCompositor, GpuGenieOverlay, HANDOFF_HOLD_DWM_ACRYLIC_COVER_MS,
+    HandoffHoldConfig, HandoffHoldFsm, HandoffPhase, HandoffReleaseReason, LiveTextureUpdate,
     MAX_CONCURRENT_GENIE_SLOTS, genie_overlay_ex_style, query_next_vblank_s,
     select_fastest_refresh_period_s, synthesize_genie_placeholder_bgra, wait_next_vblank,
 };

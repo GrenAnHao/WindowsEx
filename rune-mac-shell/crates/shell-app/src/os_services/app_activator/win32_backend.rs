@@ -526,7 +526,9 @@ pub fn activate_or_launch_from_runtime_with_tx(
             }
 
             let is_cold_or_fallback = match &exemption {
-                AppExemption::Explorer | AppExemption::TerminalShell => true,
+                AppExemption::Explorer
+                | AppExemption::TerminalShell
+                | AppExemption::MultiWindowBrowser => true,
                 AppExemption::UwpPackaged { .. } => false,
                 AppExemption::None => matching_pids.is_empty(),
             };
@@ -545,7 +547,12 @@ pub fn activate_or_launch_from_runtime_with_tx(
                 tx_id: Some(tx_id),
             };
             let outcome = match (&exemption, matching_pids.is_empty()) {
-                (AppExemption::Explorer | AppExemption::TerminalShell, _)
+                (
+                    AppExemption::Explorer
+                    | AppExemption::TerminalShell
+                    | AppExemption::MultiWindowBrowser,
+                    _,
+                )
                 | (AppExemption::None, true) => {
                     // Direct cold launch using runtime-acquired debounce slot.
                     if backend.spawn_new_process(&enriched).is_err() {

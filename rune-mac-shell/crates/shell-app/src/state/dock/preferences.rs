@@ -58,13 +58,9 @@ impl ShellRuntime {
     /// Toggles Recent Apps display, persists to `settings.json`, and updates the Dock immediately.
     pub fn set_show_recents(&self, enabled: bool) {
         self.show_recents.store(enabled, Ordering::Release);
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_show_recents(enabled)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_show_recents failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("show_recents", |store| {
+            store.set_show_recents(enabled)
+        });
         self.rebuild_and_push_dock_items();
     }
 
@@ -72,13 +68,9 @@ impl ShellRuntime {
     /// updates layout / `DockState` immediately.
     pub fn set_downloads_stack_enabled(&self, enabled: bool) {
         self.downloads_stack.store(enabled, Ordering::Release);
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_downloads_stack(enabled)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_downloads_stack failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("downloads_stack", |store| {
+            store.set_downloads_stack(enabled)
+        });
         self.apply_dock_layout_preferences_now();
     }
 
@@ -86,13 +78,9 @@ impl ShellRuntime {
     /// invalidates all cached Dock icon textures, and hot-reloads them immediately.
     pub fn set_icon_tiles_enabled(&self, enabled: bool) {
         let prev = self.icon_tiles.swap(enabled, Ordering::AcqRel);
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_icon_tiles(enabled)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_icon_tiles failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("icon_tiles", |store| {
+            store.set_icon_tiles(enabled)
+        });
         if prev != enabled {
             self.icon_store.invalidate_all_dock_icons();
             self.rebuild_and_push_dock_items();
@@ -104,13 +92,9 @@ impl ShellRuntime {
     pub fn set_dock_icon_size_dip(&self, size_dip: u32) {
         let clamped = size_dip.clamp(MIN_DOCK_ICON_SIZE_DIP, MAX_DOCK_ICON_SIZE_DIP);
         self.dock_icon_size_dip.store(clamped, Ordering::Release);
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_dock_icon_size_dip(clamped)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_dock_icon_size_dip failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("dock_icon_size_dip", |store| {
+            store.set_dock_icon_size_dip(clamped)
+        });
         self.apply_dock_layout_preferences_now();
     }
 
@@ -119,13 +103,9 @@ impl ShellRuntime {
     pub fn set_dock_magnify_percent(&self, percent: u32) {
         let clamped = percent.clamp(MIN_DOCK_MAGNIFY_PERCENT, MAX_DOCK_MAGNIFY_PERCENT);
         self.dock_magnify_percent.store(clamped, Ordering::Release);
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_dock_magnify_percent(clamped)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_dock_magnify_percent failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("dock_magnify_percent", |store| {
+            store.set_dock_magnify_percent(clamped)
+        });
         self.apply_dock_layout_preferences_now();
     }
 
@@ -168,13 +148,73 @@ impl ShellRuntime {
             *guard = norm.dock_position;
             prev
         };
-        self.dock_auto_hide_enabled
-            .store(norm.dock_auto_hide, Ordering::Release);
+        let prev_dock_auto_hide = self
+            .dock_auto_hide_enabled
+            .swap(norm.dock_auto_hide, Ordering::AcqRel);
+        let prev_reserve_top = self
+            .workarea_state
+            .reserve_menubar_workarea
+            .swap(norm.reserve_menubar_workarea, Ordering::AcqRel);
+        let prev_reserve_dock = self
+            .workarea_state
+            .reserve_dock_workarea
+            .swap(norm.reserve_dock_workarea, Ordering::AcqRel);
         self.dodge_maximized_enabled
             .store(norm.dodge_maximized, Ordering::Release);
         self.genie_enabled
             .store(norm.genie_enabled, Ordering::Release);
+        self.shell_prefs
+            .window_animation_style
+            .store(norm.window_animation_style.to_u8(), Ordering::Release);
+        let prev_glass = self
+            .shell_prefs
+            .glass_effect_style
+            .swap(norm.glass_effect_style.to_u8(), Ordering::AcqRel);
+        let prev_blur = self
+            .shell_prefs
+            .glass_blur_strength
+            .swap(norm.glass_blur_strength, Ordering::AcqRel);
+        let prev_refract = self
+            .shell_prefs
+            .glass_refraction_strength
+            .swap(norm.glass_refraction_strength, Ordering::AcqRel);
+        let prev_tray_gap = self
+            .shell_prefs
+            .menubar_tray_spacing_dip
+            .swap(norm.menubar_tray_spacing_dip, Ordering::AcqRel);
+        let prev_tray_hover = self
+            .shell_prefs
+            .menubar_tray_hover_bg
+            .swap(norm.menubar_tray_hover_bg, Ordering::AcqRel);
+        let prev_frosted_bar = self
+            .shell_prefs
+            .menubar_frosted_bar
+            .swap(norm.menubar_frosted_bar, Ordering::AcqRel);
+        self.shell_prefs
+            .launchpad_fullscreen
+            .store(norm.launchpad_fullscreen, Ordering::Release);
+        self.shell_prefs
+            .launchpad_columns
+            .store(norm.launchpad_columns as u8, Ordering::Release);
+        self.shell_prefs
+            .launchpad_rows
+            .store(norm.launchpad_rows as u8, Ordering::Release);
+        if let Some(client) = self.genie_client() {
+            client.set_animation_style(norm.window_animation_style);
+        }
         self.recompute_window_animations_disabled();
+        if prev_glass != norm.glass_effect_style.to_u8()
+            || prev_blur != norm.glass_blur_strength
+            || prev_refract != norm.glass_refraction_strength
+        {
+            self.sync_visual_appearance_to_surfaces();
+        }
+        if prev_tray_gap != norm.menubar_tray_spacing_dip
+            || prev_tray_hover != norm.menubar_tray_hover_bg
+            || prev_frosted_bar != norm.menubar_frosted_bar
+        {
+            self.sync_menubar_preferences_to_bars();
+        }
 
         if prev_apps_pin != norm.show_apps_launcher {
             let locale = self.locale();
@@ -207,6 +247,13 @@ impl ShellRuntime {
             self.mark_display_dirty();
             self.schedule_multi_monitor_reconcile_immediate();
         }
+        if prev_dock_auto_hide != norm.dock_auto_hide
+            || prev_reserve_top != norm.reserve_menubar_workarea
+            || prev_reserve_dock != norm.reserve_dock_workarea
+        {
+            self.request_workarea_setup_if_active();
+        }
+        self.sync_settings_window_state();
     }
 
     /// Recomputes `ShellWindowLayout` for the current `DockLayoutConfig` (size, magnification,
@@ -262,6 +309,9 @@ impl ShellRuntime {
         });
         if let Some(cb) = ui_reconfigure_cb {
             cb(next_layout);
+        }
+        if window_changed && self.reserve_dock_workarea() {
+            self.request_workarea_setup_if_active();
         }
         self.wake_dock_surface();
     }

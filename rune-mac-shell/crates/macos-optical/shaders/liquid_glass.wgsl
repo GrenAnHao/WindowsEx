@@ -898,23 +898,40 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         }
 
         // Dual-lobe opposing directional glare (`sin(2 * (normal_angle - pi/4 + light_angle))`)
-        // boosting both OKLCH lightness and chroma of the refracted background for authentic glass caustics.
+        // boosting both OKLCH lightness and chroma of the refracted background for authentic glass caustics,
+        // modulated along curved outer bevels by prismatic chromatic dispersion (`gpui-liquid-glass` style).
         let ang = u.light_shadow.x;
         let n_ang = atan2(n_out.y, n_out.x);
         let glare_phase = (n_ang - PI_F * 0.25 + ang) * 2.0;
+        let diag = sin(glare_phase);
+        let bevel_prism = select(
+            0.0,
+            exp(-pow(h_in / max(bevel_px * 0.28, 2.2 * s), 2.0))
+                * clamp(disp * 2.2, 0.0, 0.6)
+                * clamp(refr, 0.0, 1.2)
+                * lint
+                * u.shape_params.w,
+            disp > 0.001 && refr > 0.001,
+        );
+        let prism_shift = mix(
+            vec3<f32>(1.0),
+            vec3<f32>(1.0 + 0.14 * diag, 1.0, 1.0 - 0.14 * diag),
+            clamp(bevel_prism * 2.0, 0.0, 1.0),
+        );
         let primary_side = select(0.58, 1.0, dot(n_out, vec2<f32>(-sin(ang), -cos(ang))) >= -0.15);
-        let glare_ang_w = pow(clamp(0.5 + 0.5 * sin(glare_phase), 0.0, 1.0), 1.6) * primary_side;
+        let glare_ang_w = pow(clamp(0.5 + 0.5 * diag, 0.0, 1.0), 1.6) * primary_side;
         let glare_range = max(bevel_px * 0.52, 3.6 * s);
         let glare_geo = pow(clamp(1.0 - h_in / glare_range, 0.0, 1.0), 3.6);
         let caustic_w = clamp(glare_ang_w * glare_geo * lint * 2.1 * u.shape_params.w, 0.0, 0.78);
         if (caustic_w > 1e-4) {
-            let caustic_col = oklch_boost_srgb(mix(refracted_rgb, glass.rgb, 0.35), select(0.32, 0.42, dark_mode), 0.30);
+            let caustic_base = oklch_boost_srgb(mix(refracted_rgb, glass.rgb, 0.35), select(0.32, 0.42, dark_mode), 0.30);
+            let caustic_col = clamp(caustic_base * prism_shift, vec3<f32>(0.0), vec3<f32>(1.0));
             let a_b = glass.a;
             let a_o = clamp(a_b + caustic_w * 0.45 * (1.0 - a_b), 0.0, 1.0);
             glass = vec4<f32>(mix(glass.rgb, caustic_col, caustic_w), a_o);
         }
 
-        // Whisper-thin grazing rim specular accent aligned to top light direction.
+        // Whisper-thin grazing Fresnel wall catchlight (outer 1.5pt) + directional specular accent.
         let l_dir = vec2<f32>(-sin(ang), -cos(ang));
         let face_hi = max(dot(n_out, l_dir), 0.0);
         let face_lo = max(-dot(n_out, l_dir), 0.0);
@@ -924,11 +941,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             0.0,
             0.75,
         );
-        if (spec > 1e-4) {
+        let wall_fres = smooth_inner_ring(d, 1.5 * s)
+            * fres
+            * lint
+            * select(0.24, 0.34, dark_mode)
+            * (0.35 + 0.65 * pow(clamp(0.5 + 0.5 * diag, 0.0, 1.0), 1.4))
+            * u.shape_params.w;
+        let rim_energy = clamp(spec + wall_fres, 0.0, 0.85);
+        if (rim_energy > 1e-4) {
             let a_b = glass.a;
-            let a_o = clamp(a_b + spec * (1.0 - a_b), 0.0, 1.0);
+            let a_o = clamp(a_b + rim_energy * (1.0 - a_b), 0.0, 1.0);
             if (a_o > 1e-5) {
-                let pm_spec = min(glass.rgb * a_b + vec3<f32>(spec), vec3<f32>(a_o));
+                let rim_tint = clamp(prism_shift, vec3<f32>(0.85), vec3<f32>(1.15));
+                let pm_spec = min(glass.rgb * a_b + rim_tint * rim_energy, vec3<f32>(a_o));
                 glass = vec4<f32>(pm_spec / a_o, a_o);
             }
         }

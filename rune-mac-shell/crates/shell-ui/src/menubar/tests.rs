@@ -54,6 +54,7 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
         ("menubar-item-Window", MenuBarTriggerKind::WindowMenu),
         ("menubar-item-Workspace", MenuBarTriggerKind::WorkspaceMenu),
         ("menubar-item-Widgets", MenuBarTriggerKind::Widgets),
+        ("menubar-item-Settings", MenuBarTriggerKind::Settings),
         ("menubar-battery", MenuBarTriggerKind::Battery),
         ("menubar-control-center", MenuBarTriggerKind::ControlCenter),
         ("menubar-clock", MenuBarTriggerKind::Clock),
@@ -93,6 +94,16 @@ fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
     assert_eq!(
         menubar_trigger_rects_dip(MenuBarTriggerKind::Widgets, 268.0).len(),
         1
+    );
+    assert_eq!(
+        menubar_trigger_rects_dip(MenuBarTriggerKind::Settings, 324.0).len(),
+        1
+    );
+    let widgets_r = menubar_trigger_rects_dip(MenuBarTriggerKind::Widgets, 268.0)[0];
+    let settings_r = menubar_trigger_rects_dip(MenuBarTriggerKind::Settings, 324.0)[0];
+    assert!(
+        settings_r[0] >= widgets_r[0] + widgets_r[2] - 0.5,
+        "Settings trigger ({settings_r:?}) must sit immediately right of Widgets ({widgets_r:?})"
     );
     assert_eq!(
         menubar_trigger_rects_dip(MenuBarTriggerKind::Battery, 1210.0).len(),
@@ -352,6 +363,9 @@ fn menubar_clock_alt_click_toggles_dnd_and_shows_moon_icon() {
 
 #[test]
 fn menubar_tray_promoted_pins_right_and_hover_contrast_and_rect_cb() {
+    let _guard = MENUBAR_RECTS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     assert!(menubar_tray_hover_fill(true).a >= 0.20);
     assert!(menubar_tray_press_fill(true).a >= 0.28);
     assert!(menubar_tray_hover_border(true).a >= 0.18);
@@ -785,6 +799,9 @@ fn menubar_dual_stack_network_icon_respects_wifi_ethernet_offline_priority() {
 
 #[test]
 fn menubar_network_trigger_hit_tests_and_emits_focus_hover_tooltip() {
+    let _guard = MENUBAR_RECTS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     use std::sync::atomic::{AtomicUsize, Ordering};
     const TEST_MON_ID: isize = 0x7711_0001;
     let hover_events: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -855,4 +872,117 @@ fn menubar_network_trigger_hit_tests_and_emits_focus_hover_tooltip() {
         "hover tooltip must stay silent while a MenuBar popover is active"
     );
     clear_menubar_trigger_rects_for_monitor(TEST_MON_ID);
+}
+
+#[test]
+fn menubar_tray_default_6dip_spacing_and_custom_spacing_geometry() {
+    let _guard = MENUBAR_RECTS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let default_state = MenuBarState {
+        active_app_name: "Finder".to_string(),
+        tray_expanded: true,
+        tray_items: vec![
+            TrayIconViewItem::new("a", "A").with_promoted(true),
+            TrayIconViewItem::new("b", "B").with_promoted(true),
+        ],
+        ..Default::default()
+    };
+    assert!((default_state.effective_tray_item_gap_dip() - 6.0).abs() < 1e-4);
+    assert!(!default_state.tray_hover_bg);
+
+    let mut rt = Runtime::new(
+        default_state,
+        menubar_view,
+        (1440.0, MENUBAR_HEIGHT_DIP),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let a = rt.presented("menubar-tray-item-a").expect("a").0;
+    let b = rt.presented("menubar-tray-item-b").expect("b").0;
+    let default_gap = b[0] - (a[0] + a[2]);
+    assert!(
+        (default_gap - 6.0).abs() < 0.25,
+        "expected default tray gap ~6.0 DIP, got {default_gap}"
+    );
+
+    rt.update(|st, _| {
+        st.set_tray_item_gap_dip(12.0);
+    });
+    rt.frame(1.0 / 60.0);
+    let a2 = rt.presented("menubar-tray-item-a").expect("a2").0;
+    let b2 = rt.presented("menubar-tray-item-b").expect("b2").0;
+    let custom_gap = b2[0] - (a2[0] + a2[2]);
+    assert!(
+        (custom_gap - 12.0).abs() < 0.25,
+        "expected custom tray gap ~12.0 DIP, got {custom_gap}"
+    );
+}
+
+#[test]
+fn menubar_frosted_bar_liquid_glass_stays_flat_gradient_with_zero_capsule_bevel_effects() {
+    let _guard = MENUBAR_RECTS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    use crate::appearance::GlassEffectStyle;
+
+    for dark in [true, false] {
+        let mut rt = Runtime::new(
+            MenuBarState {
+                active_app_name: "Finder".to_string(),
+                dark,
+                backdrop_mode: MenuBarBackdropMode::FrostedBar,
+                glass_effect_style: GlassEffectStyle::LiquidGlass,
+                reduce_transparency: false,
+                ..Default::default()
+            },
+            menubar_view,
+            (1920.0, MENUBAR_HEIGHT_DIP),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let optical_count = rt
+            .effect_slots()
+            .filter(|slot| macos_optical::is_optical_effect_mark(slot.mark))
+            .count();
+        assert_eq!(
+            optical_count, 0,
+            "full-width 28 DIP FrostedBar MenuBar must never attach curved 3D liquid_glass bevel shader (dark={dark})"
+        );
+    }
+
+    let base = MenuBarState {
+        dark: true,
+        backdrop_mode: MenuBarBackdropMode::FrostedBar,
+        reduce_transparency: false,
+        ..Default::default()
+    };
+    let (lg_top, lg_bot, lg_line) = menubar_backdrop_surface_colors(&MenuBarState {
+        glass_effect_style: GlassEffectStyle::LiquidGlass,
+        ..base.clone()
+    });
+    let (lb_top, lb_bot, lb_line) = menubar_backdrop_surface_colors(&MenuBarState {
+        glass_effect_style: GlassEffectStyle::LightBlur,
+        ..base.clone()
+    });
+    let (tr_top, tr_bot, tr_line) = menubar_backdrop_surface_colors(&MenuBarState {
+        glass_effect_style: GlassEffectStyle::Translucent,
+        ..base.clone()
+    });
+    let (so_top, so_bot, so_line) = menubar_backdrop_surface_colors(&MenuBarState {
+        glass_effect_style: GlassEffectStyle::Solid,
+        ..base.clone()
+    });
+    let (rt_top, rt_bot, _rt_line) = menubar_backdrop_surface_colors(&MenuBarState {
+        reduce_transparency: true,
+        ..base
+    });
+    assert!(lg_top.a < tr_top.a && tr_top.a < so_top.a);
+    assert!(lg_bot.a < tr_bot.a && tr_bot.a < so_bot.a);
+    assert_eq!(lg_top, lb_top);
+    assert_eq!(lg_bot, lb_bot);
+    assert_eq!((so_top, so_bot), (rt_top, rt_bot));
+    assert!(so_bot.a >= 0.90);
+    assert!(lg_line.a > 0.0 && lb_line.a > 0.0 && tr_line.a > 0.0 && so_line.a > 0.0);
 }

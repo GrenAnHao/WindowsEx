@@ -844,6 +844,7 @@ fn render_notification_footer(strings: &I18nStrings, p: &NotificationPalette) ->
 pub(super) fn notification_center_body(
     nc: &NotificationCenterState,
     notification_icons: &HashMap<String, Pixels>,
+    photo_cache: &HashMap<String, Pixels>,
     dark: bool,
     reduce_transparency: bool,
     motion_profile: ShellMotionProfile,
@@ -894,6 +895,7 @@ pub(super) fn notification_center_body(
         root = root
             .child(super::notification_widgets::render_nc_accessory_strip(
                 nc,
+                photo_cache,
                 dark,
                 reduce_transparency,
                 on_widget_node_action,

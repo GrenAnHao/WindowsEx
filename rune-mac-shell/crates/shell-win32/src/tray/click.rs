@@ -61,6 +61,8 @@ pub use hover::{
 pub(in crate::tray) use hover::should_throttle_tray_hover;
 
 pub use wake::send_tray_wake_click;
+#[cfg(test)]
+pub(in crate::tray) use wake::should_probe_v4_wake;
 
 pub use forward::{
     forward_tray_click, forward_tray_click_at, forward_tray_click_at_anchor,

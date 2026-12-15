@@ -1,16 +1,32 @@
 use std::time::Duration;
 
-use rune::{Drag, Phase, TextEdit, Tx, WheelEvent};
+use rune::{Drag, Phase, Pixels, TextEdit, Tx, WheelEvent};
 
+use crate::state::load_straight_rgba_unpadded;
 use crate::tokens::{CC_GESTURE_CLICK_SLOP_DIP, CC_PULL_DOWN_OPEN_THRESHOLD_DIP};
 
 use super::super::layout::default_cc_sheet_origin_rect;
-use super::content::PopoverContent;
+use super::content::{PopoverContent, RgbaImage};
 use super::control_center::{
     CcRowGestureState, ControlCenterHitZone, ControlCenterSheetKind, ControlCenterSliderKind,
     ControlCenterState, NetworkMenuTab,
 };
 use super::state::PopoverState;
+
+fn hash_rgba_image(img: &RgbaImage) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in img
+        .width
+        .to_le_bytes()
+        .iter()
+        .chain(img.height.to_le_bytes().iter())
+        .chain(img.rgba.iter())
+    {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h.max(1)
+}
 
 impl PopoverState {
     pub(crate) fn control_center_ref(&self) -> Option<&ControlCenterState> {
@@ -516,6 +532,15 @@ impl PopoverState {
                                     cb();
                                 }
                             }
+                            ControlCenterSheetKind::VisualEffects => {
+                                if let PopoverContent::ControlCenter(inner) = &mut self.content {
+                                    inner.reduce_motion = !inner.reduce_motion;
+                                    self.reduce_motion = inner.reduce_motion;
+                                }
+                                if let Some(cb) = &self.callbacks.on_toggle_reduce_motion {
+                                    cb();
+                                }
+                            }
                         },
                         ControlCenterHitZone::OuterExpandZone => {
                             self.open_cc_floating_sheet(kind, Some(tx));
@@ -541,5 +566,33 @@ impl PopoverState {
             return true;
         }
         false
+    }
+
+    pub(crate) fn sync_cc_media_artwork(&mut self) {
+        let img_opt = match &self.content {
+            PopoverContent::ControlCenter(cc) => cc.media_artwork.as_ref().filter(|i| i.is_valid()),
+            _ => None,
+        };
+        let Some(img) = img_opt else {
+            self.cc_media_artwork = None;
+            self.cc_media_artwork_hash = 0;
+            return;
+        };
+        let hash = hash_rgba_image(img);
+        if self.cc_media_artwork_hash == hash && self.cc_media_artwork.is_some() {
+            return;
+        }
+        let px = self.cc_media_artwork.get_or_insert_with(Pixels::new);
+        if load_straight_rgba_unpadded(px, img.width, img.height, img.rgba.clone()) {
+            self.cc_media_artwork_hash = hash;
+        } else {
+            self.cc_media_artwork = None;
+            self.cc_media_artwork_hash = 0;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn cc_media_artwork_texture(&self) -> (Option<&Pixels>, u64) {
+        (self.cc_media_artwork.as_ref(), self.cc_media_artwork_hash)
     }
 }

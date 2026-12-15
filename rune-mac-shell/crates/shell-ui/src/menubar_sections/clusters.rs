@@ -276,6 +276,10 @@ fn build_menubar_text_trigger(
                                 state.anchors.widgets_x = cx;
                                 record_trigger_rect_for(state.monitor_id, |r| r.widgets = rect);
                             }
+                            MenuBarTriggerKind::Settings => {
+                                state.anchors.settings_x = cx;
+                                record_trigger_rect_for(state.monitor_id, |r| r.settings = rect);
+                            }
                             _ => {
                                 state.anchors.window_x = cx;
                                 record_trigger_rect_for(state.monitor_id, |r| r.window = rect);
@@ -349,6 +353,14 @@ pub(super) fn build_left_cluster(
         s.headless_direct_triggers,
         theme,
     );
+    let settings_btn = build_menubar_text_trigger(
+        "menubar-item-Settings",
+        theme.strings.menubar_settings,
+        s.active_trigger == Some(MenuBarTriggerKind::Settings),
+        MenuBarTriggerKind::Settings,
+        s.headless_direct_triggers,
+        theme,
+    );
 
     // Keep `flex_shrink = 0.0` on `menubar-left` and its core buttons (``, App Name, `Window`,
     // `Workspace`) with `gap = 0.0` (zero dead-zone hit gaps, Track 3 `T3-P1-13`); only
@@ -371,7 +383,11 @@ pub(super) fn build_left_cluster(
                 .child(app_name),
         );
     }
-    left = left.child(window_btn).child(workspace_btn).child(widgets_btn);
+    left = left
+        .child(window_btn)
+        .child(workspace_btn)
+        .child(widgets_btn)
+        .child(settings_btn);
 
     let show_title = title_budget >= 48.0
         && !s.active_window_title.trim().is_empty()

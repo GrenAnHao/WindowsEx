@@ -1,13 +1,14 @@
 //! Opening and in-place updating of concurrent `Reversible` and `UnhideAndFocus` Genie sessions.
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use shell_compositor::{GenieLook, GenieRect, GenieSlotOpenParams};
+use shell_compositor::{GenieAnimationStyle, GenieLook, GenieRect, GenieSlotOpenParams};
 use shell_win32::{
     GenieCloakPath, GeniePhase, GenieRegistry, GenieTarget, MinAnimateSuppressor,
-    WindowBgraSnapshot, global_genie_registry, is_window_minimized, query_window_normal_rect_px,
-    try_cloak_via_layered_alpha, window_snapshot_body_is_dead,
+    WindowAnimationStyle, WindowBgraSnapshot, global_genie_registry, is_window_minimized,
+    query_window_normal_rect_px, try_cloak_via_layered_alpha, window_snapshot_body_is_dead,
 };
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
@@ -22,6 +23,14 @@ use super::scheduler::Frame0Gate;
 use super::session::{
     ActiveGenieSession, ActiveSessionState, GenieSessionControllerImpl, UnhideSessionController,
 };
+
+fn current_genie_style(actor: &ActorRuntimeState) -> GenieAnimationStyle {
+    match WindowAnimationStyle::from_u8(actor.animation_style.load(Ordering::Acquire)) {
+        WindowAnimationStyle::Scale => GenieAnimationStyle::Scale,
+        WindowAnimationStyle::Fade => GenieAnimationStyle::Fade,
+        WindowAnimationStyle::Genie | WindowAnimationStyle::Off => GenieAnimationStyle::Genie,
+    }
+}
 
 struct ParsedReversibleCmd {
     hwnd: isize,
@@ -220,6 +229,7 @@ impl ActorRuntimeState {
             (GenieCloakPath::Uncloakable, None)
         };
 
+        let anim_style = current_genie_style(self);
         let open_res = self
             .compositor
             .as_mut()
@@ -235,6 +245,7 @@ impl ActorRuntimeState {
                     icon: parsed.icon_rect,
                     look,
                     initial_u: start_u,
+                    style: anim_style,
                     reduce_motion: false,
                     insert_after_hwnd: parsed.dock_hwnd,
                 },
@@ -475,6 +486,7 @@ impl ActorRuntimeState {
         let win_rect = snapshot_to_genie_rect(&snapshot);
         let look = GenieLook::for_window(win_rect, snapshot.is_maximized);
 
+        let anim_style = current_genie_style(self);
         let Some(comp) = ensure_genie_compositor(
             &mut self.overlay_lifecycle,
             &mut self.compositor,
@@ -509,6 +521,7 @@ impl ActorRuntimeState {
                 icon: icon_rect,
                 look,
                 initial_u: 1.0,
+                style: anim_style,
                 reduce_motion: false,
                 insert_after_hwnd: dock_hwnd,
             },

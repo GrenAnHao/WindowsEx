@@ -1009,3 +1009,120 @@ fn sanitize_captured_monitor_workarea_clears_orphaned_menubar_inset_only() {
 fn wait_for_tray_guard_exit_returns_immediately_when_idle() {
     assert!(wait_for_tray_guard_exit(20));
 }
+
+#[test]
+fn tray_guard_rehide_paths_never_call_synchronous_workarea_reconcile() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_TOP, PM_REMOVE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _state_guard = lock_test_state();
+
+    struct Cleanup {
+        hwnd: HWND,
+        guard: Option<TaskbarKeepHiddenGuard>,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(mut g) = self.guard.take() {
+                g.stop();
+            }
+            HID_SHELL_WINDOWS.store(false, Ordering::Release);
+            TRAY_GUARD_SKIP_OWN_PROCESS.store(true, Ordering::Release);
+            clear_tracked_tray_hwnds();
+            unregister_hidden_hwnd(self.hwnd.0 as isize);
+            unsafe {
+                if !self.hwnd.0.is_null() {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let dummy = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("shell-win32-tray-rehide-no-workarea-sync-test"),
+            WS_POPUP,
+            -32000,
+            -32000,
+            16,
+            16,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW dummy tray window")
+    };
+    let mut cleanup = Cleanup {
+        hwnd: dummy,
+        guard: None,
+    };
+    let dummy_raw = dummy.0 as isize;
+    clear_tracked_tray_hwnds();
+    record_tracked_tray_hwnd(dummy_raw);
+    register_hidden_hwnd(dummy_raw);
+    HID_SHELL_WINDOWS.store(true, Ordering::Release);
+
+    let pump = || {
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    };
+
+    crate::appbar::WORKAREA_DRIFT_RECONCILE_CALLS.store(0, Ordering::SeqCst);
+
+    unsafe {
+        let _ = ShowWindow(dummy, SW_SHOW);
+    }
+    pump();
+    verify_tracked_taskbars_hidden_fast(false);
+    rehide_visible_taskbars();
+
+    let guard = TaskbarKeepHiddenGuard::start_internal(false, false)
+        .expect("start TaskbarKeepHiddenGuard for zero-reconcile test");
+    cleanup.guard = Some(guard);
+
+    unsafe {
+        let _ = SetWindowPos(
+            dummy,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+    let deadline = Instant::now() + Duration::from_millis(700);
+    let mut hidden_again = false;
+    while Instant::now() < deadline {
+        pump();
+        if !unsafe { IsWindowVisible(dummy) }.as_bool() {
+            hidden_again = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        hidden_again,
+        "TaskbarKeepHiddenGuard must re-hide visible tracked dummy window"
+    );
+    assert_eq!(
+        crate::appbar::WORKAREA_DRIFT_RECONCILE_CALLS.load(Ordering::Acquire),
+        0,
+        "tray re-hide paths must never synchronously invoke reconcile_active_workareas_if_drifted"
+    );
+}

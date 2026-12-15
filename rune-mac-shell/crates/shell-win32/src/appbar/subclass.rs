@@ -19,12 +19,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::explorer_guard::{
     are_shell_taskbars_hidden, is_workarea_update_in_progress, mark_workarea_modified,
-    unregister_appbar_hwnd,
+    refresh_maximized_windows_on_monitor, unregister_appbar_hwnd,
 };
 
 use super::geometry::{
-    AbnPosChangedDecision, AbnPosChangedGuard, ZoomedPlacementOnceGuard,
-    apply_abm_query_and_setpos_with,
+    AbnPosChangedDecision, AbnPosChangedGuard, WorkAreaReservationPolicy,
+    ZoomedPlacementOnceGuard, apply_abm_query_and_setpos_with,
+    should_register_abm_appbar_for_monitor,
 };
 #[cfg(test)]
 use super::geometry::{PreExistingZoomedCandidate, try_claim_preexisting_zoomed_realign};
@@ -115,9 +116,11 @@ where
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PerMonitorAppBarEntry {
     pub(super) hmonitor: isize,
+    pub(super) is_primary: bool,
     pub(super) mon_rect: RECT,
     pub(super) bar_rect: RECT,
-    pub(super) menubar_px: i32,
+    pub(super) desired_top_px: i32,
+    pub(super) desired_bottom_px: i32,
     pub(super) hide_native_taskbars: bool,
     pub(super) abm_registered: bool,
 }
@@ -130,6 +133,7 @@ pub(super) struct MenuBarAppBarRegistry {
     pub(super) fullscreen_monitors: HashSet<isize>,
     pub(super) abn_guard: AbnPosChangedGuard,
     pub(super) zoomed_once: ZoomedPlacementOnceGuard,
+    pub(super) active_workarea_policy: Option<WorkAreaReservationPolicy>,
 }
 
 static MENUBAR_APPBAR_REGISTRY: OnceLock<Mutex<MenuBarAppBarRegistry>> = OnceLock::new();
@@ -183,6 +187,20 @@ pub fn is_appbar_monitor_fullscreen(hmonitor: isize) -> bool {
         .contains(&hmonitor)
 }
 
+pub(crate) fn set_active_workarea_policy(policy: Option<WorkAreaReservationPolicy>) {
+    let mut reg = menubar_appbar_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    reg.active_workarea_policy = policy;
+}
+
+pub(crate) fn active_workarea_policy() -> Option<WorkAreaReservationPolicy> {
+    menubar_appbar_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .active_workarea_policy
+}
+
 /// Clears in-memory per-MenuBar AppBar state during `emergency_restore_all` (`ABM_REMOVE` is
 /// executed by `ExplorerGuard` across `registered_appbars`), invalidating `active_setup_epoch` so
 /// any in-flight background `setup_monitor_workareas_once` aborts immediately with 0 mutations.
@@ -194,6 +212,7 @@ pub(crate) fn emergency_clear_menubar_appbars() {
     reg.entries_by_hwnd.clear();
     reg.fullscreen_monitors.clear();
     reg.abn_guard.retried_in_epoch.clear();
+    reg.active_workarea_policy = None;
 }
 
 /// Unregisters a single `MenuBar` `HWND`'s AppBar reservation (`SHAppBarMessage(ABM_REMOVE)`)
@@ -298,9 +317,30 @@ pub(super) fn handle_menubar_abn_poschanged(hwnd: HWND) {
         return;
     }
 
-    // Fast-path equality short-circuit BEFORE touching re-entrancy locks or retry counters:
-    // if `mi.rcWork.top == mon.top + menubar_px`, immediately return with 0 operations!
-    if mi.rcWork.top == entry.mon_rect.top.saturating_add(entry.menubar_px) {
+    // Fast-path 4-edge equality short-circuit BEFORE touching re-entrancy locks or retry counters:
+    // ONLY short-circuit when BOTH top AND bottom (and left/right) match `expected_rc`, so a
+    // hidden-taskbar bottom 48px reclaim by Explorer is repaired immediately!
+    let exp_top = entry
+        .mon_rect
+        .top
+        .saturating_add(entry.desired_top_px.max(0))
+        .min(entry.mon_rect.bottom.saturating_sub(1));
+    let exp_bottom = if entry.hide_native_taskbars {
+        entry
+            .mon_rect
+            .bottom
+            .saturating_sub(entry.desired_bottom_px.max(0))
+            .max(exp_top.saturating_add(1))
+    } else {
+        mi.rcWork.bottom.max(exp_top.saturating_add(1))
+    };
+    let expected_rc = RECT {
+        left: entry.mon_rect.left,
+        top: exp_top,
+        right: entry.mon_rect.right,
+        bottom: exp_bottom,
+    };
+    if mi.rcWork == expected_rc {
         return;
     }
 
@@ -311,12 +351,11 @@ pub(super) fn handle_menubar_abn_poschanged(hwnd: HWND) {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let is_fs = reg.fullscreen_monitors.contains(&entry.hmonitor);
-        reg.abn_guard.decide_with_fullscreen(
+        reg.abn_guard.decide_with_workarea_rect(
             entry.hmonitor,
             epoch,
-            mi.rcWork.top,
-            entry.mon_rect.top,
-            entry.menubar_px,
+            mi.rcWork,
+            expected_rc,
             blocked,
             is_fs,
         )
@@ -325,39 +364,34 @@ pub(super) fn handle_menubar_abn_poschanged(hwnd: HWND) {
         return;
     }
 
-    let _ = apply_abm_query_and_setpos_with(
-        hwnd,
-        WM_MENUBAR_APPBAR_CALLBACK,
-        entry.bar_rect,
-        |abd| unsafe {
-            let _ = SHAppBarMessage(ABM_QUERYPOS, abd);
-        },
-        |abd| unsafe {
-            let _ = SHAppBarMessage(ABM_SETPOS, abd);
-        },
-    );
-    mark_workarea_modified();
+    if entry.abm_registered
+        && entry.desired_top_px > 0
+        && should_register_abm_appbar_for_monitor(entry.is_primary, entry.hide_native_taskbars)
+    {
+        let _ = apply_abm_query_and_setpos_with(
+            hwnd,
+            WM_MENUBAR_APPBAR_CALLBACK,
+            entry.bar_rect,
+            |abd| unsafe {
+                let _ = SHAppBarMessage(ABM_QUERYPOS, abd);
+            },
+            |abd| unsafe {
+                let _ = SHAppBarMessage(ABM_SETPOS, abd);
+            },
+        );
+        mark_workarea_modified();
+    }
 
-    // If this monitor has an interior shared top seam (e.g. bottom secondary `y = 1440`) where
-    // Explorer ignores `ABE_TOP` `ABM_SETPOS`, apply silent kernel `SPI_SETWORKAREA(flags = 0)` once.
+    // Verify all 4 edges (especially repairing `rcWork.bottom` when Explorer claims 48px or
+    // `rcWork.top` on interior seams), applying silent kernel `SPI_SETWORKAREA(flags = 0)` once.
     let mut mi_after = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let required_top = entry.mon_rect.top.saturating_add(entry.menubar_px);
     if unsafe { GetMonitorInfoW(HMONITOR(entry.hmonitor as *mut c_void), &mut mi_after).as_bool() }
-        && mi_after.rcWork.top < required_top
+        && (mi_after.rcWork.top != expected_rc.top || mi_after.rcWork.bottom != expected_rc.bottom)
     {
-        let mut work_rect = RECT {
-            left: entry.mon_rect.left,
-            top: required_top.min(entry.mon_rect.bottom.saturating_sub(1)),
-            right: entry.mon_rect.right,
-            bottom: if entry.hide_native_taskbars {
-                entry.mon_rect.bottom
-            } else {
-                mi_after.rcWork.bottom.max(required_top + 1)
-            },
-        };
+        let mut work_rect = expected_rc;
         if unsafe {
             SystemParametersInfoW(
                 SPI_SETWORKAREA,
@@ -369,6 +403,7 @@ pub(super) fn handle_menubar_abn_poschanged(hwnd: HWND) {
         .is_ok()
         {
             mark_workarea_modified();
+            let _ = refresh_maximized_windows_on_monitor(entry.hmonitor, expected_rc);
         }
     }
 }

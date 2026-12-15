@@ -977,3 +977,93 @@ fn zoomed_once_prune_watermark_and_concurrent_epoch_emergency_abort_fence() {
         reg.zoomed_once = ZoomedPlacementOnceGuard::default();
     }
 }
+
+#[test]
+fn desired_workarea_policy_clears_bottom_when_dock_hidden_or_not_reserved_and_supports_top_toggle() {
+    let mon_primary = RECT {
+        left: 0,
+        top: 0,
+        right: 2560,
+        bottom: 1440,
+    };
+    let mon_secondary = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+
+    // 1. Default policy: top MenuBar reserved, bottom = full monitor bottom (zero Dock claim).
+    let def_pol = WorkAreaReservationPolicy::default();
+    let pri_def = compute_desired_workarea_for_monitor(mon_primary, 144, 1, true, &def_pol);
+    assert_eq!(pri_def.top, 42);
+    assert_eq!(pri_def.bottom, 1440);
+    let sec_def = compute_desired_workarea_for_monitor(mon_secondary, 96, 2, false, &def_pol);
+    assert_eq!(sec_def.top, 28);
+    assert_eq!(sec_def.bottom, 1080);
+
+    // 2. Top disabled (`reserve_top_menubar = false`): windows expand to top edge `mon.top`.
+    let no_top = WorkAreaReservationPolicy {
+        reserve_top_menubar: false,
+        ..def_pol
+    };
+    let pri_no_top = compute_desired_workarea_for_monitor(mon_primary, 144, 1, true, &no_top);
+    assert_eq!(pri_no_top, mon_primary);
+
+    // 3. Bottom Dock reserve enabled (`reserve_bottom_dock = true`): applies ONLY to active Dock monitor.
+    let dock_res = WorkAreaReservationPolicy {
+        reserve_top_menubar: true,
+        menubar_height_dip: 28,
+        reserve_bottom_dock: true,
+        dock_monitor_hmon: 1,
+        dock_reserve_px: 108,
+        hide_native_taskbars: true,
+    };
+    let pri_dock = compute_desired_workarea_for_monitor(mon_primary, 144, 1, true, &dock_res);
+    assert_eq!(pri_dock.top, 42);
+    assert_eq!(pri_dock.bottom, 1440 - 108);
+    let sec_dock = compute_desired_workarea_for_monitor(mon_secondary, 96, 2, false, &dock_res);
+    assert_eq!(sec_dock.bottom, 1080);
+
+    // 4. AbnPosChangedGuard::decide_with_workarea_rect catches residual 48px Explorer bottom reclaim
+    //    even when `rcWork.top` is already aligned!
+    let mut guard = AbnPosChangedGuard::default();
+    let drifted_bottom = RECT {
+        bottom: 1440 - 48,
+        ..pri_def
+    };
+    assert_eq!(
+        guard.decide_with_workarea_rect(1, 10, pri_def, pri_def, false, false),
+        AbnPosChangedDecision::ShortCircuitAlreadyAligned
+    );
+    assert_eq!(
+        guard.decide_with_workarea_rect(1, 10, drifted_bottom, pri_def, false, false),
+        AbnPosChangedDecision::RetryOnce
+    );
+    // Subsequent call in same epoch caps at <= 1 retry.
+    assert_eq!(
+        guard.decide_with_workarea_rect(1, 10, drifted_bottom, pri_def, false, false),
+        AbnPosChangedDecision::CappedMaxOncePerEpoch
+    );
+}
+
+#[test]
+fn should_skip_drift_reconcile_for_fullscreen_covers_all_truth_table_cases() {
+    assert!(!should_skip_drift_reconcile_for_fullscreen(
+        false, false, false
+    ));
+    for (appbar_fs, live_fs, fg_fs) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        assert!(
+            should_skip_drift_reconcile_for_fullscreen(appbar_fs, live_fs, fg_fs),
+            "expected fullscreen skip for ({appbar_fs}, {live_fs}, {fg_fs})"
+        );
+    }
+}

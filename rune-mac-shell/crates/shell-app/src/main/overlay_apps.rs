@@ -8,11 +8,13 @@ use rune::{App, AppHandle, AppSpec};
 use shell_ui::{
     APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCallbacks, AppsLauncherState,
     CONTROL_CENTER_TOTAL_HEIGHT_DIP, CONTROL_CENTER_WIDTH_DIP, POPOVER_SHADOW_MARGIN_DIP,
-    PopoverCallbacks, PopoverContent, PopoverState, SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP,
-    SPOTLIGHT_WIDTH_DIP, SpotlightCallbacks, SpotlightState, TOAST_BANNER_DEFAULT_HEIGHT_DIP,
-    TOAST_BANNER_WIDTH_DIP, ToastBannerCallbacks, ToastBannerState, UiLocale,
-    VOLUME_HUD_HEIGHT_DIP, VOLUME_HUD_WIDTH_DIP, apps_launcher_view, popover_poll, popover_view,
-    spotlight_view, toast_banner_poll, toast_banner_view,
+    PopoverCallbacks, PopoverContent, PopoverState, QuickSettingsMenuState,
+    SETTINGS_WINDOW_HEIGHT_DIP, SETTINGS_WINDOW_WIDTH_DIP, SPOTLIGHT_SEARCH_ROW_HEIGHT_DIP,
+    SPOTLIGHT_WIDTH_DIP, SettingsTab, SettingsWindowCallbacks, SettingsWindowState,
+    SpotlightCallbacks, SpotlightState, TOAST_BANNER_DEFAULT_HEIGHT_DIP, TOAST_BANNER_WIDTH_DIP,
+    ToastBannerCallbacks, ToastBannerState, UiLocale, VOLUME_HUD_HEIGHT_DIP, VOLUME_HUD_WIDTH_DIP,
+    apps_launcher_view, build_settings_menu_items, popover_poll, popover_view,
+    settings_window_view, spotlight_view, toast_banner_poll, toast_banner_view,
 };
 
 use crate::app::bootstrap::{
@@ -21,7 +23,9 @@ use crate::app::bootstrap::{
     popover_scene_battery_light, popover_scene_battery_rt, popover_scene_cc_bluetooth,
     popover_scene_cc_main, popover_scene_cc_main_light, popover_scene_cc_main_rt,
     popover_scene_cc_stage_manager_dark, popover_scene_cc_stage_manager_light,
-    popover_scene_cc_stage_manager_rt, popover_scene_cc_wifi, popover_scene_cc_wired,
+    popover_scene_cc_stage_manager_rt, popover_scene_cc_visual_effects_dark,
+    popover_scene_cc_visual_effects_light, popover_scene_cc_visual_effects_rt,
+    popover_scene_cc_wifi, popover_scene_cc_wired,
     popover_scene_menubar_network_wifi, popover_scene_menubar_network_wired,
     popover_scene_window_fan_dark, popover_scene_window_fan_light, popover_scene_window_fan_rt,
 };
@@ -43,6 +47,9 @@ pub(super) struct OverlayAppsBundle {
     pub(super) spotlight_handle: AppHandle<SpotlightState>,
     pub(super) apps_launcher_app: App<AppsLauncherState>,
     pub(super) apps_launcher_handle: AppHandle<AppsLauncherState>,
+    pub(super) settings_app: App<SettingsWindowState>,
+    pub(super) settings_handle: AppHandle<SettingsWindowState>,
+    pub(super) settings_callbacks_slot: Arc<Mutex<Option<SettingsWindowCallbacks>>>,
     pub(super) volume_hud_app: App<PopoverState>,
     pub(super) volume_hud_handle: AppHandle<PopoverState>,
     pub(super) volume_hud_controller: Arc<Mutex<VolumeHudController>>,
@@ -65,6 +72,9 @@ const POPOVER_SCENES: &[PopoverSceneEntry] = &[
     ("cc-stage-manager-dark", popover_scene_cc_stage_manager_dark),
     ("cc-stage-manager-light", popover_scene_cc_stage_manager_light),
     ("cc-stage-manager-rt", popover_scene_cc_stage_manager_rt),
+    ("cc-visual-effects-dark", popover_scene_cc_visual_effects_dark),
+    ("cc-visual-effects-light", popover_scene_cc_visual_effects_light),
+    ("cc-visual-effects-rt", popover_scene_cc_visual_effects_rt),
     ("menubar-network-wifi", popover_scene_menubar_network_wifi),
     ("menubar-network-wired", popover_scene_menubar_network_wired),
     ("apple-menu", popover_scene_apple_menu),
@@ -72,6 +82,9 @@ const POPOVER_SCENES: &[PopoverSceneEntry] = &[
     ("apple-menu-power", popover_scene_apple_menu_power),
     ("apple-menu-light", popover_scene_apple_menu_light),
     ("apple-menu-rt", popover_scene_apple_menu_rt),
+    ("settings-menu-dark", settings_menu_scene_dark),
+    ("settings-menu-light", settings_menu_scene_light),
+    ("settings-menu-rt", settings_menu_scene_rt),
     ("window-fan-dark", popover_scene_window_fan_dark),
     ("window-fan-light", popover_scene_window_fan_light),
     ("window-fan-rt", popover_scene_window_fan_rt),
@@ -140,6 +153,8 @@ pub(super) fn build_secondary_overlay_apps(
     let (spotlight_app, spotlight_handle) = build_spotlight_app(is_headless, initial_locale);
     let (apps_launcher_app, apps_launcher_handle) =
         build_apps_launcher_app(is_headless, initial_locale);
+    let (settings_app, settings_handle, settings_callbacks_slot) =
+        build_settings_window_app(is_headless, initial_locale);
     let (volume_hud_app, volume_hud_handle, volume_hud_controller, volume_hud_visible) =
         build_volume_hud_app_and_controller(is_headless, initial_locale, hosts);
     let (
@@ -157,6 +172,9 @@ pub(super) fn build_secondary_overlay_apps(
         spotlight_handle,
         apps_launcher_app,
         apps_launcher_handle,
+        settings_app,
+        settings_handle,
+        settings_callbacks_slot,
         volume_hud_app,
         volume_hud_handle,
         volume_hud_controller,
@@ -225,17 +243,196 @@ fn build_spotlight_app(
     (spotlight_app, spotlight_handle)
 }
 
+fn seed_launchpad_scene(state: &mut AppsLauncherState, dark: bool, reduce_transparency: bool) {
+    let sample_names = [
+        "Finder", "Safari", "Messages", "Mail", "Maps", "Photos", "Notes",
+        "Reminders", "Calendar", "FaceTime", "Music", "TV", "Podcasts", "News",
+        "App Store", "System Settings", "Terminal", "Visual Studio Code", "Slack",
+        "Discord", "Spotify", "Chrome", "Edge", "Figma", "Notion", "Obsidian",
+        "WeChat", "Steam", "Preview", "Calculator", "Clock", "Weather", "Stocks",
+        "Home", "Books", "Freeform", "Passwords", "Activity Monitor", "Keynote", "Numbers",
+    ];
+    let items = sample_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            shell_ui::AppsLauncherItem::new(
+                format!("demo-{i}"),
+                (*name).to_string(),
+                shell_ui::AppsLauncherCategory::Productivity,
+            )
+            .with_pinned(i < 4)
+        })
+        .collect();
+    state.dark = dark;
+    state.set_reduce_transparency(reduce_transparency);
+    state.set_shadow_margin_dip(0.0);
+    state.set_fullscreen_launchpad(true);
+    state.set_viewport_size_dip(1440.0, 900.0);
+    state.set_launchpad_grid(7, 5);
+    state.set_all_apps(items);
+    state.snap_open_settled();
+}
+
+fn launchpad_scene_dark(state: &mut AppsLauncherState) {
+    seed_launchpad_scene(state, true, false);
+}
+
+fn launchpad_scene_light(state: &mut AppsLauncherState) {
+    seed_launchpad_scene(state, false, false);
+}
+
+fn launchpad_scene_rt(state: &mut AppsLauncherState) {
+    seed_launchpad_scene(state, true, true);
+}
+
+fn launchpad_scene_2560_dark(state: &mut AppsLauncherState) {
+    seed_launchpad_scene(state, true, false);
+    state.set_viewport_size_dip(2560.0, 1440.0);
+}
+
+fn seed_settings_scene(
+    state: &mut SettingsWindowState,
+    dark: bool,
+    reduce_transparency: bool,
+    tab: SettingsTab,
+) {
+    state.dark = dark;
+    state.reduce_transparency = reduce_transparency;
+    state.shadow_margin_dip = 0.0;
+    state.locale = UiLocale::ZhCn;
+    state.glass_effect_style = shell_ui::GlassEffectStyle::LiquidGlass;
+    state.select_tab(tab);
+}
+
+fn settings_scene_dark(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, false, SettingsTab::Appearance);
+}
+
+fn settings_scene_light(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, false, false, SettingsTab::Appearance);
+}
+
+fn settings_scene_rt(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, true, SettingsTab::Windows);
+}
+
+fn settings_dock_scene_dark(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, false, SettingsTab::Dock);
+    state.dock_magnify_percent = 148;
+}
+
+fn settings_dock_scene_light(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, false, false, SettingsTab::Dock);
+    state.dock_magnify_percent = 148;
+}
+
+fn settings_dock_scene_rt(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, true, SettingsTab::Dock);
+    state.dock_magnify_percent = 100;
+}
+
+fn seed_settings_menu_scene(
+    state: &mut PopoverState,
+    dark: bool,
+    reduce_transparency: bool,
+) {
+    state.dark = dark;
+    state.set_reduce_transparency(reduce_transparency);
+    state.set_locale(UiLocale::ZhCn);
+    state.set_shadow_margin_dip(0.0);
+    let items = build_settings_menu_items(
+        UiLocale::ZhCn,
+        QuickSettingsMenuState {
+            dock_magnify_enabled: true,
+            launchpad_fullscreen: true,
+            menubar_frosted: true,
+            desktop_icons_visible: true,
+            ..Default::default()
+        },
+    );
+    state.open(PopoverContent::Menu { title: None, items });
+    state.snap_open_settled();
+}
+
+fn settings_menu_scene_dark(state: &mut PopoverState) {
+    seed_settings_menu_scene(state, true, false);
+}
+
+fn settings_menu_scene_light(state: &mut PopoverState) {
+    seed_settings_menu_scene(state, false, false);
+}
+
+fn settings_menu_scene_rt(state: &mut PopoverState) {
+    seed_settings_menu_scene(state, true, true);
+}
+
+fn build_settings_window_app(
+    is_headless: bool,
+    initial_locale: UiLocale,
+) -> (
+    App<SettingsWindowState>,
+    AppHandle<SettingsWindowState>,
+    Arc<Mutex<Option<SettingsWindowCallbacks>>>,
+) {
+    let settings_spec = AppSpec {
+        scenes: &[
+            ("settings-dark", settings_scene_dark),
+            ("settings-light", settings_scene_light),
+            ("settings-rt", settings_scene_rt),
+            ("settings-dock-dark", settings_dock_scene_dark),
+            ("settings-dock-light", settings_dock_scene_light),
+            ("settings-dock-rt", settings_dock_scene_rt),
+        ],
+        ..AppSpec::new(
+            "Rune Settings",
+            (SETTINGS_WINDOW_WIDTH_DIP, SETTINGS_WINDOW_HEIGHT_DIP),
+            SettingsWindowState::default,
+            settings_window_view,
+        )
+    };
+    let callbacks_slot: Arc<Mutex<Option<SettingsWindowCallbacks>>> = Arc::new(Mutex::new(None));
+    let callbacks_init = Arc::clone(&callbacks_slot);
+    let app = App::new(settings_spec)
+        .compositor(macos_optical::OpticalCompositor::new())
+        .frame_latency(1)
+        .init(move || {
+            let callbacks = callbacks_init
+                .lock()
+                .ok()
+                .and_then(|mut s| s.take())
+                .unwrap_or_default();
+            let mut st = SettingsWindowState::new(callbacks);
+            st.locale = initial_locale;
+            if !is_headless {
+                st.shadow_margin_dip = POPOVER_SHADOW_MARGIN_DIP;
+            }
+            st
+        });
+    let handle = app.handle();
+    (app, handle, callbacks_slot)
+}
+
 fn build_apps_launcher_app(
     is_headless: bool,
     initial_locale: UiLocale,
 ) -> (App<AppsLauncherState>, AppHandle<AppsLauncherState>) {
     // Dock Apps Launcher window (lazily created & GPU-released on close in live mode, focusable).
-    let apps_launcher_spec = AppSpec::new(
-        "Rune Apps Launcher",
-        (APPS_LAUNCHER_WIDTH_DIP, APPS_LAUNCHER_HEIGHT_DIP),
-        AppsLauncherState::default,
-        apps_launcher_view,
-    );
+    let apps_launcher_spec = AppSpec {
+        scenes: &[
+            ("launchpad-dark", launchpad_scene_dark),
+            ("launchpad-light", launchpad_scene_light),
+            ("launchpad-rt", launchpad_scene_rt),
+            ("launchpad-2560-dark", launchpad_scene_2560_dark),
+        ],
+        poll: Some(shell_ui::apps_launcher_poll),
+        ..AppSpec::new(
+            "Rune Apps Launcher",
+            (APPS_LAUNCHER_WIDTH_DIP, APPS_LAUNCHER_HEIGHT_DIP),
+            AppsLauncherState::default,
+            apps_launcher_view,
+        )
+    };
     let apps_launcher_app = App::new(apps_launcher_spec)
         .compositor(macos_optical::OpticalCompositor::new())
         .frame_latency(1)
@@ -246,6 +443,29 @@ fn build_apps_launcher_app(
                 st.set_shadow_margin_dip(POPOVER_SHADOW_MARGIN_DIP);
             }
             st
+        })
+        .on_window_geometry(|state, geom, _| {
+            let scale = if geom.scale_factor.is_finite() && geom.scale_factor > 0.0 {
+                geom.scale_factor as f32
+            } else {
+                1.0
+            };
+            let width_dip = (geom.physical_size.0 as f32) / scale;
+            let height_dip = (geom.physical_size.1 as f32) / scale;
+            if state.fullscreen_launchpad
+                && width_dip.is_finite()
+                && height_dip.is_finite()
+                && width_dip > 0.0
+                && height_dip > 0.0
+            {
+                let prev = state.window_size_dip();
+                let changed = (prev.0 - width_dip).abs() > 0.25
+                    || (prev.1 - height_dip).abs() > 0.25;
+                state.set_viewport_size_dip(width_dip, height_dip);
+                changed
+            } else {
+                false
+            }
         });
     let apps_launcher_handle = apps_launcher_app.handle();
     (apps_launcher_app, apps_launcher_handle)

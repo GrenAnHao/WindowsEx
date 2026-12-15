@@ -301,6 +301,24 @@ pub(in crate::tray) fn lookup_recent_click_anchor_rect(item_id: &str) -> Option<
     recent_click_anchor_rects().read().ok()?.get(item_id).copied()
 }
 
+/// Resolves the physical screen center `(x, y)` for `item_id` from either the most recent click
+/// anchor or the live MenuBar tray icon screen-rect map, without touching cursor state.
+pub(in crate::tray) fn resolve_tray_anchor_center_phys(item_id: &str) -> Option<(i32, i32)> {
+    if item_id.is_empty() {
+        return None;
+    }
+    if let Some(pt) = tray_icon_center_pt_phys(lookup_recent_click_anchor_rect(item_id)) {
+        return Some(pt);
+    }
+    let active_rects = active_tray_screen_rects_slot()
+        .read()
+        .ok()
+        .and_then(|weak| weak.upgrade())?;
+    let guard = active_rects.read().ok()?;
+    let rect = guard.items.get(item_id).copied();
+    tray_icon_center_pt_phys(rect)
+}
+
 /// Packs the exact Windows Shell tray notification message sequence for `kind` anchored at
 /// physical screen coordinates `(cursor_x, cursor_y)` (used as both cursor and anchor).
 ///

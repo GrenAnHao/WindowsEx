@@ -85,6 +85,15 @@ pub struct MediaPlaybackSnapshot {
     pub can_toggle: bool,
     /// Optional decoded premultiplied RGBA8 album art (`width`, `height`, `pixels`).
     pub thumbnail_rgba: Option<(u32, u32, Vec<u8>)>,
+    /// Soda Music-inspired 180-degree `(bg_top, bg_bottom)` sRGB gradient extracted from cover art.
+    pub cover_bg_top: Option<[u8; 3]>,
+    pub cover_bg_bottom: Option<[u8; 3]>,
+    /// Playback position relative to `StartTime` in milliseconds (`0` when unavailable).
+    pub timeline_position_ms: u64,
+    /// Total track duration (`EndTime - StartTime`) in milliseconds (`0` when unavailable).
+    pub timeline_duration_ms: u64,
+    /// Unix epoch timestamp (ms) when `timeline_position_ms` was last read from GSMTC.
+    pub timeline_updated_unix_ms: i64,
 }
 
 /// Windows Personalization theme and transparency preference snapshot.

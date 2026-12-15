@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
+pub mod appearance;
 pub mod apps_launcher;
 pub mod colors;
 pub mod dock;
@@ -15,6 +16,7 @@ pub mod motion;
 pub mod motion_config;
 pub mod optical_lab;
 pub mod popover;
+pub mod settings_window;
 pub mod spotlight;
 pub mod stage_manager;
 pub mod state;
@@ -24,6 +26,7 @@ pub mod tray_strip;
 pub mod widget_renderer;
 
 pub use macos_optical::{MipmapIconHandle, MipmapIconPayload};
+pub use appearance::{GlassEffectStyle, WindowAnimationStyle};
 pub use apps_launcher::{
     APPS_LAUNCHER_CHIPS_HEIGHT_DIP, APPS_LAUNCHER_CORNER_RADIUS_DIP, APPS_LAUNCHER_GRID_COLUMNS,
     APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_INNER_RADIUS_DIP, APPS_LAUNCHER_MAX_RECENT,
@@ -33,7 +36,8 @@ pub use apps_launcher::{
     APPS_LAUNCHER_TILE_WIDTH_DIP, APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCallbacks,
     AppsLauncherCategory, AppsLauncherItem, AppsLauncherPinCallback, AppsLauncherQueryCallback,
     AppsLauncherSimpleCallback, AppsLauncherState, AppsLauncherStringCallback,
-    AppsLauncherSyncQueryCallback, AppsLauncherVisibleStartCallback, apps_launcher_view,
+    AppsLauncherSyncQueryCallback, AppsLauncherVisibleStartCallback, LaunchpadAnimPhase,
+    apps_launcher_poll, apps_launcher_view,
 };
 pub use dock::{
     DOCK_APPS_LAUNCHER_APP_ID, DOCK_ATTENTION_BOUNCE_CYCLE_SECS, DOCK_ATTENTION_BOUNCE_HOP_SECS,
@@ -67,11 +71,11 @@ pub use dock::{
     solve_dock_fisheye_frame,
 };
 pub use i18n::{
-    EN_US_STRINGS, I18nStrings, UiLocale, ZH_CN_STRINGS, ZH_HK_STRINGS, ZH_TW_STRINGS,
-    build_apple_menu_items, build_apple_menu_items_with_search_hotkey,
+    EN_US_STRINGS, I18nStrings, QuickSettingsMenuState, UiLocale, ZH_CN_STRINGS, ZH_HK_STRINGS,
+    ZH_TW_STRINGS, build_apple_menu_items, build_apple_menu_items_with_search_hotkey,
     build_apps_launcher_dock_menu, build_dock_settings_menu, build_dock_settings_menu_full,
-    build_downloads_stack_menu, build_trash_menu, build_window_menu_items,
-    build_workspace_menu_items, format_localized_clock,
+    build_downloads_stack_menu, build_settings_menu_items, build_trash_menu,
+    build_window_menu_items, build_workspace_menu_items, format_localized_clock,
 };
 pub use menubar::{
     MENUBAR_HEIGHT_DIP, MENUBAR_SAFE_MARGIN_X_DIP, MENUBAR_TRAY_COLLAPSED_MAX,
@@ -153,6 +157,8 @@ pub use popover::{
     PopoverNotificationIdCallback, PopoverSheetChangedCallback, PopoverSimpleCallback,
     PopoverStageAnimModeCallback, PopoverStageSpringPresetCallback, PopoverStackEditorCallback,
     PopoverState, PopoverSubmenuChangedCallback, PopoverVolumeCallback,
+    PopoverBlurStrengthCallback, PopoverGlassEffectStyleCallback,
+    PopoverWindowAnimationStyleCallback,
     PopoverWidgetAddCallback, PopoverWidgetCategoryCallback, PopoverWidgetDevCallback,
     PopoverWidgetDragCallback, PopoverWidgetDragEvent, PopoverWidgetDragSource,
     PopoverWidgetNodeCallback, PopoverWidgetPreviewRequestCallback, PopoverWidgetSettingsCallback,
@@ -211,15 +217,16 @@ pub use state::{
 pub use tokens::{
     CONCENTRIC_CORNER_SPECS, CONCENTRICITY_MAX_ERROR_DIP, MENUBAR_HOVER_ALPHA,
     MENUBAR_PRESS_ALPHA, MENUBAR_TRAY_CHEVRON_GAP_DIP, MENUBAR_TRAY_CHEVRON_W_DIP,
-    MENUBAR_TRAY_DIVIDER_ALPHA, MENUBAR_TRAY_DIVIDER_H_DIP, MENUBAR_TRAY_DIVIDER_SIDE_MARGIN_DIP,
-    MENUBAR_TRAY_DIVIDER_SLOT_SPAN_DIP, MENUBAR_TRAY_DIVIDER_W_DIP, MENUBAR_TRAY_DRAG_LIFT_SCALE,
-    MENUBAR_TRAY_DRAG_SHADOW_ALPHA, MENUBAR_TRAY_DRAG_SHADOW_BLUR_DIP,
-    MENUBAR_TRAY_DRAG_SHADOW_OFFSET_Y_DIP, MENUBAR_TRAY_DRAG_THRESHOLD_DIP,
-    MENUBAR_TRAY_EMPTY_DROP_ZONE_ACTIVE_ALPHA, MENUBAR_TRAY_EMPTY_DROP_ZONE_ALPHA,
-    MENUBAR_TRAY_EMPTY_DROP_ZONE_BORDER_ALPHA, MENUBAR_TRAY_EMPTY_DROP_ZONE_RADIUS_DIP,
-    MENUBAR_TRAY_EMPTY_DROP_ZONE_W_DIP, MENUBAR_TRAY_HOVER_ALPHA, MENUBAR_TRAY_HOVER_BORDER_ALPHA,
-    MENUBAR_TRAY_ITEM_GAP_DIP, MENUBAR_TRAY_ITEM_H_DIP, MENUBAR_TRAY_ITEM_W_DIP,
-    MENUBAR_TRAY_PRESS_ALPHA, MENUBAR_TRAY_PRESS_BORDER_ALPHA, MENUBAR_TRAY_TOOLTIP_DWELL_S,
+    MENUBAR_TRAY_DEFAULT_SPACING_DIP, MENUBAR_TRAY_DIVIDER_ALPHA, MENUBAR_TRAY_DIVIDER_H_DIP,
+    MENUBAR_TRAY_DIVIDER_SIDE_MARGIN_DIP, MENUBAR_TRAY_DIVIDER_SLOT_SPAN_DIP,
+    MENUBAR_TRAY_DIVIDER_W_DIP, MENUBAR_TRAY_DRAG_LIFT_SCALE, MENUBAR_TRAY_DRAG_SHADOW_ALPHA,
+    MENUBAR_TRAY_DRAG_SHADOW_BLUR_DIP, MENUBAR_TRAY_DRAG_SHADOW_OFFSET_Y_DIP,
+    MENUBAR_TRAY_DRAG_THRESHOLD_DIP, MENUBAR_TRAY_EMPTY_DROP_ZONE_ACTIVE_ALPHA,
+    MENUBAR_TRAY_EMPTY_DROP_ZONE_ALPHA, MENUBAR_TRAY_EMPTY_DROP_ZONE_BORDER_ALPHA,
+    MENUBAR_TRAY_EMPTY_DROP_ZONE_RADIUS_DIP, MENUBAR_TRAY_EMPTY_DROP_ZONE_W_DIP,
+    MENUBAR_TRAY_HOVER_ALPHA, MENUBAR_TRAY_HOVER_BORDER_ALPHA, MENUBAR_TRAY_ITEM_GAP_DIP,
+    MENUBAR_TRAY_ITEM_H_DIP, MENUBAR_TRAY_ITEM_W_DIP, MENUBAR_TRAY_MAX_SPACING_DIP,
+    MENUBAR_TRAY_MIN_SPACING_DIP, MENUBAR_TRAY_PRESS_ALPHA, MENUBAR_TRAY_PRESS_BORDER_ALPHA, MENUBAR_TRAY_TOOLTIP_DWELL_S,
     MENUBAR_TRAY_TOOLTIP_KNOWN_FLYOUT_S, MENUBAR_TRAY_TOOLTIP_SWITCH_S,
     PANEL_CONTACT_SHADOW_ALPHA, PANEL_CONTACT_SHADOW_BLUR_DIP, PANEL_CONTACT_SHADOW_OFFSET_Y_DIP,
     PANEL_SHADOW_ALPHA, PANEL_SHADOW_BLUR_DIP, PANEL_SHADOW_OFFSET_Y_DIP,
@@ -243,19 +250,25 @@ pub use tokens::{
     HOME_INDICATOR_IMMERSIVE_FADE_SECS, HOME_INDICATOR_RADIUS_DIP, HOME_INDICATOR_SHADOW_BLUR_DIP,
     HOME_INDICATOR_STROKE_WIDTH_DIP, HOME_INDICATOR_WAKE_EXPAND_WIDTH_DIP,
     HOME_INDICATOR_WAKE_FADE_SECS, HOME_INDICATOR_WIDTH_DIP, HOME_INDICATOR_WINDOW_HEIGHT_DIP,
-    HOME_INDICATOR_WINDOW_WIDTH_DIP,
+    HOME_INDICATOR_WINDOW_WIDTH_DIP, SETTINGS_CARD_CORNER_RADIUS_DIP, SETTINGS_SIDEBAR_WIDTH_DIP,
+    SETTINGS_TITLEBAR_HEIGHT_DIP, SETTINGS_WINDOW_CORNER_RADIUS_DIP, SETTINGS_WINDOW_HEIGHT_DIP,
+    SETTINGS_WINDOW_WIDTH_DIP,
+};
+pub use settings_window::{
+    SettingsTab, SettingsWindowCallbacks, SettingsWindowState, settings_window_view,
 };
 pub use colors::{
     FloatingElevation, GlassMaterialVariant, adaptive_running_dot_color, apply_bento_card_border,
     apply_dock_liquid_glass_rim_with_accessibility, apply_floating_elevation_shadow,
-    apply_glass_surface, apply_popover_dual_hairline_bezel,
-    apply_popover_dual_hairline_bezel_with_accessibility, cc_pill_press_energize_fill,
-    glass_surface_gradient, lerp_color, menubar_active_pill_border, menubar_hairline_accessible,
-    menubar_press_energize_fill, menubar_tahoe_scrim_gradient,
-    menubar_tahoe_scrim_gradient_blended, menubar_tray_hover_border, menubar_tray_hover_fill,
-    menubar_tray_press_border, menubar_tray_press_fill, popover_card_press_energize_border,
-    popover_card_press_energize_fill, toast_banner_body_hover_fill, toast_banner_close_pill_border,
-    toast_banner_close_pill_fill, toast_banner_close_pill_hover_fill, warning_amber_for,
+    apply_glass_surface, apply_glass_surface_for_style, apply_popover_dual_hairline_bezel,
+    apply_popover_dual_hairline_bezel_with_accessibility, apply_unified_glass_surface,
+    cc_pill_press_energize_fill, glass_surface_gradient, glass_surface_gradient_for_style,
+    lerp_color, menubar_active_pill_border, menubar_hairline_accessible,
+    menubar_press_energize_fill, menubar_tahoe_scrim_gradient, menubar_tahoe_scrim_gradient_blended,
+    menubar_tray_hover_border, menubar_tray_hover_fill, menubar_tray_press_border,
+    menubar_tray_press_fill, popover_card_press_energize_border, popover_card_press_energize_fill,
+    toast_banner_body_hover_fill, toast_banner_close_pill_border, toast_banner_close_pill_fill,
+    toast_banner_close_pill_hover_fill, unified_liquid_glass_spec, warning_amber_for,
     home_indicator_core_fill, home_indicator_drop_shadow, home_indicator_outer_stroke,
     home_indicator_preview_dark_bg, home_indicator_preview_white_bg,
 };
@@ -313,6 +326,8 @@ pub use tray_strip::{
     PendingTrayPress, TrayDragPhase, TrayDragPreviewLayout, TrayDragSession, TrayPointerUpOutcome,
     TrayReorderCommit, TrayStripGeometry, TrayTooltipCommand, TrayTooltipFsm, TrayZone,
     build_tray_reorder_commit, compute_dual_zone_tray_geometry, compute_dual_zone_tray_geometry_ex,
-    compute_tray_drag_preview_layout, compute_tray_drag_target, compute_tray_strip_geometry,
+    compute_dual_zone_tray_geometry_ex_with_gap, compute_dual_zone_tray_geometry_with_gap,
+    compute_tray_drag_preview_layout, compute_tray_drag_preview_layout_with_gap,
+    compute_tray_drag_target, compute_tray_drag_target_with_gap, compute_tray_strip_geometry,
     should_activate_tray_drag,
 };

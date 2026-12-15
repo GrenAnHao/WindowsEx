@@ -1,8 +1,11 @@
+use rune::Pixels;
+
 use crate::motion::POPOVER_DISMISS_CONTENT_LEAD_RATIO;
+use crate::state::{load_straight_rgba, load_straight_rgba_unpadded};
 
 use super::super::hit_test::hit_test_menu_with_submenu_at;
 use super::super::layout::compute_menu_submenu_layout_dip;
-use super::content::PopoverContent;
+use super::content::{PopoverContent, RgbaImage};
 use super::menu_items::{
     MenuConfirmFlash, MenuConfirmFlashPhase, MenuItemHit, MenuSubmenuLayoutDip, MenuSubmenuSide,
     PopoverMenuItem,
@@ -161,7 +164,7 @@ impl PopoverState {
     }
 
     /// Stores a decoded straight-alpha RGBA photo texture in a bounded 16-entry LRU cache so
-    /// Gallery & Stack Editor render local folder photo backgrounds without unbounded GPU leak.
+    /// Gallery & Stack Editor render local folder photo backgrounds and cover artwork.
     pub fn set_photo_rgba(&mut self, path: String, width: u32, height: u32, rgba: Vec<u8>) {
         const POPOVER_PHOTO_CACHE_MAX: usize = 16;
         if path.is_empty() || width == 0 || height == 0 {
@@ -169,13 +172,24 @@ impl PopoverState {
         }
         self.photo_cache_order.retain(|k| k != &path);
         self.photo_cache_order.push_back(path.clone());
+        let is_media_art = path == shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY;
         let px = self.photo_cache.entry(path).or_default();
-        let _ = crate::state::load_straight_rgba(px, width, height, rgba);
+        if is_media_art {
+            let _ = load_straight_rgba_unpadded(px, width, height, rgba);
+        } else {
+            let _ = load_straight_rgba(px, width, height, rgba);
+        }
         while self.photo_cache_order.len() > POPOVER_PHOTO_CACHE_MAX {
             if let Some(evicted) = self.photo_cache_order.pop_front() {
                 self.photo_cache.remove(&evicted);
             }
         }
+    }
+
+    /// Removes a previously cached photo entry by key (e.g. when playback stops).
+    pub fn remove_photo_rgba(&mut self, path: &str) {
+        self.photo_cache.remove(path);
+        self.photo_cache_order.retain(|k| k != path);
     }
 
     pub(crate) fn clear_photo_cache(&mut self) {
@@ -189,8 +203,39 @@ impl PopoverState {
             PopoverContent::WidgetGallery(_)
                 | PopoverContent::StackEditor(_)
                 | PopoverContent::WidgetSettings(_)
+                | PopoverContent::NotificationCenter(_)
         ) {
             self.clear_photo_cache();
+        }
+    }
+
+    pub(super) fn sync_notification_icons(&mut self) {
+        let PopoverContent::NotificationCenter(ref nc) = self.content else {
+            self.notification_icons.clear();
+            return;
+        };
+        let mut live_keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for item in &nc.items {
+            if !item.icon_key.is_empty() && item.icon.as_ref().is_some_and(RgbaImage::is_valid) {
+                live_keys.insert(item.icon_key.as_str());
+            }
+        }
+        self.notification_icons
+            .retain(|k, _| live_keys.contains(k.as_str()));
+
+        for item in &nc.items {
+            if item.icon_key.is_empty() {
+                continue;
+            }
+            if let Some(ref img) = item.icon
+                && img.is_valid()
+                && !self.notification_icons.contains_key(&item.icon_key)
+            {
+                let px = Pixels::new();
+                if load_straight_rgba(&px, img.width, img.height, img.rgba.clone()) {
+                    self.notification_icons.insert(item.icon_key.clone(), px);
+                }
+            }
         }
     }
 

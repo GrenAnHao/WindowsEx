@@ -3,10 +3,10 @@
 use std::sync::atomic::Ordering;
 
 use shell_ui::{
-    DownloadsStackItem, PopoverContent, PopoverMenuItem, UiLocale,
+    DownloadsStackItem, PopoverContent, PopoverMenuItem, QuickSettingsMenuState, UiLocale,
     build_apple_menu_items_with_search_hotkey, build_apps_launcher_dock_menu,
-    build_dock_settings_menu_full, build_downloads_stack_menu, build_trash_menu,
-    build_window_menu_items, build_workspace_menu_items,
+    build_dock_settings_menu_full, build_downloads_stack_menu, build_settings_menu_items,
+    build_trash_menu, build_window_menu_items, build_workspace_menu_items,
 };
 use shell_ui::i18n::build_widgets_menu_items;
 use shell_win32::{
@@ -301,6 +301,8 @@ pub(crate) fn build_dock_settings_menu_content(
         runtime.icon_tiles_enabled(),
         runtime.dock_icon_size_dip(),
         runtime.dock_magnify_percent(),
+        crate::state::win32_to_ui_anim_style(runtime.window_animation_style()),
+        crate::state::win32_to_ui_glass_style(runtime.glass_effect_style()),
     );
     PopoverContent::Menu { title: None, items }
 }
@@ -331,6 +333,38 @@ pub(crate) fn build_widgets_popover_content(
         ws.show_desktop_widgets,
         ws.dev_mode,
     );
+    PopoverContent::Menu { title: None, items }
+}
+
+pub(crate) fn build_settings_popover_content(
+    locale: UiLocale,
+    runtime: &ShellRuntime,
+) -> PopoverContent {
+    let quick_state = QuickSettingsMenuState {
+        glass_style: crate::state::win32_to_ui_glass_style(runtime.glass_effect_style()),
+        window_anim_style: crate::state::win32_to_ui_anim_style(runtime.window_animation_style()),
+        reduce_motion: runtime.effective_reduce_motion(),
+        dock_auto_hide: runtime.dock_auto_hide_enabled.load(Ordering::Acquire),
+        dock_magnify_enabled: runtime.dock_magnify_percent() > 100,
+        launchpad_fullscreen: runtime.launchpad_fullscreen(),
+        menubar_frosted: runtime.menubar_frosted_bar(),
+        stage_manager_enabled: runtime
+            .stage_manager_handle()
+            .is_some_and(|sm| sm.current_config().enabled),
+        desktop_icons_visible: runtime.desktop_icons_visible.load(Ordering::Acquire),
+    };
+    let mut items = build_settings_menu_items(locale, quick_state);
+    let insert_pos = items
+        .iter()
+        .position(|it| {
+            matches!(
+                it,
+                PopoverMenuItem::Action { id, .. } if id == "settings_menu:desktop_icons"
+            )
+        })
+        .map(|idx| idx + 1)
+        .unwrap_or(items.len());
+    items.insert(insert_pos, build_language_submenu("settings_menu", locale));
     PopoverContent::Menu { title: None, items }
 }
 

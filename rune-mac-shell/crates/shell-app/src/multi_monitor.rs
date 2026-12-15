@@ -3,7 +3,7 @@
 //! - `1` global singleton migrating `Dock` (no cloned secondary Dock windows).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicIsize};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64};
 use std::sync::{Mutex, RwLock};
 
 use rune::{AppHandle, WindowHandle};
@@ -96,18 +96,18 @@ pub fn compute_monitor_shell_layout(
     compute_shell_layout_from_metrics(metrics).with_dock_layout_config(app_count, dock_cfg)
 }
 
-/// Resolves the unified [`MenuBarBackdropMode`] for a primary or secondary monitor so that
-/// whenever `reduce_transparency` is active, the primary monitor is frosted (e.g. hosts a
-/// maximized/bottom-snapped window), or the target monitor itself hosts a non-floating window,
-/// every visible MenuBar mounts the exact same `FrostedBar` (`HostBackdrop` + dark/light glass
-/// tint) instead of dropping a secondary display into an unblurred transparent wash.
+/// Resolves the unified [`MenuBarBackdropMode`] for a primary or secondary monitor, honoring
+/// `reduce_transparency` and explicit `force_frosted_bar` in addition to maximized/non-floating
+/// window presence.
 #[inline]
-pub fn resolve_menubar_backdrop_mode(
+pub fn resolve_menubar_backdrop_mode_with_frosted(
     primary_mode: MonitorWindowMode,
     monitor_mode: MonitorWindowMode,
     reduce_transparency: bool,
+    force_frosted_bar: bool,
 ) -> MenuBarBackdropMode {
     if reduce_transparency
+        || force_frosted_bar
         || primary_mode != MonitorWindowMode::NormalFloating
         || monitor_mode != MonitorWindowMode::NormalFloating
     {
@@ -115,6 +115,26 @@ pub fn resolve_menubar_backdrop_mode(
     } else {
         MenuBarBackdropMode::TahoeTransparent
     }
+}
+
+/// Resolves the unified [`MenuBarBackdropMode`] for a primary or secondary monitor so that
+/// whenever `reduce_transparency` is active, the primary monitor is frosted (e.g. hosts a
+/// maximized/bottom-snapped window), or the target monitor itself hosts a non-floating window,
+/// every visible MenuBar mounts the exact same `FrostedBar` (`HostBackdrop` + dark/light glass
+/// tint) instead of dropping a secondary display into an unblurred transparent wash.
+#[inline]
+#[allow(dead_code)]
+pub fn resolve_menubar_backdrop_mode(
+    primary_mode: MonitorWindowMode,
+    monitor_mode: MonitorWindowMode,
+    reduce_transparency: bool,
+) -> MenuBarBackdropMode {
+    resolve_menubar_backdrop_mode_with_frosted(
+        primary_mode,
+        monitor_mode,
+        reduce_transparency,
+        false,
+    )
 }
 
 /// Filters raw Win32 fullscreen monitor handles strictly to currently active display handles so
@@ -296,6 +316,7 @@ pub struct SecondaryMenuBarRuntime {
     pub fs_machine: Mutex<FullscreenTransitionMachine>,
     pub fs_peek: Mutex<FullscreenOverlayPeek>,
     pub backdrop_mode: RwLock<MenuBarBackdropMode>,
+    pub last_hide_self_heal_ms: AtomicU64,
 }
 
 #[allow(dead_code)]
@@ -320,6 +341,7 @@ impl SecondaryMenuBarRuntime {
             fs_machine: Mutex::new(FullscreenTransitionMachine::new()),
             fs_peek: Mutex::new(FullscreenOverlayPeek::new()),
             backdrop_mode: RwLock::new(MenuBarBackdropMode::TahoeTransparent),
+            last_hide_self_heal_ms: AtomicU64::new(0),
         }
     }
 

@@ -6,11 +6,14 @@ use std::ffi::c_void;
 use std::time::Instant;
 
 use shell_ui::{
-    Rect2D, STAGE_FLIGHT_START_GUARD_MS, StageEffect, StageManagerConfig, StageWindowRecord,
+    Rect2D, STAGE_FLIGHT_START_GUARD_MS, SidebarEdge, StageEffect, StageManagerConfig,
+    StageManagerEngine, StageWindowRecord,
 };
 use shell_win32::read_apps_use_light_theme;
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowRect, IsIconic, IsWindow, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+};
 
 use super::bus::{BusEvent, rect_phys_to_dip};
 use super::cloak::{
@@ -35,7 +38,7 @@ use super::service_sidebar_input::{
     handle_sidebar_drag_start,
 };
 use super::sidebar_fan::sync_spring_preset_and_pulse;
-use super::topology::is_minimized_or_sentinel_rect;
+use super::topology::{is_minimized_or_sentinel_rect, is_sidebar_occluded};
 
 pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
     let now_ms = now_epoch_ms();
@@ -99,6 +102,7 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
             }
             let eff = st.engine.on_external_foreground(hwnd, now_ms);
             apply_effects(st, eff);
+            sync_active_stage_window_rects(st, Some(hwnd));
             st.mark_all_monitors_dirty();
         }
         BusEvent::WinMinimizeStart(hwnd) => {
@@ -112,6 +116,9 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
         }
         BusEvent::WinMoveSizeStart(hwnd) => handle_move_size_start(st, hwnd),
         BusEvent::WinMoveSizeEnd(hwnd) => handle_move_size_end(st, hwnd),
+        BusEvent::ActiveWindowGeometryChanged(hwnd) => {
+            sync_active_stage_window_rects(st, (hwnd != 0).then_some(hwnd));
+        }
         BusEvent::ThemeOrMotionChanged => st.mark_all_monitors_dirty(),
         BusEvent::OverlayYieldChanged {
             screenshot_yielded,
@@ -326,6 +333,153 @@ pub(super) fn prune_dead_windows(st: &mut OrchestratorState) {
         if !is_managed_window_alive(HWND(hwnd as *mut c_void), expected_pid, is_our_dwm) {
             purge_window_completely(st, hwnd);
         }
+    }
+    sync_active_stage_window_rects(st, None);
+}
+
+pub(super) fn active_stage_rects_from_engine(
+    engine: &StageManagerEngine,
+    monitor: &str,
+) -> Vec<Rect2D> {
+    let Some(ws) = engine.workspaces.get(monitor) else {
+        return Vec::new();
+    };
+    let Some(active_id) = ws.active_stage else {
+        return Vec::new();
+    };
+    let Some(g) = ws.groups.get(&active_id) else {
+        return Vec::new();
+    };
+    g.windows
+        .iter()
+        .filter_map(|h| engine.windows.get(h))
+        .filter(|r| !r.is_minimized)
+        .map(|r| r.desktop_rect_dip)
+        .collect()
+}
+
+/// Applies a live geometry update to tracked `hwnd`, returning `Some((monitor_device,
+/// newly_occluded))` when `desktop_rect_dip` moved by more than `0.5 DIP` on any edge.
+pub(super) fn apply_live_stage_rect_update(
+    engine: &mut StageManagerEngine,
+    hwnd: isize,
+    live_rect_dip: Rect2D,
+    work_rect_dip: Rect2D,
+    edge: SidebarEdge,
+) -> Option<(String, bool)> {
+    let mon = {
+        let rec = engine.windows.get(&hwnd)?;
+        if rec.is_minimized {
+            return None;
+        }
+        let prev = rec.desktop_rect_dip;
+        if (prev.left - live_rect_dip.left).abs() <= 0.5
+            && (prev.top - live_rect_dip.top).abs() <= 0.5
+            && (prev.right - live_rect_dip.right).abs() <= 0.5
+            && (prev.bottom - live_rect_dip.bottom).abs() <= 0.5
+        {
+            return None;
+        }
+        rec.monitor_device.clone()
+    };
+    let was_occluded = is_sidebar_occluded(
+        &active_stage_rects_from_engine(engine, &mon),
+        work_rect_dip,
+        edge,
+    );
+    if let Some(rec) = engine.windows.get_mut(&hwnd) {
+        rec.desktop_rect_dip = live_rect_dip;
+    }
+    let now_occluded = is_sidebar_occluded(
+        &active_stage_rects_from_engine(engine, &mon),
+        work_rect_dip,
+        edge,
+    );
+    Some((mon, !was_occluded && now_occluded))
+}
+
+fn is_cursor_inside_expanded_sidebar(st: &OrchestratorState, monitor: &str) -> bool {
+    let Some(rect_px) = st
+        .overlays
+        .sidebars
+        .get(monitor)
+        .and_then(|s| s.expanded_screen_rect_phys())
+    else {
+        return false;
+    };
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return false;
+    }
+    pt.x >= rect_px.0 && pt.x <= rect_px.2 && pt.y >= rect_px.1 && pt.y <= rect_px.3
+}
+
+/// Refreshes active-stage window bounds when programmatic maximize / restore / Snap transitions
+/// occur outside a user `MOVESIZEEND` drag, retracting the sidebar immediately upon occlusion.
+pub(super) fn sync_active_stage_window_rects(
+    st: &mut OrchestratorState,
+    target_hwnd: Option<isize>,
+) {
+    if !st.engine.config.enabled
+        || st.drag_visuals.external.is_some()
+        || st.drag_visuals.sidebar.is_some()
+    {
+        return;
+    }
+    let flying = st.flights.flying_hwnds();
+    let mut candidates = Vec::new();
+    for m in &st.topo {
+        let Some(ws) = st.engine.workspaces.get(&m.device) else {
+            continue;
+        };
+        let Some(active_id) = ws.active_stage else {
+            continue;
+        };
+        let Some(g) = ws.groups.get(&active_id) else {
+            continue;
+        };
+        for &h in &g.windows {
+            if flying.contains(&h) || target_hwnd.is_some_and(|t| t != 0 && t != h) {
+                continue;
+            }
+            candidates.push((h, m.scale, m.work_rect_dip, m.edge));
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut dirty_mons = HashSet::new();
+    let mut newly_occluded_mons = HashSet::new();
+    for (hwnd, scale, work_rect_dip, edge) in candidates {
+        let raw_h = HWND(hwnd as *mut c_void);
+        if !unsafe { IsWindow(Some(raw_h)) }.as_bool() || unsafe { IsIconic(raw_h) }.as_bool() {
+            continue;
+        }
+        let rc = query_extended_or_window_rect(raw_h);
+        let px = (rc.left, rc.top, rc.right, rc.bottom);
+        if is_minimized_or_sentinel_rect(false, px) || (px.2 - px.0) <= 0 || (px.3 - px.1) <= 0 {
+            continue;
+        }
+        let live_dip = rect_phys_to_dip(px.0, px.1, px.2, px.3, scale.max(0.5));
+        st.saved_desk_rect_px.insert(hwnd, px);
+        if let Some((mon, newly_occluded)) =
+            apply_live_stage_rect_update(&mut st.engine, hwnd, live_dip, work_rect_dip, edge)
+        {
+            dirty_mons.insert(mon.clone());
+            if newly_occluded {
+                newly_occluded_mons.insert(mon);
+            }
+        }
+    }
+
+    for mon in newly_occluded_mons {
+        if !is_cursor_inside_expanded_sidebar(st, &mon) {
+            super::service_sidebar_input::clear_monitor_sidebar_hover_state(st, &mon);
+        }
+    }
+    for mon in dirty_mons {
+        st.mark_monitor_dirty(&mon);
     }
 }
 

@@ -448,6 +448,16 @@ impl DockState {
         self.reduce_transparency = reduce_transparency;
     }
 
+    /// Updates the active [`crate::appearance::GlassEffectStyle`] preset for the Dock.
+    pub fn set_glass_effect_style(&mut self, style: crate::appearance::GlassEffectStyle) {
+        self.glass_effect_style = style;
+    }
+
+    /// Updates Liquid Glass edge refraction intensity (`0..=150%`) for the Dock pill.
+    pub fn set_glass_refraction_strength(&mut self, strength: u32) {
+        self.glass_refraction_strength = strength.min(150);
+    }
+
     /// Updates the 3-tier [`MotionConfig`] for the Dock.
     pub fn set_motion_config(&mut self, cfg: MotionConfig) {
         self.motion_config = cfg;

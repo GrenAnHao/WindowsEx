@@ -282,14 +282,93 @@ fn dispatch_apple_system_tool_action(action_id: &str) -> bool {
     true
 }
 
+fn toggle_desktop_icons_async(runtime: &Arc<ShellRuntime>) {
+    let cur = runtime.desktop_icons_visible.load(Ordering::Acquire);
+    let target = !cur;
+    runtime.desktop_icons_visible.store(target, Ordering::Release);
+    runtime.sync_settings_window_state();
+    let rt = Arc::clone(runtime);
+    crate::os_services::thread_pool::submit_mta(move || {
+        match set_desktop_icons_visible(target) {
+            Ok(vis) => rt.desktop_icons_visible.store(vis, Ordering::Release),
+            Err(err) => {
+                eprintln!("[shell-app] set_desktop_icons_visible failed: {err}");
+                rt.desktop_icons_visible.store(cur, Ordering::Release);
+            }
+        }
+        rt.sync_settings_window_state();
+    });
+}
+
+fn dispatch_settings_menu_action(
+    action_id: &str,
+    trigger_monitor: Option<MonitorMetrics>,
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+    spotlight: &Arc<Mutex<SpotlightController>>,
+) -> bool {
+    match action_id {
+        "settings_menu:open_full" => runtime.open_settings_window(trigger_monitor),
+        "settings_menu:reduce_motion" => {
+            let _ = runtime.toggle_reduce_motion_override();
+            runtime.sync_settings_window_state();
+        }
+        "settings_menu:dock_autohide" => {
+            let _ = runtime.toggle_dock_auto_hide();
+            runtime.sync_settings_window_state();
+        }
+        "settings_menu:dock_magnify" => {
+            let next = if runtime.dock_magnify_percent() > 100 {
+                100
+            } else {
+                148
+            };
+            runtime.set_dock_magnify_percent(next);
+            runtime.sync_settings_window_state();
+        }
+        "settings_menu:launchpad_fullscreen" => {
+            runtime.set_launchpad_fullscreen(!runtime.launchpad_fullscreen());
+            runtime.sync_settings_window_state();
+        }
+        "settings_menu:menubar_frosted" => {
+            runtime.set_menubar_frosted_bar(!runtime.menubar_frosted_bar());
+            runtime.sync_settings_window_state();
+        }
+        "settings_menu:stage_manager" => {
+            if let Some(sm) = runtime.stage_manager_handle() {
+                let mut cfg = sm.current_config();
+                cfg.enabled = !cfg.enabled;
+                sm.update_config(cfg);
+            }
+            runtime.sync_settings_window_state();
+        }
+        "settings_menu:desktop_icons" => toggle_desktop_icons_async(runtime),
+        _ => {
+            if let Some(raw_lang) = action_id.strip_prefix("settings_menu:lang:")
+                && let Some(target_locale) = UiLocale::from_code(raw_lang)
+            {
+                apply_locale_everywhere(target_locale, runtime, popovers, spotlight);
+                runtime.sync_settings_window_state();
+                return true;
+            }
+            return false;
+        }
+    }
+    true
+}
+
 fn dispatch_apple_power_and_workspace_action(
     action_id: &str,
+    trigger_monitor: Option<MonitorMetrics>,
     trigger_monitor_id: Option<isize>,
     runtime: &Arc<ShellRuntime>,
     popovers: &Arc<Mutex<PopoverController>>,
     spotlight: &Arc<Mutex<SpotlightController>>,
 ) -> bool {
     match action_id {
+        "apple:shell_settings" => {
+            runtime.open_settings_window(trigger_monitor);
+        }
         "apple:search" | "ws:spotlight" => {
             let _ = runtime.advance_focus_intent_gen();
             let _ = SpotlightController::open_on_monitor(
@@ -345,12 +424,7 @@ fn dispatch_apple_power_and_workspace_action(
             runtime.quit_shell();
         }
         "ws:desktop_icons" => {
-            let target = !runtime.desktop_icons_visible.load(Ordering::Acquire);
-            let rt = Arc::clone(runtime);
-            crate::os_services::thread_pool::submit_mta(move || match set_desktop_icons_visible(target) {
-                Ok(vis) => rt.desktop_icons_visible.store(vis, Ordering::Release),
-                Err(err) => eprintln!("[shell-app] set_desktop_icons_visible failed: {err}"),
-            });
+            toggle_desktop_icons_async(runtime);
         }
         _ => {
             if let Some(raw_lang) = action_id
@@ -496,6 +570,9 @@ fn dispatch_dock_config_and_special_action(
             runtime.toggle_apps_launcher(trigger_monitor);
         }
         "apps:remove" => runtime.set_show_apps_launcher(false),
+        "dock_cfg:open_settings" => {
+            runtime.open_settings_window(trigger_monitor);
+        }
         "dock_cfg:autohide" => {
             let _ = runtime.toggle_dock_auto_hide();
         }
@@ -561,7 +638,15 @@ pub(super) fn dispatch_menu_action(
     if dispatch_apple_system_tool_action(action_id)
         || dispatch_apple_power_and_workspace_action(
             action_id,
+            trigger_monitor,
             trigger_monitor_id,
+            runtime,
+            popovers,
+            spotlight,
+        )
+        || dispatch_settings_menu_action(
+            action_id,
+            trigger_monitor,
             runtime,
             popovers,
             spotlight,
@@ -600,6 +685,34 @@ pub(super) fn dispatch_menu_action(
     if let Some(mag_str) = action_id.strip_prefix("dock_cfg:magnify:") {
         if let Ok(pct) = mag_str.parse::<u32>() {
             runtime.set_dock_magnify_percent(pct);
+        }
+        return;
+    }
+    if let Some(anim_str) = action_id.strip_prefix("dock_cfg:win_anim:") {
+        let style = match anim_str {
+            "genie" => Some(shell_win32::WindowAnimationStyle::Genie),
+            "scale" => Some(shell_win32::WindowAnimationStyle::Scale),
+            "fade" => Some(shell_win32::WindowAnimationStyle::Fade),
+            "off" => Some(shell_win32::WindowAnimationStyle::Off),
+            _ => None,
+        };
+        if let Some(style) = style {
+            runtime.set_window_animation_style(style);
+            runtime.sync_settings_window_state();
+        }
+        return;
+    }
+    if let Some(glass_str) = action_id.strip_prefix("dock_cfg:glass:") {
+        let style = match glass_str {
+            "liquid_glass" => Some(shell_win32::GlassEffectStyle::LiquidGlass),
+            "light_blur" => Some(shell_win32::GlassEffectStyle::LightBlur),
+            "translucent" => Some(shell_win32::GlassEffectStyle::Translucent),
+            "solid" => Some(shell_win32::GlassEffectStyle::Solid),
+            _ => None,
+        };
+        if let Some(style) = style {
+            runtime.set_glass_effect_style(style);
+            runtime.sync_settings_window_state();
         }
         return;
     }

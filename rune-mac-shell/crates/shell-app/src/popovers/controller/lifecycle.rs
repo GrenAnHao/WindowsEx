@@ -319,7 +319,10 @@ impl PopoverController {
         }
         self.dpi_scale = get_hwnd_dpi_scale(hwnd);
 
-        match HostBackdropController::attach_with_style(hwnd, BackdropStyle::popover()) {
+        let init_style = runtime
+            .resolved_backdrop_style(BackdropStyle::popover())
+            .unwrap_or_else(BackdropStyle::popover);
+        match HostBackdropController::attach_with_style(hwnd, init_style) {
             Ok(mut controller) => {
                 if !controller.uses_effect_brush() {
                     eprintln!(

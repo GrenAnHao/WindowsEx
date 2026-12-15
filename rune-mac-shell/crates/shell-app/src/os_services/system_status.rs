@@ -8,11 +8,13 @@
 //! - [`radios`]: Wi-Fi and Bluetooth radio availability, `StateChanged`, async `set_radio_enabled`.
 //! - [`media`]: GSMTC session tracking, album-art decoding, and async transport controls.
 
+mod cover_palette;
 mod media;
 mod network;
 mod power;
 mod radios;
 
+pub use cover_palette::{extract_soda_cover_palette, friendly_media_app_name};
 pub use media::{
     MediaTransportAction, MediaWatcher, SMTC_POST_ACTION_RECALIBRATE_MS, skip_next, skip_previous,
     toggle_play_pause,

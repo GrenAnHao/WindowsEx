@@ -40,6 +40,10 @@ impl KeyedWidgetNode {
     }
 }
 
+/// Well-known photo cache key used by built-in media widgets (`desk_hub`) to look up
+/// decoded live GSMTC album artwork textures inside [`WidgetNode::Image`].
+pub const MEDIA_ARTWORK_PHOTO_KEY: &str = "media://now_playing_artwork";
+
 /// Restricted Apple HIG-safe widget node tree (intentionally omits `ScrollView` & `TextInput`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum WidgetNode {
@@ -81,6 +85,13 @@ pub enum WidgetNode {
         size_dip: f32,
         role: SemanticRole,
     },
+    Image {
+        source: String,
+        width_dip: f32,
+        height_dip: f32,
+        radius_dip: f32,
+        fallback_icon: Option<SfSymbol>,
+    },
     Button {
         label: String,
         icon: Option<SfSymbol>,
@@ -94,6 +105,28 @@ pub enum WidgetNode {
         label: String,
         checked: bool,
         token: CallbackToken,
+    },
+    NotePad {
+        text: String,
+        placeholder: String,
+        slot_id: String,
+        font_size_dip: f32,
+        min_height_dip: f32,
+        role: SemanticRole,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        compact: bool,
+        #[serde(default)]
+        show_copy: bool,
+        #[serde(default)]
+        show_clear: bool,
+        #[serde(default)]
+        copied: bool,
+        #[serde(default)]
+        copy_token: Option<CallbackToken>,
+        #[serde(default)]
+        clear_token: Option<CallbackToken>,
     },
     ProgressRing {
         value_01: f32,
@@ -296,6 +329,18 @@ impl WidgetNode {
                 *max_lines = (*max_lines).clamp(1, 6);
             }
             Self::Icon { size_dip, .. } => *size_dip = sanitize_f32(*size_dip, 16.0, 10.0, 64.0),
+            Self::Image {
+                source,
+                width_dip,
+                height_dip,
+                radius_dip,
+                ..
+            } => {
+                truncate_utf8_in_place(source, 512);
+                *width_dip = sanitize_f32(*width_dip, 40.0, 16.0, 256.0);
+                *height_dip = sanitize_f32(*height_dip, 40.0, 16.0, 256.0);
+                *radius_dip = sanitize_f32(*radius_dip, 8.0, 0.0, 48.0);
+            }
             Self::Button {
                 label,
                 token,
@@ -312,6 +357,60 @@ impl WidgetNode {
                 truncate_utf8_in_place(label, MAX_WIDGET_STRING_BYTES);
                 truncate_utf8_in_place(&mut token.slot_id, 256);
             }
+            Self::NotePad {
+                text,
+                placeholder,
+                slot_id,
+                font_size_dip,
+                min_height_dip,
+                title,
+                copy_token,
+                clear_token,
+                ..
+            } => {
+                truncate_utf8_in_place(text, MAX_WIDGET_STRING_BYTES);
+                truncate_utf8_in_place(placeholder, 256);
+                truncate_utf8_in_place(slot_id, 128);
+                truncate_utf8_in_place(title, 128);
+                if let Some(tok) = copy_token {
+                    truncate_utf8_in_place(&mut tok.slot_id, 256);
+                }
+                if let Some(tok) = clear_token {
+                    truncate_utf8_in_place(&mut tok.slot_id, 256);
+                }
+                *font_size_dip = sanitize_f32(*font_size_dip, 12.5, 11.0, 24.0);
+                *min_height_dip = sanitize_f32(*min_height_dip, 72.0, 36.0, 280.0);
+            }
+            Self::ProgressRing { .. }
+            | Self::LinearGauge { .. }
+            | Self::Sparkline { .. }
+            | Self::BarChart { .. }
+            | Self::AnalogClock { .. }
+            | Self::CalendarGrid { .. }
+            | Self::TempRangeBar { .. } => self.sanitize_visual_leaf_in_place(),
+            Self::Badge { text, .. } => truncate_utf8_in_place(text, MAX_WIDGET_STRING_BYTES),
+            Self::Skeleton {
+                width_dip,
+                height_dip,
+                radius_dip,
+            } => {
+                if let Some(w) = width_dip {
+                    *w = sanitize_f32(*w, 48.0, 12.0, 1024.0);
+                }
+                *height_dip = sanitize_f32(*height_dip, 14.0, 4.0, 256.0);
+                *radius_dip = sanitize_f32(*radius_dip, 6.0, 0.0, 48.0);
+            }
+            Self::Divider
+            | Self::Column { .. }
+            | Self::Row { .. }
+            | Self::ZStack { .. }
+            | Self::Spacer { .. }
+            | Self::CardSection { .. } => {}
+        }
+    }
+
+    fn sanitize_visual_leaf_in_place(&mut self) {
+        match self {
             Self::ProgressRing {
                 value_01,
                 diameter_dip,
@@ -398,24 +497,7 @@ impl WidgetNode {
                     *cur = sanitize_f32(*cur, *low_01, 0.0, 1.0);
                 }
             }
-            Self::Badge { text, .. } => truncate_utf8_in_place(text, MAX_WIDGET_STRING_BYTES),
-            Self::Skeleton {
-                width_dip,
-                height_dip,
-                radius_dip,
-            } => {
-                if let Some(w) = width_dip {
-                    *w = sanitize_f32(*w, 48.0, 12.0, 1024.0);
-                }
-                *height_dip = sanitize_f32(*height_dip, 14.0, 4.0, 256.0);
-                *radius_dip = sanitize_f32(*radius_dip, 6.0, 0.0, 48.0);
-            }
-            Self::Divider
-            | Self::Column { .. }
-            | Self::Row { .. }
-            | Self::ZStack { .. }
-            | Self::Spacer { .. }
-            | Self::CardSection { .. } => {}
+            _ => {}
         }
     }
 }
@@ -493,6 +575,16 @@ mod tests {
                                 show_area: true,
                             },
                         ),
+                        KeyedWidgetNode::new(
+                            "img",
+                            WidgetNode::Image {
+                                source: "x".repeat(900),
+                                width_dip: f32::INFINITY,
+                                height_dip: 4.0,
+                                radius_dip: f32::NAN,
+                                fallback_icon: Some(SfSymbol::MusicNote),
+                            },
+                        ),
                     ],
                 },
             ),
@@ -529,5 +621,19 @@ mod tests {
         assert_eq!(points.len(), MAX_WIDGET_CHART_ITEMS);
         assert!(points.iter().all(|p| p.is_finite()));
         assert!(height_dip.is_finite());
+        let WidgetNode::Image {
+            source,
+            width_dip,
+            height_dip,
+            radius_dip,
+            ..
+        } = &children[2].node
+        else {
+            panic!("expected image");
+        };
+        assert!(source.len() <= 512);
+        assert!(width_dip.is_finite() && *width_dip >= 16.0);
+        assert_eq!(*height_dip, 16.0);
+        assert!(radius_dip.is_finite() && *radius_dip >= 0.0);
     }
 }

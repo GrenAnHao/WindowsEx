@@ -308,7 +308,7 @@ pub fn render(ctx) {
             children.push(ui::row("meta", 8.0, 0.0, "center", [
                 ui::text("rain", meta_left, "micro", 11.5, #{ role: "on_color", bold: true }),
                 ui::spacer("sp_m", 4.0),
-                ui::text("hum", hum_txt, "micro", 11.0, #{ role: "on_color", tabular: true }),
+                ui::text("hum", hum_txt, "micro", 11.5, #{ role: "on_color", tabular: true }),
             ]));
         }
         children.push(ui::divider("div1"));
@@ -319,11 +319,12 @@ pub fn render(ctx) {
         if wx.daily_icons.len() < d_count { d_count = wx.daily_icons.len(); }
         if wx.daily_highs_c.len() < d_count { d_count = wx.daily_highs_c.len(); }
         if wx.daily_lows_c.len() < d_count { d_count = wx.daily_lows_c.len(); }
-        if d_count > 5 { d_count = 5; }
+        if d_count > 7 { d_count = 7; }
 
         let w_span = (wx.week_max_c - wx.week_min_c) as f64;
         if w_span < 1.0 { w_span = 1.0; }
 
+        let daily_rows = [];
         let di = 0;
         while di < d_count {
             let d_lbl = `${wx.daily_days[di]}`;
@@ -336,21 +337,22 @@ pub fn render(ctx) {
             let hi_01 = norm_01(d_hi_c, wx.week_min_c, w_span);
             let cur_01 = if di == 0 { norm_01(wx.temp_c, wx.week_min_c, w_span) } else { -1.0 };
 
-            children.push(ui::row(`d${di}`, 10.0, 0.0, "center", [
-                ui::text(`dn${di}`, d_lbl, "caption", 12.0, #{ role: "on_color", bold: true }),
+            daily_rows.push(ui::row(`d${di}`, 8.0, 0.0, "center", [
+                ui::text(`dn${di}`, d_lbl, "caption", 12.0, #{ role: "on_color", bold: di == 0 }),
                 ui::icon(`di${di}`, d_sym, 14.5, "on_color"),
-                ui::text(`dl${di}`, `${d_lo}°`, "micro", 11.5, #{ role: "on_color", tabular: true }),
+                ui::text(`dl${di}`, `${d_lo}°`, "caption", 11.5, #{ role: "on_color", tabular: true }),
                 ui::temp_bar(`tb${di}`, lo_01, hi_01, cur_01),
                 ui::text(`dh${di}`, `${d_hi}°`, "caption", 12.0, #{ role: "on_color", bold: true, tabular: true }),
             ]));
             di += 1;
         }
+        children.push(ui::col("daily", 4.0, 0.0, "stretch", daily_rows));
 
         return ui::tree(
             sky_bg,
             600,
             0.92,
-            ui::col("lg", 8.0, 14.0, "stretch", children),
+            ui::col("lg", 6.0, 14.0, "stretch", children),
         );
     }
 
@@ -358,9 +360,11 @@ pub fn render(ctx) {
         sky_bg,
         600,
         0.92,
-        ui::col("med", 6.0, 14.0, "start", [
+        ui::col("med", 4.0, 14.0, "stretch", [
             top_row,
+            ui::spacer("sp_m1", 0.0),
             ui::divider("div"),
+            ui::spacer("sp_m2", 0.0),
             hourly_row,
         ]),
     )

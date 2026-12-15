@@ -839,3 +839,78 @@ fn stage_manager_bento_tile_registers_anchor_and_separates_circle_outer_hover() 
     assert_eq!(rt.state.cc_hovered_circle, Some(ControlCenterSheetKind::StageManager));
 }
 
+#[test]
+fn control_center_renders_album_artwork_updates_cache_and_clears_on_close() {
+    let make_cc = |rgba: Option<Vec<u8>>| ControlCenterState {
+        locale: UiLocale::ZhCn,
+        media_title: Some("夜曲".into()),
+        media_artist: Some("周杰伦".into()),
+        media_artwork: rgba.and_then(|buf| crate::popover::RgbaImage::new(2, 2, buf)),
+        media_is_playing: true,
+        ..Default::default()
+    };
+
+    let art_a = vec![
+        255, 64, 64, 255, 64, 255, 64, 255, //
+        64, 64, 255, 255, 255, 255, 64, 255,
+    ];
+    let mut st = PopoverState::new(
+        PopoverContent::ControlCenter(make_cc(Some(art_a.clone()))),
+        PopoverCallbacks::default(),
+    );
+    st.dark = true;
+    st.snap_open_settled();
+    let initial_hash = st.cc_media_artwork_hash;
+    assert_ne!(initial_hash, 0);
+    assert!(st.cc_media_artwork.is_some());
+
+    let sz = st.size_dip();
+    let mut rt = Runtime::new(st, popover_view, sz, Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("cc-media-artwork").is_some(), "should render album artwork tile");
+    assert!(rt.find("cc-media-artwork-fallback").is_none());
+
+    // Identical artwork keeps the same hash without invalidating.
+    rt.update_if(|s, _| {
+        s.update_control_center(make_cc(Some(art_a.clone())));
+        true
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.state.cc_media_artwork_hash, initial_hash);
+
+    // Changing pixels updates hash and keeps rendering album artwork tile.
+    let art_b = [12, 34, 56, 255].repeat(4);
+    rt.update_if(|s, _| {
+        s.update_control_center(make_cc(Some(art_b)));
+        true
+    });
+    rt.frame(0.016);
+    assert_ne!(rt.state.cc_media_artwork_hash, 0);
+    assert_ne!(rt.state.cc_media_artwork_hash, initial_hash);
+    assert!(rt.find("cc-media-artwork").is_some());
+
+    // Clearing artwork reverts to gradient + music note fallback and invalidates memo card.
+    rt.update_if(|s, _| {
+        s.update_control_center(make_cc(None));
+        true
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.state.cc_media_artwork_hash, 0);
+    assert!(rt.state.cc_media_artwork.is_none());
+    assert!(rt.find("cc-media-artwork").is_none());
+    assert!(rt.find("cc-media-artwork-fallback").is_some());
+
+    // Re-arm and verify close() clears GPU texture handle.
+    rt.update_if(|s, _| {
+        s.update_control_center(make_cc(Some(art_a)));
+        true
+    });
+    assert_ne!(rt.state.cc_media_artwork_hash, 0);
+    rt.update_if(|s, _| {
+        s.close();
+        true
+    });
+    assert_eq!(rt.state.cc_media_artwork_hash, 0);
+    assert!(rt.state.cc_media_artwork.is_none());
+}
+

@@ -265,6 +265,7 @@ fn run_padded_panel_probes(gpu: &Gpu, renderer: &mut Renderer, scale: f32) {
         is_muted: false,
         media_title: Some("Midnight City".to_string()),
         media_artist: Some("M83".to_string()),
+        media_artwork: None,
         media_is_playing: true,
         cpu_percent: 14,
         memory_percent: 38,

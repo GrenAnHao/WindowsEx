@@ -49,7 +49,8 @@ pub use runtime::{
     DockAutoHideSyncFn, DockLayoutReconfigureFn, RefreshTrackerFn, ShellRuntime, SurfaceWakeFn,
     WidgetRuntimeSummary, compute_window_animations_disabled, default_motion_config_path,
     load_or_init_motion_config_at, persist_motion_config_at, system_to_ui_locale,
-    ui_to_system_locale,
+    ui_to_system_locale, ui_to_win32_anim_style, ui_to_win32_glass_style, win32_to_ui_anim_style,
+    win32_to_ui_glass_style,
 };
 #[allow(unused_imports)]
 pub use tray::{

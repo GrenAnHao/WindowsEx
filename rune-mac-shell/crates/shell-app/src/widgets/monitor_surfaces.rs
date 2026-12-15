@@ -426,6 +426,31 @@ impl DesktopWidgetsController {
         }
     }
 
+    /// Broadcasts or clears the live GSMTC album artwork texture across all widget surfaces.
+    pub(crate) fn broadcast_media_artwork(&self, artwork: Option<(u32, u32, Vec<u8>)>) {
+        if let Some((width, height, rgba)) = artwork {
+            self.broadcast_decoded_photo(
+                shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY.to_string(),
+                width,
+                height,
+                rgba,
+            );
+            return;
+        }
+        if let Some(app) = &self.app_handle {
+            app.update(|st, tx| {
+                st.remove_photo_rgba(shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY);
+                tx.wake_after(Duration::ZERO);
+            });
+        }
+        for sec in self.secondary_surfaces.values() {
+            sec.app_handle.update(|st, tx| {
+                st.remove_photo_rgba(shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY);
+                tx.wake_after(Duration::ZERO);
+            });
+        }
+    }
+
     /// Publishes updated `DesktopWidgetsState` and Win32 `DesktopWidgetsSurfaceTarget` across
     /// primary and all connected secondary monitors.
     pub(crate) fn sync_all_monitor_surfaces(&mut self, force_zorder_check: bool) {

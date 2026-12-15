@@ -110,7 +110,10 @@ impl AppsLauncherController {
         }
         self.dpi_scale = get_hwnd_dpi_scale(hwnd).max(0.5);
 
-        match HostBackdropController::attach_with_style(hwnd, BackdropStyle::popover()) {
+        let init_style = runtime
+            .resolved_backdrop_style(BackdropStyle::popover())
+            .unwrap_or_else(BackdropStyle::popover);
+        match HostBackdropController::attach_with_style(hwnd, init_style) {
             Ok(mut controller) => {
                 let _ = controller.hide();
                 self.backdrop = Some(controller);
@@ -130,6 +133,7 @@ impl AppsLauncherController {
                 if let Some(ctrl_arc) = weak_ui.upgrade()
                     && let Ok(mut ctrl) = ctrl_arc.lock()
                     && ctrl.is_open
+                    && !ctrl.closing
                 {
                     ctrl.close_with_state(state, &rt_for_cb);
                 }
@@ -161,6 +165,7 @@ impl AppsLauncherController {
     pub fn on_hwnd_released(&mut self, runtime: &ShellRuntime) {
         let _stage = enter_ui_stage(UiStage::WindowLifecycle);
         let old_hwnd = self.hwnd;
+        self.closing = false;
         if let Some(sub) = self.focus_subclass.as_ref() {
             sub.set_enabled(false);
         }
@@ -175,24 +180,62 @@ impl AppsLauncherController {
         }
     }
 
-    pub(super) fn show_or_request_open(&mut self, runtime: &ShellRuntime) {
+    fn compute_outer_and_client_px(
+        &self,
+        monitor: MonitorMetrics,
+        dock_pill_height_dip: f32,
+        scale: f32,
+    ) -> (RectPx, RectPx) {
+        if self.fullscreen {
+            let w = monitor.size_phys.0.max(1);
+            let h = monitor.size_phys.1.max(1);
+            let outer = RectPx::new(
+                monitor.origin_phys.0,
+                monitor.origin_phys.1,
+                monitor.origin_phys.0 + w,
+                monitor.origin_phys.1 + h,
+            );
+            let client = RectPx::new(0, 0, w, h);
+            (outer, client)
+        } else {
+            let card_rect = compute_apps_launcher_card_rect_px(monitor, dock_pill_height_dip);
+            expand_card_rect_with_shadow_margin_px(card_rect, POPOVER_SHADOW_MARGIN_DIP, scale)
+        }
+    }
+
+    pub(super) fn show_or_request_open(
+        &mut self,
+        runtime: &ShellRuntime,
+        resuming_from_close: bool,
+    ) {
         let mon = self.resolved_monitor(runtime);
         let pill_h = runtime.current_dock_pill_height_dip();
         if self.hwnd == 0 {
             let scale = mon.scale.max(0.5);
-            let card_rect = compute_apps_launcher_card_rect_px(mon, pill_h);
-            let (outer_rect, _) = expand_card_rect_with_shadow_margin_px(
-                card_rect,
-                POPOVER_SHADOW_MARGIN_DIP,
-                scale,
-            );
+            let (outer_rect, _) = self.compute_outer_and_client_px(mon, pill_h, scale);
             self.pending_open = true;
             self.set_open_state(true);
             runtime.open_apps_launcher_window_at((outer_rect.left, outer_rect.top));
             return;
         }
+        if resuming_from_close {
+            self.set_open_state(true);
+            if let Some(sub) = self.focus_subclass.as_ref() {
+                sub.set_enabled(true);
+            }
+            return;
+        }
         runtime.open_apps_launcher_window();
         self.show_on_monitor(mon, pill_h);
+    }
+
+    pub fn sync_backdrop_opacity(&mut self, opacity: f32) {
+        if self.hwnd == 0 || self.reduce_transparency {
+            return;
+        }
+        if let Some(bd) = self.backdrop.as_mut() {
+            let _ = bd.set_opacity(opacity);
+        }
     }
 
     pub(super) fn show_on_monitor(&mut self, monitor: MonitorMetrics, dock_pill_height_dip: f32) {
@@ -205,12 +248,8 @@ impl AppsLauncherController {
             let _ = sync_window_dpi_scale(self.hwnd, monitor.dpi);
         }
         self.dpi_scale = target_scale;
-        let card_rect = compute_apps_launcher_card_rect_px(monitor, dock_pill_height_dip);
-        let (outer_rect, inner_card_client) = expand_card_rect_with_shadow_margin_px(
-            card_rect,
-            POPOVER_SHADOW_MARGIN_DIP,
-            target_scale,
-        );
+        let (outer_rect, inner_card_client) =
+            self.compute_outer_and_client_px(monitor, dock_pill_height_dip, target_scale);
         let outer_w_dip = (outer_rect.width() as f32) / target_scale;
         let outer_h_dip = (outer_rect.height() as f32) / target_scale;
         let card_offset_dip = (
@@ -224,14 +263,36 @@ impl AppsLauncherController {
         if let Some(sub) = self.focus_subclass.as_ref() {
             sub.set_enabled(false);
         }
-        if let Some(wh) = &self.window_handle {
+        if !self.fullscreen
+            && let Some(wh) = &self.window_handle
+        {
             wh.resize_instant((outer_w_dip, outer_h_dip));
             wh.set_position((outer_rect.left, outer_rect.top));
         }
+        let window_corner_radius = if self.fullscreen {
+            0.0
+        } else {
+            APPS_LAUNCHER_CORNER_RADIUS_DIP
+        };
         if let Some(bd) = self.backdrop.as_mut() {
             if self.reduce_transparency {
                 let _ = bd.hide();
+            } else if self.fullscreen {
+                let _ = bd.set_opacity(0.0);
+                let _ = bd.set_bounds_clip_px(
+                    outer_rect.width() as f32,
+                    outer_rect.height() as f32,
+                );
+                let region = BackdropRegion::new(0.0, 0.0, outer_w_dip, outer_h_dip, 0.0);
+                if let Err(err) = bd.update_circular_rounded_region(region, target_scale) {
+                    eprintln!("[shell-app] AppsLauncher fullscreen backdrop update failed: {err}");
+                }
             } else {
+                let _ = bd.set_opacity(0.0);
+                let _ = bd.set_bounds_clip_px(
+                    outer_rect.width() as f32,
+                    outer_rect.height() as f32,
+                );
                 let inset_px = 0.5 / target_scale;
                 let region = BackdropRegion::new(
                     card_offset_dip.0 + inset_px,
@@ -248,7 +309,7 @@ impl AppsLauncherController {
         if let Err(err) = show_spotlight_window(
             self.hwnd,
             outer_rect,
-            APPS_LAUNCHER_CORNER_RADIUS_DIP,
+            window_corner_radius,
             target_scale,
             None,
         ) {
@@ -275,20 +336,54 @@ impl AppsLauncherController {
 
     pub fn sync_reduce_transparency_backdrop(
         &mut self,
-        reduce_transparency: bool,
+        backdrop_disabled: bool,
         runtime: &ShellRuntime,
     ) {
-        self.reduce_transparency = reduce_transparency;
+        self.reduce_transparency = backdrop_disabled;
+        if !backdrop_disabled
+            && let (Some(bd), Some(style)) = (
+                self.backdrop.as_mut(),
+                runtime.resolved_backdrop_style(BackdropStyle::popover()),
+            )
+        {
+            let _ = bd.set_style(style);
+        }
         if !self.is_open || self.hwnd == 0 {
             return;
         }
-        if reduce_transparency {
-            if let Some(bd) = self.backdrop.as_mut() {
-                let _ = bd.hide();
-            }
+        let fullscreen = self.fullscreen;
+        let mon = fullscreen.then(|| self.resolved_monitor(runtime));
+        let Some(bd) = self.backdrop.as_mut() else {
+            return;
+        };
+        if backdrop_disabled {
+            let _ = bd.hide();
         } else {
-            let mon = self.resolved_monitor(runtime);
-            self.show_on_monitor(mon, runtime.current_dock_pill_height_dip());
+            let scale = if self.dpi_scale.is_finite() && self.dpi_scale > 0.0 {
+                self.dpi_scale
+            } else {
+                get_hwnd_dpi_scale(self.hwnd).max(0.5)
+            };
+            let region = if let Some(mon) = mon {
+                let phys_w = mon.size_phys.0.max(1) as f32;
+                let phys_h = mon.size_phys.1.max(1) as f32;
+                let _ = bd.set_bounds_clip_px(phys_w, phys_h);
+                let w_dip = phys_w / scale;
+                let h_dip = phys_h / scale;
+                BackdropRegion::new(0.0, 0.0, w_dip, h_dip, 0.0)
+            } else {
+                let inset_px = 0.5 / scale;
+                BackdropRegion::new(
+                    POPOVER_SHADOW_MARGIN_DIP + inset_px,
+                    POPOVER_SHADOW_MARGIN_DIP + inset_px,
+                    (APPS_LAUNCHER_WIDTH_DIP - 2.0 * inset_px).max(0.0),
+                    (APPS_LAUNCHER_HEIGHT_DIP - 2.0 * inset_px).max(0.0),
+                    (APPS_LAUNCHER_CORNER_RADIUS_DIP - inset_px).max(0.0),
+                )
+            };
+            if let Err(err) = bd.update_circular_rounded_region(region, scale) {
+                eprintln!("[shell-app] AppsLauncher in-place backdrop update failed: {err}");
+            }
         }
     }
 }

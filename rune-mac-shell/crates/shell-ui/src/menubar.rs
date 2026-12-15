@@ -12,8 +12,8 @@ use crate::colors::{
     menubar_tray_press_fill,
 };
 use crate::colors::{
-    GlassMaterialVariant, fg_muted, fg_primary, fg_secondary, glass_surface_gradient, lerp_color,
-    menubar_active_pill, menubar_active_pill_border, menubar_hairline_accessible,
+    GlassMaterialVariant, fg_muted, fg_primary, fg_secondary, glass_surface_gradient_for_style,
+    lerp_color, menubar_active_pill, menubar_active_pill_border, menubar_hairline_accessible,
     menubar_hover_fill, menubar_press_energize_fill, menubar_tahoe_scrim_gradient_blended,
 };
 use crate::motion::{SPRING_FULLSCREEN_SLIDE, ShellMotionProfile, glass_press_motion_pair};
@@ -37,8 +37,8 @@ pub use crate::tokens::{
     MENUBAR_TRAY_TOOLTIP_SWITCH_S, MENUBAR_VOLUME_SCROLL_STEP,
 };
 use crate::tray_strip::{
-    TrayDragPhase, TrayDragPreviewLayout, TrayDragSession, compute_dual_zone_tray_geometry_ex,
-    compute_tray_drag_preview_layout,
+    TrayDragPhase, TrayDragPreviewLayout, TrayDragSession,
+    compute_dual_zone_tray_geometry_ex_with_gap, compute_tray_drag_preview_layout_with_gap,
 };
 
 #[path = "menubar_sections/clusters.rs"]
@@ -262,7 +262,7 @@ fn build_menubar_root(
         .fill(hairline_color)
         .inert();
 
-    col()
+    let root = col()
         .key("menubar-root")
         .w_full()
         .h(MENUBAR_HEIGHT_DIP)
@@ -276,7 +276,8 @@ fn build_menubar_root(
             s.fullscreen_opacity
                 .smooth(motion_profile.opacity_spring(SPRING_FULLSCREEN_SLIDE)),
         )
-        .gradient(bg_top, bg_bot)
+        .gradient(bg_top, bg_bot);
+    root
         .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
             if rect[2] > 0.0 && (state.window_width_dip - rect[2]).abs() > 0.25 {
                 state.window_width_dip = rect[2];
@@ -318,9 +319,11 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
         } else {
             1440.0
         });
-    let max_expanded_tray = MenuBarState::physical_tray_capacity_for_width(
+    let tray_gap_dip = s.effective_tray_item_gap_dip();
+    let max_expanded_tray = MenuBarState::physical_tray_capacity_for_width_with_gap(
         effective_bar_w,
         s.battery_percent.is_some(),
+        tray_gap_dip,
     );
     let tray_len = s.tray_items.len();
     let (collapsible_items, pinned_items) = s.partitioned_tray_items(max_expanded_tray);
@@ -360,18 +363,19 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
             || active_drag_session.is_some()
             || s.tray_zones_explicit);
     let drag_preview: Option<TrayDragPreviewLayout> = active_drag_session.map(|sess| {
-        compute_tray_drag_preview_layout(
+        compute_tray_drag_preview_layout_with_gap(
             0.0,
             sess,
             has_overflow_chevron,
             tray_progress,
             cx.env().scale,
+            tray_gap_dip,
         )
     });
     let tray_geom = if let Some(ref preview) = drag_preview {
         preview.geometry.clone()
     } else {
-        compute_dual_zone_tray_geometry_ex(
+        compute_dual_zone_tray_geometry_ex_with_gap(
             0.0,
             pinned_items.len(),
             displayed_left_items.len(),
@@ -380,6 +384,7 @@ pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
             cx.env().scale,
             false,
             is_full_expand_mode,
+            tray_gap_dip,
         )
     };
     let estimated_right_w = if tray_len == 0 {
@@ -430,8 +435,12 @@ pub fn menubar_backdrop_surface_colors(s: &MenuBarState) -> (Color, Color, Color
         let (scrim_top, scrim_bot) = menubar_tahoe_scrim_gradient_blended(light_blend);
         (scrim_top, scrim_bot, Color::TRANSPARENT)
     } else {
-        let (top, bot) =
-            glass_surface_gradient(GlassMaterialVariant::Clear, dark, reduce_transparency);
+        let (top, bot) = glass_surface_gradient_for_style(
+            GlassMaterialVariant::Clear,
+            dark,
+            reduce_transparency,
+            s.glass_effect_style,
+        );
         (
             top,
             bot,

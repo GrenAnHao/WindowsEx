@@ -175,15 +175,9 @@ impl ShellRuntime {
             Ok(true) => {
                 if is_virtual_apps_launcher_id(app_id) {
                     self.show_apps_launcher.store(false, Ordering::Release);
-                    if !self.is_headless
-                        && let Ok(mut store) = self.settings_store.lock()
-                        && let Err(err) = store.set_show_apps_launcher(false)
-                    {
-                        eprintln!(
-                            "[shell-app] ShellSettingsStore::set_show_apps_launcher(false) failed: {err}"
-                        );
-                    }
-                    self.record_self_settings_write();
+                    let _ = self.persist_settings_mutation("show_apps_launcher", |store| {
+                        store.set_show_apps_launcher(false)
+                    });
                 }
                 let updated_entries = {
                     let mut entries = self
@@ -432,13 +426,9 @@ impl ShellRuntime {
     /// and refreshes primary + secondary Docks immediately.
     pub fn set_show_apps_launcher(&self, enabled: bool) {
         self.show_apps_launcher.store(enabled, Ordering::Release);
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_show_apps_launcher(enabled)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_show_apps_launcher failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("show_apps_launcher", |store| {
+            store.set_show_apps_launcher(enabled)
+        });
         let locale = self.locale();
         let pin_changed = {
             let mut pins = self.pin_store.lock().unwrap_or_else(|e| e.into_inner());

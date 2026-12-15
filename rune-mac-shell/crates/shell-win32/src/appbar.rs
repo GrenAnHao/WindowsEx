@@ -25,7 +25,8 @@ mod tests;
 pub use geometry::{
     AbnPosChangedDecision, AbnPosChangedGuard, AppBarRect, DEFAULT_MENUBAR_HEIGHT_DIP,
     PreExistingStartupAlignAction, PreExistingZoomedCandidate, WorkAreaGuardAction,
-    ZoomedPlacementOnceGuard, apply_abm_query_and_setpos_with, compute_monitor_workarea_rect,
+    WorkAreaReservationPolicy, ZoomedPlacementOnceGuard, apply_abm_query_and_setpos_with,
+    compute_desired_workarea_for_monitor, compute_monitor_workarea_rect,
     compute_preexisting_startup_align_action, compute_primary_workarea_rect,
     compute_top_appbar_rect, decide_workarea_guard_action, is_appbar_query_rect_on_target_monitor,
     is_preexisting_floating_overlap_candidate, realign_preexisting_zoomed_window_once_with,
@@ -34,7 +35,8 @@ pub use geometry::{
 pub use host::MenuBarAppBar;
 pub use startup_setup::{
     SetupMonitorWorkAreasReport, is_preexisting_zoomed_true_fullscreen_after_workarea_setup,
-    setup_monitor_workareas_once,
+    reconcile_active_workareas_if_drifted, schedule_debounced_workarea_drift_check,
+    setup_monitor_workareas_once, setup_monitor_workareas_once_with_policy,
 };
 pub use subclass::{
     WM_MENUBAR_APPBAR_CALLBACK, install_menubar_appbar_subclass, is_appbar_monitor_fullscreen,
@@ -52,6 +54,10 @@ use host::{
     run_appbar_thread_with_abm_new, run_appbar_thread_with_abm_ops, store_appbar_state,
     take_appbar_state,
 };
+#[cfg(test)]
+use startup_setup::should_skip_drift_reconcile_for_fullscreen;
+#[cfg(test)]
+pub(crate) use startup_setup::WORKAREA_DRIFT_RECONCILE_CALLS;
 #[cfg(test)]
 use subclass::{
     claim_and_realign_zoomed_for_active_epoch_with, claim_and_realign_zoomed_unlocked_with,

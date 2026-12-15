@@ -94,6 +94,7 @@ pub(crate) fn hide_native_trays_now() {
         }
     }
     crate::tray::promote_active_tray_proxy_zorder();
+    crate::appbar::schedule_debounced_workarea_drift_check();
 }
 static AUTOHIDE_SETTLE_SYNC: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
 

@@ -26,12 +26,13 @@ pub use registry::{
     unregister_appbar_hwnd,
 };
 pub(crate) use registry::{
-    are_shell_taskbars_hidden, mark_workarea_modified, register_hidden_hwnd, unregister_hidden_hwnd,
+    WorkAreaReentrancyGuard, are_shell_taskbars_hidden, mark_workarea_modified,
+    register_hidden_hwnd, unregister_hidden_hwnd,
 };
 pub(super) use registry::{HID_SHELL_WINDOWS, HOOKS_INSTALLED, push_unique, registry};
 #[cfg(test)]
 pub(super) use registry::{
-    EXTRA_EMERGENCY_RESTORE_HOOKS, WorkAreaReentrancyGuard, run_extra_emergency_restore_hooks,
+    EXTRA_EMERGENCY_RESTORE_HOOKS, run_extra_emergency_restore_hooks,
 };
 pub use restore::{
     DesktopRestoreReport, emergency_restore_all, restore_all_original_workareas,

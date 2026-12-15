@@ -78,6 +78,7 @@ pub(crate) fn wmo_weather_visuals(
 
 pub(crate) fn fallback_weather_forecast(
     cur_hour: u8,
+    weekday_sun0: u8,
     fallback_is_day: bool,
     loc: WidgetLocale,
 ) -> ParsedWeatherForecast {
@@ -102,6 +103,16 @@ pub(crate) fn fallback_weather_forecast(
     .map(str::to_string)
     .collect();
     let (cond, sym, sky_from, sky_to) = wmo_weather_visuals(2, fallback_is_day, loc);
+    let today_wd = weekday_sun0 % 7;
+    let daily_days: Vec<String> = (0..7_u8)
+        .map(|offset| {
+            if offset == 0 {
+                pick3(loc, "今天", "今天", "Today").to_string()
+            } else {
+                format_weekday_label(loc, (today_wd + offset) % 7).to_string()
+            }
+        })
+        .collect();
     ParsedWeatherForecast {
         temp_c: 22,
         feels_like_c: 21,
@@ -121,22 +132,18 @@ pub(crate) fn fallback_weather_forecast(
         hourly_labels,
         hourly_temps_c,
         hourly_icons,
-        daily_days: vec![
-            pick3(loc, "今天", "今天", "Today").to_string(),
-            format_weekday_label(loc, 5).to_string(),
-            format_weekday_label(loc, 6).to_string(),
-            format_weekday_label(loc, 0).to_string(),
-            format_weekday_label(loc, 1).to_string(),
-        ],
+        daily_days,
         daily_icons: vec![
             "cloud.sun".to_string(),
             "sun.max".to_string(),
             "cloud.rain".to_string(),
             "cloud.sun".to_string(),
             "sun.max".to_string(),
+            "cloud".to_string(),
+            "sun.max".to_string(),
         ],
-        daily_highs_c: vec![25, 26, 21, 23, 25],
-        daily_lows_c: vec![16, 17, 14, 13, 15],
+        daily_highs_c: vec![25, 26, 21, 23, 25, 24, 26],
+        daily_lows_c: vec![16, 17, 14, 13, 15, 15, 16],
     }
 }
 
@@ -279,11 +286,12 @@ fn parse_daily_weather(
         .and_then(|d| d.get("temperature_2m_min"))
         .and_then(JsonValue::as_array);
 
-    let mut days = Vec::with_capacity(5);
-    let mut icons = Vec::with_capacity(5);
-    let mut highs_c = Vec::with_capacity(5);
-    let mut lows_c = Vec::with_capacity(5);
-    for idx in 0..5 {
+    let day_count = d_dates.map_or(7, |a| a.len()).clamp(1, 7);
+    let mut days = Vec::with_capacity(day_count);
+    let mut icons = Vec::with_capacity(day_count);
+    let mut highs_c = Vec::with_capacity(day_count);
+    let mut lows_c = Vec::with_capacity(day_count);
+    for idx in 0..day_count {
         let day_lbl = if idx == 0 {
             pick3(loc, "今天", "今天", "Today").to_string()
         } else if let Some(ds) = d_dates.and_then(|a| a.get(idx)).and_then(JsonValue::as_str) {
@@ -571,7 +579,7 @@ pub fn install_weather_module(
         let lat_c = lat.clamp(-85.0, 85.0);
         let lon_c = lon.clamp(-180.0, 180.0);
         let url = format!(
-            "https://api.open-meteo.com/v1/forecast?latitude={lat_c:.4}&longitude={lon_c:.4}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=5"
+            "https://api.open-meteo.com/v1/forecast?latitude={lat_c:.4}&longitude={lon_c:.4}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7"
         );
         let (swr_status, body_opt, _) = host.net_service.get_json_for_instance(
             host.instance_id,
@@ -595,7 +603,7 @@ pub fn install_weather_module(
                 } else {
                     "fallback".to_string()
                 },
-                fallback_weather_forecast(tel.hour, is_day_fallback, loc),
+                fallback_weather_forecast(tel.hour, tel.weekday_sun0, is_day_fallback, loc),
             ),
         };
         let is_loading = eff_status == "loading" && host.net_service.is_live();
@@ -689,5 +697,29 @@ mod tests {
         assert_eq!(parsed_en.hourly_labels[0], "Now");
         assert_eq!(parsed_en.daily_days[0], "Today");
         assert_eq!(parsed_en.daily_days[1], "Fri");
+    }
+
+    #[test]
+    fn parses_seven_day_open_meteo_and_fallback_week_includes_weekend() {
+        let week_json = r#"{
+            "current": { "temperature_2m": 20.0, "apparent_temperature": 19.0, "relative_humidity_2m": 55, "weather_code": 1, "is_day": 1, "wind_speed_10m": 8.0 },
+            "hourly": { "time": [], "temperature_2m": [], "weather_code": [], "precipitation_probability": [] },
+            "daily": {
+                "time": ["2026-12-14","2026-12-15","2026-12-16","2026-12-17","2026-12-18","2026-12-19","2026-12-20"],
+                "weather_code": [1,0,2,3,61,0,1],
+                "temperature_2m_max": [18.0,19.0,20.0,21.0,17.0,22.0,23.0],
+                "temperature_2m_min": [9.0,10.0,11.0,12.0,10.0,11.0,12.0]
+            }
+        }"#;
+        let parsed = parse_open_meteo_forecast(week_json, 2026, 12, 14, 10).unwrap();
+        assert_eq!(parsed.daily_days.len(), 7);
+        assert_eq!(parsed.daily_days[0], "今天");
+        assert_eq!(parsed.daily_days[5], "周六");
+        assert_eq!(parsed.daily_days[6], "周日");
+
+        let fb_cn = fallback_weather_forecast(10, 1, true, WidgetLocale::ZhCn);
+        assert_eq!(fb_cn.daily_days, vec!["今天", "周二", "周三", "周四", "周五", "周六", "周日"]);
+        let fb_en = fallback_weather_forecast(10, 1, true, WidgetLocale::EnUs);
+        assert_eq!(fb_en.daily_days, vec!["Today", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
     }
 }

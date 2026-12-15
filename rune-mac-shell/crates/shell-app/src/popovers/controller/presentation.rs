@@ -60,6 +60,7 @@ fn push_popover_state_content(
     let active_locale = runtime.locale();
     let active_rm = runtime.effective_reduce_motion();
     let active_rt = runtime.effective_reduce_transparency();
+    let active_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
     let active_cfg = runtime.current_motion_config();
     let is_headless = runtime.is_headless;
     let active_dark = runtime.effective_dark_theme();
@@ -71,6 +72,7 @@ fn push_popover_state_content(
         state.set_motion_config(active_cfg);
         state.set_reduce_motion(active_rm);
         state.set_reduce_transparency(active_rt);
+        state.set_glass_effect_style(active_glass);
         state.set_option_alt_held(active_alt);
         state.set_shadow_margin_dip(shadow_margin);
         state.set_submenu_side(submenu_side);
@@ -88,6 +90,7 @@ fn push_popover_state_content(
             state.set_motion_config(active_cfg);
             state.set_reduce_motion(active_rm);
             state.set_reduce_transparency(active_rt);
+            state.set_glass_effect_style(active_glass);
             state.set_option_alt_held(active_alt);
             state.set_shadow_margin_dip(shadow_margin);
             state.set_submenu_side(submenu_side);
@@ -682,13 +685,19 @@ impl PopoverController {
         }
         let mut hidden_backdrop = None;
         let hide_dcomp_backdrop =
-            runtime.effective_reduce_transparency() || pending.source.is_window_fan();
+            runtime.effective_backdrop_disabled() || pending.source.is_window_fan();
         let active_backdrop = if hide_dcomp_backdrop {
             if let Some(bd) = self.backdrop.as_mut() {
                 let _ = bd.hide();
             }
             &mut hidden_backdrop
         } else {
+            if let (Some(bd), Some(style)) = (
+                self.backdrop.as_mut(),
+                runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover()),
+            ) {
+                let _ = bd.set_style(style);
+            }
             &mut self.backdrop
         };
         if let Err(err) = show_popover_window_with_margin(
@@ -742,6 +751,12 @@ impl PopoverController {
                 let _ = bd.hide();
             }
             return;
+        }
+        if let (Some(bd), Some(style)) = (
+            self.backdrop.as_mut(),
+            runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover()),
+        ) {
+            let _ = bd.set_style(style);
         }
         let (Some(card_rect_px), Some(content)) =
             (self.active_card_rect_px, self.active_content.as_ref())

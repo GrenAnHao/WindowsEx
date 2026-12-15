@@ -182,7 +182,12 @@ impl ToastBannerController {
         });
 
         match ToastBannerSurfaceController::attach_with_event_hook(hwnd, Some(event_hook)) {
-            Ok(surface) => {
+            Ok(mut surface) => {
+                if let Some(style) = runtime
+                    .resolved_backdrop_style(shell_compositor::BackdropStyle::notification_banner())
+                {
+                    surface.set_backdrop_style(style);
+                }
                 self.surface = Some(surface);
             }
             Err(err) => {
@@ -193,7 +198,7 @@ impl ToastBannerController {
             }
         }
 
-        self.reduce_transparency = runtime.effective_reduce_transparency();
+        self.reduce_transparency = runtime.effective_backdrop_disabled();
         if !self.last_hit_rects_dip.is_empty() || !self.last_backdrop_rects_dip.is_empty() {
             self.pending_show = false;
             self.present_live();
@@ -262,9 +267,23 @@ impl ToastBannerController {
         }
     }
 
+    /// Updates the cached backdrop hide flag + DComp [`shell_compositor::BackdropStyle`] live.
+    pub fn sync_backdrop_style(&mut self, runtime: &ShellRuntime) {
+        self.reduce_transparency = runtime.effective_backdrop_disabled();
+        if let Some(surface) = self.surface.as_mut()
+            && let Some(style) =
+                runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::notification_banner())
+        {
+            surface.set_backdrop_style(style);
+        }
+        if self.visible_atomic.load(Ordering::Acquire) {
+            self.present_live();
+        }
+    }
+
     /// Frame-locked DirectComposition `HostBackdrop` sync invoked from Rune's `.on_frame_drawn`.
-    pub fn on_frame_drawn(&mut self, reduce_transparency: bool) {
-        self.reduce_transparency = reduce_transparency;
+    pub fn on_frame_drawn(&mut self, backdrop_disabled: bool) {
+        self.reduce_transparency = backdrop_disabled;
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
@@ -276,7 +295,7 @@ impl ToastBannerController {
             &self.last_backdrop_rects_dip,
             TOAST_BANNER_DEFAULT_CORNER_RADIUS_DIP,
             dpi_scale,
-            reduce_transparency,
+            backdrop_disabled,
         );
     }
 
@@ -476,11 +495,18 @@ impl ToastBannerController {
         let cfg = runtime.current_motion_config();
         let rm = runtime.effective_reduce_motion();
         let rt_flag = runtime.effective_reduce_transparency();
+        let bd_disabled = runtime.effective_backdrop_disabled();
+        let ui_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
+        let bd_style =
+            runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::notification_banner());
         let now_unix = current_unix_secs();
 
         let (banner_handle, anchor_px, wake_position, should_dispatch_update) = {
             let mut ctrl = controller.lock().unwrap_or_else(|e| e.into_inner());
-            ctrl.reduce_transparency = rt_flag;
+            ctrl.reduce_transparency = bd_disabled;
+            if let (Some(surface), Some(style)) = (ctrl.surface.as_mut(), bd_style) {
+                surface.set_backdrop_style(style);
+            }
             let (wake_pos, dispatch) = if should_wake {
                 // Anchor fresh banner stacks on whichever monitor currently holds the mouse cursor.
                 if !ctrl.visible_atomic.load(Ordering::Acquire) {
@@ -508,6 +534,7 @@ impl ToastBannerController {
             state.set_motion_config(cfg);
             state.set_reduce_motion(rm);
             state.set_reduce_transparency(rt_flag);
+            state.set_glass_effect_style(ui_glass);
             state.set_now_unix_secs(now_unix);
             let (_, outcome) = state.push_with_policy(input, policy);
             if let Some(ref target) = tray_balloon
@@ -577,9 +604,9 @@ pub fn build_toast_banner_callbacks(
     let rt_rects = Arc::clone(&runtime);
     let ctrl_rects = Arc::clone(&controller);
     let on_rects_changed = Arc::new(move |hit_rects: &[[f32; 4]], backdrop_rects: &[[f32; 4]]| {
-        let rt_flag = rt_rects.effective_reduce_transparency();
+        let bd_disabled = rt_rects.effective_backdrop_disabled();
         if let Ok(mut ctrl) = ctrl_rects.lock() {
-            ctrl.on_rects_changed(hit_rects, backdrop_rects, rt_flag);
+            ctrl.on_rects_changed(hit_rects, backdrop_rects, bd_disabled);
         }
     });
 

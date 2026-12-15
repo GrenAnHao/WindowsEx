@@ -33,6 +33,9 @@ use super::controller::{
 use super::layout_store::default_first_boot_layout;
 use super::popover_routing::build_desktop_widgets_callbacks_for_monitor;
 
+#[path = "desk_hub_scene.rs"]
+mod desk_hub_scene;
+
 fn default_widget_state() -> DesktopWidgetsState {
     DesktopWidgetsState::new([0.0, 0.0, 1280.0, 800.0], true, false)
 }
@@ -73,6 +76,12 @@ pub fn build_desktop_widgets_app(
             ("light", scene_light),
             ("reduce_transparency", scene_reduce_transparency),
             ("dark-en", scene_dark_en),
+            ("desk-hub-dark", desk_hub_scene::scene_desk_hub_dark),
+            ("desk-hub-light", desk_hub_scene::scene_desk_hub_light),
+            ("desk-hub-rt", desk_hub_scene::scene_desk_hub_rt),
+            ("widgets-v2-dark", desk_hub_scene::scene_widgets_v2_dark),
+            ("widgets-v2-light", desk_hub_scene::scene_widgets_v2_light),
+            ("widgets-v2-rt", desk_hub_scene::scene_widgets_v2_rt),
             ("dev_wireframe", scene_dev_wireframe),
             ("skeleton_dark", scene_skeleton_dark),
             ("skeleton_light", scene_skeleton_light),
@@ -395,6 +404,9 @@ pub(super) fn build_scene_cards_on_worker(dev_mode: bool, locale: UiLocale) -> V
 /// Sample host telemetry localized for `locale` across offline snapshots and `--widget-audit` checks.
 pub(crate) fn sample_scene_telemetry_for_locale(locale: UiLocale) -> HostTelemetrySnapshot {
     let wloc = WidgetLocale::from_tag(locale.code());
+    let art = crate::popovers::sample_media_artwork_for_snap();
+    let cover_bg =
+        crate::os_services::extract_soda_cover_palette(art.width, art.height, &art.rgba);
     HostTelemetrySnapshot {
         year: 2026,
         month: 12,
@@ -443,7 +455,22 @@ pub(crate) fn sample_scene_telemetry_for_locale(locale: UiLocale) -> HostTelemet
         media_artist: "M83".to_string(),
         media_album: "Hurry Up, We're Dreaming".to_string(),
         media_playing: true,
-        media_progress_01: 0.42,
+        media_has_artwork: true,
+        media_progress_01: 0.346,
+        media_active: true,
+        media_app_name: match wloc {
+            WidgetLocale::ZhCn => "汽水音乐",
+            WidgetLocale::ZhTw | WidgetLocale::ZhHk => "汽水音樂",
+            WidgetLocale::EnUs => "Soda Music",
+        }
+        .to_string(),
+        media_position_secs: 84,
+        media_duration_secs: 243,
+        media_can_prev: true,
+        media_can_next: true,
+        media_can_toggle: true,
+        media_bg_top: cover_bg.map(|(t, _)| t),
+        media_bg_bottom: cover_bg.map(|(_, b)| b),
         clipboard_char_count: 28,
         clipboard_preview: "cargo gc clippy --workspace".to_string(),
         clipboard_mime: "text/plain".to_string(),
@@ -547,6 +574,13 @@ fn apply_nc_widgets_scene(
         locale,
     };
     state.open(PopoverContent::NotificationCenter(nc));
+    let art = crate::popovers::sample_media_artwork_for_snap();
+    state.set_photo_rgba(
+        shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY.to_string(),
+        art.width,
+        art.height,
+        art.rgba,
+    );
     state.snap_open_settled();
 }
 
@@ -839,6 +873,13 @@ fn apply_widget_gallery_scene(
         active_drag: None,
         locale,
     }));
+    let art = crate::popovers::sample_media_artwork_for_snap();
+    state.set_photo_rgba(
+        shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY.to_string(),
+        art.width,
+        art.height,
+        art.rgba,
+    );
     state.snap_open_settled();
 }
 

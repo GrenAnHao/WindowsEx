@@ -6,10 +6,71 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
-use shell_ui::MotionConfig;
-use shell_win32::{DirChangeWatcher, decode_settings_json};
+use shell_compositor::{BackdropGlassPreset, BackdropStyle};
+use shell_ui::{
+    GlassEffectStyle as UiGlassEffectStyle, MotionConfig,
+    WindowAnimationStyle as UiWindowAnimationStyle,
+};
+use shell_win32::{
+    DirChangeWatcher, GlassEffectStyle, MAX_GLASS_BLUR_STRENGTH, MIN_GLASS_BLUR_STRENGTH,
+    WindowAnimationStyle, decode_settings_json,
+};
 
 use super::types::{OverlayBackdropSyncFn, ShellRuntime};
+
+/// Maps persisted `shell_win32::GlassEffectStyle` into `shell_ui::GlassEffectStyle`.
+#[inline]
+pub const fn win32_to_ui_glass_style(style: GlassEffectStyle) -> UiGlassEffectStyle {
+    match style {
+        GlassEffectStyle::LiquidGlass => UiGlassEffectStyle::LiquidGlass,
+        GlassEffectStyle::LightBlur => UiGlassEffectStyle::LightBlur,
+        GlassEffectStyle::Translucent => UiGlassEffectStyle::Translucent,
+        GlassEffectStyle::Solid => UiGlassEffectStyle::Solid,
+    }
+}
+
+/// Maps persisted `shell_win32::WindowAnimationStyle` into `shell_ui::WindowAnimationStyle`.
+#[inline]
+pub const fn win32_to_ui_anim_style(style: WindowAnimationStyle) -> UiWindowAnimationStyle {
+    match style {
+        WindowAnimationStyle::Genie => UiWindowAnimationStyle::Genie,
+        WindowAnimationStyle::Scale => UiWindowAnimationStyle::Scale,
+        WindowAnimationStyle::Fade => UiWindowAnimationStyle::Fade,
+        WindowAnimationStyle::Off => UiWindowAnimationStyle::Off,
+    }
+}
+
+/// Maps `shell_ui::GlassEffectStyle` into persisted `shell_win32::GlassEffectStyle`.
+#[inline]
+pub const fn ui_to_win32_glass_style(style: UiGlassEffectStyle) -> GlassEffectStyle {
+    match style {
+        UiGlassEffectStyle::LiquidGlass => GlassEffectStyle::LiquidGlass,
+        UiGlassEffectStyle::LightBlur => GlassEffectStyle::LightBlur,
+        UiGlassEffectStyle::Translucent => GlassEffectStyle::Translucent,
+        UiGlassEffectStyle::Solid => GlassEffectStyle::Solid,
+    }
+}
+
+/// Maps `shell_ui::WindowAnimationStyle` into persisted `shell_win32::WindowAnimationStyle`.
+#[inline]
+pub const fn ui_to_win32_anim_style(style: UiWindowAnimationStyle) -> WindowAnimationStyle {
+    match style {
+        UiWindowAnimationStyle::Genie => WindowAnimationStyle::Genie,
+        UiWindowAnimationStyle::Scale => WindowAnimationStyle::Scale,
+        UiWindowAnimationStyle::Fade => WindowAnimationStyle::Fade,
+        UiWindowAnimationStyle::Off => WindowAnimationStyle::Off,
+    }
+}
+
+#[inline]
+const fn win32_to_compositor_glass_preset(style: GlassEffectStyle) -> BackdropGlassPreset {
+    match style {
+        GlassEffectStyle::LiquidGlass => BackdropGlassPreset::LiquidGlass,
+        GlassEffectStyle::LightBlur => BackdropGlassPreset::LightBlur,
+        GlassEffectStyle::Translucent => BackdropGlassPreset::Translucent,
+        GlassEffectStyle::Solid => BackdropGlassPreset::Solid,
+    }
+}
 
 #[inline]
 fn file_metadata_sig(path: &Path) -> Option<(SystemTime, u64)> {
@@ -115,12 +176,130 @@ impl ShellRuntime {
             .load(Ordering::Acquire)
     }
 
-    /// Returns the live OS `Reduce Transparency` state (Windows Transparency Effects Off or High Contrast).
+    /// Returns `true` when opaque matte UI chrome is active (OS `Reduce Transparency` OR user
+    /// chose `GlassEffectStyle::Solid`).
     #[inline]
     pub fn effective_reduce_transparency(&self) -> bool {
         self.motion_state
             .os_reduce_transparency
             .load(Ordering::Acquire)
+            || self.glass_effect_style() == GlassEffectStyle::Solid
+    }
+
+    /// Returns `true` when live DirectComposition `HostBackdrop` blur visuals must stay hidden
+    /// (OS `Reduce Transparency`, `GlassEffectStyle::Solid`, or `GlassEffectStyle::Translucent`).
+    #[inline]
+    pub fn effective_backdrop_disabled(&self) -> bool {
+        self.effective_reduce_transparency()
+            || self.glass_effect_style() == GlassEffectStyle::Translucent
+    }
+
+    /// Resolves the [`BackdropStyle`] to apply for a surface's `base` preset, or `None` when
+    /// live DirectComposition `HostBackdrop` should be hidden cleanly.
+    #[inline]
+    pub fn resolved_backdrop_style(&self, base: BackdropStyle) -> Option<BackdropStyle> {
+        if self.effective_backdrop_disabled() {
+            None
+        } else {
+            base.with_glass_preset(
+                win32_to_compositor_glass_preset(self.glass_effect_style()),
+                self.glass_blur_strength(),
+            )
+        }
+    }
+
+    /// Persists and applies a new [`GlassEffectStyle`] live across all shell surfaces & backdrops.
+    pub fn set_glass_effect_style(&self, style: GlassEffectStyle) {
+        self.shell_prefs
+            .glass_effect_style
+            .store(style.to_u8(), Ordering::Release);
+        let _ = self.persist_settings_mutation("glass_effect_style", |store| {
+            store.set_glass_effect_style(style)
+        });
+        self.sync_visual_appearance_to_surfaces();
+    }
+
+    /// Persists and applies a new backdrop blur strength percentage (`25..=150`).
+    pub fn set_glass_blur_strength(&self, strength: u32) {
+        let clamped = strength.clamp(MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH);
+        self.shell_prefs
+            .glass_blur_strength
+            .store(clamped, Ordering::Release);
+        let _ = self.persist_settings_mutation("glass_blur_strength", |store| {
+            store.set_glass_blur_strength(clamped)
+        });
+        self.sync_visual_appearance_to_surfaces();
+    }
+
+    /// Pushes current `effective_reduce_transparency`, `glass_effect_style`, `glass_blur_strength`,
+    /// and `glass_refraction_strength` into every live Rune surface and DirectComposition
+    /// `HostBackdrop` controller.
+    pub fn sync_visual_appearance_to_surfaces(&self) {
+        let reduce_transparency = self.effective_reduce_transparency();
+        let backdrop_disabled = self.effective_backdrop_disabled();
+        let ui_glass = win32_to_ui_glass_style(self.glass_effect_style());
+        let blur_strength = self.glass_blur_strength();
+        let refraction_strength = self.glass_refraction_strength();
+        let ui_anim = win32_to_ui_anim_style(self.window_animation_style());
+        let dock_magnify = self.dock_magnify_percent() > 100;
+        self.dock_handle.update(move |state, _| {
+            state.set_reduce_transparency(reduce_transparency);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+        });
+        self.update_apps_launcher(move |state| {
+            state.set_reduce_transparency(reduce_transparency);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+        });
+        self.broadcast_to_all_menubars(move |state| {
+            state.set_reduce_transparency(reduce_transparency);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+        });
+        self.popover_handle.update(move |state, _| {
+            state.set_reduce_transparency(reduce_transparency);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+            if let shell_ui::PopoverContent::ControlCenter(ref mut cc) = state.content {
+                cc.glass_effect_style = ui_glass;
+                cc.glass_blur_strength = blur_strength;
+                cc.glass_refraction_strength = refraction_strength;
+                cc.window_animation_style = ui_anim;
+                cc.dock_magnify_enabled = dock_magnify;
+            }
+        });
+        self.spotlight_handle.update(move |state, _| {
+            state.set_reduce_transparency(reduce_transparency);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+        });
+        self.update_volume_hud(move |state| {
+            state.set_reduce_transparency(reduce_transparency);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+        });
+        self.update_toast_banner(move |state| {
+            state.set_reduce_transparency(reduce_transparency);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+        });
+        self.sync_menubar_preferences_to_bars();
+        if let Some(cb) = self
+            .core_callbacks
+            .overlay_backdrop_sync_cb
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        {
+            cb(backdrop_disabled);
+        }
+        if let Some(sm) = self.stage_manager_handle() {
+            sm.notify_theme_changed();
+        }
+        self.sync_settings_window_state();
+        self.wake_dock_surface();
+        self.wake_menubar_surface();
     }
 
     /// Returns the live `Do Not Disturb` toggle state.
@@ -393,40 +572,7 @@ impl ShellRuntime {
         if prev == reduce_transparency {
             return;
         }
-        self.dock_handle.update(move |state, _| {
-            state.set_reduce_transparency(reduce_transparency);
-        });
-        self.update_apps_launcher(move |state| {
-            state.set_reduce_transparency(reduce_transparency);
-        });
-        self.broadcast_to_all_menubars(move |state| {
-            state.set_reduce_transparency(reduce_transparency);
-        });
-        self.popover_handle.update(move |state, _| {
-            state.set_reduce_transparency(reduce_transparency);
-        });
-        self.spotlight_handle.update(move |state, _| {
-            state.set_reduce_transparency(reduce_transparency);
-        });
-        self.update_volume_hud(move |state| {
-            state.set_reduce_transparency(reduce_transparency);
-        });
-        self.update_toast_banner(move |state| {
-            state.set_reduce_transparency(reduce_transparency);
-        });
-        if let Some(cb) = self
-            .core_callbacks
-            .overlay_backdrop_sync_cb
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-        {
-            cb(reduce_transparency);
-        }
-        if let Some(sm) = self.stage_manager_handle() {
-            sm.notify_theme_changed();
-        }
-        self.wake_dock_surface();
+        self.sync_visual_appearance_to_surfaces();
     }
 
     /// Toggles `Reduce Motion` via Control Center Bento tile (`reduce_motion_override = Some(next)`),
@@ -536,18 +682,45 @@ impl ShellRuntime {
         true
     }
 
-    pub(in crate::state) fn record_self_settings_write(&self) {
+    /// Records `settings.json`'s `(mtime, len)` without locking `self.settings_store`.
+    pub(in crate::state) fn record_self_settings_write_path(&self, path: &Path) {
         if self.is_headless {
             return;
         }
         // Only record `settings.json`'s own `(mtime, len)` signature; never drain the shared
         // directory change watcher here so a concurrent external edit to `motion_config.json`
         // in the same folder is never swallowed.
-        if let Ok(store) = self.settings_store.lock()
-            && let Some(sig) = file_metadata_sig(store.path())
+        if let Some(sig) = file_metadata_sig(path)
             && let Ok(mut guard) = self.motion_state.settings_file_mtime.lock()
         {
             *guard = Some(sig);
+        }
+    }
+
+    /// Runs `mutate` against `self.settings_store`, releases `MutexGuard<ShellSettingsStore>`
+    /// strictly before recording `settings_file_mtime`, and logs any persistence failure.
+    pub(in crate::state) fn persist_settings_mutation<R>(
+        &self,
+        context: &'static str,
+        mutate: impl FnOnce(&mut shell_win32::ShellSettingsStore) -> shell_win32::Result<R>,
+    ) -> Option<R> {
+        let (res, path) = {
+            let mut store = self.settings_store.lock().ok()?;
+            let res = mutate(&mut store);
+            let path = store.path().to_path_buf();
+            (res, path)
+        };
+        match res {
+            Ok(val) => {
+                if !self.is_headless {
+                    self.record_self_settings_write_path(&path);
+                }
+                Some(val)
+            }
+            Err(err) => {
+                eprintln!("[shell-app] Failed to save {context}: {err}");
+                None
+            }
         }
     }
 
@@ -639,5 +812,8 @@ impl ShellRuntime {
         if let Some(sm) = self.stage_manager_handle() {
             sm.set_reduce_motion_override(effective_rm);
         }
+        self.sync_settings_window_state();
+        self.wake_dock_surface();
+        self.wake_menubar_surface();
     }
 }

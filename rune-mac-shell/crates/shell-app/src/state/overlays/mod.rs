@@ -5,6 +5,7 @@ mod apps_launcher;
 mod notification_match;
 mod notifications;
 mod popover_flags;
+mod settings_window;
 mod window_fan;
 
 #[cfg(test)]

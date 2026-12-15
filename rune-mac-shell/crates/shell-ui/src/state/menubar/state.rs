@@ -2,12 +2,16 @@ use std::collections::{HashMap, HashSet};
 
 use rune::Live;
 
+use crate::appearance::GlassEffectStyle;
 use crate::i18n::UiLocale;
 use crate::motion::{
     AnalyticSpring1D, MENUBAR_INACTIVE_FOREGROUND_ALPHA, set_live2_with_motion,
     set_live_with_motion,
 };
 use crate::motion_config::MotionConfig;
+use crate::tokens::{
+    MENUBAR_TRAY_DEFAULT_SPACING_DIP, MENUBAR_TRAY_MAX_SPACING_DIP, MENUBAR_TRAY_MIN_SPACING_DIP,
+};
 use crate::tray_strip::{TrayDragPhase, TrayTooltipFsm};
 
 use super::super::common::next_light_wallpaper_top_for_luma;
@@ -53,6 +57,14 @@ pub struct MenuBarState {
     pub reduce_motion: bool,
     /// Collapses `TahoeTransparent` and frosted blur to a high-contrast solid MenuBar when `true`.
     pub reduce_transparency: bool,
+    /// Selected backdrop frosted glass preset (`LiquidGlass` default).
+    pub glass_effect_style: GlassEffectStyle,
+    /// User-configurable Liquid Glass edge refraction strength percentage (`0..=150`).
+    pub glass_refraction_strength: u32,
+    /// Horizontal spacing between adjacent System Tray icons in DIPs (`1..=14`, default `6.0`).
+    pub tray_item_gap_dip: f32,
+    /// Whether hovering or pressing a System Tray icon shows a rounded capsule background fill.
+    pub tray_hover_bg: bool,
     /// Mirrors live `VK_MENU` (`Alt`/`Option`) modifier state for `Alt+Click` Clock DND toggle.
     pub option_alt_held: bool,
     /// 3-tier typed motion configuration.
@@ -152,6 +164,10 @@ impl Default for MenuBarState {
             do_not_disturb: false,
             reduce_motion: false,
             reduce_transparency: false,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_refraction_strength: 100,
+            tray_item_gap_dip: MENUBAR_TRAY_DEFAULT_SPACING_DIP,
+            tray_hover_bg: false,
             option_alt_held: false,
             motion_config: MotionConfig::default(),
             volume_hud_visible: false,
@@ -350,6 +366,50 @@ impl MenuBarState {
     #[inline]
     pub fn set_reduce_transparency(&mut self, reduce_transparency: bool) {
         self.reduce_transparency = reduce_transparency;
+    }
+
+    /// Updates [`GlassEffectStyle`] for the MenuBar.
+    #[inline]
+    pub fn set_glass_effect_style(&mut self, style: GlassEffectStyle) {
+        self.glass_effect_style = style;
+    }
+
+    /// Updates Liquid Glass edge refraction strength (`0..=150%`).
+    #[inline]
+    pub fn set_glass_refraction_strength(&mut self, strength: u32) {
+        self.glass_refraction_strength = strength.min(150);
+    }
+
+    /// Returns the clamped effective System Tray horizontal icon gap in DIPs (`1.0..=14.0`).
+    #[inline]
+    pub fn effective_tray_item_gap_dip(&self) -> f32 {
+        if self.tray_item_gap_dip.is_finite() {
+            self.tray_item_gap_dip
+                .clamp(MENUBAR_TRAY_MIN_SPACING_DIP, MENUBAR_TRAY_MAX_SPACING_DIP)
+        } else {
+            MENUBAR_TRAY_DEFAULT_SPACING_DIP
+        }
+    }
+
+    /// Updates horizontal System Tray icon spacing in DIPs (`1.0..=14.0`).
+    #[inline]
+    pub fn set_tray_item_gap_dip(&mut self, gap_dip: f32) {
+        let clamped = if gap_dip.is_finite() {
+            gap_dip.clamp(MENUBAR_TRAY_MIN_SPACING_DIP, MENUBAR_TRAY_MAX_SPACING_DIP)
+        } else {
+            MENUBAR_TRAY_DEFAULT_SPACING_DIP
+        };
+        if (self.tray_item_gap_dip - clamped).abs() > 1e-3 {
+            self.tray_item_gap_dip = clamped;
+            self.tray_rects.clear();
+            self.tray_anchors.clear();
+        }
+    }
+
+    /// Enables or disables the rounded hover/press background pill behind System Tray icons.
+    #[inline]
+    pub fn set_tray_hover_bg(&mut self, enabled: bool) {
+        self.tray_hover_bg = enabled;
     }
 
     /// Applies top-strip wallpaper luminance with hysteresis (`> 0.56` / `<= 0.48`) to adapt

@@ -28,8 +28,8 @@ use super::layout_store::{
     resolve_widget_data_dirs, save_layout_atomic, script_path_for,
 };
 use super::telemetry_bridge::{
-    OsTelemetrySample, assemble_telemetry_snapshot, build_telemetry_snapshot, dispatch_host_action,
-    sample_os_telemetry_background,
+    OsTelemetrySample, actions_mutate_host_telemetry, assemble_telemetry_snapshot,
+    build_telemetry_snapshot, dispatch_host_action, sample_os_telemetry_background,
 };
 
 /// Registers `ctrl` into `runtime` without requiring `ShellRuntime` to depend on `crate::widgets`.
@@ -70,6 +70,8 @@ pub struct DesktopWidgetsController {
     pub(crate) dpi_scale: f32,
     pub(crate) dark: bool,
     pub(crate) reduce_transparency: bool,
+    pub(crate) backdrop_disabled: bool,
+    pub(crate) backdrop_style: Option<shell_compositor::BackdropStyle>,
     pub(crate) reduce_motion: bool,
     pub(crate) desktop_focused: bool,
     pub(crate) dev_mode: bool,
@@ -98,7 +100,7 @@ pub struct DesktopWidgetsController {
     pub(crate) last_hw_clip_seq: u32,
     pub(crate) last_clip: String,
     pub(crate) cpu_history: Vec<u8>,
-    pub(crate) weather_loc_gen: Arc<AtomicU64>,
+    pub(crate) weather_loc_gens: HashMap<u64, Arc<AtomicU64>>,
     pub(crate) weather_search_gen: Arc<AtomicU64>,
 }
 
@@ -131,6 +133,8 @@ impl DesktopWidgetsController {
             dpi_scale: dpi_scale.max(0.5),
             dark,
             reduce_transparency,
+            backdrop_disabled: reduce_transparency,
+            backdrop_style: None,
             reduce_motion: false,
             desktop_focused: false,
             dev_mode,
@@ -158,7 +162,7 @@ impl DesktopWidgetsController {
             last_hw_clip_seq: 0,
             last_clip: String::new(),
             cpu_history: Vec::new(),
-            weather_loc_gen: Arc::new(AtomicU64::new(0)),
+            weather_loc_gens: HashMap::new(),
             weather_search_gen: Arc::new(AtomicU64::new(0)),
         };
         ctrl.rebuild_views_from_layout();
@@ -322,6 +326,16 @@ impl DesktopWidgetsController {
 
         self.runtime_handle = Some(handle);
         self.sync_active_worker_instances(runtime.is_notification_center_open());
+        let initial_art = {
+            let guard = runtime
+                .last_media_playback
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.active.then(|| guard.thumbnail_rgba.clone()).flatten()
+        };
+        if initial_art.is_some() {
+            self.broadcast_media_artwork(initial_art);
+        }
         self.sync_runtime_summary(&runtime);
         self.sync_ui_and_surface();
     }
@@ -357,8 +371,15 @@ impl DesktopWidgetsController {
 
     /// Applies an evaluation update arriving from `widget-worker`.
     pub fn apply_worker_update(&mut self, upd: WidgetInstanceUpdate, runtime: &Arc<ShellRuntime>) {
+        let mutates_tel = actions_mutate_host_telemetry(&upd.actions);
         for act in upd.actions {
             dispatch_host_action(act, runtime);
+        }
+        if mutates_tel {
+            let clip_hint = (self.last_hw_clip_seq != 0)
+                .then_some((self.last_hw_clip_seq, self.last_clip.as_str()));
+            let sample = sample_os_telemetry_background(runtime, clip_hint);
+            self.apply_telemetry_sample(sample, false);
         }
         if let Some(ref tree) = upd.tree {
             self.maybe_enqueue_local_photo_decode(tree, runtime);
@@ -460,9 +481,16 @@ impl DesktopWidgetsController {
         }
     }
 
+    /// Synchronizes appearance & backdrop style directly from `ShellRuntime` (even when idle).
+    pub(crate) fn sync_backdrop_and_appearance(&mut self, runtime: &ShellRuntime) {
+        self.sync_appearance_flags_when_idle(runtime);
+    }
+
     fn sync_appearance_flags_when_idle(&mut self, runtime: &ShellRuntime) {
         let dark_now = runtime.effective_dark_theme();
         let rt_now = runtime.effective_reduce_transparency();
+        let bd_disabled_now = runtime.effective_backdrop_disabled();
+        let bd_style_now = runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::clear_glass());
         let rm_now = runtime.effective_reduce_motion();
         let loc_now = runtime.locale();
         let focused_now =
@@ -470,11 +498,15 @@ impl DesktopWidgetsController {
         let loc_changed = self.locale != loc_now;
         let ui_changed = self.dark != dark_now
             || self.reduce_transparency != rt_now
+            || self.backdrop_disabled != bd_disabled_now
+            || self.backdrop_style != bd_style_now
             || self.reduce_motion != rm_now
             || loc_changed
             || self.desktop_focused != focused_now;
         self.dark = dark_now;
         self.reduce_transparency = rt_now;
+        self.backdrop_disabled = bd_disabled_now;
+        self.backdrop_style = bd_style_now;
         self.reduce_motion = rm_now;
         self.desktop_focused = focused_now;
         if loc_changed {
@@ -651,15 +683,30 @@ impl DesktopWidgetsController {
         wake: &DesktopWidgetsSurfaceWakeHandle,
     ) {
         let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::BoundsSync);
-        if rt.state.dev_mode
-            && let Ok(mut ctrl) = controller.try_lock()
-        {
-            ctrl.audit_dev_mode_frame(rt);
-        }
+        let (ctrl_bd_disabled, ctrl_bd_style) = controller
+            .try_lock()
+            .map(|mut ctrl| {
+                if rt.state.dev_mode {
+                    ctrl.audit_dev_mode_frame(rt);
+                }
+                (ctrl.backdrop_disabled, ctrl.backdrop_style)
+            })
+            .unwrap_or((false, None));
         let show_cards = !rt.state.cards.is_empty();
         let has_preview = rt.state.external_drag_preview.is_some();
         let hit_rects = if show_cards {
             rt.state.compute_hit_rects_dip()
+        } else {
+            Vec::new()
+        };
+        let editable_rects: Vec<[f32; 4]> = if show_cards {
+            rt.elements()
+                .iter()
+                .filter_map(|el| {
+                    let is_pad = el.key.as_deref().is_some_and(|k| k.ends_with("-notepad-box"));
+                    (is_pad && el.rect[2] > 4.0 && el.rect[3] > 4.0).then_some(el.rect)
+                })
+                .collect()
         } else {
             Vec::new()
         };
@@ -671,15 +718,20 @@ impl DesktopWidgetsController {
         let dpi_scale = wake.cached_dpi_scale();
         if let Ok(mut guard) = surface_slot.try_lock()
             && let Some(surf) = guard.as_mut()
-            && let Ok(needs_sync) = surf.sync_frame_drawn_ui(
+        {
+            if let Some(style) = ctrl_bd_style {
+                surf.set_backdrop_style(style);
+            }
+            if let Ok(needs_sync) = surf.sync_frame_drawn_ui(
                 &hit_rects,
+                &editable_rects,
                 &backdrop_specs,
                 dpi_scale,
-                rt.state.reduce_transparency,
-            )
-            && needs_sync
-        {
-            let _ = wake.post_sync();
+                rt.state.reduce_transparency || ctrl_bd_disabled,
+            ) && needs_sync
+            {
+                let _ = wake.post_sync();
+            }
         }
     }
 
@@ -728,12 +780,20 @@ impl DesktopWidgetsController {
             on_sync,
             Some(on_display_change),
         ) {
-            Ok(surf) => {
+            Ok(mut surf) => {
+                if let Some(style) = runtime
+                    .resolved_backdrop_style(shell_compositor::BackdropStyle::clear_glass())
+                {
+                    surf.set_backdrop_style(style);
+                }
                 if let Ok(mut guard) = surface_slot.lock() {
                     *guard = Some(surf);
                 }
                 if let Ok(mut ctrl) = controller.lock() {
                     ctrl.dpi_scale = wake.cached_dpi_scale();
+                    ctrl.backdrop_disabled = runtime.effective_backdrop_disabled();
+                    ctrl.backdrop_style =
+                        runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::clear_glass());
                     ctrl.sync_ui_and_surface_with_zorder();
                 }
             }

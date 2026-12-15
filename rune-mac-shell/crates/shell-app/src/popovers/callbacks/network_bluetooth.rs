@@ -345,6 +345,7 @@ pub(super) fn wire_sheet_and_settings_callbacks(
             }
             Some(ControlCenterSheetKind::Sound)
             | Some(ControlCenterSheetKind::StageManager)
+            | Some(ControlCenterSheetKind::VisualEffects)
             | None => {
                 hub.stop_bluetooth_nearby_scan();
                 rt_sheet.clear_cc_transient_sheet_state();
@@ -371,4 +372,17 @@ pub(super) fn wire_sheet_and_settings_callbacks(
     callbacks.on_open_wifi_settings = Some(make_settings_opener("ms-settings:network-wifi"));
     callbacks.on_open_bluetooth_settings = Some(make_settings_opener("ms-settings:bluetooth"));
     callbacks.on_open_sound_settings = Some(make_settings_opener("ms-settings:sound"));
+
+    let rt_shell_s = Arc::clone(runtime);
+    let pop_shell_s = Arc::clone(popovers);
+    callbacks.on_open_settings = Some(Arc::new(move || {
+        let mon = pop_shell_s
+            .lock()
+            .ok()
+            .and_then(|ctrl| ctrl.active_monitor_metrics());
+        if let Ok(mut ctrl) = pop_shell_s.lock() {
+            ctrl.close(&rt_shell_s);
+        }
+        rt_shell_s.open_settings_window(mon);
+    }));
 }

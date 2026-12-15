@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 
 use super::d3d11_pipeline::GenieGpuPipeline;
 use super::geometry::{
-    GENIE_MESH_ROWS, GenieLook, GenieRect, compute_genie_mesh_rows, compute_genie_mesh_rows_into,
-    smoothstep,
+    GENIE_MESH_ROWS, GenieAnimationStyle, GenieLook, GenieRect, compute_animation_alpha,
+    compute_animation_mesh_rows_into, compute_genie_mesh_rows,
 };
 use super::handoff::LiveTextureUpdate;
 use super::pacing::{pace_genie_frame, wait_dwm_flush_or_vblank};
@@ -35,6 +35,7 @@ pub struct GenieSlotOpenParams<'a> {
     pub look: GenieLook,
     /// Normalized initial progress `u` (`0.0` = intact window, `1.0` = Dock slot).
     pub initial_u: f32,
+    pub style: GenieAnimationStyle,
     pub reduce_motion: bool,
     /// `HWND` to insert behind (typically the topmost Dock `HWND`; `0` = `HWND_TOPMOST`).
     pub insert_after_hwnd: isize,
@@ -45,6 +46,7 @@ struct ActiveGenieSlot {
     win: GenieRect,
     icon: GenieRect,
     look: GenieLook,
+    style: GenieAnimationStyle,
     reduce_motion: bool,
     insert_after_hwnd: isize,
     win_rect_px: (i32, i32, i32, i32),
@@ -60,6 +62,7 @@ impl ActiveGenieSlot {
             win: GenieRect::default(),
             icon: GenieRect::default(),
             look: GenieLook::flat(1.0, 1.0),
+            style: GenieAnimationStyle::Genie,
             reduce_motion: false,
             insert_after_hwnd: 0,
             win_rect_px: (0, 0, 0, 0),
@@ -76,6 +79,7 @@ impl ActiveGenieSlot {
         self.monitor_period_s = None;
         self.win_rect_px = (0, 0, 0, 0);
         self.insert_after_hwnd = 0;
+        self.style = GenieAnimationStyle::Genie;
     }
 }
 
@@ -208,6 +212,7 @@ impl GpuGenieCompositor {
         slot.win = params.win;
         slot.icon = params.icon;
         slot.look = params.look;
+        slot.style = params.style;
         slot.reduce_motion = params.reduce_motion;
         slot.insert_after_hwnd = params.insert_after_hwnd;
         slot.win_rect_px = win_rect_px;
@@ -226,16 +231,13 @@ impl GpuGenieCompositor {
         } else {
             0.0
         };
-        let alpha0 = if params.reduce_motion {
-            1.0 - u0
-        } else {
-            smoothstep((1.0 - f64::from(u0)) / 0.22) as f32
-        };
+        let alpha0 = compute_animation_alpha(slot.style, u0, params.reduce_motion, 1.0);
         if let Some(rows) = slot.static_rows.as_ref() {
             slot.surface
                 .draw_active_frame(&self.pipeline, rows, slot.look, origin, alpha0)?;
         } else {
-            compute_genie_mesh_rows_into(
+            compute_animation_mesh_rows_into(
+                slot.style,
                 slot.win,
                 slot.icon,
                 f64::from(u0),
@@ -382,13 +384,15 @@ impl GpuGenieCompositor {
                     (1.0 - u) * opacity,
                 )?;
             } else {
-                compute_genie_mesh_rows_into(
+                compute_animation_mesh_rows_into(
+                    slot.style,
                     slot.win,
                     slot.icon,
                     f64::from(u),
                     &mut self.rows_scratch,
                 );
-                let tail_alpha = smoothstep((1.0 - f64::from(u)) / 0.22) as f32 * opacity;
+                let tail_alpha =
+                    compute_animation_alpha(slot.style, u, slot.reduce_motion, opacity);
                 let mut frame_look = slot.look;
                 frame_look.radius =
                     slot.look.radius + (slot.look.radius.max(12.0) - slot.look.radius) * u;

@@ -44,12 +44,14 @@ pub struct AppsLauncherController {
     pub(super) backdrop: Option<HostBackdropController>,
     pub(super) focus_subclass: Option<FocusDismissSubclass>,
     pub(super) is_open: bool,
+    pub(super) closing: bool,
     pub(super) is_open_flag: Arc<AtomicBool>,
     pub(super) reduce_transparency: bool,
     pub(super) query_gen: Arc<AtomicU64>,
     pub(super) visible_start_idx: Arc<AtomicUsize>,
     pub(super) release_on_close: bool,
     pub(super) pending_open: bool,
+    pub(super) fullscreen: bool,
     pub(super) target_monitor: Option<MonitorMetrics>,
     pub(super) catalog: Vec<SpotlightEntry>,
     pub(super) last_ranked_entries: Vec<SpotlightEntry>,
@@ -69,12 +71,14 @@ impl AppsLauncherController {
             backdrop: None,
             focus_subclass: None,
             is_open: false,
+            closing: false,
             is_open_flag: Arc::new(AtomicBool::new(false)),
             reduce_transparency: false,
             query_gen: Arc::new(AtomicU64::new(0)),
             visible_start_idx: Arc::new(AtomicUsize::new(0)),
             release_on_close,
             pending_open: false,
+            fullscreen: false,
             target_monitor: None,
             catalog: Vec::new(),
             last_ranked_entries: Vec::new(),
@@ -138,6 +142,8 @@ impl AppsLauncherController {
             return;
         }
         let open_started = Instant::now();
+        let resuming_from_close = self.closing && self.hwnd != 0;
+        self.closing = false;
         if let Ok(mut pop) = popovers.lock() {
             pop.close(runtime);
         }
@@ -189,13 +195,32 @@ impl AppsLauncherController {
         let cfg = runtime.current_motion_config();
         let rm = runtime.effective_reduce_motion();
         let rt_flag = runtime.effective_reduce_transparency();
+        let backdrop_disabled = runtime.effective_backdrop_disabled();
+        let ui_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
+        let refraction_strength = runtime.glass_refraction_strength();
+        let fullscreen = runtime.launchpad_fullscreen();
+        let grid_cols = runtime.launchpad_columns() as u8;
+        let grid_rows = runtime.launchpad_rows() as u8;
+        let mon = self.resolved_monitor(runtime);
+        let mon_scale = mon.scale.max(0.5);
+        let viewport_dip = (
+            (mon.size_phys.0 as f32) / mon_scale,
+            (mon.size_phys.1 as f32) / mon_scale,
+        );
         let is_headless = runtime.is_headless;
         let dark = runtime.effective_dark_theme();
-        self.reduce_transparency = rt_flag;
-        let shadow_margin = if self.release_on_close {
-            POPOVER_SHADOW_MARGIN_DIP
-        } else {
+        self.reduce_transparency = backdrop_disabled;
+        self.fullscreen = fullscreen;
+        if let (Some(bd), Some(style)) = (
+            self.backdrop.as_mut(),
+            runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover()),
+        ) {
+            let _ = bd.set_style(style);
+        }
+        let shadow_margin = if fullscreen || !self.release_on_close {
             0.0
+        } else {
+            POPOVER_SHADOW_MARGIN_DIP
         };
         runtime.update_apps_launcher(move |state| {
             state.set_locale(locale);
@@ -205,13 +230,22 @@ impl AppsLauncherController {
             state.set_motion_config(cfg);
             state.set_reduce_motion(rm);
             state.set_reduce_transparency(rt_flag);
+            state.set_glass_effect_style(ui_glass);
+            state.set_glass_refraction_strength(refraction_strength);
+            state.set_fullscreen_launchpad(fullscreen);
+            state.set_viewport_size_dip(viewport_dip.0, viewport_dip.1);
+            state.set_launchpad_grid(grid_cols, grid_rows);
             state.set_shadow_margin_dip(shadow_margin);
-            state.reset_for_open();
+            if resuming_from_close {
+                state.resume_open_from_closing();
+            } else {
+                state.reset_for_open();
+            }
             state.set_all_apps(all_ui_items);
             state.set_recent_apps(recent_ui_items);
         });
 
-        self.show_or_request_open(runtime);
+        self.show_or_request_open(runtime, resuming_from_close);
         if waiting_for_initial_scan {
             self.spawn_deferred_catalog_ready_hydrator(expected_gen, runtime);
         } else {
@@ -657,31 +691,70 @@ impl AppsLauncherController {
         session.shrink_to_fit();
     }
 
-    pub fn close_with_state(&mut self, state: &mut AppsLauncherState, runtime: &ShellRuntime) {
-        let _stage = enter_ui_stage(UiStage::SpotlightToggle);
+    fn arm_animated_close(&mut self) {
         self.set_open_state(false);
-        self.query_gen.fetch_add(1, Ordering::AcqRel);
+        self.closing = true;
         self.pending_open = false;
+        self.query_gen.fetch_add(1, Ordering::AcqRel);
+        if let Some(sub) = self.focus_subclass.as_ref() {
+            sub.set_enabled(false);
+        }
+    }
+
+    pub fn finish_close_native(&mut self, runtime: &ShellRuntime) {
+        if !self.closing {
+            return;
+        }
+        self.closing = false;
         self.last_query.clear();
         self.last_category = AppsLauncherCategory::All;
         self.clear_closed_catalog();
         self.hide_and_release_native(runtime);
-        clear_closed_launcher_state(state);
+    }
+
+    pub fn close_with_state(&mut self, state: &mut AppsLauncherState, runtime: &ShellRuntime) {
+        let _stage = enter_ui_stage(UiStage::SpotlightToggle);
+        if self.hwnd == 0 {
+            self.set_open_state(false);
+            self.closing = false;
+            self.query_gen.fetch_add(1, Ordering::AcqRel);
+            self.pending_open = false;
+            self.last_query.clear();
+            self.last_category = AppsLauncherCategory::All;
+            self.clear_closed_catalog();
+            self.hide_and_release_native(runtime);
+            clear_closed_launcher_state(state);
+            return;
+        }
+        if self.closing || !self.is_open {
+            return;
+        }
+        self.arm_animated_close();
+        state.begin_close();
     }
 
     pub fn close(&mut self, runtime: &ShellRuntime) {
         let _stage = enter_ui_stage(UiStage::SpotlightToggle);
-        let was_open = self.is_open || self.pending_open || self.hwnd != 0;
-        self.set_open_state(false);
-        self.query_gen.fetch_add(1, Ordering::AcqRel);
-        self.pending_open = false;
-        self.last_query.clear();
-        self.last_category = AppsLauncherCategory::All;
-        self.clear_closed_catalog();
-        if was_open {
-            self.hide_and_release_native(runtime);
-            runtime.update_apps_launcher(clear_closed_launcher_state);
+        if self.hwnd == 0 {
+            let was_open = self.is_open || self.pending_open;
+            self.set_open_state(false);
+            self.closing = false;
+            self.query_gen.fetch_add(1, Ordering::AcqRel);
+            self.pending_open = false;
+            self.last_query.clear();
+            self.last_category = AppsLauncherCategory::All;
+            self.clear_closed_catalog();
+            if was_open {
+                self.hide_and_release_native(runtime);
+                runtime.update_apps_launcher(clear_closed_launcher_state);
+            }
+            return;
         }
+        if self.closing || !self.is_open {
+            return;
+        }
+        self.arm_animated_close();
+        runtime.update_apps_launcher(|state| state.begin_close());
     }
 }
 
@@ -729,6 +802,14 @@ pub fn build_apps_launcher_callbacks(
         }
     });
 
+    let rt_close_done = Arc::clone(&runtime);
+    let ctrl_close_done = Arc::clone(&controller);
+    let on_close_complete = Arc::new(move || {
+        if let Ok(mut ctrl) = ctrl_close_done.lock() {
+            ctrl.finish_close_native(&rt_close_done);
+        }
+    });
+
     let visible_start = controller
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -743,6 +824,7 @@ pub fn build_apps_launcher_callbacks(
         on_launch_app: Some(on_launch_app),
         on_toggle_pin_app: Some(on_toggle_pin_app),
         on_dismiss: Some(on_dismiss),
+        on_close_complete: Some(on_close_complete),
         on_visible_range_change: Some(on_visible_range_change),
     }
 }

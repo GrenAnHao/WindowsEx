@@ -8,7 +8,7 @@
 //!   and performs a SINGLE shared `pace_frame` per tick across all active windows.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ use super::session::ActiveGenieSession;
 pub(super) struct ActorRuntimeState {
     pub(super) cache: Arc<Mutex<GenieSnapshotCache>>,
     pub(super) animations_disabled: Arc<AtomicBool>,
+    pub(super) animation_style: Arc<AtomicU8>,
     pub(super) queued_pre_captures: Arc<AtomicUsize>,
     pub(super) pre_capture_at: HashMap<isize, Instant>,
     pub(super) delayed_pre_captures: HashMap<isize, Instant>,
@@ -47,11 +48,13 @@ impl ActorRuntimeState {
     pub(super) fn new(
         cache: Arc<Mutex<GenieSnapshotCache>>,
         animations_disabled: Arc<AtomicBool>,
+        animation_style: Arc<AtomicU8>,
         queued_pre_captures: Arc<AtomicUsize>,
     ) -> Self {
         Self {
             cache,
             animations_disabled,
+            animation_style,
             queued_pre_captures,
             pre_capture_at: HashMap::new(),
             delayed_pre_captures: HashMap::new(),

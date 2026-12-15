@@ -7,6 +7,7 @@ use shell_compositor::PopoverAnchor;
 use shell_ui::widget_renderer::{
     DesktopWidgetsCallbacks, ExternalWidgetDragPreview, WidgetCardDragEndCallback,
     WidgetCardDragMoveCallback, WidgetContextMenuCallback, WidgetMoveCommitCallback,
+    WidgetNoteTextChangeCallback,
 };
 use shell_ui::{
     MENUBAR_HEIGHT_DIP, PopoverContent, WidgetDevInspectorState, WidgetInspectorTab,
@@ -239,9 +240,14 @@ pub fn build_desktop_widgets_callbacks_for_monitor(
     popovers: Arc<Mutex<PopoverController>>,
 ) -> DesktopWidgetsCallbacks {
     let ctrl_node = Arc::clone(&controller);
-    let on_node_action = Some(Arc::new(move |token| {
+    let on_node_action = Some(Arc::new(move |token: shell_widget_ir::CallbackToken| {
         let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
-        if let Ok(ctrl) = ctrl_node.lock() {
+        if let Ok(mut ctrl) = ctrl_node.lock() {
+            match token.slot_id.as_str() {
+                "note_clear" => ctrl.clear_widget_note_text(token.instance_id, None),
+                "note_copy" => ctrl.copy_widget_note_text(token.instance_id),
+                _ => {}
+            }
             ctrl.invoke_callback(token);
         }
     }) as Arc<dyn Fn(shell_widget_ir::CallbackToken) + Send + Sync>);
@@ -345,6 +351,24 @@ pub fn build_desktop_widgets_callbacks_for_monitor(
         }
     }) as Arc<dyn Fn(u64) + Send + Sync>);
 
+    let ctrl_note = Arc::clone(&controller);
+    let on_note_text_change = Some(Arc::new(move |inst_id: u64, _slot_id: String, text: String| {
+        let _stage = crate::watchdog::enter_ui_stage(crate::watchdog::UiStage::WindowLifecycle);
+        if let Ok(mut ctrl) = ctrl_note.lock() {
+            ctrl.set_widget_note_text(inst_id, text);
+        }
+    }) as WidgetNoteTextChangeCallback);
+
+    let ctrl_rel = Arc::clone(&controller);
+    let on_release_keyboard_focus = Some(Arc::new(move || {
+        if let Ok(ctrl) = ctrl_rel.lock() {
+            let wake = surface_monitor_id
+                .and_then(|id| ctrl.secondary_surfaces.get(&id).map(|s| s.surface_wake.clone()))
+                .unwrap_or_else(|| ctrl.surface_wake());
+            wake.release_keyboard_focus();
+        }
+    }) as Arc<dyn Fn() + Send + Sync>);
+
     let ctrl_retry = controller;
     let rt_retry = runtime;
     let on_retry_instance = Some(Arc::new(move |inst_id: u64| {
@@ -363,5 +387,7 @@ pub fn build_desktop_widgets_callbacks_for_monitor(
         on_open_context_menu,
         on_open_inspector,
         on_retry_instance,
+        on_note_text_change,
+        on_release_keyboard_focus,
     }
 }

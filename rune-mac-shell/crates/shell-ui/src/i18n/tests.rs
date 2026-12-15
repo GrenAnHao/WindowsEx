@@ -84,7 +84,17 @@ fn p2_bilingual_strings_and_menus_cover_window_fan_apps_launcher_and_secondary_d
         assert_eq!(apps_menu[2].effective_id(false), Some("apps:remove"));
 
         let full = build_dock_settings_menu_full(
-            locale, false, true, true, true, true, true, 44, 148,
+            locale,
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            44,
+            148,
+            crate::appearance::WindowAnimationStyle::Scale,
+            crate::appearance::GlassEffectStyle::LightBlur,
         );
         assert!(
             full.iter()
@@ -93,6 +103,14 @@ fn p2_bilingual_strings_and_menus_cover_window_fan_apps_launcher_and_secondary_d
         assert!(
             full.iter()
                 .any(|it| it.effective_id(false) == Some("dock_cfg:separate_spaces"))
+        );
+        assert!(
+            full.iter()
+                .any(|it| it.effective_id(false) == Some("dock_cfg:sub:win_anim"))
+        );
+        assert!(
+            full.iter()
+                .any(|it| it.effective_id(false) == Some("dock_cfg:sub:glass"))
         );
     }
     assert_eq!(UiLocale::ZhCn.format_window_count(3), "3 个窗口");
@@ -171,4 +189,67 @@ fn centralized_bcp47_negotiation_and_formatters() {
         "網絡：未連接（無線已關閉）"
     );
     assert_eq!(UiLocale::ZhHk.format_duration(3_600), "1 小時");
+
+    assert_eq!(UiLocale::ZhCn.strings().settings_window_title, "桌面设置");
+    assert_eq!(UiLocale::ZhTw.strings().settings_window_title, "桌面設定");
+    assert_eq!(UiLocale::ZhHk.strings().settings_window_title, "桌面設定");
+    assert_eq!(
+        UiLocale::EnUs.strings().settings_window_title,
+        "Desktop Settings"
+    );
+
+    for &loc in UiLocale::ALL {
+        let s = loc.strings();
+        assert!(!s.menubar_settings.is_empty());
+        assert!(!s.menu_open_full_settings.is_empty());
+        assert!(!s.menu_shell_settings.is_empty());
+        assert!(!s.cc_open_settings.is_empty());
+        assert!(!s.settings_window_title.is_empty());
+        let apple = build_apple_menu_items_with_search_hotkey(loc, false, "Alt+Space");
+        assert!(
+            !apple
+                .iter()
+                .any(|it| it.effective_id(false) == Some("apple:shell_settings"))
+        );
+        let quick = build_settings_menu_items(
+            loc,
+            QuickSettingsMenuState {
+                dock_auto_hide: true,
+                dock_magnify_enabled: true,
+                launchpad_fullscreen: true,
+                menubar_frosted: true,
+                stage_manager_enabled: false,
+                desktop_icons_visible: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            quick
+                .iter()
+                .any(|it| it.effective_id(false) == Some("settings_menu:dock_autohide"))
+        );
+        assert!(
+            quick
+                .iter()
+                .any(|it| it.effective_id(false) == Some("settings_menu:open_full"))
+        );
+        let dock_menu = build_dock_settings_menu_full(
+            loc,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            48,
+            100,
+            crate::WindowAnimationStyle::Genie,
+            crate::GlassEffectStyle::LiquidGlass,
+        );
+        assert!(
+            dock_menu
+                .iter()
+                .any(|it| it.effective_id(false) == Some("dock_cfg:open_settings"))
+        );
+    }
 }

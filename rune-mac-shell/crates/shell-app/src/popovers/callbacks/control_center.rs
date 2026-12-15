@@ -3,11 +3,13 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use shell_ui::{ControlCenterState, PopoverCallbacks, PopoverContent, UiLocale};
+use shell_ui::{
+    ControlCenterState, PopoverCallbacks, PopoverContent, UiLocale,
+};
 use shell_win32::set_desktop_icons_visible;
 
 use crate::spotlight::SpotlightController;
-use crate::state::ShellRuntime;
+use crate::state::{ShellRuntime, ui_to_win32_anim_style, ui_to_win32_glass_style};
 
 use super::super::control_center::{apply_locale_everywhere, build_control_center_state};
 use super::super::controller::PopoverController;
@@ -213,5 +215,38 @@ pub(super) fn wire_system_toggle_callbacks(
         }
         let next_cc = build_control_center_state(&rt_sm_spring);
         push_control_center_if_changed(&rt_sm_spring, next_cc);
+    }));
+
+    let rt_win_anim = Arc::clone(runtime);
+    callbacks.on_set_window_animation_style = Some(Arc::new(move |style| {
+        rt_win_anim.set_window_animation_style(ui_to_win32_anim_style(style));
+        let next_cc = build_control_center_state(&rt_win_anim);
+        push_control_center_if_changed(&rt_win_anim, next_cc);
+    }));
+
+    let rt_glass = Arc::clone(runtime);
+    callbacks.on_set_glass_effect_style = Some(Arc::new(move |style| {
+        rt_glass.set_glass_effect_style(ui_to_win32_glass_style(style));
+        let next_cc = build_control_center_state(&rt_glass);
+        push_control_center_if_changed(&rt_glass, next_cc);
+    }));
+
+    let rt_blur = Arc::clone(runtime);
+    callbacks.on_set_glass_blur_strength = Some(Arc::new(move |strength| {
+        rt_blur.set_glass_blur_strength(strength);
+        let next_cc = build_control_center_state(&rt_blur);
+        push_control_center_if_changed(&rt_blur, next_cc);
+    }));
+
+    let rt_mag = Arc::clone(runtime);
+    callbacks.on_toggle_dock_magnify = Some(Arc::new(move || {
+        let next_pct = if rt_mag.dock_magnify_percent() > 100 {
+            100
+        } else {
+            148
+        };
+        rt_mag.set_dock_magnify_percent(next_pct);
+        let next_cc = build_control_center_state(&rt_mag);
+        push_control_center_if_changed(&rt_mag, next_cc);
     }));
 }

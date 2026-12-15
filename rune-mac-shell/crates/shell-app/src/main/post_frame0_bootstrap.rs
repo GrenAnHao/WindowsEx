@@ -175,6 +175,13 @@ fn start_replace_and_primary_hotkeys(ctx: &BootstrapContext, services_arc: &Arc<
         let rt_replace = Arc::clone(&ctx.rt_boot);
         match InstanceReplaceListener::start(move || {
             log_info("received replace signal; exiting gracefully");
+            let _ = thread::Builder::new()
+                .name("shell-replace-exit-watchdog".into())
+                .spawn(|| {
+                    thread::sleep(Duration::from_millis(750));
+                    shell_win32::emergency_restore_all();
+                    std::process::exit(0);
+                });
             rt_replace.quit_shell();
         }) {
             Ok(listener) => {
@@ -870,10 +877,7 @@ fn start_background_pollers(
 
 fn start_genie_services(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveServices>>) {
     // 6. GPU VSync Genie minimize/restore overlay & dual minimize detector
-    if ctx.benchmark_startup_ms.is_some()
-        || ctx.stop_boot.load(Ordering::Acquire)
-        || !ctx.rt_boot.genie_enabled()
-    {
+    if ctx.benchmark_startup_ms.is_some() || ctx.stop_boot.load(Ordering::Acquire) {
         return;
     }
     let anim_disabled_flag = ctx.rt_boot.window_animations_disabled_flag();

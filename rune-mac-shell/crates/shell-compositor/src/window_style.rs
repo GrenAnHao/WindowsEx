@@ -626,6 +626,27 @@ pub fn sync_window_click_through_ex_style(hwnd: isize, click_through: bool) -> R
     Ok(())
 }
 
+/// Synchronizes `WS_EX_NOACTIVATE` on a desktop-widgets surface so inline scratchpad text
+/// editors can acquire Win32 keyboard & IME focus on click while non-editable regions stay
+/// non-activating.
+pub fn sync_window_noactivate_ex_style(hwnd: isize, no_activate: bool) -> Result<()> {
+    let hwnd_win = validate_hwnd(hwnd)?;
+    unsafe {
+        let ex_style = GetWindowLongPtrW(hwnd_win, GWL_EXSTYLE) as u32;
+        let has_noact = (ex_style & WS_EX_NOACTIVATE.0) != 0;
+        if has_noact == no_activate {
+            return Ok(());
+        }
+        let next = if no_activate {
+            ex_style | WS_EX_NOACTIVATE.0
+        } else {
+            ex_style & !WS_EX_NOACTIVATE.0
+        };
+        SetWindowLongPtrW(hwnd_win, GWL_EXSTYLE, next as isize);
+    }
+    Ok(())
+}
+
 /// Returns `true` if `hwnd` is a live window currently carrying `WS_EX_TRANSPARENT`.
 ///
 /// Visible primary and secondary `MenuBar` overlays MUST always return `false`.

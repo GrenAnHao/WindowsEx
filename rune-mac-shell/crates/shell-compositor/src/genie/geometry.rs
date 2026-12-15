@@ -11,6 +11,18 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 /// Strip row subdivision count (`128` rows keep diagonal shear & curved funnels sub-pixel smooth).
 pub const GENIE_MESH_ROWS: usize = 128;
 
+/// Visual curve style for GPU window minimize and restore animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GenieAnimationStyle {
+    /// Classic macOS Genie funnel warp between stationary cosine S-curve rails.
+    #[default]
+    Genie,
+    /// Uniform rectangular scaling toward or from the Dock icon slot.
+    Scale,
+    /// Subtle shrink toward window center paired with smooth opacity fade.
+    Fade,
+}
+
 const WIN11_CORNER_DIP: f32 = 8.0;
 
 /// Screen-pixel rectangle describing a source window or Dock destination icon slot.
@@ -259,4 +271,97 @@ pub fn compute_genie_mesh_rows(
     let mut rows = Vec::with_capacity(GENIE_MESH_ROWS + 1);
     compute_genie_mesh_rows_into(win, icon, progress, &mut rows);
     rows
+}
+
+/// Fills `out` with uniform rectangular scale mesh rows interpolating linearly from `win` (`0.0`)
+/// to `icon` (`1.0`) with eased progress and zero funnel pinching.
+pub fn compute_scale_mesh_rows_into(
+    win: GenieRect,
+    icon: GenieRect,
+    progress: f64,
+    out: &mut Vec<(f64, f64, f64)>,
+) {
+    let t = smoothstep(progress.clamp(0.0, 1.0));
+    let cur_left = win.x + (icon.x - win.x) * t;
+    let cur_right = (win.right() + (icon.right() - win.right()) * t).max(cur_left + 1.0);
+    let cur_top = win.y + (icon.y - win.y) * t;
+    let cur_bot = (win.bottom() + (icon.bottom() - win.bottom()) * t).max(cur_top + 1.0);
+
+    out.clear();
+    out.reserve((GENIE_MESH_ROWS + 1).saturating_sub(out.capacity()));
+    for i in 0..=GENIE_MESH_ROWS {
+        let v = i as f64 / GENIE_MESH_ROWS as f64;
+        let y = cur_top + (cur_bot - cur_top) * v;
+        out.push((cur_left, cur_right, y));
+    }
+}
+
+/// Fills `out` with subtle rectangular shrink + vertical nudge mesh rows for `Fade` animations.
+pub fn compute_fade_mesh_rows_into(
+    win: GenieRect,
+    icon: GenieRect,
+    progress: f64,
+    out: &mut Vec<(f64, f64, f64)>,
+) {
+    let t = smoothstep(progress.clamp(0.0, 1.0));
+    let scale = 1.0 - 0.06 * t;
+    let win_cx = win.x + win.w * 0.5;
+    let win_cy = win.y + win.h * 0.5;
+    let icon_cy = icon.y + icon.h * 0.5;
+    let lift_y = (icon_cy - win_cy).clamp(-80.0, 80.0) * 0.18 * t;
+    let half_w = (win.w * 0.5 * scale).max(0.5);
+    let half_h = (win.h * 0.5 * scale).max(0.5);
+    let cur_left = win_cx - half_w;
+    let cur_right = win_cx + half_w;
+    let cur_top = win_cy + lift_y - half_h;
+    let cur_bot = (win_cy + lift_y + half_h).max(cur_top + 1.0);
+
+    out.clear();
+    out.reserve((GENIE_MESH_ROWS + 1).saturating_sub(out.capacity()));
+    for i in 0..=GENIE_MESH_ROWS {
+        let v = i as f64 / GENIE_MESH_ROWS as f64;
+        let y = cur_top + (cur_bot - cur_top) * v;
+        out.push((cur_left, cur_right, y));
+    }
+}
+
+/// Dispatches mesh row calculation according to [`GenieAnimationStyle`].
+pub fn compute_animation_mesh_rows_into(
+    style: GenieAnimationStyle,
+    win: GenieRect,
+    icon: GenieRect,
+    progress: f64,
+    out: &mut Vec<(f64, f64, f64)>,
+) {
+    match style {
+        GenieAnimationStyle::Genie => compute_genie_mesh_rows_into(win, icon, progress, out),
+        GenieAnimationStyle::Scale => compute_scale_mesh_rows_into(win, icon, progress, out),
+        GenieAnimationStyle::Fade => compute_fade_mesh_rows_into(win, icon, progress, out),
+    }
+}
+
+/// Computes normalized frame alpha for a window animation style, respecting `reduce_motion`.
+pub fn compute_animation_alpha(
+    style: GenieAnimationStyle,
+    progress: f32,
+    reduce_motion: bool,
+    opacity: f32,
+) -> f32 {
+    let p = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let op = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if reduce_motion || style == GenieAnimationStyle::Fade {
+        (1.0 - p) * op
+    } else if style == GenieAnimationStyle::Scale {
+        (smoothstep((1.0 - f64::from(p)) / 0.35) as f32) * op
+    } else {
+        (smoothstep((1.0 - f64::from(p)) / 0.22) as f32) * op
+    }
 }

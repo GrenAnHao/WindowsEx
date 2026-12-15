@@ -42,7 +42,7 @@ pub use workarea::{
     sanitize_captured_monitor_workarea, trim_process_working_set, unregister_appbar_hwnd,
 };
 pub(crate) use workarea::{
-    are_shell_taskbars_hidden, mark_workarea_modified,
+    WorkAreaReentrancyGuard, are_shell_taskbars_hidden, mark_workarea_modified,
     refresh_original_workarea_for_display_change, register_hidden_hwnd, unregister_hidden_hwnd,
 };
 
@@ -59,6 +59,5 @@ use tray_guard::{
 #[allow(unused_imports)]
 use workarea::{
     EXTRA_EMERGENCY_RESTORE_HOOKS, HID_SHELL_WINDOWS, SETTING_CHANGE_BROADCAST_TIMEOUT_MS,
-    WorkAreaReentrancyGuard, registry, run_extra_emergency_restore_hooks,
-    wait_for_tray_guard_exit,
+    registry, run_extra_emergency_restore_hooks, wait_for_tray_guard_exit,
 };

@@ -738,6 +738,7 @@ fn popover_bento_control_center_exact_geometry_slider_and_locale_switch() {
         is_muted: true,
         media_title: Some("we never beat".to_string()),
         media_artist: Some("秋落雨".to_string()),
+        media_artwork: None,
         media_is_playing: false,
         cpu_percent: 2,
         memory_percent: 31,

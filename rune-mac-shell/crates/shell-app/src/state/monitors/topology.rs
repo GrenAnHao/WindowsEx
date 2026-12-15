@@ -324,13 +324,9 @@ impl ShellRuntime {
     /// persists to `settings.json`, and schedules multi-monitor reconciliation.
     pub fn set_separate_spaces_enabled(&self, enabled: bool) {
         self.separate_spaces.store(enabled, Ordering::Release);
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_separate_spaces(enabled)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_separate_spaces failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("separate_spaces", |store| {
+            store.set_separate_spaces(enabled)
+        });
         self.mark_display_dirty();
         self.schedule_multi_monitor_reconcile_immediate();
     }
@@ -350,13 +346,9 @@ impl ShellRuntime {
             .dock_position
             .write()
             .unwrap_or_else(|e| e.into_inner()) = edge;
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_dock_position(edge)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_dock_position failed: {err}");
-        }
-        self.record_self_settings_write();
+        let _ = self.persist_settings_mutation("dock_position", |store| {
+            store.set_dock_position(edge)
+        });
         self.mark_display_dirty();
         self.schedule_multi_monitor_reconcile_immediate();
     }

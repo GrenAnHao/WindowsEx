@@ -10,7 +10,7 @@ use shell_compositor::{DockDragCaptureHandle, InteractiveHitRegions};
 use shell_ui::widget_renderer::DesktopWidgetItemView;
 use shell_ui::{
     AppsLauncherState, DockItemState, DockState, MenuBarState, MotionConfig, PopoverState,
-    SpotlightState, ToastBannerState, UiLocale,
+    SettingsWindowState, SpotlightState, ToastBannerState, UiLocale,
 };
 use shell_widget_ir::WidgetAppearancePolicy;
 use shell_win32::tray::TrayLayoutStore;
@@ -103,6 +103,7 @@ pub(in crate::state) struct RuntimeCoreFlags {
     pub(in crate::state) spotlight_hwnd: AtomicIsize,
     pub(in crate::state) toast_banner_hwnd: AtomicIsize,
     pub(in crate::state) apps_launcher_hwnd: AtomicIsize,
+    pub(in crate::state) settings_hwnd: AtomicIsize,
     pub(in crate::state) desktop_widgets_hwnd: AtomicIsize,
     pub(in crate::state) genie_client_slot: Mutex<Option<crate::genie_actor::GenieActorClient>>,
     pub(in crate::state) stage_manager_slot:
@@ -130,6 +131,7 @@ impl RuntimeCoreFlags {
             spotlight_hwnd: AtomicIsize::new(0),
             toast_banner_hwnd: AtomicIsize::new(0),
             apps_launcher_hwnd: AtomicIsize::new(0),
+            settings_hwnd: AtomicIsize::new(0),
             desktop_widgets_hwnd: AtomicIsize::new(0),
             genie_client_slot: Mutex::new(None),
             stage_manager_slot: Mutex::new(None),
@@ -246,10 +248,13 @@ pub(in crate::state) struct WorkareaRuntimeState {
     pub(in crate::state) post_frame0_handoff_done: AtomicBool,
     pub(in crate::state) enforce_menubar_workarea: AtomicBool,
     pub(in crate::state) hide_native_taskbars: AtomicBool,
+    pub(in crate::state) reserve_menubar_workarea: AtomicBool,
+    pub(in crate::state) reserve_dock_workarea: AtomicBool,
     pub(in crate::state) workarea_topology_epoch: AtomicU64,
     pub(in crate::state) last_applied_workarea_sig: Mutex<Option<WorkAreaTopologySig>>,
     pub(in crate::state) workarea_stop_flag: Mutex<Option<Arc<AtomicBool>>>,
     pub(in crate::state) workarea_setup_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    pub(in crate::state) runtime_weak: Mutex<Option<Weak<ShellRuntime>>>,
 }
 
 pub(in crate::state) struct MonitorTrackingState {
@@ -270,6 +275,36 @@ impl MonitorTrackingState {
             multi_monitor_reconcile_due_ms: AtomicU64::new(0),
             raw_mouse_dy_handle: Mutex::new(None),
             raw_mouse_abs_handle: Mutex::new(None),
+        }
+    }
+}
+
+pub(in crate::state) struct RuntimeShellPrefs {
+    pub(in crate::state) window_animation_style: AtomicU8,
+    pub(in crate::state) glass_effect_style: AtomicU8,
+    pub(in crate::state) glass_blur_strength: AtomicU32,
+    pub(in crate::state) glass_refraction_strength: AtomicU32,
+    pub(in crate::state) menubar_tray_spacing_dip: AtomicU32,
+    pub(in crate::state) menubar_tray_hover_bg: AtomicBool,
+    pub(in crate::state) menubar_frosted_bar: AtomicBool,
+    pub(in crate::state) launchpad_fullscreen: AtomicBool,
+    pub(in crate::state) launchpad_columns: AtomicU8,
+    pub(in crate::state) launchpad_rows: AtomicU8,
+}
+
+impl RuntimeShellPrefs {
+    pub(in crate::state) fn from_settings(cfg: &shell_win32::ShellSettings) -> Self {
+        Self {
+            window_animation_style: AtomicU8::new(cfg.window_animation_style.to_u8()),
+            glass_effect_style: AtomicU8::new(cfg.glass_effect_style.to_u8()),
+            glass_blur_strength: AtomicU32::new(cfg.glass_blur_strength),
+            glass_refraction_strength: AtomicU32::new(cfg.glass_refraction_strength),
+            menubar_tray_spacing_dip: AtomicU32::new(cfg.menubar_tray_spacing_dip),
+            menubar_tray_hover_bg: AtomicBool::new(cfg.menubar_tray_hover_bg),
+            menubar_frosted_bar: AtomicBool::new(cfg.menubar_frosted_bar),
+            launchpad_fullscreen: AtomicBool::new(cfg.launchpad_fullscreen),
+            launchpad_columns: AtomicU8::new(cfg.launchpad_columns as u8),
+            launchpad_rows: AtomicU8::new(cfg.launchpad_rows as u8),
         }
     }
 }
@@ -309,6 +344,8 @@ pub struct ShellRuntime {
     pub spotlight_indexer: Option<SpotlightIndexer>,
     pub(in crate::state) apps_launcher_handle: Mutex<Option<AppHandle<AppsLauncherState>>>,
     pub(in crate::state) apps_launcher_toggle_cb: Mutex<Option<AppsLauncherToggleFn>>,
+    pub(in crate::state) settings_handle: Mutex<Option<AppHandle<SettingsWindowState>>>,
+    pub(in crate::state) settings_open_cb: Mutex<Option<AppsLauncherToggleFn>>,
     pub(in crate::state) wpn_notifications:
         RwLock<HashMap<u32, crate::os_services::wpn::WpnNotification>>,
     pub(in crate::state) secondary_menubar_handles:
@@ -432,6 +469,7 @@ pub struct ShellRuntime {
     pub(in crate::state) latest_toasts: RwLock<Vec<ActionCenterToast>>,
     pub(in crate::state) dock_badges_enabled: AtomicBool,
     pub(in crate::state) genie_enabled: AtomicBool,
+    pub(in crate::state) shell_prefs: RuntimeShellPrefs,
     pub(in crate::state) click_guards: DockClickGuardState,
     pub(in crate::state) core_flags: RuntimeCoreFlags,
     pub(in crate::state) home_indicator: HomeIndicatorRuntimeState,

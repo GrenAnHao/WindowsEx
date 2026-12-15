@@ -254,8 +254,11 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         let active_cfg = runtime.current_motion_config();
         let active_rm = runtime.effective_reduce_motion();
         let active_rt = runtime.effective_reduce_transparency();
+        let active_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
         let shadow_margin = self.shadow_margin_dip();
-        self.reduce_transparency = active_rt;
+        self.reduce_transparency = runtime.effective_backdrop_disabled();
+        self.desired_backdrop_style =
+            runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover());
         state.set_locale(runtime.locale());
         if !runtime.is_headless {
             state.dark = runtime.effective_dark_theme();
@@ -264,6 +267,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         state.set_motion_config(active_cfg);
         state.set_reduce_motion(active_rm);
         state.set_reduce_transparency(active_rt);
+        state.set_glass_effect_style(active_glass);
         state.reset_for_open();
         state.set_results(ui_items, calc.clone());
 
@@ -283,8 +287,11 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         let active_cfg = runtime.current_motion_config();
         let active_rm = runtime.effective_reduce_motion();
         let active_rt = runtime.effective_reduce_transparency();
+        let active_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
         let shadow_margin = self.shadow_margin_dip();
-        self.reduce_transparency = active_rt;
+        self.reduce_transparency = runtime.effective_backdrop_disabled();
+        self.desired_backdrop_style =
+            runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover());
 
         state.set_locale(runtime.locale());
         if !runtime.is_headless {
@@ -294,6 +301,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         state.set_motion_config(active_cfg);
         state.set_reduce_motion(active_rm);
         state.set_reduce_transparency(active_rt);
+        state.set_glass_effect_style(active_glass);
         state.is_open = true;
         state.query.focused = true;
 
@@ -319,8 +327,11 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         let active_cfg = runtime.current_motion_config();
         let active_rm = runtime.effective_reduce_motion();
         let active_rt = runtime.effective_reduce_transparency();
+        let active_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
         let shadow_margin = self.shadow_margin_dip();
-        self.reduce_transparency = active_rt;
+        self.reduce_transparency = runtime.effective_backdrop_disabled();
+        self.desired_backdrop_style =
+            runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover());
         let is_headless = runtime.is_headless;
         let dark = runtime.effective_dark_theme();
         let calc_for_ui = calc.clone();
@@ -333,6 +344,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
             state.set_motion_config(active_cfg);
             state.set_reduce_motion(active_rm);
             state.set_reduce_transparency(active_rt);
+            state.set_glass_effect_style(active_glass);
             state.reset_for_open();
             state.set_results(ui_items, calc_for_ui);
         });
@@ -352,8 +364,11 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
         let active_cfg = runtime.current_motion_config();
         let active_rm = runtime.effective_reduce_motion();
         let active_rt = runtime.effective_reduce_transparency();
+        let active_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
         let shadow_margin = self.shadow_margin_dip();
-        self.reduce_transparency = active_rt;
+        self.reduce_transparency = runtime.effective_backdrop_disabled();
+        self.desired_backdrop_style =
+            runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover());
         let is_headless = runtime.is_headless;
         let dark = runtime.effective_dark_theme();
         runtime.spotlight_handle.update(move |state, _| {
@@ -365,6 +380,7 @@ impl SpotlightController {    /// Monitor-aware, lock-free Spotlight trigger whe
             state.set_motion_config(active_cfg);
             state.set_reduce_motion(active_rm);
             state.set_reduce_transparency(active_rt);
+            state.set_glass_effect_style(active_glass);
             state.is_open = true;
             state.query.focused = true;
         });

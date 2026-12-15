@@ -1,3 +1,5 @@
+use super::content::RgbaImage;
+use crate::appearance::{GlassEffectStyle, WindowAnimationStyle};
 use crate::i18n::UiLocale;
 
 /// macOS 27 Control Center resting horizontal stadium capsule thumb width (`28.0 DIP`, Track 2 `T2-P1-05`).
@@ -39,6 +41,7 @@ pub enum ControlCenterSheetKind {
     Bluetooth,
     Sound,
     StageManager,
+    VisualEffects,
 }
 
 /// Control Center view model for Stage Manager settings (`crate::stage_manager::StageManagerConfig`).
@@ -150,6 +153,7 @@ pub struct ControlCenterState {
     pub stage_manager: Option<StageManagerCcState>,
     pub media_title: Option<String>,
     pub media_artist: Option<String>,
+    pub media_artwork: Option<RgbaImage>,
     pub media_is_playing: bool,
     pub media_can_prev: bool,
     pub media_can_next: bool,
@@ -159,6 +163,11 @@ pub struct ControlCenterState {
     pub desktop_icons_visible: bool,
     pub reduce_motion: bool,
     pub do_not_disturb: bool,
+    pub window_animation_style: WindowAnimationStyle,
+    pub glass_effect_style: GlassEffectStyle,
+    pub glass_blur_strength: u32,
+    pub glass_refraction_strength: u32,
+    pub dock_magnify_enabled: bool,
     pub locale: UiLocale,
 }
 
@@ -200,6 +209,7 @@ impl Default for ControlCenterState {
             stage_manager: None,
             media_title: None,
             media_artist: None,
+            media_artwork: None,
             media_is_playing: false,
             media_can_prev: false,
             media_can_next: false,
@@ -209,6 +219,11 @@ impl Default for ControlCenterState {
             desktop_icons_visible: true,
             reduce_motion: false,
             do_not_disturb: false,
+            window_animation_style: WindowAnimationStyle::Genie,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_blur_strength: 100,
+            glass_refraction_strength: 100,
+            dock_magnify_enabled: true,
             locale: UiLocale::default(),
         }
     }

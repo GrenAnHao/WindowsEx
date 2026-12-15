@@ -1,4 +1,4 @@
-use rune::{Color, El, Icon, Spring, TextStyle, col, el, icon, memo, row, spacer, text};
+use rune::{Align, Color, El, Icon, Spring, SurfaceFit, TextStyle, col, el, icon, memo, row, spacer, text};
 
 use crate::colors::{cc_music_gradient, cc_telemetry_divider_color, cc_telemetry_green};
 use crate::i18n::UiLocale;
@@ -58,7 +58,51 @@ fn render_media_transport_btn(
         )
 }
 
-pub(super) fn build_media_card(cc: &ControlCenterState, ctx: &CcThemeContext) -> El {
+fn build_media_art_tile(art_px: Option<&rune::Pixels>, dark: bool) -> El {
+    if let Some(px) = art_px {
+        let rim_color = if dark {
+            Color::WHITE.alpha(0.22)
+        } else {
+            Color::BLACK.alpha(0.10)
+        };
+        return el()
+            .key("cc-media-artwork")
+            .size(40.0, 40.0)
+            .shrink_by(0.0)
+            .radius(10.0)
+            .continuous_corners()
+            .clip_rounded(10.0)
+            .child(
+                el().absolute(0.0, 0.0)
+                    .size(40.0, 40.0)
+                    .pixels_fit(px, SurfaceFit::Fill)
+                    .surface_anchor(Align::Center, Align::Center),
+            )
+            .child(
+                el().absolute(0.0, 0.0)
+                    .size(40.0, 40.0)
+                    .radius(10.0)
+                    .continuous_corners()
+                    .border(0.75, rim_color),
+            );
+    }
+    let (music_top, music_bot) = cc_music_gradient();
+    el().key("cc-media-artwork-fallback")
+        .size(40.0, 40.0)
+        .shrink_by(0.0)
+        .center()
+        .radius(10.0)
+        .continuous_corners()
+        .gradient(music_top, music_bot)
+        .border(1.0, Color::WHITE.alpha(0.20))
+        .child(icon(&MUSIC_NOTE_ICON, 18.0).color(Color::WHITE.alpha(0.96)))
+}
+
+pub(super) fn build_media_card(
+    s: &PopoverState,
+    cc: &ControlCenterState,
+    ctx: &CcThemeContext,
+) -> El {
     let strings = cc.locale.strings();
     let media_title = cc
         .media_title
@@ -70,6 +114,7 @@ pub(super) fn build_media_card(cc: &ControlCenterState, ctx: &CcThemeContext) ->
         .as_deref()
         .filter(|a| !a.trim().is_empty())
         .unwrap_or(strings.cc_media_subtitle);
+    let (art_px, art_hash) = s.cc_media_artwork_texture();
 
     memo(
         "cc-media-card",
@@ -77,20 +122,13 @@ pub(super) fn build_media_card(cc: &ControlCenterState, ctx: &CcThemeContext) ->
             ctx.tile_ver,
             media_title,
             media_artist,
+            art_hash,
             cc.media_is_playing,
             cc.media_can_prev,
             cc.media_can_next,
         ),
         || {
-            let (music_top, music_bot) = cc_music_gradient();
-            let art_tile = el()
-                .size(40.0, 40.0)
-                .center()
-                .radius(10.0)
-                .continuous_corners()
-                .gradient(music_top, music_bot)
-                .border(1.0, Color::WHITE.alpha(0.20))
-                .child(icon(&MUSIC_NOTE_ICON, 18.0).color(Color::WHITE.alpha(0.96)));
+            let art_tile = build_media_art_tile(art_px, ctx.dark);
 
             let prev_btn = render_media_transport_btn(
                 "cc-media-prev",

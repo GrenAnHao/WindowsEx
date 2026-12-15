@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use shell_win32::{
-    DisplayDescriptor, ScreenRectPx,
+    DisplayDescriptor, ScreenRectPx, WorkAreaReservationPolicy,
     usable_desktop_rect as win32_usable_desktop_rect,
     usable_desktop_rect_for_monitor as win32_usable_desktop_rect_for_monitor,
 };
@@ -14,7 +14,16 @@ use windows::Win32::Foundation::RECT;
 use crate::layout::{dock_resting_reserve_px_for_pill_height, menubar_height_px_for_scale};
 use crate::state::runtime::ShellRuntime;
 
-pub(in crate::state) type WorkAreaTopologySig = Vec<(isize, (i32, i32, i32, i32), u32, isize)>;
+type MonitorWorkAreaSnapshot = (isize, (i32, i32, i32, i32), u32, isize);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAreaTopologySig {
+    monitors: Vec<MonitorWorkAreaSnapshot>,
+    reserve_top_menubar: bool,
+    reserve_bottom_dock: bool,
+    dock_monitor_hmon: isize,
+    dock_reserve_px: i32,
+}
 
 enum WorkareaPassControl {
     Continue,
@@ -31,8 +40,7 @@ where
     R: Fn(
         u64,
         &[(isize, isize)],
-        u32,
-        bool,
+        WorkAreaReservationPolicy,
         Option<&AtomicBool>,
     ) -> shell_win32::SetupMonitorWorkAreasReport,
 {
@@ -62,17 +70,8 @@ where
         .workarea_topology_epoch
         .fetch_add(1, Ordering::AcqRel)
         + 1;
-    let hide_trays = rt
-        .workarea_state
-        .hide_native_taskbars
-        .load(Ordering::Acquire);
-    let rep = runner(
-        epoch,
-        &mb_hwnds,
-        shell_win32::DEFAULT_MENUBAR_HEIGHT_DIP,
-        hide_trays,
-        Some(eff_stop.as_ref()),
-    );
+    let policy = rt.current_workarea_policy();
+    let rep = runner(epoch, &mb_hwnds, policy, Some(eff_stop.as_ref()));
     if rep.aborted {
         let mut guard = rt
             .workarea_state
@@ -110,6 +109,79 @@ impl ShellRuntime {
         self.workarea_state
             .enforce_menubar_workarea
             .store(enabled, Ordering::Release);
+    }
+
+    /// Returns whether the top MenuBar reserves OS WorkArea across displays (`true` default).
+    #[inline]
+    pub fn reserve_menubar_workarea(&self) -> bool {
+        self.workarea_state
+            .reserve_menubar_workarea
+            .load(Ordering::Acquire)
+    }
+
+    /// Updates top MenuBar WorkArea reservation, persists to settings, and reapplies WorkArea live.
+    pub fn set_reserve_menubar_workarea(&self, enabled: bool) {
+        let prev = self
+            .workarea_state
+            .reserve_menubar_workarea
+            .swap(enabled, Ordering::AcqRel);
+        let _ = self.persist_settings_mutation("reserve_menubar_workarea", |store| {
+            store.set_reserve_menubar_workarea(enabled)
+        });
+        if prev != enabled {
+            self.request_workarea_setup_if_active();
+        }
+    }
+
+    /// Returns whether a permanently visible bottom Dock reserves OS WorkArea (`false` default;
+    /// always yields `false` in effective policy when `dock_auto_hide_enabled == true`).
+    #[inline]
+    pub fn reserve_dock_workarea(&self) -> bool {
+        self.workarea_state
+            .reserve_dock_workarea
+            .load(Ordering::Acquire)
+    }
+
+    /// Updates bottom Dock WorkArea reservation, persists to settings, and reapplies WorkArea live.
+    pub fn set_reserve_dock_workarea(&self, enabled: bool) {
+        let prev = self
+            .workarea_state
+            .reserve_dock_workarea
+            .swap(enabled, Ordering::AcqRel);
+        let _ = self.persist_settings_mutation("reserve_dock_workarea", |store| {
+            store.set_reserve_dock_workarea(enabled)
+        });
+        if prev != enabled {
+            self.request_workarea_setup_if_active();
+        }
+    }
+
+    /// Computes the live [`WorkAreaReservationPolicy`], guaranteeing `reserve_bottom_dock == false`
+    /// and `dock_reserve_px == 0` whenever the Dock is hidden (`dock_auto_hide_enabled == true`).
+    pub fn current_workarea_policy(&self) -> WorkAreaReservationPolicy {
+        let reserve_top = self.reserve_menubar_workarea();
+        let dock_hidden = self.dock_auto_hide_enabled.load(Ordering::Acquire);
+        let reserve_bottom = self.reserve_dock_workarea() && !dock_hidden;
+        let dock_layout = self.current_dock_layout();
+        let dock_reserve_px = if reserve_bottom {
+            dock_resting_reserve_px_for_pill_height(
+                self.current_dock_pill_height_dip(),
+                dock_layout.scale,
+            )
+        } else {
+            0
+        };
+        WorkAreaReservationPolicy {
+            reserve_top_menubar: reserve_top,
+            menubar_height_dip: shell_win32::DEFAULT_MENUBAR_HEIGHT_DIP,
+            reserve_bottom_dock: reserve_bottom,
+            dock_monitor_hmon: self.active_dock_monitor.load(Ordering::Acquire),
+            dock_reserve_px,
+            hide_native_taskbars: self
+                .workarea_state
+                .hide_native_taskbars
+                .load(Ordering::Acquire),
+        }
     }
 
     /// Returns `true` when multi-monitor top MenuBar WorkArea enforcement is active.
@@ -160,21 +232,21 @@ impl ShellRuntime {
         &self,
     ) -> Option<(WorkAreaTopologySig, Vec<(isize, isize)>)> {
         let topo = self.current_monitor_topology();
-        let monitors = topo.monitors();
-        if monitors.is_empty() {
+        let monitors_list = topo.monitors();
+        if monitors_list.is_empty() {
             return None;
         }
         let mb_list = self.all_menubar_hwnds_with_monitors();
         let primary_mb = self.menubar_hwnd.load(Ordering::Acquire);
-        let mut sig = Vec::with_capacity(monitors.len());
-        let mut hwnds = Vec::with_capacity(monitors.len());
+        let mut monitors = Vec::with_capacity(monitors_list.len());
+        let mut hwnds = Vec::with_capacity(monitors_list.len());
 
-        for mon in monitors {
+        for mon in monitors_list {
             if mon.hmonitor == 0 {
                 if primary_mb == 0 {
                     return None;
                 }
-                sig.push((0, mon.metrics.monitor_rect_px(), mon.metrics.dpi, primary_mb));
+                monitors.push((0, mon.metrics.monitor_rect_px(), mon.metrics.dpi, primary_mb));
                 hwnds.push((0, primary_mb));
                 continue;
             }
@@ -182,7 +254,7 @@ impl ShellRuntime {
                 .iter()
                 .find_map(|&(hm, h)| (hm == mon.hmonitor && h != 0).then_some(h))
                 .or_else(|| (mon.is_primary && primary_mb != 0).then_some(primary_mb))?;
-            sig.push((
+            monitors.push((
                 mon.hmonitor,
                 mon.metrics.monitor_rect_px(),
                 mon.metrics.dpi,
@@ -190,7 +262,15 @@ impl ShellRuntime {
             ));
             hwnds.push((mon.hmonitor, found_hwnd));
         }
-        sig.sort_by_key(|entry| entry.0);
+        monitors.sort_by_key(|entry| entry.0);
+        let policy = self.current_workarea_policy();
+        let sig = WorkAreaTopologySig {
+            monitors,
+            reserve_top_menubar: policy.reserve_top_menubar,
+            reserve_bottom_dock: policy.reserve_bottom_dock,
+            dock_monitor_hmon: policy.dock_monitor_hmon,
+            dock_reserve_px: policy.dock_reserve_px,
+        };
         Some((sig, hwnds))
     }
 
@@ -239,18 +319,40 @@ impl ShellRuntime {
         }
     }
 
-    /// Runs [`shell_win32::setup_monitor_workareas_once`] asynchronously **at most once** per
-    /// distinct display topology `(hmonitor, rc_monitor, dpi, menubar_hwnd)` signature (startup
-    /// init, `WM_DISPLAYCHANGE`, `WM_DPICHANGED`). No-ops with 0 syscalls when topology is unchanged.
+    /// Stores a `Weak<ShellRuntime>` so `&self` preference mutators can asynchronously
+    /// re-apply OS WorkArea whenever toggles change at runtime.
+    pub fn register_workarea_runtime_weak(self: &Arc<Self>) {
+        if let Ok(mut guard) = self.workarea_state.runtime_weak.lock() {
+            *guard = Some(Arc::downgrade(self));
+        }
+    }
+
+    /// Re-runs WorkArea setup when a live `Arc<ShellRuntime>` is registered and enforcement is active.
+    pub fn request_workarea_setup_if_active(&self) {
+        let weak_opt = self
+            .workarea_state
+            .runtime_weak
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(weak) = weak_opt
+            && let Some(rt) = weak.upgrade()
+        {
+            rt.request_workarea_setup_for_topology_if_changed(None);
+        }
+    }
+
+    /// Runs [`shell_win32::setup_monitor_workareas_once_with_policy`] asynchronously **at most once**
+    /// per distinct display topology & WorkArea reservation signature. No-ops with 0 syscalls when unchanged.
     #[allow(dead_code)]
     pub fn request_workarea_setup_for_topology_if_changed(
         self: &Arc<Self>,
         stop_flag: Option<Arc<AtomicBool>>,
     ) {
-        self.request_workarea_setup_with_runner(
+        self.request_workarea_setup_with_policy_runner(
             stop_flag,
             false,
-            shell_win32::setup_monitor_workareas_once,
+            shell_win32::setup_monitor_workareas_once_with_policy,
         );
     }
 
@@ -272,6 +374,39 @@ impl ShellRuntime {
             + Sync
             + 'static,
     {
+        self.request_workarea_setup_with_policy_runner(
+            stop_flag,
+            allow_headless_for_test,
+            move |epoch, mb_hwnds, policy, stop_opt| {
+                runner(
+                    epoch,
+                    mb_hwnds,
+                    policy.menubar_height_dip,
+                    policy.hide_native_taskbars,
+                    stop_opt,
+                )
+            },
+        );
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn request_workarea_setup_with_policy_runner<R>(
+        self: &Arc<Self>,
+        stop_flag: Option<Arc<AtomicBool>>,
+        allow_headless_for_test: bool,
+        runner: R,
+    ) where
+        R: Fn(
+                u64,
+                &[(isize, isize)],
+                WorkAreaReservationPolicy,
+                Option<&AtomicBool>,
+            ) -> shell_win32::SetupMonitorWorkAreasReport
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.register_workarea_runtime_weak();
         let enforce_ok = (allow_headless_for_test || !self.is_headless)
             && self
                 .workarea_state
@@ -404,6 +539,11 @@ impl ShellRuntime {
         let dock_on_primary = active_dock == 0 || active_dock == primary_id;
         let dock_reserve_px =
             dock_resting_reserve_px_for_pill_height(self.current_dock_pill_height_dip(), layout.scale);
+        let menubar_h = if self.reserve_menubar_workarea() {
+            layout.menubar_height_px()
+        } else {
+            0
+        };
         win32_usable_desktop_rect(
             RECT {
                 left: mon.left,
@@ -411,7 +551,7 @@ impl ShellRuntime {
                 right: mon.right,
                 bottom: mon.bottom,
             },
-            layout.menubar_height_px(),
+            menubar_h,
             dock_reserve_px,
             self.dock_auto_hide_enabled.load(Ordering::Acquire) || !dock_on_primary,
         )
@@ -422,7 +562,11 @@ impl ShellRuntime {
     #[allow(dead_code)]
     pub fn usable_desktop_rect_for_monitor(&self, desc: &DisplayDescriptor) -> ScreenRectPx {
         let scale = f64::from(desc.metrics.scale).max(0.5);
-        let menubar_h = menubar_height_px_for_scale(scale);
+        let menubar_h = if self.reserve_menubar_workarea() {
+            menubar_height_px_for_scale(scale)
+        } else {
+            0
+        };
         let dock_reserve_px =
             dock_resting_reserve_px_for_pill_height(self.current_dock_pill_height_dip(), scale);
         let raw_active_dock = self.active_dock_monitor.load(Ordering::Acquire);

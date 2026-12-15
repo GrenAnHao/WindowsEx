@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
 
 use crate::hit_test::{InteractiveHitRegions, RectPx, sync_cursor_screen_point};
-use crate::window_style::sync_window_click_through_ex_style;
+use crate::window_style::{sync_window_click_through_ex_style, sync_window_noactivate_ex_style};
 
 /// Coalesced `WM_APP` message posted to the desktop-widgets UI HWND so all Win32 `SetWindowPos`,
 /// `ShowWindow`, and DComp surface mutations execute strictly on the owning UI thread.
@@ -34,10 +34,12 @@ pub struct DesktopWidgetsSurfaceWakeHandle {
     pub(super) dpi_scale_bits: Arc<AtomicU32>,
     desired_target: Arc<Mutex<Option<DesktopWidgetsSurfaceTarget>>>,
     hit_regions: InteractiveHitRegions,
+    editable_regions: InteractiveHitRegions,
     visible: Arc<AtomicBool>,
     origin_x_px: Arc<AtomicI32>,
     origin_y_px: Arc<AtomicI32>,
     pressed_buttons: Arc<AtomicU8>,
+    keyboard_focus_active: Arc<AtomicBool>,
     click_through_applied: Arc<AtomicBool>,
     click_through_exit_seq: Arc<AtomicU64>,
     click_through_lock: Arc<Mutex<()>>,
@@ -53,6 +55,8 @@ impl DesktopWidgetsSurfaceWakeHandle {
         };
         let hit_regions = InteractiveHitRegions::new();
         hit_regions.set_click_through_all(true);
+        let editable_regions = InteractiveHitRegions::new();
+        editable_regions.set_click_through_all(true);
         Self {
             hwnd: Arc::new(AtomicIsize::new(0)),
             sync_pending: Arc::new(AtomicBool::new(false)),
@@ -60,10 +64,12 @@ impl DesktopWidgetsSurfaceWakeHandle {
             dpi_scale_bits: Arc::new(AtomicU32::new(safe_dpi.to_bits())),
             desired_target: Arc::new(Mutex::new(None)),
             hit_regions,
+            editable_regions,
             visible: Arc::new(AtomicBool::new(false)),
             origin_x_px: Arc::new(AtomicI32::new(0)),
             origin_y_px: Arc::new(AtomicI32::new(0)),
             pressed_buttons: Arc::new(AtomicU8::new(0)),
+            keyboard_focus_active: Arc::new(AtomicBool::new(false)),
             click_through_applied: Arc::new(AtomicBool::new(true)),
             click_through_exit_seq: Arc::new(AtomicU64::new(0)),
             click_through_lock: Arc::new(Mutex::new(())),
@@ -97,6 +103,31 @@ impl DesktopWidgetsSurfaceWakeHandle {
     }
 
     #[inline]
+    pub(crate) fn editable_regions(&self) -> InteractiveHitRegions {
+        self.editable_regions.clone()
+    }
+
+    /// Returns `true` when an inline desktop widget editor currently permits Win32 keyboard focus.
+    #[inline]
+    pub fn is_keyboard_focus_active(&self) -> bool {
+        self.keyboard_focus_active.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn set_keyboard_focus_active(&self, active: bool) {
+        self.keyboard_focus_active.store(active, Ordering::Release);
+    }
+
+    /// Restores `WS_EX_NOACTIVATE` on the desktop widget surface once inline note editing ends.
+    pub fn release_keyboard_focus(&self) {
+        self.keyboard_focus_active.store(false, Ordering::Release);
+        let hwnd = self.hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            let _ = sync_window_noactivate_ex_style(hwnd, true);
+        }
+    }
+
+    #[inline]
     pub(crate) fn set_surface_bounds_visible(&self, visible: bool, origin_x_px: i32, origin_y_px: i32) {
         self.origin_x_px.store(origin_x_px, Ordering::Release);
         self.origin_y_px.store(origin_y_px, Ordering::Release);
@@ -108,6 +139,7 @@ impl DesktopWidgetsSurfaceWakeHandle {
         self.hwnd.store(0, Ordering::Release);
         self.visible.store(false, Ordering::Release);
         self.pressed_buttons.store(0, Ordering::Release);
+        self.keyboard_focus_active.store(false, Ordering::Release);
         self.click_through_applied.store(true, Ordering::Release);
     }
 

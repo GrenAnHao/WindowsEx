@@ -618,9 +618,13 @@ pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work:
         .is_ok()
         .then_some(ext_rc);
 
-        // Never touch a TrueFullscreen window (whether borderless `!WS_CAPTION` or maximized `F11`
-        // retaining `WS_CAPTION | WS_MAXIMIZE` whose `win_rc.top > mi.rcMonitor.top - 4`) on exit.
+        // Never touch a TrueFullscreen or F11-transitioning window (whether borderless `!WS_CAPTION`
+        // or maximized `F11` retaining `WS_CAPTION | WS_MAXIMIZE` whose `vis.top <= mi.rcMonitor.top + 1`
+        // without the classic DWM `-4..-8 px` overhanging caption border).
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if (style & WS_CAPTION.0) == 0 {
+            return BOOL(1);
+        }
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -639,7 +643,9 @@ pub fn refresh_maximized_windows_on_monitor(target_hmonitor: isize, target_work:
             );
             let is_standard_overhanging_zoomed = (style & WS_CAPTION.0) == WS_CAPTION.0
                 && win_rc.top <= mi.rcMonitor.top.saturating_sub(4);
-            if covers_mon && !is_standard_overhanging_zoomed {
+            if !is_standard_overhanging_zoomed
+                && (covers_mon || vis.top <= mi.rcMonitor.top.saturating_add(1))
+            {
                 return BOOL(1);
             }
         }

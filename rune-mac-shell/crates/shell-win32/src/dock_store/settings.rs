@@ -6,10 +6,167 @@ use crate::{Result, ShellWin32Error};
 
 use super::json::{JsonCursor, atomic_write_json_file, json_escape_str};
 
-/// Current persisted schema version (`4`: adds Dock Batch 2 preferences — `show_recents`,
-/// `downloads_stack`, `downloads_folder`, `icon_tiles`, `dock_icon_size_dip`, and
-/// `dock_magnify_percent` — with seamless backward-compatible migration from v1/v2/v3).
-pub const SHELL_SETTINGS_SCHEMA_VERSION: u32 = 4;
+/// Current persisted schema version (`6`: adds Launchpad mode/grid, MenuBar tray spacing/hover,
+/// top/bottom WorkArea reservation toggles, and Liquid Glass refraction intensity with seamless
+/// backward-compatible migration from v1–v5).
+pub const SHELL_SETTINGS_SCHEMA_VERSION: u32 = 6;
+
+/// Default backdrop blur strength percentage (`100` = `1.00x`).
+pub const DEFAULT_GLASS_BLUR_STRENGTH: u32 = 100;
+/// Minimum configurable backdrop blur strength percentage (`25` = `0.25x`).
+pub const MIN_GLASS_BLUR_STRENGTH: u32 = 25;
+/// Maximum configurable backdrop blur strength percentage (`150` = `1.50x`).
+pub const MAX_GLASS_BLUR_STRENGTH: u32 = 150;
+
+/// Default Liquid Glass refraction & specular rim intensity percentage (`100` = `1.00x`).
+pub const DEFAULT_GLASS_REFRACTION_STRENGTH: u32 = 100;
+/// Minimum Liquid Glass refraction intensity percentage (`0` = subtle rim only).
+pub const MIN_GLASS_REFRACTION_STRENGTH: u32 = 0;
+/// Maximum Liquid Glass refraction intensity percentage (`150` = `1.50x`).
+pub const MAX_GLASS_REFRACTION_STRENGTH: u32 = 150;
+
+/// Default Launchpad presentation mode (`true` = classic fullscreen Launchpad).
+pub const DEFAULT_LAUNCHPAD_FULLSCREEN: bool = true;
+/// Default fullscreen Launchpad grid columns (`7`).
+pub const DEFAULT_LAUNCHPAD_COLUMNS: u32 = 7;
+/// Minimum fullscreen Launchpad grid columns (`5`).
+pub const MIN_LAUNCHPAD_COLUMNS: u32 = 5;
+/// Maximum fullscreen Launchpad grid columns (`9`).
+pub const MAX_LAUNCHPAD_COLUMNS: u32 = 9;
+/// Default fullscreen Launchpad grid rows (`5`).
+pub const DEFAULT_LAUNCHPAD_ROWS: u32 = 5;
+/// Minimum fullscreen Launchpad grid rows (`3`).
+pub const MIN_LAUNCHPAD_ROWS: u32 = 3;
+/// Maximum fullscreen Launchpad grid rows (`6`).
+pub const MAX_LAUNCHPAD_ROWS: u32 = 6;
+
+/// Default MenuBar system tray icon spacing in DIPs (`6 DIP`).
+pub const DEFAULT_MENUBAR_TRAY_SPACING_DIP: u32 = 6;
+/// Minimum MenuBar system tray icon spacing in DIPs (`1 DIP`).
+pub const MIN_MENUBAR_TRAY_SPACING_DIP: u32 = 1;
+/// Maximum MenuBar system tray icon spacing in DIPs (`14 DIP`).
+pub const MAX_MENUBAR_TRAY_SPACING_DIP: u32 = 14;
+/// Default MenuBar system tray icon hover pill background visibility (`false`: clean icon hover).
+pub const DEFAULT_MENUBAR_TRAY_HOVER_BG: bool = false;
+/// Default MenuBar backdrop mode (`false`: Tahoe transparent integrating into wallpaper).
+pub const DEFAULT_MENUBAR_FROSTED_BAR: bool = false;
+
+/// Default top MenuBar WorkArea reservation (`true`: maximized windows start below MenuBar).
+pub const DEFAULT_RESERVE_MENUBAR_WORKAREA: bool = true;
+/// Default bottom Dock WorkArea reservation (`false`: only active when Dock is non-auto-hide).
+pub const DEFAULT_RESERVE_DOCK_WORKAREA: bool = false;
+
+/// Window minimize/restore animation style persisted in `settings.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowAnimationStyle {
+    /// Classic macOS Genie funnel warp animation.
+    #[default]
+    Genie,
+    /// Uniform rectangular scale toward/from the Dock icon.
+    Scale,
+    /// Gentle shrink and opacity fade without heavy mesh warping.
+    Fade,
+    /// Disable minimize/restore window animations cleanly.
+    Off,
+}
+
+impl WindowAnimationStyle {
+    /// Canonical lowercase JSON token representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Genie => "genie",
+            Self::Scale => "scale",
+            Self::Fade => "fade",
+            Self::Off => "off",
+        }
+    }
+
+    /// Parses a serialized JSON token lossily, falling back to [`Self::Genie`].
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "scale" => Self::Scale,
+            "fade" => Self::Fade,
+            "off" | "none" => Self::Off,
+            _ => Self::Genie,
+        }
+    }
+
+    /// Encodes the style as a compact `u8` for lock-free atomic storage.
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Genie => 0,
+            Self::Scale => 1,
+            Self::Fade => 2,
+            Self::Off => 3,
+        }
+    }
+
+    /// Decodes a compact `u8` representation, falling back to [`Self::Genie`].
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Scale,
+            2 => Self::Fade,
+            3 => Self::Off,
+            _ => Self::Genie,
+        }
+    }
+}
+
+/// Shell backdrop glass and blur mode persisted in `settings.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlassEffectStyle {
+    /// Full Liquid Glass refraction, chromatic rim, and balanced Gaussian blur.
+    #[default]
+    LiquidGlass,
+    /// Lightweight speed-optimized frosted blur without heavy optical refraction.
+    LightBlur,
+    /// Semi-transparent tinted surfaces without live DWM Gaussian blur passes.
+    Translucent,
+    /// Near-opaque high-legibility matte surfaces (matches Reduce Transparency).
+    Solid,
+}
+
+impl GlassEffectStyle {
+    /// Canonical lowercase JSON token representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LiquidGlass => "liquid_glass",
+            Self::LightBlur => "light_blur",
+            Self::Translucent => "translucent",
+            Self::Solid => "solid",
+        }
+    }
+
+    /// Parses a serialized JSON token lossily, falling back to [`Self::LiquidGlass`].
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "light_blur" | "light" => Self::LightBlur,
+            "translucent" => Self::Translucent,
+            "solid" | "off" => Self::Solid,
+            _ => Self::LiquidGlass,
+        }
+    }
+
+    /// Encodes the style as a compact `u8` for lock-free atomic storage.
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::LiquidGlass => 0,
+            Self::LightBlur => 1,
+            Self::Translucent => 2,
+            Self::Solid => 3,
+        }
+    }
+
+    /// Decodes a compact `u8` representation, falling back to [`Self::LiquidGlass`].
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::LightBlur,
+            2 => Self::Translucent,
+            3 => Self::Solid,
+            _ => Self::LiquidGlass,
+        }
+    }
+}
 
 /// Default resting Dock icon size in DIP (`44 DIP`).
 pub const DEFAULT_DOCK_ICON_SIZE_DIP: u32 = 44;
@@ -44,8 +201,14 @@ pub struct ShellSettings {
     pub tray_proxy_on_demand: bool,
     /// Whether unread red notification badges are rendered on Dock icons (`true` default).
     pub dock_badges_enabled: bool,
-    /// Whether GPU VSync Genie minimize/restore funnel animations are enabled (`true` default).
+    /// Legacy boolean retained for v1-v4 schema compatibility (derived from `window_animation_style != Off`).
     pub genie_enabled: bool,
+    /// Selected minimize/restore window animation style (`Genie` default).
+    pub window_animation_style: WindowAnimationStyle,
+    /// Selected backdrop frosted glass style (`LiquidGlass` default).
+    pub glass_effect_style: GlassEffectStyle,
+    /// Configured backdrop blur strength percentage (clamped `25..=150`, default `100`).
+    pub glass_blur_strength: u32,
     /// Whether the Recent Apps section (up to 3 recently quit unpinned apps) is shown (`true` default).
     pub show_recents: bool,
     /// Whether the Downloads Stack item is shown left of the Recycle Bin (`true` default).
@@ -67,6 +230,24 @@ pub struct ShellSettings {
     pub separate_spaces: bool,
     /// Whether the virtual `rune:apps` Apps Launcher icon is shown in the Dock (`true` default).
     pub show_apps_launcher: bool,
+    /// Whether `rune:apps` opens the classic fullscreen Launchpad (`true` default) or compact card (`false`).
+    pub launchpad_fullscreen: bool,
+    /// Configured grid columns when fullscreen Launchpad is active (clamped `5..=9`, default `7`).
+    pub launchpad_columns: u32,
+    /// Configured grid rows when fullscreen Launchpad is active (clamped `3..=6`, default `5`).
+    pub launchpad_rows: u32,
+    /// Spacing between top MenuBar tray app icons in DIPs (clamped `1..=14`, default `6`).
+    pub menubar_tray_spacing_dip: u32,
+    /// Whether hovering a MenuBar tray app icon renders a circular/pill background (`false` default).
+    pub menubar_tray_hover_bg: bool,
+    /// Whether MenuBar renders a full-width frosted/liquid glass bar (`true`) vs transparent wallpaper blend (`false` default).
+    pub menubar_frosted_bar: bool,
+    /// Whether the top MenuBar reserves system WorkArea (`true` default).
+    pub reserve_menubar_workarea: bool,
+    /// Whether a permanently visible Dock reserves bottom system WorkArea (`false` default; always `false` when hidden).
+    pub reserve_dock_workarea: bool,
+    /// Configured Liquid Glass refraction and specular intensity percentage (clamped `0..=150`, default `100`).
+    pub glass_refraction_strength: u32,
 }
 
 impl Default for ShellSettings {
@@ -79,6 +260,9 @@ impl Default for ShellSettings {
             tray_proxy_on_demand: false,
             dock_badges_enabled: true,
             genie_enabled: true,
+            window_animation_style: WindowAnimationStyle::Genie,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_blur_strength: DEFAULT_GLASS_BLUR_STRENGTH,
             show_recents: true,
             downloads_stack: true,
             downloads_folder: None,
@@ -89,6 +273,15 @@ impl Default for ShellSettings {
             dock_position: DockEdge::Bottom,
             separate_spaces: true,
             show_apps_launcher: true,
+            launchpad_fullscreen: DEFAULT_LAUNCHPAD_FULLSCREEN,
+            launchpad_columns: DEFAULT_LAUNCHPAD_COLUMNS,
+            launchpad_rows: DEFAULT_LAUNCHPAD_ROWS,
+            menubar_tray_spacing_dip: DEFAULT_MENUBAR_TRAY_SPACING_DIP,
+            menubar_tray_hover_bg: DEFAULT_MENUBAR_TRAY_HOVER_BG,
+            menubar_frosted_bar: DEFAULT_MENUBAR_FROSTED_BAR,
+            reserve_menubar_workarea: DEFAULT_RESERVE_MENUBAR_WORKAREA,
+            reserve_dock_workarea: DEFAULT_RESERVE_DOCK_WORKAREA,
+            glass_refraction_strength: DEFAULT_GLASS_REFRACTION_STRENGTH,
         }
     }
 }
@@ -106,7 +299,7 @@ impl ShellSettings {
     }
 
     /// Returns a copy with `dock_icon_size_dip` (`32..=72`), `dock_magnify_percent` (`100..=200`),
-    /// and optional `downloads_folder` normalized cleanly.
+    /// `glass_blur_strength` (`25..=150`), `genie_enabled`, and optional `downloads_folder` normalized.
     pub fn normalized(mut self) -> Self {
         self.dock_icon_size_dip = self
             .dock_icon_size_dip
@@ -114,6 +307,22 @@ impl ShellSettings {
         self.dock_magnify_percent = self
             .dock_magnify_percent
             .clamp(MIN_DOCK_MAGNIFY_PERCENT, MAX_DOCK_MAGNIFY_PERCENT);
+        self.glass_blur_strength = self
+            .glass_blur_strength
+            .clamp(MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH);
+        self.glass_refraction_strength = self
+            .glass_refraction_strength
+            .clamp(MIN_GLASS_REFRACTION_STRENGTH, MAX_GLASS_REFRACTION_STRENGTH);
+        self.launchpad_columns = self
+            .launchpad_columns
+            .clamp(MIN_LAUNCHPAD_COLUMNS, MAX_LAUNCHPAD_COLUMNS);
+        self.launchpad_rows = self
+            .launchpad_rows
+            .clamp(MIN_LAUNCHPAD_ROWS, MAX_LAUNCHPAD_ROWS);
+        self.menubar_tray_spacing_dip = self
+            .menubar_tray_spacing_dip
+            .clamp(MIN_MENUBAR_TRAY_SPACING_DIP, MAX_MENUBAR_TRAY_SPACING_DIP);
+        self.genie_enabled = self.window_animation_style != WindowAnimationStyle::Off;
         self.downloads_folder = self
             .downloads_folder
             .map(|s| s.trim().to_string())
@@ -189,8 +398,122 @@ pub fn encode_settings_json(settings: &ShellSettings) -> String {
     } else {
         "false"
     });
+    out.push_str(",\n  \"window_animation_style\": ");
+    json_escape_str(norm.window_animation_style.as_str(), &mut out);
+    out.push_str(",\n  \"glass_effect_style\": ");
+    json_escape_str(norm.glass_effect_style.as_str(), &mut out);
+    out.push_str(",\n  \"glass_blur_strength\": ");
+    out.push_str(&norm.glass_blur_strength.to_string());
+    out.push_str(",\n  \"launchpad_fullscreen\": ");
+    out.push_str(if norm.launchpad_fullscreen { "true" } else { "false" });
+    out.push_str(",\n  \"launchpad_columns\": ");
+    out.push_str(&norm.launchpad_columns.to_string());
+    out.push_str(",\n  \"launchpad_rows\": ");
+    out.push_str(&norm.launchpad_rows.to_string());
+    out.push_str(",\n  \"menubar_tray_spacing_dip\": ");
+    out.push_str(&norm.menubar_tray_spacing_dip.to_string());
+    out.push_str(",\n  \"menubar_tray_hover_bg\": ");
+    out.push_str(if norm.menubar_tray_hover_bg { "true" } else { "false" });
+    out.push_str(",\n  \"menubar_frosted_bar\": ");
+    out.push_str(if norm.menubar_frosted_bar { "true" } else { "false" });
+    out.push_str(",\n  \"reserve_menubar_workarea\": ");
+    out.push_str(if norm.reserve_menubar_workarea { "true" } else { "false" });
+    out.push_str(",\n  \"reserve_dock_workarea\": ");
+    out.push_str(if norm.reserve_dock_workarea { "true" } else { "false" });
+    out.push_str(",\n  \"glass_refraction_strength\": ");
+    out.push_str(&norm.glass_refraction_strength.to_string());
     out.push_str("\n}\n");
     out
+}
+
+fn apply_decoded_setting_field(
+    cur: &mut JsonCursor<'_>,
+    key: &str,
+    out: &mut ShellSettings,
+    saw_window_animation_style: &mut bool,
+    saw_genie_enabled: &mut bool,
+) -> Result<()> {
+    match key {
+        "schema_version" => out.schema_version = cur.parse_u32()?,
+        "language" => {
+            let lang = cur.parse_string()?;
+            let trimmed = lang.trim();
+            if !trimmed.is_empty() {
+                out.language = trimmed.to_string();
+            }
+        }
+        "dock_auto_hide" => out.dock_auto_hide = cur.parse_bool()?,
+        "dodge_maximized" => out.dodge_maximized = cur.parse_bool()?,
+        "tray_proxy_on_demand" => out.tray_proxy_on_demand = cur.parse_bool()?,
+        "dock_badges_enabled" => out.dock_badges_enabled = cur.parse_bool()?,
+        "genie_enabled" => {
+            *saw_genie_enabled = true;
+            out.genie_enabled = cur.parse_bool()?;
+        }
+        "show_recents" => out.show_recents = cur.parse_bool()?,
+        "downloads_stack" => out.downloads_stack = cur.parse_bool()?,
+        "downloads_folder" => {
+            out.downloads_folder = cur
+                .parse_optional_string()?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        "icon_tiles" => out.icon_tiles = cur.parse_bool()?,
+        "dock_icon_size_dip" => {
+            out.dock_icon_size_dip = cur
+                .parse_u32()?
+                .clamp(MIN_DOCK_ICON_SIZE_DIP, MAX_DOCK_ICON_SIZE_DIP);
+        }
+        "dock_magnify_percent" => {
+            out.dock_magnify_percent = cur
+                .parse_u32()?
+                .clamp(MIN_DOCK_MAGNIFY_PERCENT, MAX_DOCK_MAGNIFY_PERCENT);
+        }
+        "secondary_docks" => out.secondary_docks = cur.parse_bool()?,
+        "dock_position" => out.dock_position = DockEdge::from_str_lossy(&cur.parse_string()?),
+        "separate_spaces" => out.separate_spaces = cur.parse_bool()?,
+        "show_apps_launcher" => out.show_apps_launcher = cur.parse_bool()?,
+        "window_animation_style" => {
+            *saw_window_animation_style = true;
+            out.window_animation_style =
+                WindowAnimationStyle::from_str_lossy(&cur.parse_string()?);
+        }
+        "glass_effect_style" => {
+            out.glass_effect_style = GlassEffectStyle::from_str_lossy(&cur.parse_string()?);
+        }
+        "glass_blur_strength" => {
+            out.glass_blur_strength = cur
+                .parse_u32()?
+                .clamp(MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH);
+        }
+        "launchpad_fullscreen" => out.launchpad_fullscreen = cur.parse_bool()?,
+        "launchpad_columns" => {
+            out.launchpad_columns = cur
+                .parse_u32()?
+                .clamp(MIN_LAUNCHPAD_COLUMNS, MAX_LAUNCHPAD_COLUMNS);
+        }
+        "launchpad_rows" => {
+            out.launchpad_rows = cur
+                .parse_u32()?
+                .clamp(MIN_LAUNCHPAD_ROWS, MAX_LAUNCHPAD_ROWS);
+        }
+        "menubar_tray_spacing_dip" => {
+            out.menubar_tray_spacing_dip = cur
+                .parse_u32()?
+                .clamp(MIN_MENUBAR_TRAY_SPACING_DIP, MAX_MENUBAR_TRAY_SPACING_DIP);
+        }
+        "menubar_tray_hover_bg" => out.menubar_tray_hover_bg = cur.parse_bool()?,
+        "menubar_frosted_bar" => out.menubar_frosted_bar = cur.parse_bool()?,
+        "reserve_menubar_workarea" => out.reserve_menubar_workarea = cur.parse_bool()?,
+        "reserve_dock_workarea" => out.reserve_dock_workarea = cur.parse_bool()?,
+        "glass_refraction_strength" => {
+            out.glass_refraction_strength = cur
+                .parse_u32()?
+                .clamp(MIN_GLASS_REFRACTION_STRENGTH, MAX_GLASS_REFRACTION_STRENGTH);
+        }
+        _ => cur.skip_unknown_value()?,
+    }
+    Ok(())
 }
 
 /// Parses [`ShellSettings`] from UTF-8 JSON produced by [`encode_settings_json`].
@@ -202,6 +525,8 @@ pub fn decode_settings_json(input: &str) -> Result<ShellSettings> {
         schema_version: 1,
         ..ShellSettings::default()
     };
+    let mut saw_window_animation_style = false;
+    let mut saw_genie_enabled = false;
     if cur.peek() == Some(b'}') {
         return Ok(out.normalized());
     }
@@ -209,71 +534,13 @@ pub fn decode_settings_json(input: &str) -> Result<ShellSettings> {
     loop {
         let key = cur.parse_string()?;
         cur.expect_byte(b':')?;
-        match key.as_str() {
-            "schema_version" => {
-                out.schema_version = cur.parse_u32()?;
-            }
-            "language" => {
-                let lang = cur.parse_string()?;
-                let trimmed = lang.trim();
-                if !trimmed.is_empty() {
-                    out.language = trimmed.to_string();
-                }
-            }
-            "dock_auto_hide" => {
-                out.dock_auto_hide = cur.parse_bool()?;
-            }
-            "dodge_maximized" => {
-                out.dodge_maximized = cur.parse_bool()?;
-            }
-            "tray_proxy_on_demand" => {
-                out.tray_proxy_on_demand = cur.parse_bool()?;
-            }
-            "dock_badges_enabled" => {
-                out.dock_badges_enabled = cur.parse_bool()?;
-            }
-            "genie_enabled" => {
-                out.genie_enabled = cur.parse_bool()?;
-            }
-            "show_recents" => {
-                out.show_recents = cur.parse_bool()?;
-            }
-            "downloads_stack" => {
-                out.downloads_stack = cur.parse_bool()?;
-            }
-            "downloads_folder" => {
-                out.downloads_folder = cur
-                    .parse_optional_string()?
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-            }
-            "icon_tiles" => {
-                out.icon_tiles = cur.parse_bool()?;
-            }
-            "dock_icon_size_dip" => {
-                out.dock_icon_size_dip = cur
-                    .parse_u32()?
-                    .clamp(MIN_DOCK_ICON_SIZE_DIP, MAX_DOCK_ICON_SIZE_DIP);
-            }
-            "dock_magnify_percent" => {
-                out.dock_magnify_percent = cur
-                    .parse_u32()?
-                    .clamp(MIN_DOCK_MAGNIFY_PERCENT, MAX_DOCK_MAGNIFY_PERCENT);
-            }
-            "secondary_docks" => {
-                out.secondary_docks = cur.parse_bool()?;
-            }
-            "dock_position" => {
-                out.dock_position = DockEdge::from_str_lossy(&cur.parse_string()?);
-            }
-            "separate_spaces" => {
-                out.separate_spaces = cur.parse_bool()?;
-            }
-            "show_apps_launcher" => {
-                out.show_apps_launcher = cur.parse_bool()?;
-            }
-            _ => cur.skip_unknown_value()?,
-        }
+        apply_decoded_setting_field(
+            &mut cur,
+            key.as_str(),
+            &mut out,
+            &mut saw_window_animation_style,
+            &mut saw_genie_enabled,
+        )?;
         match cur.peek() {
             Some(b',') => cur.pos += 1,
             Some(b'}') => break,
@@ -285,6 +552,13 @@ pub fn decode_settings_json(input: &str) -> Result<ShellSettings> {
         }
     }
     cur.expect_byte(b'}')?;
+    if !saw_window_animation_style && saw_genie_enabled {
+        out.window_animation_style = if out.genie_enabled {
+            WindowAnimationStyle::Genie
+        } else {
+            WindowAnimationStyle::Off
+        };
+    }
     Ok(out.normalized())
 }
 
@@ -390,9 +664,34 @@ impl ShellSettingsStore {
         self.save()
     }
 
-    /// Updates `genie_enabled` and atomically saves to disk.
+    /// Updates `genie_enabled` (synchronizing `window_animation_style`) and atomically saves to disk.
     pub fn set_genie_enabled(&mut self, enabled: bool) -> Result<()> {
         self.settings.genie_enabled = enabled;
+        if !enabled {
+            self.settings.window_animation_style = WindowAnimationStyle::Off;
+        } else if self.settings.window_animation_style == WindowAnimationStyle::Off {
+            self.settings.window_animation_style = WindowAnimationStyle::Genie;
+        }
+        self.save()
+    }
+
+    /// Updates `window_animation_style` (synchronizing `genie_enabled`) and atomically saves to disk.
+    pub fn set_window_animation_style(&mut self, style: WindowAnimationStyle) -> Result<()> {
+        self.settings.window_animation_style = style;
+        self.settings.genie_enabled = style != WindowAnimationStyle::Off;
+        self.save()
+    }
+
+    /// Updates `glass_effect_style` and atomically saves to disk.
+    pub fn set_glass_effect_style(&mut self, style: GlassEffectStyle) -> Result<()> {
+        self.settings.glass_effect_style = style;
+        self.save()
+    }
+
+    /// Updates `glass_blur_strength` (clamped `25..=150`) and atomically saves to disk.
+    pub fn set_glass_blur_strength(&mut self, strength: u32) -> Result<()> {
+        self.settings.glass_blur_strength =
+            strength.clamp(MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH);
         self.save()
     }
 
@@ -457,6 +756,75 @@ impl ShellSettingsStore {
     /// Updates `show_apps_launcher` (`rune:apps` Dock slot visibility) and atomically saves to disk.
     pub fn set_show_apps_launcher(&mut self, enabled: bool) -> Result<()> {
         self.settings.show_apps_launcher = enabled;
+        self.save()
+    }
+
+    /// Updates `launchpad_fullscreen` (`true` = classic fullscreen Launchpad, `false` = compact card).
+    pub fn set_launchpad_fullscreen(&mut self, fullscreen: bool) -> Result<()> {
+        self.settings.launchpad_fullscreen = fullscreen;
+        self.save()
+    }
+
+    /// Updates fullscreen Launchpad grid dimensions `(columns, rows)` clamped to valid bounds.
+    pub fn set_launchpad_grid(&mut self, columns: u32, rows: u32) -> Result<()> {
+        self.settings.launchpad_columns =
+            columns.clamp(MIN_LAUNCHPAD_COLUMNS, MAX_LAUNCHPAD_COLUMNS);
+        self.settings.launchpad_rows = rows.clamp(MIN_LAUNCHPAD_ROWS, MAX_LAUNCHPAD_ROWS);
+        self.save()
+    }
+
+    /// Updates `menubar_tray_spacing_dip` (clamped `1..=14`) and atomically saves to disk.
+    pub fn set_menubar_tray_spacing_dip(&mut self, spacing_dip: u32) -> Result<()> {
+        self.settings.menubar_tray_spacing_dip =
+            spacing_dip.clamp(MIN_MENUBAR_TRAY_SPACING_DIP, MAX_MENUBAR_TRAY_SPACING_DIP);
+        self.save()
+    }
+
+    /// Updates `menubar_tray_hover_bg` and atomically saves to disk.
+    pub fn set_menubar_tray_hover_bg(&mut self, enabled: bool) -> Result<()> {
+        self.settings.menubar_tray_hover_bg = enabled;
+        self.save()
+    }
+
+    /// Updates `menubar_frosted_bar` and atomically saves to disk.
+    pub fn set_menubar_frosted_bar(&mut self, frosted: bool) -> Result<()> {
+        self.settings.menubar_frosted_bar = frosted;
+        self.save()
+    }
+
+    /// Updates `reserve_menubar_workarea` and atomically saves to disk.
+    pub fn set_reserve_menubar_workarea(&mut self, reserve: bool) -> Result<()> {
+        self.settings.reserve_menubar_workarea = reserve;
+        self.save()
+    }
+
+    /// Updates `reserve_dock_workarea` and atomically saves to disk.
+    pub fn set_reserve_dock_workarea(&mut self, reserve: bool) -> Result<()> {
+        self.settings.reserve_dock_workarea = reserve;
+        self.save()
+    }
+
+    /// Updates `glass_refraction_strength` (clamped `0..=150`) and atomically saves to disk.
+    pub fn set_glass_refraction_strength(&mut self, strength: u32) -> Result<()> {
+        self.settings.glass_refraction_strength =
+            strength.clamp(MIN_GLASS_REFRACTION_STRENGTH, MAX_GLASS_REFRACTION_STRENGTH);
+        self.save()
+    }
+
+    /// Updates `dodge_maximized` and atomically saves to disk.
+    pub fn set_dodge_maximized(&mut self, enabled: bool) -> Result<()> {
+        self.settings.dodge_maximized = enabled;
+        self.save()
+    }
+
+    /// Resets visual and shell preferences back to defaults while preserving `language`.
+    pub fn reset_to_defaults_preserving_language(&mut self) -> Result<()> {
+        let lang = self.settings.language.clone();
+        let mut next = ShellSettings::default();
+        if !lang.trim().is_empty() {
+            next.language = lang;
+        }
+        self.settings = next.normalized();
         self.save()
     }
 

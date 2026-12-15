@@ -2,11 +2,12 @@ use rune::{
     Anim, Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Tx, col, el, icon, row, spacer, text,
 };
 
+use crate::appearance::GlassEffectStyle;
 use crate::colors::{
     FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow,
-    apply_glass_surface, apply_popover_dual_hairline_bezel_with_accessibility, cc_slider_trough,
-    destructive_red, fg_disabled, fg_muted, fg_primary, fg_secondary, popover_hover_fill,
-    popover_separator, srgb_rgba,
+    apply_popover_dual_hairline_bezel_with_accessibility, apply_unified_glass_surface,
+    cc_slider_trough, destructive_red, fg_disabled, fg_muted, fg_primary, fg_secondary,
+    popover_hover_fill, popover_separator, srgb_rgba,
 };
 use crate::i18n::UiLocale;
 use crate::motion::{
@@ -145,25 +146,30 @@ fn build_popover_card_chrome(
         clip_body.live_opacity(s.content_opacity.smooth_with(content_open_anim))
     };
 
-    let card_shell = apply_glass_surface(
+    let card_shell = apply_unified_glass_surface(
         col().key(key).radius(radius).continuous_corners(),
         glass_variant,
         dark,
         s.reduce_transparency,
+        s.glass_effect_style,
+        s.glass_refraction_strength,
     );
-    let card_shell = if let Some((cw, ch)) = fixed_size_dip {
+    let mut card_shell = if let Some((cw, ch)) = fixed_size_dip {
         apply_floating_elevation_shadow(card_shell.size(cw, ch), elevation, dark)
     } else {
         card_shell.w_full().h_full()
     };
 
-    let mut card = apply_popover_dual_hairline_bezel_with_accessibility(
-        card_shell,
-        scale,
-        dark,
-        s.reduce_transparency,
-    )
-    .origin(0.5, 0.0)
+    if s.reduce_transparency || s.glass_effect_style != GlassEffectStyle::LiquidGlass {
+        card_shell = apply_popover_dual_hairline_bezel_with_accessibility(
+            card_shell,
+            scale,
+            dark,
+            s.reduce_transparency,
+        );
+    }
+    let mut card = card_shell
+        .origin(0.5, 0.0)
     .live_scale(s.enter_scale.smooth(scale_spring))
     .on_mount(|state: &mut PopoverState, _tx: &mut Tx| {
         if state.is_open && state.confirm_flash.is_none() {
@@ -338,6 +344,7 @@ fn build_popover_body(
         PopoverContent::NotificationCenter(nc) => notification_center_body(
             nc,
             &s.notification_icons,
+            &s.photo_cache,
             dark,
             s.reduce_transparency,
             motion_profile,

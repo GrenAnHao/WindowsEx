@@ -310,6 +310,7 @@ fn live_hwnd_desktop_widgets_cross_thread_click_through_and_drag_guards() {
     let needs_sync = ctrl
         .sync_frame_drawn_ui(
             &[[20.0, 20.0, 160.0, 160.0]],
+            &[],
             &[([20.0, 20.0, 160.0, 160.0], 22.0, false)],
             1.0,
             false,
@@ -396,6 +397,41 @@ fn live_hwnd_desktop_widgets_cross_thread_click_through_and_drag_guards() {
     assert_ne!(
         unsafe { GetWindowLongPtrW(fg.0, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0,
         0
+    );
+
+    // Editable regions enable click-to-type focus cleanly inside the notepad box while
+    // non-editable clicks and hide() immediately restore WS_EX_NOACTIVATE.
+    let edit_sync = ctrl
+        .sync_frame_drawn_ui(
+            &[[20.0, 20.0, 160.0, 160.0]],
+            &[[30.0, 30.0, 100.0, 100.0]],
+            &[([20.0, 20.0, 160.0, 160.0], 22.0, false)],
+            1.0,
+            false,
+        )
+        .expect("sync editable region");
+    assert!(!edit_sync);
+    let inside_edit_lparam = LPARAM(((80_u32 & 0xFFFF) << 16 | (80_u32 & 0xFFFF)) as isize);
+    let outside_edit_lparam = LPARAM(((25_u32 & 0xFFFF) << 16 | (25_u32 & 0xFFFF)) as isize);
+    unsafe {
+        let _ = SendMessageW(fg.0, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(inside_edit_lparam));
+        let _ = SendMessageW(fg.0, WM_LBUTTONUP, Some(WPARAM(0)), Some(inside_edit_lparam));
+    }
+    assert!(wake.is_keyboard_focus_active());
+    assert_eq!(
+        unsafe { GetWindowLongPtrW(fg.0, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0,
+        0,
+        "clicking editable region clears WS_EX_NOACTIVATE so Win32 IME & keyboard work"
+    );
+    unsafe {
+        let _ = SendMessageW(fg.0, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(outside_edit_lparam));
+        let _ = SendMessageW(fg.0, WM_LBUTTONUP, Some(WPARAM(0)), Some(outside_edit_lparam));
+    }
+    assert!(!wake.is_keyboard_focus_active());
+    assert_ne!(
+        unsafe { GetWindowLongPtrW(fg.0, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0,
+        0,
+        "clicking outside editable region restores WS_EX_NOACTIVATE"
     );
 
     // Hiding surface clears visible flag and keeps WS_EX_TRANSPARENT enabled.

@@ -5,6 +5,7 @@ use macos_kit::overlay_host::{
 };
 use rune::Spring;
 
+use crate::appearance::GlassEffectStyle;
 use crate::i18n::UiLocale;
 use crate::motion::{
     AnalyticSpring1D, SPRING_TOAST_ENTER, SPRING_TOAST_EXIT, SPRING_TOAST_REFLOW,
@@ -35,6 +36,8 @@ pub struct ToastBannerState {
     pub dark: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub glass_effect_style: GlassEffectStyle,
+    pub glass_refraction_strength: u32,
     pub locale: UiLocale,
     pub motion_config: MotionConfig,
     pub shadow_margin_dip: f32,
@@ -57,6 +60,7 @@ impl fmt::Debug for ToastBannerState {
             .field("dark", &self.dark)
             .field("reduce_motion", &self.reduce_motion)
             .field("reduce_transparency", &self.reduce_transparency)
+            .field("glass_effect_style", &self.glass_effect_style)
             .field("locale", &self.locale)
             .field("shadow_margin_dip", &self.shadow_margin_dip)
             .field("now_unix_secs", &self.now_unix_secs)
@@ -84,6 +88,8 @@ impl ToastBannerState {
             dark: true,
             reduce_motion: false,
             reduce_transparency: false,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_refraction_strength: 100,
             locale: UiLocale::default(),
             motion_config: MotionConfig::default(),
             shadow_margin_dip: POPOVER_SHADOW_MARGIN_DIP,
@@ -122,6 +128,14 @@ impl ToastBannerState {
 
     pub fn set_reduce_transparency(&mut self, reduce_transparency: bool) {
         self.reduce_transparency = reduce_transparency;
+    }
+
+    pub fn set_glass_effect_style(&mut self, style: GlassEffectStyle) {
+        self.glass_effect_style = style;
+    }
+
+    pub fn set_glass_refraction_strength(&mut self, strength: u32) {
+        self.glass_refraction_strength = strength.min(150);
     }
 
     pub fn set_motion_config(&mut self, cfg: MotionConfig) {

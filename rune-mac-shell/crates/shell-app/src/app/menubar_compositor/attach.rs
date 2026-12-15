@@ -593,6 +593,7 @@ impl MenuBarCompositorState {
             self.monitor_id = monitor_id;
         }
         *self.layout_slot.write().unwrap_or_else(|e| e.into_inner()) = layout;
+        self.runtime = Some(Arc::downgrade(runtime));
         self.window_handle = Some(handle.clone());
         self.hwnd = hwnd;
         // NOTE: `configure_menubar_overlay_window` and initial `position_window_px` were already
@@ -658,13 +659,17 @@ impl MenuBarCompositorState {
         }
         let scale = get_hwnd_dpi_scale(hwnd).max(0.5);
         self.dpi_scale = scale;
-        match HostBackdropController::attach_with_style(hwnd, BackdropStyle::dock_and_menubar()) {
+        let init_style = runtime
+            .resolved_backdrop_style(BackdropStyle::dock_and_menubar())
+            .unwrap_or_else(BackdropStyle::dock_and_menubar);
+        match HostBackdropController::attach_with_style(hwnd, init_style) {
             Ok(controller) => {
                 if !controller.uses_effect_brush() {
                     eprintln!(
                         "[shell-app] warning: MenuBar HostBackdrop fell back to raw HostBackdropBrush (no D2D1 effect)"
                     );
                 }
+                self.applied_backdrop_style = Some(init_style);
                 self.backdrop = Some(controller);
                 let (w, h) = if self.size_dip.0 > 0.0 {
                     self.size_dip

@@ -149,8 +149,8 @@ pub use registry::{
 #[allow(unused_imports)]
 pub use system_status::{
     MediaTransportAction, MediaWatcher, NetworkWatcher, PowerWatcher, RadioToggleCallback,
-    RadioWatcher, SMTC_POST_ACTION_RECALIBRATE_MS, SystemRadioKind,
-    read_bluetooth_status_blocking, read_network_status, read_power_status,
+    RadioWatcher, SMTC_POST_ACTION_RECALIBRATE_MS, SystemRadioKind, extract_soda_cover_palette,
+    friendly_media_app_name, read_bluetooth_status_blocking, read_network_status, read_power_status,
     read_wifi_radio_enabled_on_mta, set_radio_enabled, set_radio_enabled_with_callback, skip_next,
     skip_previous, toggle_play_pause,
 };

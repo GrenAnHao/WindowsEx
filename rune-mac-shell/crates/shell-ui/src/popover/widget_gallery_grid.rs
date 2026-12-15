@@ -20,7 +20,7 @@ use crate::i18n::UiLocale;
 use crate::tokens::CC_GAP_DIP;
 use crate::widget_renderer::{
     WidgetGalleryTemplate, icon_for_sf_symbol, render_widget_skeleton_card,
-    render_widget_tree_localized, resolve_widget_palette,
+    render_widget_tree_localized_with_photos, resolve_widget_palette,
 };
 
 use super::model::{
@@ -120,7 +120,15 @@ pub(super) fn render_widget_preview_card(
         let body = if tree.skeleton_loading || tree.size != size {
             render_widget_skeleton_card(inst_id, size, &tree.manifest_id, dark, true, 0.4)
         } else {
-            render_widget_tree_localized(inst_id, tree, &palette, dark, locale, None)
+            render_widget_tree_localized_with_photos(
+                inst_id,
+                tree,
+                &palette,
+                dark,
+                locale,
+                None,
+                Some(photo_cache),
+            )
         };
         let card = if let WidgetBackground::LocalPhoto {
             path, scrim_alpha, ..

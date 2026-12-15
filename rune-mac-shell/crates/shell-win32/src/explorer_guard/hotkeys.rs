@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW, ResetEvent,
-    SetEvent, WaitForMultipleObjects,
+    SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
@@ -538,10 +538,15 @@ impl InstanceReplaceListener {
                 let stop_h = HANDLE(stop_raw as *mut c_void);
                 let handles = [replace_h, stop_h];
                 let wait_res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-                drop(_replace_owned);
                 if wait_res == WAIT_OBJECT_0 {
                     on_replace();
+                    // Keep `Local\RuneMacShellReplaceEvent` alive until `Drop` signals `stop_h`
+                    // (or 1,000 ms bound), so a newly launched instance waits for full teardown.
+                    unsafe {
+                        let _ = WaitForSingleObject(stop_h, 1_000);
+                    }
                 }
+                drop(_replace_owned);
             })
             .map_err(|e| ShellWin32Error::InvalidState(format!("spawn instance replace thread: {e}")))?;
 

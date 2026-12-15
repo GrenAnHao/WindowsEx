@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, Weak};
 use rune::{App, AppHandle, AppSpec, Display};
 use shell_ui::{
     AppsLauncherState, DockBoundsDip, DockCallbacks, DockLayoutConfig, DockState,
-    MENUBAR_HEIGHT_DIP, MenuBarCallbacks, MenuBarState, PopoverState,
-    SpotlightState, ToastBannerState, UiLocale, menubar_poll, menubar_view,
+    MENUBAR_HEIGHT_DIP, MenuBarCallbacks, MenuBarState, PopoverState, SettingsWindowCallbacks,
+    SettingsWindowState, SpotlightState, ToastBannerState, UiLocale, menubar_poll, menubar_view,
 };
 use shell_win32::{
     AsyncDockIconLoader, DockAppEntry, ExplorerGuard, IconOverrideStore, PinStore, RecentAppStore,
@@ -55,6 +55,9 @@ pub(super) struct ShellSurfaceApps {
     pub(super) spotlight_handle: AppHandle<SpotlightState>,
     pub(super) apps_launcher_app: App<AppsLauncherState>,
     pub(super) apps_launcher_handle: AppHandle<AppsLauncherState>,
+    pub(super) settings_app: App<SettingsWindowState>,
+    pub(super) settings_handle: AppHandle<SettingsWindowState>,
+    pub(super) settings_callbacks_slot: Arc<Mutex<Option<SettingsWindowCallbacks>>>,
     pub(super) volume_hud_app: App<PopoverState>,
     pub(super) volume_hud_controller: Arc<Mutex<VolumeHudController>>,
     pub(super) volume_hud_visible: Arc<AtomicBool>,
@@ -176,6 +179,9 @@ pub(super) fn build_shell_surface_apps(
         spotlight_handle: overlays.spotlight_handle,
         apps_launcher_app: overlays.apps_launcher_app,
         apps_launcher_handle: overlays.apps_launcher_handle,
+        settings_app: overlays.settings_app,
+        settings_handle: overlays.settings_handle,
+        settings_callbacks_slot: overlays.settings_callbacks_slot,
         volume_hud_app: overlays.volume_hud_app,
         volume_hud_controller: overlays.volume_hud_controller,
         volume_hud_visible: overlays.volume_hud_visible,
@@ -431,6 +437,30 @@ fn build_dock_app(
     (dock_app, dock_handle)
 }
 
+fn menubar_scene_frosted_liquid_dark(state: &mut MenuBarState) {
+    menubar_scene_battery_full_charging(state);
+    state.backdrop_mode = shell_ui::MenuBarBackdropMode::FrostedBar;
+    state.dark = true;
+    state.reduce_transparency = false;
+    state.glass_effect_style = shell_ui::GlassEffectStyle::LiquidGlass;
+}
+
+fn menubar_scene_frosted_liquid_light(state: &mut MenuBarState) {
+    menubar_scene_battery_full_charging(state);
+    state.backdrop_mode = shell_ui::MenuBarBackdropMode::FrostedBar;
+    state.dark = false;
+    state.reduce_transparency = false;
+    state.glass_effect_style = shell_ui::GlassEffectStyle::LiquidGlass;
+}
+
+fn menubar_scene_frosted_rt(state: &mut MenuBarState) {
+    menubar_scene_battery_full_charging(state);
+    state.backdrop_mode = shell_ui::MenuBarBackdropMode::FrostedBar;
+    state.dark = true;
+    state.reduce_transparency = true;
+    state.glass_effect_style = shell_ui::GlassEffectStyle::LiquidGlass;
+}
+
 fn build_menubar_app(
     is_headless: bool,
     launch_cfg: &StartupLaunchConfig,
@@ -486,6 +516,9 @@ fn build_menubar_app(
         scenes: &[
             ("battery-full-charging", menubar_scene_battery_full_charging),
             ("battery-80-on-battery", menubar_scene_battery_80_on_battery),
+            ("frosted-liquid-dark", menubar_scene_frosted_liquid_dark),
+            ("frosted-liquid-light", menubar_scene_frosted_liquid_light),
+            ("frosted-rt", menubar_scene_frosted_rt),
         ],
         poll: Some(menubar_poll),
         ..AppSpec::new(
@@ -597,6 +630,7 @@ fn create_and_bind_runtime(
         initial_dock_auto_hide,
         spotlight_indexer,
     ));
+    runtime.register_workarea_runtime_weak();
     runtime.set_enforce_menubar_workarea(launch_cfg.enforce_menubar_workarea);
     runtime.set_hide_native_taskbars(launch_cfg.want_hide_taskbar);
 
@@ -611,6 +645,7 @@ fn create_and_bind_runtime(
         overlays,
     );
     bind_runtime_compositor_hooks(&runtime, seeded_tray, hosts);
+    runtime.sync_settings_window_state();
     runtime
 }
 
@@ -628,8 +663,10 @@ fn sync_initial_motion_and_toast_callbacks(
     let init_cfg = runtime.current_motion_config();
     let init_rm = runtime.effective_reduce_motion();
     let init_rt = runtime.effective_reduce_transparency();
+    let init_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
     let init_dark = runtime.effective_dark_theme();
     runtime.set_volume_hud_handle(Some(overlays.volume_hud_handle.clone()));
+    let init_refraction = runtime.glass_refraction_strength();
     let cfg_d = init_cfg.clone();
     dock_handle.update(move |st, _| {
         st.set_motion_config(cfg_d);
@@ -637,13 +674,25 @@ fn sync_initial_motion_and_toast_callbacks(
             st.dark = init_dark;
             st.set_reduce_motion(init_rm);
             st.set_reduce_transparency(init_rt);
+            st.set_glass_effect_style(init_glass);
+            st.set_glass_refraction_strength(init_refraction);
         }
     });
     let cfg_m = init_cfg.clone();
+    let init_tray_gap = runtime.menubar_tray_spacing_dip() as f32;
+    let init_tray_hover_bg = runtime.menubar_tray_hover_bg();
+    let init_frosted_bar = runtime.menubar_frosted_bar();
     menubar_handle.update(move |st, _| {
         st.motion_config = cfg_m;
         if !is_headless {
             st.dark = init_dark;
+            st.set_glass_effect_style(init_glass);
+            st.set_glass_refraction_strength(init_refraction);
+            st.set_tray_item_gap_dip(init_tray_gap);
+            st.set_tray_hover_bg(init_tray_hover_bg);
+            if init_frosted_bar || init_rt {
+                st.backdrop_mode = shell_ui::MenuBarBackdropMode::FrostedBar;
+            }
         }
         st.reduce_motion = init_rm;
         st.set_reduce_transparency(init_rt);
@@ -655,6 +704,8 @@ fn sync_initial_motion_and_toast_callbacks(
             st.dark = init_dark;
             st.set_reduce_motion(init_rm);
             st.set_reduce_transparency(init_rt);
+            st.set_glass_effect_style(init_glass);
+            st.set_glass_refraction_strength(init_refraction);
         }
     });
     let cfg_sp = init_cfg.clone();
@@ -662,6 +713,8 @@ fn sync_initial_motion_and_toast_callbacks(
         st.set_motion_config(cfg_sp);
         if !is_headless {
             st.dark = init_dark;
+            st.set_glass_effect_style(init_glass);
+            st.set_glass_refraction_strength(init_refraction);
         }
         st.set_reduce_motion(init_rm);
         st.set_reduce_transparency(init_rt);
@@ -673,6 +726,20 @@ fn sync_initial_motion_and_toast_callbacks(
             st.dark = init_dark;
             st.set_reduce_motion(init_rm);
             st.set_reduce_transparency(init_rt);
+            st.set_glass_effect_style(init_glass);
+            st.set_glass_refraction_strength(init_refraction);
+        }
+    });
+    let init_blur = runtime.glass_blur_strength();
+    overlays.settings_handle.update(move |st, _| {
+        st.locale = initial_locale;
+        if !is_headless {
+            st.dark = init_dark;
+            st.reduce_motion = init_rm;
+            st.reduce_transparency = init_rt;
+            st.glass_effect_style = init_glass;
+            st.glass_blur_strength = init_blur;
+            st.glass_refraction_strength = init_refraction;
         }
     });
     overlays.volume_hud_handle.update(move |st, _| {
@@ -681,6 +748,8 @@ fn sync_initial_motion_and_toast_callbacks(
             st.dark = init_dark;
             st.set_reduce_motion(init_rm);
             st.set_reduce_transparency(init_rt);
+            st.set_glass_effect_style(init_glass);
+            st.set_glass_refraction_strength(init_refraction);
         }
     });
     if let (Some(tb_handle), Some(tb_ctrl)) = (
@@ -703,6 +772,8 @@ fn sync_initial_motion_and_toast_callbacks(
             st.set_motion_config(cfg_tb);
             st.set_reduce_motion(init_rm);
             st.set_reduce_transparency(init_rt);
+            st.set_glass_effect_style(init_glass);
+            st.set_glass_refraction_strength(init_refraction);
         });
     }
 }

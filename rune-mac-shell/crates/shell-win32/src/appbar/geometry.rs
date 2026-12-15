@@ -13,6 +13,82 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Default macOS MenuBar logical height in DIPs.
 pub const DEFAULT_MENUBAR_HEIGHT_DIP: u32 = 28;
 
+/// Declarative multi-monitor WorkArea reservation policy governing both the top MenuBar inset and
+/// optional bottom Dock inset (strictly zero bottom inset whenever the Dock is hidden / auto-hide).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkAreaReservationPolicy {
+    /// Whether the top MenuBar reserves physical top `rcWork` inset across monitors.
+    pub reserve_top_menubar: bool,
+    /// Top MenuBar height in DIPs when `reserve_top_menubar` is enabled.
+    pub menubar_height_dip: u32,
+    /// Whether a visible resting Dock reserves bottom `rcWork` inset on `dock_monitor_hmon`.
+    /// Must always be `false` when the Dock is hidden (`dock_auto_hide == true`).
+    pub reserve_bottom_dock: bool,
+    /// Monitor hosting the singleton Dock (`0` falls back to primary monitor).
+    pub dock_monitor_hmon: isize,
+    /// Physical Dock resting reserve in pixels when `reserve_bottom_dock` is active.
+    pub dock_reserve_px: i32,
+    /// Whether Windows native taskbars (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`) are hidden.
+    pub hide_native_taskbars: bool,
+}
+
+impl Default for WorkAreaReservationPolicy {
+    fn default() -> Self {
+        Self {
+            reserve_top_menubar: true,
+            menubar_height_dip: DEFAULT_MENUBAR_HEIGHT_DIP,
+            reserve_bottom_dock: false,
+            dock_monitor_hmon: 0,
+            dock_reserve_px: 0,
+            hide_native_taskbars: true,
+        }
+    }
+}
+
+/// Pure computation of a monitor's desired OS `rcWork` rectangle from [`WorkAreaReservationPolicy`],
+/// guaranteeing `bottom == mon_rect.bottom` whenever `reserve_bottom_dock == false` (or on
+/// non-Dock displays) and `top == mon_rect.top` whenever `reserve_top_menubar == false`.
+pub fn compute_desired_workarea_for_monitor(
+    mon_rect: RECT,
+    dpi: u32,
+    hmon: isize,
+    is_primary: bool,
+    policy: &WorkAreaReservationPolicy,
+) -> RECT {
+    if mon_rect.right <= mon_rect.left || mon_rect.bottom <= mon_rect.top {
+        return mon_rect;
+    }
+    let effective_dpi = if dpi == 0 { 96 } else { dpi };
+    let top_px = if policy.reserve_top_menubar {
+        ((policy.menubar_height_dip as f32) * (effective_dpi as f32) / 96.0)
+            .round()
+            .max(1.0) as i32
+    } else {
+        0
+    };
+    let has_dock = policy.dock_monitor_hmon == hmon
+        || (policy.dock_monitor_hmon == 0 && is_primary);
+    let bottom_px = if policy.reserve_bottom_dock && has_dock {
+        policy.dock_reserve_px.max(0)
+    } else {
+        0
+    };
+    let top = mon_rect
+        .top
+        .saturating_add(top_px)
+        .min(mon_rect.bottom.saturating_sub(1));
+    let bottom = mon_rect
+        .bottom
+        .saturating_sub(bottom_px)
+        .max(top.saturating_add(1));
+    RECT {
+        left: mon_rect.left,
+        top,
+        right: mon_rect.right,
+        bottom,
+    }
+}
+
 /// Cooldown window suppressing self-echoed `ABN_POSCHANGED` bursts after `ABM_SETPOS` or
 /// `SPI_SETWORKAREA` so Explorer and our top MenuBar AppBar can never enter an oscillation loop.
 pub(super) const ABN_POSCHANGED_COOLDOWN: Duration = Duration::from_millis(500);
@@ -273,6 +349,32 @@ impl AbnPosChangedGuard {
     ) -> AbnPosChangedDecision {
         let expected_top = mon_top.saturating_add(menubar_px.max(1));
         if current_work_top == expected_top {
+            return AbnPosChangedDecision::ShortCircuitAlreadyAligned;
+        }
+        if is_fullscreen {
+            return AbnPosChangedDecision::SuppressedTrueFullscreen;
+        }
+        if reentrant_or_updating {
+            return AbnPosChangedDecision::BlockedReentrancy;
+        }
+        if !self.retried_in_epoch.insert((hmonitor, topology_epoch)) {
+            return AbnPosChangedDecision::CappedMaxOncePerEpoch;
+        }
+        AbnPosChangedDecision::RetryOnce
+    }
+
+    /// Evaluates full 4-edge workarea equality (`current_work == desired_work`) so residual
+    /// bottom Explorer taskbar claims trigger repair even when `top` already matches.
+    pub fn decide_with_workarea_rect(
+        &mut self,
+        hmonitor: isize,
+        topology_epoch: u64,
+        current_work: RECT,
+        desired_work: RECT,
+        reentrant_or_updating: bool,
+        is_fullscreen: bool,
+    ) -> AbnPosChangedDecision {
+        if current_work == desired_work {
             return AbnPosChangedDecision::ShortCircuitAlreadyAligned;
         }
         if is_fullscreen {

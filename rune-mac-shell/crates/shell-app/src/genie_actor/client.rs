@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use shell_compositor::GenieRect;
 use shell_win32::{
-    GenieRegistry, GenieSnapshotCache, MinAnimateSuppressor, WindowBgraSnapshot,
-    global_genie_registry, is_valid_window_snapshot_with, minimize_window, next_focus_intent_gen,
+    GenieRegistry, GenieSnapshotCache, MinAnimateSuppressor, WindowAnimationStyle,
+    WindowBgraSnapshot, global_genie_registry, is_valid_window_snapshot_with, minimize_window,
+    next_focus_intent_gen,
 };
 
 use super::routing::{
@@ -77,10 +78,18 @@ pub struct GenieActorClient {
     pub(super) tx: SyncSender<GenieActorCmd>,
     pub(super) preview_cache: Arc<Mutex<GenieSnapshotCache>>,
     pub(super) animations_disabled: Arc<AtomicBool>,
+    pub(super) animation_style: Arc<AtomicU8>,
     pub(super) queued_pre_captures: Arc<AtomicUsize>,
 }
 
 impl GenieActorClient {
+    /// Updates the lock-free [`WindowAnimationStyle`] used by subsequent GPU animation slots.
+    #[inline]
+    pub fn set_animation_style(&self, style: WindowAnimationStyle) {
+        self.animation_style
+            .store(style.to_u8(), Ordering::Release);
+    }
+
     /// Returns `true` when window minimize/restore animations are disabled (via Shell config,
     /// `Reduce Motion`, or OS `iMinAnimate == 0`), instructing callers to take the 100% physical
     /// bypass path (zero Genie overlay, zero thumbnail capture, zero `WS_EX_LAYERED` cloak).
@@ -460,11 +469,13 @@ impl GenieActorGuard {
     ) -> Result<(Self, GenieActorClient), std::io::Error> {
         let (tx, rx) = mpsc::sync_channel::<GenieActorCmd>(GENIE_ACTOR_CHANNEL_CAPACITY);
         let shared_cache = Arc::new(Mutex::new(GenieSnapshotCache::default()));
+        let animation_style = Arc::new(AtomicU8::new(WindowAnimationStyle::Genie.to_u8()));
         let queued_pre_captures = Arc::new(AtomicUsize::new(0));
         let client = GenieActorClient {
             tx: tx.clone(),
             preview_cache: Arc::clone(&shared_cache),
             animations_disabled: Arc::clone(&animations_disabled),
+            animation_style: Arc::clone(&animation_style),
             queued_pre_captures: Arc::clone(&queued_pre_captures),
         };
         let thread = std::thread::Builder::new()
@@ -473,6 +484,7 @@ impl GenieActorGuard {
                 runtime_loop::ActorRuntimeState::new(
                     shared_cache,
                     animations_disabled,
+                    animation_style,
                     queued_pre_captures,
                 )
                 .run(rx);

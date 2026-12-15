@@ -385,6 +385,18 @@ fn sync_desktop_widgets_click_through(
             mouse_button_down,
             force_click_through,
         );
+        if mouse_button_down
+            && !hitting
+            && !wake.is_pointer_pressed()
+            && wake.is_keyboard_focus_active()
+        {
+            wake.release_keyboard_focus();
+            if let Some(handle) = handle_opt.as_ref() {
+                handle.update(|st, tx| {
+                    st.blur_and_flush_focused_notepad(tx);
+                });
+            }
+        }
         let was_hitting = hitting_monitors.contains(&surf_key);
         if was_hitting && !hitting
             && let Some(handle) = handle_opt

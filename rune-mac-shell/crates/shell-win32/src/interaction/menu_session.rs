@@ -47,6 +47,7 @@ pub enum MenuSessionTrigger {
     Window,
     Workspace,
     Widgets,
+    Settings,
     Network,
     Battery,
     ControlCenter,

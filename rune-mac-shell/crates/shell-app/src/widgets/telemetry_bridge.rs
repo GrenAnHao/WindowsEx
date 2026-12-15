@@ -24,7 +24,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use crate::os_services::ethernet::{
     RawEthernetAdapterCandidate, is_excluded_virtual_or_tunnel_adapter,
 };
-use crate::os_services::{BluetoothDeviceEntry, MediaPlaybackSnapshot};
+use crate::os_services::{BluetoothDeviceEntry, MediaPlaybackSnapshot, friendly_media_app_name};
 use crate::state::ShellRuntime;
 
 const MAX_CPU_HISTORY_LEN: usize = 16;
@@ -256,27 +256,12 @@ pub fn sample_os_telemetry_background(
     }
 }
 
-/// Assembles an immutable [`HostTelemetrySnapshot`] purely in-memory from `sample`.
-pub fn assemble_telemetry_snapshot(
-    sample: OsTelemetrySample,
-    clipboard_seq: &mut u64,
-    last_clip: &mut String,
-    cpu_history: &mut Vec<u8>,
-) -> HostTelemetrySnapshot {
-    let wloc = WidgetLocale::from_tag(sample.locale.code());
-    let weekday_label = format_weekday_label(wloc, sample.weekday_sun0);
-    let date_label = format_date_label(wloc, sample.month, sample.day);
-
-    if sample.sanitized_clip != *last_clip {
-        *last_clip = sample.sanitized_clip.clone();
-        *clipboard_seq = clipboard_seq.wrapping_add(1);
-    }
-
-    let fast = sample.fast;
-    let sys = sample.sys;
-    let media_rt = sample.media_rt;
-    let media_fallback = sample.media_fallback;
-
+fn build_battery_telemetry(
+    fast: &FastTelemetrySample,
+    sys: &SystemStatus,
+    bt_connected: &[BluetoothDeviceEntry],
+    wloc: WidgetLocale,
+) -> Vec<BatteryDeviceTelemetry> {
     let has_battery = fast.has_battery || sys.has_battery;
     let bat_pct = fast.battery_percent.or(sys.battery_percent).unwrap_or(85);
     let bat_charging = if fast.has_battery {
@@ -284,7 +269,7 @@ pub fn assemble_telemetry_snapshot(
     } else {
         sys.is_charging
     };
-    let mut batteries = Vec::new();
+    let mut batteries = Vec::with_capacity(1 + bt_connected.len());
     if has_battery {
         batteries.push(BatteryDeviceTelemetry {
             name: match wloc {
@@ -310,7 +295,7 @@ pub fn assemble_telemetry_snapshot(
             charging: true,
         });
     }
-    for bt in sample.bt_connected {
+    for bt in bt_connected {
         batteries.push(BatteryDeviceTelemetry {
             name: bt.name.clone(),
             kind: classify_bt_peripheral_kind(&bt.name).to_string(),
@@ -318,29 +303,25 @@ pub fn assemble_telemetry_snapshot(
             charging: false,
         });
     }
+    batteries
+}
 
+fn compute_cpu_ram_and_update_history(
+    fast: &FastTelemetrySample,
+    sys: &SystemStatus,
+    cpu_history: &mut Vec<u8>,
+) -> (u8, u8, f32, f32) {
     let cpu_percent = fast
         .cpu_usage_percent
         .or(sys.cpu_usage_percent)
         .unwrap_or(8.0)
         .round()
         .clamp(0.0, 100.0) as u8;
-    let ram_load = if fast.memory_total_mb > 0 {
-        fast.memory_load_percent
+    let (ram_load, ram_used_mb, ram_total_mb) = if fast.memory_total_mb > 0 {
+        (fast.memory_load_percent, fast.memory_used_mb, fast.memory_total_mb)
     } else {
-        sys.memory_load_percent
+        (sys.memory_load_percent, sys.memory_used_mb, sys.memory_total_mb)
     };
-    let ram_used_mb = if fast.memory_total_mb > 0 {
-        fast.memory_used_mb
-    } else {
-        sys.memory_used_mb
-    };
-    let ram_total_mb = if fast.memory_total_mb > 0 {
-        fast.memory_total_mb
-    } else {
-        sys.memory_total_mb
-    };
-
     if cpu_history.is_empty() {
         let base = cpu_percent.clamp(2, 95);
         for delta in [-3i16, 2, -1, 4, 1, -2, 0] {
@@ -352,6 +333,63 @@ pub fn assemble_telemetry_snapshot(
         let overflow = cpu_history.len() - MAX_CPU_HISTORY_LEN;
         cpu_history.drain(0..overflow);
     }
+    (
+        cpu_percent,
+        ram_load.min(100) as u8,
+        (ram_used_mb as f32) / 1024.0,
+        (ram_total_mb as f32) / 1024.0,
+    )
+}
+
+/// Assembles an immutable [`HostTelemetrySnapshot`] purely in-memory from `sample`.
+pub fn assemble_telemetry_snapshot(
+    sample: OsTelemetrySample,
+    clipboard_seq: &mut u64,
+    last_clip: &mut String,
+    cpu_history: &mut Vec<u8>,
+) -> HostTelemetrySnapshot {
+    let wloc = WidgetLocale::from_tag(sample.locale.code());
+    let weekday_label = format_weekday_label(wloc, sample.weekday_sun0);
+    let date_label = format_date_label(wloc, sample.month, sample.day);
+
+    if sample.sanitized_clip != *last_clip {
+        *last_clip = sample.sanitized_clip.clone();
+        *clipboard_seq = clipboard_seq.wrapping_add(1);
+    }
+
+    let fast = sample.fast;
+    let sys = sample.sys;
+    let media_rt = sample.media_rt;
+    let media_fallback = sample.media_fallback;
+
+    let batteries = build_battery_telemetry(&fast, &sys, &sample.bt_connected, wloc);
+    let (cpu_percent, ram_percent, ram_used_gb, ram_total_gb) =
+        compute_cpu_ram_and_update_history(&fast, &sys, cpu_history);
+
+    let media_playing = if media_rt.active {
+        media_rt.is_playing
+    } else {
+        media_fallback.is_playing
+    };
+    let media_has_artwork = media_rt.active && media_rt.thumbnail_rgba.is_some();
+    let media_active = media_rt.active || media_fallback.has_session;
+    let media_app_name = if media_rt.active {
+        friendly_media_app_name(&media_rt.app_id, sample.locale)
+    } else {
+        String::new()
+    };
+    let (media_can_prev, media_can_next, media_can_toggle) = if media_rt.active {
+        (media_rt.can_prev, media_rt.can_next, media_rt.can_toggle)
+    } else {
+        (media_fallback.can_prev, media_fallback.can_next, media_fallback.has_session)
+    };
+    let (media_progress_01, media_position_secs, media_duration_secs) =
+        compute_live_media_timeline(&media_rt, media_playing);
+    let (media_bg_top, media_bg_bottom) = if media_has_artwork {
+        (media_rt.cover_bg_top, media_rt.cover_bg_bottom)
+    } else {
+        (None, None)
+    };
 
     HostTelemetrySnapshot {
         year: sample.year,
@@ -367,9 +405,9 @@ pub fn assemble_telemetry_snapshot(
         locale: sample.locale.code().to_string(),
         unix_secs: sample.unix_secs,
         cpu_percent,
-        ram_percent: ram_load.min(100) as u8,
-        ram_used_gb: (ram_used_mb as f32) / 1024.0,
-        ram_total_gb: (ram_total_mb as f32) / 1024.0,
+        ram_percent,
+        ram_used_gb,
+        ram_total_gb,
         disk_c_percent: fast.disk_c_percent,
         disk_c_used_gb: fast.disk_c_used_gb,
         disk_c_total_gb: fast.disk_c_total_gb,
@@ -390,12 +428,18 @@ pub fn assemble_telemetry_snapshot(
             media_fallback.artist
         },
         media_album: media_rt.album,
-        media_playing: if media_rt.active {
-            media_rt.is_playing
-        } else {
-            media_fallback.is_playing
-        },
-        media_progress_01: 0.35,
+        media_playing,
+        media_has_artwork,
+        media_progress_01,
+        media_active,
+        media_app_name,
+        media_position_secs,
+        media_duration_secs,
+        media_can_prev,
+        media_can_next,
+        media_can_toggle,
+        media_bg_top,
+        media_bg_bottom,
         clipboard_char_count: sample.sanitized_clip.chars().count(),
         clipboard_preview: sample.sanitized_clip,
         clipboard_mime: if last_clip.is_empty() {
@@ -409,6 +453,41 @@ pub fn assemble_telemetry_snapshot(
         dark_mode: sample.dark,
         reduce_transparency: sample.reduce_transparency,
     }
+}
+
+fn compute_live_media_timeline(
+    media: &MediaPlaybackSnapshot,
+    playing: bool,
+) -> (f64, u32, u32) {
+    let dur_ms = media.timeline_duration_ms;
+    if dur_ms == 0 {
+        return (0.0, 0, 0);
+    }
+    let pos_ms = if playing && media.timeline_updated_unix_ms > 0 {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis().min(i64::MAX as u128) as i64);
+        let elapsed_ms = (now_ms - media.timeline_updated_unix_ms).max(0) as u64;
+        media.timeline_position_ms.saturating_add(elapsed_ms).min(dur_ms)
+    } else {
+        media.timeline_position_ms.min(dur_ms)
+    };
+    let ratio = (pos_ms as f64 / dur_ms as f64).clamp(0.0, 1.0);
+    (ratio, (pos_ms / 1000) as u32, (dur_ms / 1000) as u32)
+}
+
+/// Returns `true` when any queued widget action optimistically mutates local audio or media state.
+pub(crate) fn actions_mutate_host_telemetry(actions: &[HostAction]) -> bool {
+    actions.iter().any(|a| {
+        matches!(
+            a,
+            HostAction::MediaPlayPause
+                | HostAction::MediaNext
+                | HostAction::MediaPrev
+                | HostAction::ToggleMute
+                | HostAction::SetVolumePercent(_)
+        )
+    })
 }
 
 /// Builds a fresh immutable [`HostTelemetrySnapshot`] from `runtime`, local system clock,

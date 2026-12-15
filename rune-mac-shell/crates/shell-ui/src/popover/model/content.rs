@@ -248,6 +248,13 @@ pub type PopoverBoolCallback = Arc<dyn Fn(bool) + Send + Sync>;
 pub type PopoverStageAnimModeCallback = Arc<dyn Fn(crate::StageAnimMode) + Send + Sync>;
 /// Callback selecting Stage Manager 2nd-order spring physics preset.
 pub type PopoverStageSpringPresetCallback = Arc<dyn Fn(crate::StageSpringPreset) + Send + Sync>;
+/// Callback selecting window minimize/restore animation style.
+pub type PopoverWindowAnimationStyleCallback =
+    Arc<dyn Fn(crate::WindowAnimationStyle) + Send + Sync>;
+/// Callback selecting shell frosted glass & blur preset.
+pub type PopoverGlassEffectStyleCallback = Arc<dyn Fn(crate::GlassEffectStyle) + Send + Sync>;
+/// Callback selecting backdrop blur strength percentage (`25..=150`).
+pub type PopoverBlurStrengthCallback = Arc<dyn Fn(u32) + Send + Sync>;
 /// Callback mounting or previewing a widget template from the Widget Gallery.
 pub type PopoverWidgetAddCallback = Arc<dyn Fn(&str, shell_widget_ir::WidgetSize) + Send + Sync>;
 /// Callback filtering categories in the Widget Gallery sidebar.
@@ -326,6 +333,10 @@ pub struct PopoverCallbacks {
     pub on_toggle_stage_force_left_all: Option<PopoverSimpleCallback>,
     pub on_set_stage_anim_mode: Option<PopoverStageAnimModeCallback>,
     pub on_set_stage_spring_preset: Option<PopoverStageSpringPresetCallback>,
+    pub on_set_window_animation_style: Option<PopoverWindowAnimationStyleCallback>,
+    pub on_set_glass_effect_style: Option<PopoverGlassEffectStyleCallback>,
+    pub on_set_glass_blur_strength: Option<PopoverBlurStrengthCallback>,
+    pub on_toggle_dock_magnify: Option<PopoverSimpleCallback>,
     pub on_toggle_wired: Option<PopoverWiredToggleCallback>,
     pub on_copy_ip: Option<PopoverMenuActionCallback>,
     pub on_toggle_wifi: Option<PopoverSimpleCallback>,
@@ -349,6 +360,8 @@ pub struct PopoverCallbacks {
     pub on_open_bluetooth_settings: Option<PopoverSimpleCallback>,
     /// Floating-sheet bottom footer ONLY (`ms-settings:sound`).
     pub on_open_sound_settings: Option<PopoverSimpleCallback>,
+    /// Floating-sheet bottom footer for the global Shell Settings window.
+    pub on_open_settings: Option<PopoverSimpleCallback>,
     pub on_activate_notification: Option<PopoverNotificationIdCallback>,
     pub on_dismiss_notification: Option<PopoverNotificationIdCallback>,
     pub on_dismiss_notification_group: Option<PopoverMenuActionCallback>,

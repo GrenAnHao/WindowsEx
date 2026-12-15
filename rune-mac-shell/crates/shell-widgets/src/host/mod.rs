@@ -27,7 +27,7 @@ pub use i18n::{
 pub use log::{HostLogBuffer, install_log_and_noop_io_modules};
 pub use net::{SwrNetService, install_net_module, is_ssrf_blocked_ip};
 pub use photos::install_photos_module;
-pub use storage::{WidgetKvStore, install_storage_module};
+pub use storage::{WidgetKvStore, install_storage_module, instance_kv_namespace};
 pub use telemetry::{
     BatteryDeviceTelemetry, HostTelemetrySnapshot, install_telemetry_modules,
 };

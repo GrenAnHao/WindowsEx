@@ -25,8 +25,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur, D2D1_COLORMATRIX_PROP_ALPHA_MODE,
     D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, D2D1_COLORMATRIX_PROP_COLOR_MATRIX,
-    D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
-    D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+    D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED,
+    D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
 };
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     GRAPHICS_EFFECT_PROPERTY_MAPPING, IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
@@ -165,6 +166,20 @@ impl PhysicalBackdropRegion {
     }
 }
 
+/// High-level glass/blur mode used to adapt [`BackdropStyle`] presets at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackdropGlassPreset {
+    /// Full optical vibrancy (`D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED`) with user blur scale.
+    #[default]
+    LiquidGlass,
+    /// Lightweight speed-optimized blur (`D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED`, reduced sigma/saturation).
+    LightBlur,
+    /// Translucent tint only without a live DirectComposition `HostBackdrop` pass.
+    Translucent,
+    /// Opaque matte surface without a live DirectComposition `HostBackdrop` pass.
+    Solid,
+}
+
 /// Optical configuration for the DirectComposition `HostBackdrop` brush.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BackdropStyle {
@@ -176,6 +191,8 @@ pub struct BackdropStyle {
     /// `CompositionEffectBrush` over `HostBackdropBrush`, seamlessly falling back to raw
     /// `CreateHostBackdropBrush()` if unavailable.
     pub use_effect_brush: bool,
+    /// When `true`, requests `D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED` instead of `BALANCED`.
+    pub fast_blur: bool,
 }
 
 impl BackdropStyle {
@@ -187,6 +204,7 @@ impl BackdropStyle {
             blur_sigma: 26.0,
             saturation: 1.50,
             use_effect_brush: true,
+            fast_blur: false,
         }
     }
 
@@ -198,6 +216,7 @@ impl BackdropStyle {
             blur_sigma: 20.0,
             saturation: 1.42,
             use_effect_brush: true,
+            fast_blur: false,
         }
     }
 
@@ -224,6 +243,33 @@ impl BackdropStyle {
             blur_sigma: 36.0,
             saturation: 1.50,
             use_effect_brush: true,
+            fast_blur: false,
+        }
+    }
+
+    /// Resolves a base vibrancy preset for `preset` and `blur_strength_pct` (`25..=150`).
+    /// Returns `None` when `HostBackdrop` should be disabled (`Translucent` or `Solid`).
+    #[inline]
+    pub fn with_glass_preset(
+        self,
+        preset: BackdropGlassPreset,
+        blur_strength_pct: u32,
+    ) -> Option<Self> {
+        let scale = (blur_strength_pct.clamp(25, 150) as f32) / 100.0;
+        match preset {
+            BackdropGlassPreset::LiquidGlass => Some(Self {
+                blur_sigma: (self.blur_sigma * scale).clamp(4.0, 64.0),
+                saturation: self.saturation,
+                use_effect_brush: self.use_effect_brush,
+                fast_blur: false,
+            }),
+            BackdropGlassPreset::LightBlur => Some(Self {
+                blur_sigma: (self.blur_sigma * 0.65 * scale).clamp(3.0, 48.0),
+                saturation: 1.0 + (self.saturation - 1.0) * 0.5,
+                use_effect_brush: self.use_effect_brush,
+                fast_blur: true,
+            }),
+            BackdropGlassPreset::Translucent | BackdropGlassPreset::Solid => None,
         }
     }
 }
@@ -234,6 +280,7 @@ impl Default for BackdropStyle {
             blur_sigma: 18.0,
             saturation: 1.32,
             use_effect_brush: true,
+            fast_blur: false,
         }
     }
 }
@@ -277,6 +324,7 @@ struct GaussianBlurEffect {
     name: RefCell<HSTRING>,
     source: IGraphicsEffectSource,
     standard_deviation: f32,
+    fast_blur: bool,
 }
 
 impl IGraphicsEffectSource_Impl for GaussianBlurEffect_Impl {}
@@ -316,7 +364,12 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
                 PropertyValue::CreateSingle(self.standard_deviation)?
             }
             i if i == D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32 => {
-                PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?
+                let opt = if self.fast_blur {
+                    D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED
+                } else {
+                    D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED
+                };
+                PropertyValue::CreateUInt32(opt.0 as u32)?
             }
             i if i == D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32 => {
                 PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD.0 as u32)?
@@ -432,6 +485,7 @@ fn try_create_frosted_effect_brush(
         name: RefCell::new(HSTRING::from("BackdropBlur")),
         source: source_param,
         standard_deviation: style.blur_sigma.max(0.0),
+        fast_blur: style.fast_blur,
     }
     .into();
 

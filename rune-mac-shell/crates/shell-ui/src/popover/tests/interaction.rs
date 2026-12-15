@@ -422,3 +422,109 @@ fn shadow_margin_offsets_menu_hit_test_card_bounds_and_slider_lock() {
     ));
 }
 
+#[test]
+fn visual_effects_tile_and_sheet_preserve_reduce_motion_toggle_and_emit_callbacks() {
+    let rm_hits = Arc::new(AtomicUsize::new(0));
+    let mag_hits = Arc::new(AtomicUsize::new(0));
+    let anim_vals = Arc::new(Mutex::new(Vec::<crate::WindowAnimationStyle>::new()));
+    let glass_vals = Arc::new(Mutex::new(Vec::<crate::GlassEffectStyle>::new()));
+    let blur_vals = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let settings_hits = Arc::new(AtomicUsize::new(0));
+
+    let rm_cb = Arc::clone(&rm_hits);
+    let mag_cb = Arc::clone(&mag_hits);
+    let anim_cb = Arc::clone(&anim_vals);
+    let glass_cb = Arc::clone(&glass_vals);
+    let blur_cb = Arc::clone(&blur_vals);
+    let settings_cb = Arc::clone(&settings_hits);
+
+    let mut st = PopoverState::new(
+        PopoverContent::ControlCenter(ControlCenterState::default()),
+        PopoverCallbacks {
+            on_toggle_reduce_motion: Some(Arc::new(move || {
+                rm_cb.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_toggle_dock_magnify: Some(Arc::new(move || {
+                mag_cb.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_set_window_animation_style: Some(Arc::new(move |style| {
+                anim_cb.lock().unwrap().push(style);
+            })),
+            on_set_glass_effect_style: Some(Arc::new(move |style| {
+                glass_cb.lock().unwrap().push(style);
+            })),
+            on_set_glass_blur_strength: Some(Arc::new(move |val| {
+                blur_cb.lock().unwrap().push(val);
+            })),
+            on_open_settings: Some(Arc::new(move || {
+                settings_cb.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..Default::default()
+        },
+    );
+    st.snap_open_settled();
+    let size = st.size_dip();
+    let mut rt = Runtime::new(st, popover_view, size, Env::new(true, 1.5));
+    rt.frame(0.0);
+
+    let click_key = |rt: &mut Runtime<PopoverState>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("find {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    };
+
+    // 1. Center of `cc-toggle-reduce-motion` toggles reduce_motion and does NOT open sheet.
+    click_key(&mut rt, "cc-toggle-reduce-motion");
+    assert_eq!(rm_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(rt.state.active_floating_sheet, None);
+    assert!(matches!(
+        &rt.state.content,
+        PopoverContent::ControlCenter(cc) if cc.reduce_motion
+    ));
+
+    // 2. Trailing chevron opens VisualEffects floating sheet without toggling reduce_motion.
+    click_key(&mut rt, "cc-visual-effects-expand");
+    assert_eq!(
+        rt.state.active_floating_sheet,
+        Some(ControlCenterSheetKind::VisualEffects)
+    );
+    assert_eq!(rm_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Settle VisualEffects sheet and exercise animation, glass, blur & switches.
+    rt.update(|s, _| {
+        s.snap_cc_floating_sheet_settled(ControlCenterSheetKind::VisualEffects);
+    });
+    rt.frame(0.0);
+
+    click_key(&mut rt, "cc-ve-anim-scale");
+    click_key(&mut rt, "cc-ve-glass-light");
+    click_key(&mut rt, "cc-ve-blur-low");
+    click_key(&mut rt, "cc-ve-opt-reduce-motion");
+    click_key(&mut rt, "cc-ve-opt-dock-magnify");
+
+    assert_eq!(
+        anim_vals.lock().unwrap().as_slice(),
+        &[crate::WindowAnimationStyle::Scale]
+    );
+    assert_eq!(
+        glass_vals.lock().unwrap().as_slice(),
+        &[crate::GlassEffectStyle::LightBlur]
+    );
+    assert_eq!(blur_vals.lock().unwrap().as_slice(), &[60]);
+    assert_eq!(rm_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(mag_hits.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        &rt.state.content,
+        PopoverContent::ControlCenter(cc)
+            if cc.window_animation_style == crate::WindowAnimationStyle::Scale
+                && cc.glass_effect_style == crate::GlassEffectStyle::LightBlur
+                && cc.glass_blur_strength == 60
+                && !cc.reduce_motion
+                && !cc.dock_magnify_enabled
+    ));
+
+    click_key(&mut rt, "cc-sheet-settings-footer");
+    assert_eq!(settings_hits.load(Ordering::SeqCst), 1);
+}
+

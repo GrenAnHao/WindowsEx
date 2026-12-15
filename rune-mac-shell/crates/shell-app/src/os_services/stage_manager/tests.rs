@@ -1011,3 +1011,69 @@ fn bus_reduce_motion_override_and_theme_event_roundtrip() {
     bus.set_reduce_motion_override(false);
     assert!(!bus.is_reduce_motion_override());
 }
+
+#[test]
+fn live_stage_rect_sync_detects_maximize_occlusion_and_restore_without_location_hook() {
+    use super::service_events::{active_stage_rects_from_engine, apply_live_stage_rect_update};
+
+    let work = Rect2D::from_xywh(0.0, 28.0, 1920.0, 1052.0);
+    let windowed = Rect2D::from_xywh(340.0, 120.0, 1000.0, 720.0);
+    let maximized = work;
+    let left_snap = Rect2D::from_xywh(0.0, 28.0, 960.0, 1052.0);
+
+    let mut eng = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        ..Default::default()
+    });
+    eng.upsert_window(StageWindowRecord {
+        hwnd: 0x4242,
+        owner_pid: 700,
+        monitor_device: "MON1".into(),
+        app_key: "browser".into(),
+        desktop_rect_dip: windowed,
+        dpi_scale: 1.0,
+        is_minimized: false,
+        owned_popups: Vec::new(),
+        pre_drag_rect_dip: None,
+        origin_stage_id: None,
+    });
+    assert!(!is_sidebar_occluded(
+        &active_stage_rects_from_engine(&eng, "MON1"),
+        work,
+        SidebarEdge::Left
+    ));
+
+    // Maximizing an already-open windowed app updates `desktop_rect_dip` and reports newly occluded.
+    assert_eq!(
+        apply_live_stage_rect_update(&mut eng, 0x4242, maximized, work, SidebarEdge::Left),
+        Some(("MON1".to_string(), true))
+    );
+    assert!(is_sidebar_occluded(
+        &active_stage_rects_from_engine(&eng, "MON1"),
+        work,
+        SidebarEdge::Left
+    ));
+
+    // No-op subpixel repeat returns `None` (avoids redundant redraws).
+    assert_eq!(
+        apply_live_stage_rect_update(&mut eng, 0x4242, maximized, work, SidebarEdge::Left),
+        None
+    );
+
+    // Restoring back to centered windowed bounds clears occlusion so sidebar reappears.
+    assert_eq!(
+        apply_live_stage_rect_update(&mut eng, 0x4242, windowed, work, SidebarEdge::Left),
+        Some(("MON1".to_string(), false))
+    );
+    assert!(!is_sidebar_occluded(
+        &active_stage_rects_from_engine(&eng, "MON1"),
+        work,
+        SidebarEdge::Left
+    ));
+
+    // Snapping left half over the 185 DIP sidebar strip also transitions occluded `false -> true`.
+    assert_eq!(
+        apply_live_stage_rect_update(&mut eng, 0x4242, left_snap, work, SidebarEdge::Left),
+        Some(("MON1".to_string(), true))
+    );
+}

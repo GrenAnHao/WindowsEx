@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use windows::Win32::UI::WindowsAndMessaging::{
-    WS_CAPTION, WS_EX_WINDOWEDGE, WS_SYSMENU, WS_THICKFRAME,
+    WS_CAPTION, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use shell_win32::TrayIconEntry;
@@ -387,8 +387,7 @@ use super::*;
         assert_eq!(backend.tray_left_clicks, 1);
         assert_eq!(backend.tray_double_clicks, 1);
         assert_eq!(backend.spawn_new_process_calls, 0);
-        assert!(backend.slept_ms.contains(&110));
-        assert!(backend.slept_ms.contains(&140));
+        assert_eq!(backend.slept_ms, vec![25; 8]);
     }
 
     #[test]
@@ -851,8 +850,7 @@ use super::*;
         assert_eq!(backend.tray_popup_canceled_count, 1);
         assert_eq!(backend.tray_double_clicks, 1);
         assert_eq!(backend.spawn_new_process_calls, 1);
-        assert!(backend.slept_ms.contains(&110));
-        assert!(backend.slept_ms.contains(&140));
+        assert_eq!(backend.slept_ms, vec![25; 16]);
         let steam_keys = target_lookup_keys(&steam);
         assert!(steam_keys.iter().any(|k| hijacked.contains(k)));
 
@@ -960,7 +958,7 @@ use super::*;
         assert_eq!(outcome, ActivationOutcome::WokenViaTrayDoubleClick { hwnd: 0x5555 });
         // The self-hidden cached HWND is never shown externally while the tray icon can wake it.
         assert!(backend.show_window_async_calls.is_empty());
-        assert_eq!(backend.slept_ms, vec![110, 140]);
+        assert_eq!(backend.slept_ms, vec![25; 8]);
         assert_eq!(backend.tray_double_clicks, 1);
         assert_eq!(backend.spawn_new_process_calls, 0);
 
@@ -1157,7 +1155,11 @@ use super::*;
             backend_ignored.show_window_async_calls,
             vec![(0x7002, ShowWindowCmd::ShowNormal)]
         );
-        assert_eq!(backend_ignored.slept_ms, vec![110, 140, 65]);
+        assert_eq!(backend_ignored.slept_ms, {
+            let mut v = vec![25u64; 16];
+            v.push(65);
+            v
+        });
         assert_eq!(backend_ignored.spawn_new_process_calls, 0);
 
         // (c) Window hidden by the shell itself (`Alt+Click` / `Hide Others`): the app still thinks
@@ -1243,4 +1245,170 @@ use super::*;
         assert!(non_lnk.exe_path.is_none());
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn multi_window_browser_skips_hidden_gemini_panel_and_spawns_new_window() {
+        let chrome = AppTargetSpec {
+            app_id: r"c:\program files\google\chrome\application\chrome.exe".to_string(),
+            title: "Google Chrome".to_string(),
+            exe_path: Some(PathBuf::from(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            )),
+            launch_path: Some(PathBuf::from(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            )),
+            ..Default::default()
+        };
+        assert_eq!(classify_app_exemption(&chrome), AppExemption::MultiWindowBrowser);
+
+        let edge = AppTargetSpec {
+            app_id: r"c:\program files (x86)\microsoft\edge\application\msedge.exe".to_string(),
+            title: "Microsoft Edge".to_string(),
+            exe_path: Some(PathBuf::from(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            )),
+            ..Default::default()
+        };
+        assert_eq!(classify_app_exemption(&edge), AppExemption::MultiWindowBrowser);
+
+        let procs = vec![ProcessRecord {
+            pid: 5100,
+            ppid: 1,
+            session_id: 1,
+            exe_name: "chrome.exe".to_string(),
+            exe_path: chrome.exe_path.clone(),
+        }];
+        assert!(match_running_app_pids(&chrome, &procs, 1, &HashSet::new()).is_empty());
+
+        let mut backend = MockActivationBackend::default();
+        // Hidden Gemini (Glic) Chrome side-panel HWND in background process must NEVER be unhidden.
+        backend.insert_window(MockWindow {
+            hwnd: 0x8811,
+            pid: 5100,
+            visible: false,
+            iconic: false,
+            placement: WindowPlacementInfo {
+                normal_width: 420,
+                normal_height: 640,
+                ..Default::default()
+            },
+            class_name: "Chrome_WidgetWin_1".to_string(),
+            is_root: true,
+            has_owner: false,
+            is_tasklist_deleted: false,
+            ex_style: 0,
+            style: WS_SYSMENU.0 | WS_CAPTION.0 | WS_THICKFRAME.0,
+            title_len: 6, // "Gemini"
+        });
+
+        let mut guard = PendingLaunchGuard::default();
+        let mut hijacked = HashSet::new();
+        let outcome = execute_activate_or_launch(
+            &chrome,
+            false,
+            Instant::now(),
+            None,
+            &[],
+            None,
+            &mut guard,
+            &mut hijacked,
+            &mut backend,
+        );
+        assert_eq!(outcome, ActivationOutcome::ColdLaunchedNewProcess);
+        assert_eq!(backend.spawn_new_process_calls, 1);
+        assert!(backend.show_window_async_calls.is_empty());
+    }
+
+    #[test]
+    fn wechat_helpers_excluded_overflow_tray_matched_and_error_dialogs_rejected() {
+        let weixin = wechat_target();
+        assert!(is_excluded_auxiliary_exe("weixinappex.exe", Some("weixin.exe")));
+        assert!(is_excluded_auxiliary_exe("wechatocr.exe", Some("weixin.exe")));
+        assert!(is_excluded_auxiliary_exe("weixinupdate.exe", Some("weixin.exe")));
+        assert!(is_excluded_auxiliary_exe("wmpfplayer.exe", Some("weixin.exe")));
+        assert!(!is_excluded_auxiliary_exe("weixin.exe", Some("weixin.exe")));
+        assert!(!is_excluded_auxiliary_exe("wechat.exe", Some("weixin.exe")));
+
+        let procs = vec![
+            ProcessRecord {
+                pid: 4001,
+                ppid: 4000,
+                session_id: 1,
+                exe_name: "WeixinAppEx.exe".to_string(),
+                exe_path: Some(PathBuf::from(r"D:\Program Files\Tencent\Weixin\WeixinAppEx.exe")),
+            },
+            ProcessRecord {
+                pid: 4000,
+                ppid: 1,
+                session_id: 1,
+                exe_name: "Weixin.exe".to_string(),
+                exe_path: Some(PathBuf::from(r"D:\Program Files\Tencent\Weixin\Weixin.exe")),
+            },
+        ];
+        assert_eq!(
+            match_running_app_pids(&weixin, &procs, 1, &HashSet::new()),
+            vec![4000]
+        );
+
+        let hidden_win32_dialog = HiddenWindowCandidate {
+            hwnd: 0x3100,
+            pid: 4000,
+            class_name: "#32770".to_string(),
+            is_root: true,
+            has_owner: false,
+            is_tasklist_deleted: false,
+            ex_style: 0,
+            style: WS_SYSMENU.0 | WS_CAPTION.0,
+            title_len: 5,
+            normal_width: 420,
+            normal_height: 280,
+        };
+        assert!(!is_safe_hidden_main_window_candidate(&hidden_win32_dialog));
+
+        let mut hidden_qt_popup = hidden_win32_dialog.clone();
+        hidden_qt_popup.class_name = "Qt662QWindowPopup".to_string();
+        assert!(!is_safe_hidden_main_window_candidate(&hidden_qt_popup));
+
+        let mut hidden_popup_err = hidden_win32_dialog;
+        hidden_popup_err.class_name = "WeChatErrorHint".to_string();
+        hidden_popup_err.style = WS_POPUP.0 | WS_SYSMENU.0 | WS_CAPTION.0;
+        assert!(!is_safe_hidden_main_window_candidate(&hidden_popup_err));
+
+        // Unknown non-allowlisted hidden Qt window for IM app must not be force-shown in Step 1D.
+        let mut backend = MockActivationBackend::default();
+        backend.insert_window(MockWindow {
+            hwnd: 0x7777,
+            pid: 4000,
+            visible: false,
+            iconic: false,
+            placement: WindowPlacementInfo {
+                normal_width: 500,
+                normal_height: 400,
+                ..Default::default()
+            },
+            class_name: "Qt662QWindowIcon".to_string(),
+            is_root: true,
+            has_owner: false,
+            is_tasklist_deleted: false,
+            ex_style: 0,
+            style: WS_SYSMENU.0 | WS_CAPTION.0 | WS_THICKFRAME.0,
+            title_len: 4,
+        });
+        let mut guard = PendingLaunchGuard::default();
+        let mut hijacked = HashSet::new();
+        let out = execute_activate_or_launch(
+            &weixin,
+            false,
+            Instant::now(),
+            None,
+            &[4000],
+            None,
+            &mut guard,
+            &mut hijacked,
+            &mut backend,
+        );
+        assert_eq!(out, ActivationOutcome::BlockedMultiInstanceImRespawn);
+        assert!(backend.show_window_async_calls.is_empty());
+        assert_eq!(backend.spawn_new_process_calls, 0);
     }

@@ -10,11 +10,12 @@ use rune::{
     icon, row, spacer, text, text_input,
 };
 
+use crate::appearance::GlassEffectStyle;
 use crate::colors::{
     FloatingElevation, GlassMaterialVariant, accent_blue_for, apply_floating_elevation_shadow,
-    apply_glass_surface, apply_popover_dual_hairline_bezel_with_accessibility, fallback_monogram,
-    fallback_tile_gradient, fg_muted, fg_primary, fg_secondary, popover_hover_fill,
-    popover_separator,
+    apply_popover_dual_hairline_bezel_with_accessibility, apply_unified_glass_surface,
+    fallback_monogram, fallback_tile_gradient, fg_muted, fg_primary, fg_secondary,
+    popover_hover_fill, popover_separator,
 };
 use crate::i18n::UiLocale;
 use crate::motion::{PANEL_POP_INITIAL_SCALE, SPRING_PANEL_POP, ShellMotionProfile};
@@ -134,6 +135,8 @@ pub struct SpotlightState {
     pub is_open: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub glass_effect_style: GlassEffectStyle,
+    pub glass_refraction_strength: u32,
     pub motion_config: MotionConfig,
     pub locale: UiLocale,
     pub shadow_margin_dip: f32,
@@ -164,6 +167,8 @@ impl SpotlightState {
             is_open: true,
             reduce_motion: false,
             reduce_transparency: false,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_refraction_strength: 100,
             motion_config: MotionConfig::default(),
             locale: UiLocale::default(),
             shadow_margin_dip: 0.0,
@@ -207,6 +212,16 @@ impl SpotlightState {
     /// Updates `reduce_transparency` (Windows Transparency Effects Off / High Contrast).
     pub fn set_reduce_transparency(&mut self, reduce_transparency: bool) {
         self.reduce_transparency = reduce_transparency;
+    }
+
+    /// Updates the active [`GlassEffectStyle`] preset for Spotlight.
+    pub fn set_glass_effect_style(&mut self, style: GlassEffectStyle) {
+        self.glass_effect_style = style;
+    }
+
+    /// Updates Liquid Glass edge refraction intensity (`0..=150%`) for Spotlight.
+    pub fn set_glass_refraction_strength(&mut self, strength: u32) {
+        self.glass_refraction_strength = strength.min(150);
     }
 
     /// Updates the 3-tier [`MotionConfig`] controlling Reduce Motion fade timing.
@@ -532,13 +547,15 @@ fn spotlight_card_shell(s: &SpotlightState, dark: bool, scale: f32) -> El {
     let opacity_spring = motion_profile.opacity_spring(SPRING_PANEL_POP);
     let margin = s.shadow_margin_dip.max(0.0);
 
-    let mut card_shell = apply_glass_surface(
+    let mut card_shell = apply_unified_glass_surface(
         col().key(format!("spotlight-card-{}", s.open_generation))
             .radius(SPOTLIGHT_CORNER_RADIUS_DIP)
             .continuous_corners(),
         GlassMaterialVariant::Spotlight,
         dark,
         s.reduce_transparency,
+        s.glass_effect_style,
+        s.glass_refraction_strength,
     );
     card_shell = if margin > 0.0 {
         let (cw, ch) = s.card_size_dip();
@@ -547,13 +564,16 @@ fn spotlight_card_shell(s: &SpotlightState, dark: bool, scale: f32) -> El {
         card_shell.w_full().h_full()
     };
 
-    apply_popover_dual_hairline_bezel_with_accessibility(
-        card_shell,
-        scale,
-        dark,
-        s.reduce_transparency,
-    )
-    .origin(0.5, 0.0)
+    if s.reduce_transparency || s.glass_effect_style != GlassEffectStyle::LiquidGlass {
+        card_shell = apply_popover_dual_hairline_bezel_with_accessibility(
+            card_shell,
+            scale,
+            dark,
+            s.reduce_transparency,
+        );
+    }
+    card_shell
+        .origin(0.5, 0.0)
     .live_scale(s.enter_scale.smooth(scale_spring))
     .live_opacity(s.enter_opacity.smooth(opacity_spring))
     .on_mount(|state: &mut SpotlightState, _tx: &mut Tx| {

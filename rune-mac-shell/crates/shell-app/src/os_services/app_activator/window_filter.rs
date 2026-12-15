@@ -9,7 +9,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
     GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WINDOWPLACEMENT, WS_CAPTION,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::BOOL;
 
@@ -158,9 +159,21 @@ pub(super) fn is_known_main_window_class(class_name: &str) -> bool {
     KNOWN_MAIN_WINDOW_CLASSES.iter().any(|c| *c == lower)
 }
 
+fn is_rejected_dialog_or_popup_class(class_lower: &str) -> bool {
+    class_lower == "#32770"
+        || (class_lower.starts_with("qt")
+            && (class_lower.contains("qwindowpopup") || class_lower.contains("qwindowtool")))
+        || class_lower.contains("messagebox")
+        || class_lower.contains("crash")
+        || class_lower.contains("tooltip")
+        || class_lower.contains("dropdown")
+        || (class_lower.contains("dialog") && !is_known_main_window_class(class_lower))
+}
+
 /// Pure Module 2 Step 1D whitelist filter rejecting `ITaskList_Deleted`, empty immersive shell
 /// hosts (`ApplicationFrameWindow` / `CoreWindow` without `WS_EX_WINDOWEDGE`), IME, GDI+ hook,
-/// `DummyWindow`, message-only, and zero-size auxiliary windows before calling `ShowWindowAsync`.
+/// `DummyWindow`, dialog/popup/error classes, and message-only auxiliary windows before calling
+/// `ShowWindowAsync`.
 pub fn is_safe_hidden_main_window_candidate(c: &HiddenWindowCandidate) -> bool {
     if c.hwnd == 0 || !c.is_root || c.has_owner || c.is_tasklist_deleted {
         return false;
@@ -171,6 +184,7 @@ pub fn is_safe_hidden_main_window_candidate(c: &HiddenWindowCandidate) -> bool {
         || HIDDEN_WINDOW_CLASS_BLACKLIST
             .iter()
             .any(|blk| *blk == class_lower)
+        || is_rejected_dialog_or_popup_class(&class_lower)
     {
         return false;
     }
@@ -192,8 +206,15 @@ pub fn is_safe_hidden_main_window_candidate(c: &HiddenWindowCandidate) -> bool {
     if c.title_len == 0 {
         return false;
     }
+    let known_main = is_known_main_window_class(&class_lower);
+    if !known_main
+        && (c.style & WS_POPUP.0) != 0
+        && (c.style & (WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0)) == 0
+    {
+        return false;
+    }
     let has_std_chrome = (c.style & (WS_SYSMENU.0 | WS_CAPTION.0 | WS_THICKFRAME.0)) != 0;
-    if !has_std_chrome && !is_known_main_window_class(&class_lower) {
+    if !has_std_chrome && !known_main {
         return false;
     }
     c.normal_width >= MIN_MAIN_WINDOW_WIDTH_PX && c.normal_height >= MIN_MAIN_WINDOW_HEIGHT_PX

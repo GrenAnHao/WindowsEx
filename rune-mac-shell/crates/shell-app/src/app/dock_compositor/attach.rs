@@ -496,7 +496,13 @@ impl DockCompositorState {
     fn attach_dock_host_backdrop(&mut self, hwnd: isize, layout: ShellWindowLayout) {
         // Attach DirectComposition HostBackdrop (`BackdropStyle::dock_and_menubar()`) underneath UI
         // and lock its root ContainerVisual clip strictly to `[0, w] x [0, h]` (0 px below bottom).
-        match HostBackdropController::attach_with_style(hwnd, BackdropStyle::dock_and_menubar()) {
+        let init_style = self
+            .runtime
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .and_then(|rt| rt.resolved_backdrop_style(BackdropStyle::dock_and_menubar()))
+            .unwrap_or_else(BackdropStyle::dock_and_menubar);
+        match HostBackdropController::attach_with_style(hwnd, init_style) {
             Ok(mut controller) => {
                 if !controller.uses_effect_brush() {
                     eprintln!(
@@ -507,6 +513,7 @@ impl DockCompositorState {
                     self.window_size_px.0 as f32,
                     self.window_size_px.1 as f32,
                 );
+                self.applied_backdrop_style = Some(init_style);
                 self.backdrop = Some(controller);
             }
             Err(err) => eprintln!("[shell-app] Dock HostBackdropController failed: {err}"),

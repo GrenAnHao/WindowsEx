@@ -567,6 +567,13 @@ impl ToastBannerSurfaceController {
         self.backdrop.as_mut()
     }
 
+    /// Updates the backing [`BackdropStyle`] if a `HostBackdropController` is attached.
+    pub fn set_backdrop_style(&mut self, style: BackdropStyle) {
+        if let Some(bd) = self.backdrop.as_mut() {
+            let _ = bd.set_style(style);
+        }
+    }
+
     #[inline]
     pub fn take_pending_dpi_change(&self) -> Option<PendingDpiReposition> {
         self.click_through.take_pending_dpi_change()

@@ -44,6 +44,7 @@ pub struct SpotlightController {
     pub(super) is_open: bool,
     pub(super) is_open_flag: Arc<AtomicBool>,
     pub(super) reduce_transparency: bool,
+    pub(super) desired_backdrop_style: Option<BackdropStyle>,
     pub(super) query_gen: Arc<AtomicU64>,
     pub(super) release_on_close: bool,
     pub(super) pending_open_height_dip: Option<f32>,
@@ -68,6 +69,7 @@ impl SpotlightController {
             is_open: false,
             is_open_flag: Arc::new(AtomicBool::new(false)),
             reduce_transparency: false,
+            desired_backdrop_style: None,
             query_gen: Arc::new(AtomicU64::new(0)),
             release_on_close,
             pending_open_height_dip: None,
@@ -246,7 +248,10 @@ impl SpotlightController {
         }
         self.dpi_scale = get_hwnd_dpi_scale(hwnd).max(0.5);
 
-        match HostBackdropController::attach_with_style(hwnd, BackdropStyle::popover()) {
+        let init_style = runtime
+            .resolved_backdrop_style(BackdropStyle::popover())
+            .unwrap_or_else(BackdropStyle::popover);
+        match HostBackdropController::attach_with_style(hwnd, init_style) {
             Ok(mut controller) => {
                 if !controller.uses_effect_brush() {
                     eprintln!(
@@ -328,6 +333,7 @@ impl SpotlightController {
             placement,
             release_on_close: self.release_on_close,
             reduce_transparency: self.reduce_transparency,
+            desired_backdrop_style: self.desired_backdrop_style,
             backdrop: self.backdrop.take(),
             err_ctx,
         })
@@ -485,14 +491,15 @@ impl SpotlightController {
     /// `Reduce Transparency` toggles on or off.
     pub fn sync_reduce_transparency_backdrop(
         spotlight: &Arc<Mutex<Self>>,
-        reduce_transparency: bool,
+        backdrop_disabled: bool,
         runtime: &ShellRuntime,
     ) {
         let plan_opt = {
             let Ok(mut ctrl) = spotlight.lock() else {
                 return;
             };
-            ctrl.reduce_transparency = reduce_transparency;
+            ctrl.reduce_transparency = backdrop_disabled;
+            ctrl.desired_backdrop_style = runtime.resolved_backdrop_style(BackdropStyle::popover());
             if ctrl.is_open && ctrl.hwnd != 0 {
                 let target = ctrl.resolved_active_descriptor(runtime);
                 let height = ctrl

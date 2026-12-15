@@ -94,3 +94,65 @@ pub fn find_builtin_source(id_or_stem: &str) -> Option<&'static str> {
         .find(|w| w.id == key)
         .map(|w| w.source)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use shell_widget_ir::{WidgetNode, WidgetSize};
+
+    use super::find_builtin_source;
+    use crate::{
+        HostLogBuffer, HostTelemetrySnapshot, SandboxEvalRequest, SwrNetService, WidgetKvStore,
+        compile_widget_source, eval_widget_sandboxed,
+    };
+
+    #[test]
+    fn notes_quick_copied_badge_expires_after_two_seconds_and_clears_on_clear() {
+        let src = find_builtin_source("notes_quick").expect("notes_quick builtin");
+        let logs = HostLogBuffer::new(false);
+        let compiled =
+            compile_widget_source("notes_quick.rn", "notes_quick", src, false, Some(&logs))
+                .expect("notes_quick compiles");
+        let kv = Arc::new(WidgetKvStore::in_memory());
+        let net = Arc::new(SwrNetService::new_headless());
+        let mut settings = BTreeMap::new();
+        settings.insert("note_text".to_string(), "待办事项".to_string());
+        let settings = Arc::new(settings);
+
+        let run_at = |unix_secs: i64, action: Option<&str>| {
+            let tel = Arc::new(HostTelemetrySnapshot {
+                unix_secs,
+                ..HostTelemetrySnapshot::default()
+            });
+            let res = eval_widget_sandboxed(SandboxEvalRequest {
+                compiled: &compiled,
+                instance_id: 77,
+                generation: 1,
+                size: WidgetSize::Medium,
+                dev_mode: false,
+                stress_once: None,
+                telemetry: tel,
+                settings: Arc::clone(&settings),
+                kv_store: Arc::clone(&kv),
+                net_service: Arc::clone(&net),
+                logs: logs.clone(),
+                action_slot: action,
+            });
+            let tree = res.tree.expect("notes_quick tree");
+            let WidgetNode::NotePad { copied, .. } = tree.root.node else {
+                panic!("expected NotePad root node");
+            };
+            (copied, tree.next_refresh_secs)
+        };
+
+        assert_eq!(run_at(1_800_000_000, None), (false, 300));
+        assert_eq!(run_at(1_800_000_000, Some("note_copy")), (true, 2));
+        assert_eq!(run_at(1_800_000_001, None), (true, 1));
+        assert_eq!(run_at(1_800_000_002, None), (false, 300));
+
+        assert_eq!(run_at(1_800_000_010, Some("note_copy")), (true, 2));
+        assert_eq!(run_at(1_800_000_010, Some("note_clear")), (false, 300));
+    }
+}

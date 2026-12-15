@@ -1,10 +1,10 @@
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use rune::WindowHandle;
 use shell_compositor::{
-    BackdropRegion, HostBackdropController, InteractiveHitRegions, MenuSurfaceSubclass,
-    PendingDpiSlot, ensure_menubar_overlay_topmost_interactive, get_hwnd_dpi_scale,
-    set_menubar_fullscreen_hidden,
+    BackdropRegion, BackdropStyle, HostBackdropController, InteractiveHitRegions,
+    MenuSurfaceSubclass, PendingDpiSlot, ensure_menubar_overlay_topmost_interactive,
+    get_hwnd_dpi_scale, set_menubar_fullscreen_hidden,
 };
 use shell_ui::MenuBarBackdropMode;
 use shell_win32::MonitorMetrics;
@@ -36,8 +36,11 @@ pub(crate) struct MenuBarCompositorState {
     pub(crate) size_dip: (f32, f32),
     pub(crate) backdrop_mode: MenuBarBackdropMode,
     pub(crate) reduce_transparency: bool,
+    pub(crate) backdrop_disabled: bool,
     pub(crate) fullscreen_hidden: bool,
     pub(crate) backdrop_visible_applied: bool,
+    pub(crate) runtime: Option<Weak<ShellRuntime>>,
+    pub(crate) applied_backdrop_style: Option<BackdropStyle>,
     pub(crate) capture_regions: InteractiveHitRegions,
     pub(crate) surface_subclass: Option<MenuSurfaceSubclass>,
     pub(crate) pending_dpi_slot: Option<Arc<PendingDpiSlot>>,
@@ -61,8 +64,11 @@ impl MenuBarCompositorState {
             size_dip: layout.menubar_size_dip,
             backdrop_mode: MenuBarBackdropMode::TahoeTransparent,
             reduce_transparency: false,
+            backdrop_disabled: false,
             fullscreen_hidden: false,
             backdrop_visible_applied: false,
+            runtime: None,
+            applied_backdrop_style: None,
             capture_regions: InteractiveHitRegions::new(),
             surface_subclass: None,
             pending_dpi_slot: None,
@@ -83,6 +89,7 @@ impl MenuBarCompositorState {
     pub(crate) fn desired_backdrop_region(&self) -> Option<(BackdropRegion, f32)> {
         if self.fullscreen_hidden
             || self.reduce_transparency
+            || self.backdrop_disabled
             || self.backdrop_mode == MenuBarBackdropMode::TahoeTransparent
         {
             return None;
@@ -149,15 +156,44 @@ impl MenuBarCompositorState {
         mode: MenuBarBackdropMode,
         reduce_transparency: bool,
     ) {
-        let mode_changed =
-            self.backdrop_mode != mode || self.reduce_transparency != reduce_transparency;
+        let (backdrop_disabled, desired_style) = self
+            .runtime
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map_or_else(
+                || {
+                    (
+                        reduce_transparency,
+                        (!reduce_transparency).then(BackdropStyle::dock_and_menubar),
+                    )
+                },
+                |rt| {
+                    (
+                        rt.effective_backdrop_disabled(),
+                        rt.resolved_backdrop_style(BackdropStyle::dock_and_menubar()),
+                    )
+                },
+            );
+        let style_changed = desired_style.is_some_and(|s| self.applied_backdrop_style != Some(s));
+        let mode_changed = self.backdrop_mode != mode
+            || self.reduce_transparency != reduce_transparency
+            || self.backdrop_disabled != backdrop_disabled
+            || style_changed;
         self.backdrop_mode = mode;
         self.reduce_transparency = reduce_transparency;
+        self.backdrop_disabled = backdrop_disabled;
         if self.fullscreen_hidden {
             return;
         }
         let want_backdrop =
-            !reduce_transparency && mode != MenuBarBackdropMode::TahoeTransparent;
+            !backdrop_disabled && mode != MenuBarBackdropMode::TahoeTransparent;
+        if want_backdrop
+            && let (Some(bd), Some(style)) = (self.backdrop.as_mut(), desired_style)
+            && self.applied_backdrop_style != Some(style)
+            && bd.set_style(style).is_ok()
+        {
+            self.applied_backdrop_style = Some(style);
+        }
         if !mode_changed && self.backdrop_visible_applied == want_backdrop {
             return;
         }

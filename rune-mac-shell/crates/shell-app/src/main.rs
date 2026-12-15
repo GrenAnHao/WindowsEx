@@ -44,6 +44,7 @@ mod window_specs;
 mod multi_monitor;
 pub mod os_services;
 mod popovers;
+mod settings_window;
 mod spotlight;
 mod startup_metrics;
 mod state;

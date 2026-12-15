@@ -8,10 +8,10 @@ use rune::raw_window_handle::RawWindowHandle;
 use rune::{Display, WindowHandle, WindowOptions};
 use shell_ui::{
     AudioOutputDeviceItem, BatteryPopoverState, BluetoothDeviceViewItem, ControlCenterSheetKind,
-    ControlCenterState, DockItemState, DockState, EthernetAdapterViewItem, MenuBarCallbacks,
-    MenuBarState, NetworkMenuState, NetworkMenuTab, PopoverContent, PopoverMenuItem, PopoverState,
-    RgbaImage, UiLocale, WifiNetworkViewItem, WindowFanCard,
-    build_apple_menu_items_with_search_hotkey,
+    ControlCenterState, DockItemState, DockState, EthernetAdapterViewItem, GlassEffectStyle,
+    MenuBarCallbacks, MenuBarState, NetworkMenuState, NetworkMenuTab, PopoverContent,
+    PopoverMenuItem, PopoverState, RgbaImage, UiLocale, WifiNetworkViewItem, WindowAnimationStyle,
+    WindowFanCard, build_apple_menu_items_with_search_hotkey,
 };
 use shell_win32::{
     DockAppEntry, DockOrderTracker, PinStore, RecentAppStore, SystemStatus, TrayIconEntry,
@@ -364,6 +364,7 @@ pub(crate) fn sample_cc_state_for_snap() -> ControlCenterState {
         energy_saver_enabled: Some(false),
         media_title: Some("夜曲".to_string()),
         media_artist: Some("周杰伦".to_string()),
+        media_artwork: Some(crate::popovers::sample_media_artwork_for_snap()),
         media_is_playing: true,
         media_can_prev: true,
         media_can_next: true,
@@ -373,6 +374,11 @@ pub(crate) fn sample_cc_state_for_snap() -> ControlCenterState {
         desktop_icons_visible: true,
         reduce_motion: false,
         do_not_disturb: false,
+        window_animation_style: WindowAnimationStyle::Genie,
+        glass_effect_style: GlassEffectStyle::LiquidGlass,
+        glass_blur_strength: 100,
+        glass_refraction_strength: 100,
+        dock_magnify_enabled: true,
         locale: UiLocale::ZhCn,
         stage_manager: Some(shell_ui::StageManagerCcState::default()),
     }
@@ -551,6 +557,45 @@ pub(crate) fn popover_scene_cc_stage_manager_light(state: &mut PopoverState) {
 
 pub(crate) fn popover_scene_cc_stage_manager_rt(state: &mut PopoverState) {
     apply_cc_stage_manager_scene(state, true, true, UiLocale::ZhCn);
+}
+
+fn apply_cc_visual_effects_scene(
+    state: &mut PopoverState,
+    dark: bool,
+    reduce_transparency: bool,
+    locale: UiLocale,
+) {
+    let glass = if reduce_transparency {
+        GlassEffectStyle::Solid
+    } else {
+        GlassEffectStyle::LiquidGlass
+    };
+    state.dark = dark;
+    state.set_reduce_transparency(reduce_transparency);
+    state.set_glass_effect_style(glass);
+    state.set_locale(locale);
+    state.set_shadow_margin_dip(0.0);
+    let mut cc = sample_cc_state_for_snap();
+    cc.locale = locale;
+    cc.window_animation_style = WindowAnimationStyle::Scale;
+    cc.glass_effect_style = glass;
+    cc.glass_blur_strength = 100;
+    cc.dock_magnify_enabled = true;
+    state.open(PopoverContent::ControlCenter(cc));
+    state.snap_open_settled();
+    state.snap_cc_floating_sheet_settled(ControlCenterSheetKind::VisualEffects);
+}
+
+pub(crate) fn popover_scene_cc_visual_effects_dark(state: &mut PopoverState) {
+    apply_cc_visual_effects_scene(state, true, false, UiLocale::ZhCn);
+}
+
+pub(crate) fn popover_scene_cc_visual_effects_light(state: &mut PopoverState) {
+    apply_cc_visual_effects_scene(state, false, false, UiLocale::ZhCn);
+}
+
+pub(crate) fn popover_scene_cc_visual_effects_rt(state: &mut PopoverState) {
+    apply_cc_visual_effects_scene(state, true, true, UiLocale::ZhCn);
 }
 
 fn find_apple_submenu_index(items: &[PopoverMenuItem], action_id: &str) -> usize {

@@ -16,7 +16,7 @@ use shell_win32::{
 use crate::layout::ShellWindowLayout;
 use crate::multi_monitor::{
     SecondaryMenuBarRuntime, compute_monitor_shell_layout, format_secondary_menubar_window_key,
-    plan_secondary_menubar_reconciliation, resolve_menubar_backdrop_mode,
+    plan_secondary_menubar_reconciliation, resolve_menubar_backdrop_mode_with_frosted,
 };
 use crate::popovers::{PopoverController, PopoverMonitorContext, VolumeHudController};
 use crate::spotlight::SpotlightController;
@@ -66,6 +66,11 @@ struct SecondarySpawnSnapshot<'a> {
     motion_cfg: MotionConfig,
     reduce_motion: bool,
     reduce_transparency: bool,
+    glass_effect_style: shell_ui::GlassEffectStyle,
+    glass_refraction_strength: u32,
+    tray_spacing_dip: f32,
+    tray_hover_bg: bool,
+    frosted_bar: bool,
     dnd: bool,
     alt_held: bool,
     light_wp: bool,
@@ -102,6 +107,11 @@ impl<'a> SecondarySpawnSnapshot<'a> {
             motion_cfg: shell_rt.current_motion_config(),
             reduce_motion: shell_rt.effective_reduce_motion(),
             reduce_transparency: shell_rt.effective_reduce_transparency(),
+            glass_effect_style: crate::state::win32_to_ui_glass_style(shell_rt.glass_effect_style()),
+            glass_refraction_strength: shell_rt.glass_refraction_strength(),
+            tray_spacing_dip: shell_rt.menubar_tray_spacing_dip() as f32,
+            tray_hover_bg: shell_rt.menubar_tray_hover_bg(),
+            frosted_bar: shell_rt.menubar_frosted_bar(),
             dnd: shell_rt.is_do_not_disturb(),
             alt_held: shell_rt.is_option_alt_held(),
             light_wp: shell_rt.is_menubar_light_wallpaper(),
@@ -129,6 +139,10 @@ fn build_secondary_initial_state(
     init_mb_state.motion_config = shared.motion_cfg.clone();
     init_mb_state.reduce_motion = shared.reduce_motion;
     init_mb_state.set_reduce_transparency(shared.reduce_transparency);
+    init_mb_state.set_glass_effect_style(shared.glass_effect_style);
+    init_mb_state.set_glass_refraction_strength(shared.glass_refraction_strength);
+    init_mb_state.set_tray_item_gap_dip(shared.tray_spacing_dip);
+    init_mb_state.set_tray_hover_bg(shared.tray_hover_bg);
     init_mb_state.backdrop_mode = initial_backdrop_mode;
     init_mb_state.do_not_disturb = shared.dnd;
     init_mb_state.option_alt_held = shared.alt_held;
@@ -440,10 +454,11 @@ impl SecondaryMenuBarHost {
         let key = format_secondary_menubar_window_key(desc.hmonitor, self.generation);
         let sec_layout = compute_monitor_shell_layout(desc.metrics, 0, DockLayoutConfig::default());
         let sec_mode = shared.shell_rt.monitor_window_mode(desc.hmonitor);
-        let initial_backdrop_mode = resolve_menubar_backdrop_mode(
+        let initial_backdrop_mode = resolve_menubar_backdrop_mode_with_frosted(
             shared.primary_mode,
             sec_mode,
             shared.reduce_transparency,
+            shared.frosted_bar,
         );
         let sec_comp = Arc::new(Mutex::new(
             MenuBarCompositorState::new_for_monitor(desc.hmonitor, false, sec_layout)

@@ -53,6 +53,7 @@ pub enum BusEvent {
     WinMinimizeStart(isize),
     WinMoveSizeStart(isize),
     WinMoveSizeEnd(isize),
+    ActiveWindowGeometryChanged(isize),
     SeamDwellTimeout { mon_idx: usize },
     DesktopWallpaperClick { mon_idx: usize, move_px: f32 },
     ExternalPointerDown { pt_phys: (i32, i32) },

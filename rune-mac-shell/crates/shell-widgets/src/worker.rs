@@ -412,6 +412,9 @@ fn handle_clear_kv(
         .map(|(id, _)| *id)
         .collect();
     for id in ids {
+        state
+            .kv_store
+            .clear_widget(&crate::host::instance_kv_namespace(widget_id, id));
         if let Some(slot) = state.instances.get_mut(&id) {
             slot.logs
                 .push_info("dev", format!("KV cleared for `{widget_id}`"));
@@ -488,9 +491,18 @@ fn handle_update_telemetry_tick(
     let locale_or_appearance_changed = prev.locale != tel.locale
         || prev.dark_mode != tel.dark_mode
         || prev.reduce_transparency != tel.reduce_transparency;
-    let media_changed = prev.media_title != tel.media_title
+    let media_changed = prev.media_active != tel.media_active
+        || prev.media_title != tel.media_title
         || prev.media_artist != tel.media_artist
-        || prev.media_playing != tel.media_playing;
+        || prev.media_album != tel.media_album
+        || prev.media_app_name != tel.media_app_name
+        || prev.media_playing != tel.media_playing
+        || prev.media_has_artwork != tel.media_has_artwork
+        || prev.media_bg_top != tel.media_bg_top
+        || prev.media_bg_bottom != tel.media_bg_bottom
+        || prev.media_position_secs != tel.media_position_secs
+        || prev.media_duration_secs != tel.media_duration_secs
+        || (prev.media_progress_01 - tel.media_progress_01).abs() >= 0.005;
     let audio_changed = prev.audio_volume_percent != tel.audio_volume_percent
         || prev.audio_muted != tel.audio_muted;
     let clip_changed = prev.clipboard_seq != tel.clipboard_seq;
@@ -804,7 +816,10 @@ fn evaluate_slot(
             health: health.clone(),
             ui_issues: Vec::new(),
             logs: slot.logs.snapshot(),
-            kv_bytes: kv_store.bytes_used(&compiled.manifest.id),
+            kv_bytes: kv_store.bytes_used(&crate::host::instance_kv_namespace(
+                &compiled.manifest.id,
+                instance_id,
+            )),
             active_override: slot.dev_override.clone(),
         });
 

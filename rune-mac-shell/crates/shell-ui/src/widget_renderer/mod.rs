@@ -8,6 +8,7 @@ mod charts;
 pub mod dev_overlay;
 pub mod grid;
 pub mod mode_color;
+pub mod notepad;
 pub mod primitives;
 pub mod skeleton;
 mod stack_motion;
@@ -26,9 +27,11 @@ pub use mode_color::{
     ResolvedWidgetPalette, approx_linear_to_srgb_rgb, relative_luminance, resolve_role_color,
     resolve_widget_palette, wcag_contrast_ratio,
 };
+pub use notepad::WidgetNoteTextChangeCallback;
 pub use primitives::{
     WidgetNodeActionCallback, render_widget_tree, render_widget_tree_animated,
-    render_widget_tree_localized,
+    render_widget_tree_animated_with_photos, render_widget_tree_localized,
+    render_widget_tree_localized_with_photos,
 };
 pub use skeleton::{render_accessory_skeleton, render_widget_skeleton_card, skeleton_shimmer_alpha};
 pub use state::{

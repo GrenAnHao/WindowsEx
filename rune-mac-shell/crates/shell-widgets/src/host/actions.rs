@@ -122,7 +122,43 @@ fn install_media_mod(
         let _ = obj.insert("artist".try_into().unwrap(), t.media_artist.as_str().to_value().unwrap());
         let _ = obj.insert("album".try_into().unwrap(), t.media_album.as_str().to_value().unwrap());
         let _ = obj.insert("playing".try_into().unwrap(), t.media_playing.to_value().unwrap());
+        let _ = obj.insert(
+            "has_artwork".try_into().unwrap(),
+            t.media_has_artwork.to_value().unwrap(),
+        );
+        let artwork_key = if t.media_has_artwork {
+            shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY
+        } else {
+            ""
+        };
+        let _ = obj.insert(
+            "artwork_key".try_into().unwrap(),
+            artwork_key.to_value().unwrap(),
+        );
         let _ = obj.insert("progress".try_into().unwrap(), t.media_progress_01.to_value().unwrap());
+        let _ = obj.insert("active".try_into().unwrap(), t.media_active.to_value().unwrap());
+        let _ = obj.insert("app_name".try_into().unwrap(), t.media_app_name.as_str().to_value().unwrap());
+        let _ = obj.insert("position_secs".try_into().unwrap(), (t.media_position_secs as i64).to_value().unwrap());
+        let _ = obj.insert("duration_secs".try_into().unwrap(), (t.media_duration_secs as i64).to_value().unwrap());
+        let _ = obj.insert("can_prev".try_into().unwrap(), t.media_can_prev.to_value().unwrap());
+        let _ = obj.insert("can_next".try_into().unwrap(), t.media_can_next.to_value().unwrap());
+        let _ = obj.insert("can_toggle".try_into().unwrap(), t.media_can_toggle.to_value().unwrap());
+        let has_cover_bg = t.media_bg_top.is_some() && t.media_bg_bottom.is_some();
+        let _ = obj.insert("has_cover_bg".try_into().unwrap(), has_cover_bg.to_value().unwrap());
+        let top_rgb = t.media_bg_top.unwrap_or([52, 54, 62]);
+        let bot_rgb = t.media_bg_bottom.unwrap_or([28, 30, 36]);
+        let _ = obj.insert(
+            "bg_top".try_into().unwrap(),
+            vec![i64::from(top_rgb[0]), i64::from(top_rgb[1]), i64::from(top_rgb[2])]
+                .to_value()
+                .unwrap(),
+        );
+        let _ = obj.insert(
+            "bg_bottom".try_into().unwrap(),
+            vec![i64::from(bot_rgb[0]), i64::from(bot_rgb[1]), i64::from(bot_rgb[2])]
+                .to_value()
+                .unwrap(),
+        );
         VmResult::Ok(obj)
     })
     .build()?;

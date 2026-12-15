@@ -579,3 +579,65 @@ fn home_indicator_pure_mousemove_wake_seam_passthrough_filter_drag_and_hysteresi
         Some(ScreenRectPx::new(0, 0, 1920, 1080)),
     ));
 }
+
+#[test]
+fn fullscreen_transition_machine_survives_ten_toggle_cycles_with_peek_and_rapid_bounce() {
+    let mut fsm = FullscreenTransitionMachine::new();
+    for cycle in 0..10u64 {
+        let base = cycle * 20_000 + 100;
+
+        // 1. Enter fullscreen -> BeginHide + FinishHide sets os_hidden = true.
+        let ev_enter = fsm.update_with_show_delay(base, true, 160);
+        assert!(
+            ev_enter.contains(&FullscreenTransitionEvent::BeginHide),
+            "cycle {cycle}: expected BeginHide on fullscreen entry, got {ev_enter:?}"
+        );
+        let ev_finish_hide = fsm.update_with_show_delay(base + 600, true, 160);
+        assert!(
+            ev_finish_hide.contains(&FullscreenTransitionEvent::FinishHide),
+            "cycle {cycle}: expected FinishHide after hide duration, got {ev_finish_hide:?}"
+        );
+        assert!(fsm.is_os_hidden(), "cycle {cycle}: os_hidden should be true");
+
+        if cycle % 2 == 0 {
+            // 2a. Simulate cursor top-edge peek revealing MenuBar (os_hidden = false),
+            //     followed by a <25 ms transient false -> true focus bounce.
+            fsm.set_os_hidden(false);
+            let ev_leave = fsm.update_with_show_delay(base + 700, false, 160);
+            assert!(ev_leave.is_empty());
+            assert!(!fsm.is_os_hidden());
+
+            let ev_reenter = fsm.update_with_show_delay(base + 715, true, 160);
+            assert!(
+                ev_reenter.contains(&FullscreenTransitionEvent::BeginHide),
+                "cycle {cycle}: bounce after peek must re-emit BeginHide instead of staying stuck visible"
+            );
+            let ev_finish_rehide = fsm.update_with_show_delay(base + 1_300, true, 160);
+            assert!(
+                ev_finish_rehide.contains(&FullscreenTransitionEvent::FinishHide),
+                "cycle {cycle}: bounce re-enter must finish hide"
+            );
+            assert!(fsm.is_os_hidden());
+        } else {
+            // 2b. Normal <25 ms transient bounce while still hidden keeps os_hidden = true.
+            let ev_leave = fsm.update_with_show_delay(base + 700, false, 160);
+            assert!(ev_leave.is_empty());
+            let _ = fsm.update_with_show_delay(base + 715, true, 160);
+            assert!(fsm.is_os_hidden());
+        }
+
+        // 3. Exit fullscreen completely past show_delay + transition duration so next cycle starts clean.
+        assert!(fsm.update_with_show_delay(base + 2_000, false, 160).is_empty());
+        let ev_begin_show = fsm.update_with_show_delay(base + 2_250, false, 160);
+        assert!(
+            ev_begin_show.contains(&FullscreenTransitionEvent::BeginShow),
+            "cycle {cycle}: expected BeginShow after delay, got {ev_begin_show:?}"
+        );
+        let ev_finish_show = fsm.update_with_show_delay(base + 2_850, false, 160);
+        assert!(
+            ev_finish_show.contains(&FullscreenTransitionEvent::FinishShow),
+            "cycle {cycle}: expected FinishShow after show transition, got {ev_finish_show:?}"
+        );
+        assert!(!fsm.is_os_hidden());
+    }
+}

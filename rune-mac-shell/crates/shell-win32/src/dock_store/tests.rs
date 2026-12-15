@@ -428,16 +428,17 @@ fn shell_settings_v3_to_v4_migration_and_clamping() {
     .expect("write v3 settings");
 
     let mut migrated = ShellSettingsStore::load_or_default_at(v3_path.clone());
-    assert_eq!(migrated.settings().schema_version, 4);
+    assert_eq!(migrated.settings().schema_version, SHELL_SETTINGS_SCHEMA_VERSION);
     assert_eq!(migrated.settings().language, "en");
     assert!(migrated.settings().dock_auto_hide);
     assert!(
         !migrated.settings().dodge_maximized,
-        "v3 -> v4 migration must preserve explicit v3 dodge_maximized = false"
+        "v3 -> v5 migration must preserve explicit v3 dodge_maximized = false"
     );
     assert!(migrated.settings().tray_proxy_on_demand);
     assert!(!migrated.settings().dock_badges_enabled);
     assert!(!migrated.settings().genie_enabled);
+    assert_eq!(migrated.settings().window_animation_style, WindowAnimationStyle::Off);
     assert!(migrated.settings().show_recents);
     assert!(migrated.settings().downloads_stack);
     assert_eq!(migrated.settings().downloads_folder, None);
@@ -463,7 +464,7 @@ fn shell_settings_v3_to_v4_migration_and_clamping() {
     migrated.set_icon_tiles(false).expect("set_icon_tiles");
 
     let reloaded = ShellSettingsStore::load_or_default_at(v3_path.clone());
-    assert_eq!(reloaded.settings().schema_version, 4);
+    assert_eq!(reloaded.settings().schema_version, SHELL_SETTINGS_SCHEMA_VERSION);
     assert!(!reloaded.settings().show_recents);
     assert!(!reloaded.settings().downloads_stack);
     assert_eq!(
@@ -893,6 +894,206 @@ fn pin_store_pin_app_at_inserts_at_drop_slot_and_dedupes() {
     // Already pinned (matched by exe path, different id casing) is a no-op.
     assert!(!store.pin_app_at(pin("APP.C", r"c:\c\C.EXE"), 0).expect("dedupe"));
     assert_eq!(ids(store.pins()), vec!["app.a", "app.c", "app.b", "app.d"]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn shell_settings_v4_to_v5_migration_and_visual_prefs_roundtrip() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rune-mac-shell-settings-v5-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create v5 test dir");
+
+    // v4 config with genie_enabled = false migrates to WindowAnimationStyle::Off and default glass/blur.
+    let v4_off_path = tmp_dir.join("v4_off_settings.json");
+    std::fs::write(
+        &v4_off_path,
+        "{\n  \"schema_version\": 4,\n  \"genie_enabled\": false,\n  \"dock_icon_size_dip\": 52\n}\n",
+    )
+    .expect("write v4 off settings");
+    let migrated_off = ShellSettingsStore::load_or_default_at(v4_off_path.clone());
+    assert_eq!(
+        migrated_off.settings().schema_version,
+        SHELL_SETTINGS_SCHEMA_VERSION
+    );
+    assert!(!migrated_off.settings().genie_enabled);
+    assert_eq!(
+        migrated_off.settings().window_animation_style,
+        WindowAnimationStyle::Off
+    );
+    assert_eq!(
+        migrated_off.settings().glass_effect_style,
+        GlassEffectStyle::LiquidGlass
+    );
+    assert_eq!(
+        migrated_off.settings().glass_blur_strength,
+        DEFAULT_GLASS_BLUR_STRENGTH
+    );
+    assert_eq!(migrated_off.settings().dock_icon_size_dip, 52);
+
+    // v4 config with genie_enabled = true migrates to WindowAnimationStyle::Genie.
+    let v4_on_path = tmp_dir.join("v4_on_settings.json");
+    std::fs::write(
+        &v4_on_path,
+        "{\n  \"schema_version\": 4,\n  \"genie_enabled\": true\n}\n",
+    )
+    .expect("write v4 on settings");
+    let mut store = ShellSettingsStore::load_or_default_at(v4_on_path.clone());
+    assert_eq!(
+        store.settings().window_animation_style,
+        WindowAnimationStyle::Genie
+    );
+    assert!(store.settings().genie_enabled);
+
+    store
+        .set_window_animation_style(WindowAnimationStyle::Scale)
+        .expect("set scale");
+    assert!(store.settings().genie_enabled);
+    store
+        .set_window_animation_style(WindowAnimationStyle::Off)
+        .expect("set off");
+    assert!(!store.settings().genie_enabled);
+    store.set_genie_enabled(true).expect("re-enable genie");
+    assert_eq!(
+        store.settings().window_animation_style,
+        WindowAnimationStyle::Genie
+    );
+    store
+        .set_window_animation_style(WindowAnimationStyle::Fade)
+        .expect("set fade");
+    store
+        .set_glass_effect_style(GlassEffectStyle::LightBlur)
+        .expect("set light_blur");
+    store.set_glass_blur_strength(10).expect("clamp min blur");
+    assert_eq!(
+        store.settings().glass_blur_strength,
+        MIN_GLASS_BLUR_STRENGTH
+    );
+    store.set_glass_blur_strength(300).expect("clamp max blur");
+    assert_eq!(
+        store.settings().glass_blur_strength,
+        MAX_GLASS_BLUR_STRENGTH
+    );
+    store.set_glass_blur_strength(65).expect("set blur 65");
+
+    let reloaded = ShellSettingsStore::load_or_default_at(v4_on_path);
+    assert_eq!(
+        reloaded.settings().window_animation_style,
+        WindowAnimationStyle::Fade
+    );
+    assert!(reloaded.settings().genie_enabled);
+    assert_eq!(
+        reloaded.settings().glass_effect_style,
+        GlassEffectStyle::LightBlur
+    );
+    assert_eq!(reloaded.settings().glass_blur_strength, 65);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn shell_settings_v5_to_v6_migration_clamping_and_reset() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rune-mac-shell-settings-v6-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create v6 test dir");
+
+    // 1. v5 JSON migrates seamlessly to v6 while preserving existing settings and populating v6 defaults.
+    let v5_path = tmp_dir.join("v5_settings.json");
+    std::fs::write(
+        &v5_path,
+        "{\n  \"schema_version\": 5,\n  \"language\": \"zh-TW\",\n  \"dock_auto_hide\": true,\n  \"window_animation_style\": \"scale\",\n  \"glass_effect_style\": \"liquid_glass\",\n  \"glass_blur_strength\": 85\n}\n",
+    )
+    .expect("write v5 settings");
+
+    let mut store = ShellSettingsStore::load_or_default_at(v5_path.clone());
+    assert_eq!(store.settings().schema_version, SHELL_SETTINGS_SCHEMA_VERSION);
+    assert_eq!(store.settings().language, "zh-TW");
+    assert!(store.settings().dock_auto_hide);
+    assert_eq!(store.settings().window_animation_style, WindowAnimationStyle::Scale);
+    assert_eq!(store.settings().glass_blur_strength, 85);
+    assert_eq!(store.settings().launchpad_fullscreen, DEFAULT_LAUNCHPAD_FULLSCREEN);
+    assert_eq!(store.settings().launchpad_columns, DEFAULT_LAUNCHPAD_COLUMNS);
+    assert_eq!(store.settings().launchpad_rows, DEFAULT_LAUNCHPAD_ROWS);
+    assert_eq!(
+        store.settings().menubar_tray_spacing_dip,
+        DEFAULT_MENUBAR_TRAY_SPACING_DIP
+    );
+    assert_eq!(
+        store.settings().menubar_tray_hover_bg,
+        DEFAULT_MENUBAR_TRAY_HOVER_BG
+    );
+    assert_eq!(
+        store.settings().menubar_frosted_bar,
+        DEFAULT_MENUBAR_FROSTED_BAR
+    );
+    assert_eq!(
+        store.settings().reserve_menubar_workarea,
+        DEFAULT_RESERVE_MENUBAR_WORKAREA
+    );
+    assert_eq!(
+        store.settings().reserve_dock_workarea,
+        DEFAULT_RESERVE_DOCK_WORKAREA
+    );
+    assert_eq!(
+        store.settings().glass_refraction_strength,
+        DEFAULT_GLASS_REFRACTION_STRENGTH
+    );
+
+    // 2. Typed setters clamp cleanly and round-trip to disk.
+    store.set_launchpad_fullscreen(false).unwrap();
+    store.set_launchpad_grid(20, 1).unwrap();
+    assert_eq!(store.settings().launchpad_columns, MAX_LAUNCHPAD_COLUMNS);
+    assert_eq!(store.settings().launchpad_rows, MIN_LAUNCHPAD_ROWS);
+    store.set_menubar_tray_spacing_dip(99).unwrap();
+    assert_eq!(
+        store.settings().menubar_tray_spacing_dip,
+        MAX_MENUBAR_TRAY_SPACING_DIP
+    );
+    store.set_menubar_tray_spacing_dip(0).unwrap();
+    assert_eq!(
+        store.settings().menubar_tray_spacing_dip,
+        MIN_MENUBAR_TRAY_SPACING_DIP
+    );
+    store.set_menubar_tray_spacing_dip(10).unwrap();
+    store.set_menubar_tray_hover_bg(true).unwrap();
+    store.set_menubar_frosted_bar(true).unwrap();
+    store.set_reserve_menubar_workarea(false).unwrap();
+    store.set_reserve_dock_workarea(true).unwrap();
+    store.set_glass_refraction_strength(220).unwrap();
+    assert_eq!(
+        store.settings().glass_refraction_strength,
+        MAX_GLASS_REFRACTION_STRENGTH
+    );
+    store.set_glass_refraction_strength(125).unwrap();
+
+    let reloaded = ShellSettingsStore::load_or_default_at(v5_path.clone());
+    assert!(!reloaded.settings().launchpad_fullscreen);
+    assert_eq!(reloaded.settings().launchpad_columns, MAX_LAUNCHPAD_COLUMNS);
+    assert_eq!(reloaded.settings().launchpad_rows, MIN_LAUNCHPAD_ROWS);
+    assert_eq!(reloaded.settings().menubar_tray_spacing_dip, 10);
+    assert!(reloaded.settings().menubar_tray_hover_bg);
+    assert!(reloaded.settings().menubar_frosted_bar);
+    assert!(!reloaded.settings().reserve_menubar_workarea);
+    assert!(reloaded.settings().reserve_dock_workarea);
+    assert_eq!(reloaded.settings().glass_refraction_strength, 125);
+
+    // 3. Reset preserving language restores schema defaults cleanly.
+    store.reset_to_defaults_preserving_language().unwrap();
+    assert_eq!(store.settings().language, "zh-TW");
+    assert_eq!(store.settings().launchpad_fullscreen, DEFAULT_LAUNCHPAD_FULLSCREEN);
+    assert_eq!(
+        store.settings().menubar_tray_spacing_dip,
+        DEFAULT_MENUBAR_TRAY_SPACING_DIP
+    );
+    assert!(!store.settings().menubar_tray_hover_bg);
+    assert!(store.settings().reserve_menubar_workarea);
+    assert!(!store.settings().reserve_dock_workarea);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

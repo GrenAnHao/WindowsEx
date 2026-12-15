@@ -181,6 +181,27 @@ pub(crate) fn reassert_visible_home_indicators_topmost(runtime: &ShellRuntime) {
     }
 }
 
+/// Ensures an open fullscreen Launchpad window stays above persistent shell chrome (MenuBar,
+/// HomeIndicator, Dock) after coalesced topmost reassertions.
+pub(crate) fn keep_visible_fullscreen_launchpad_topmost(runtime: &ShellRuntime) {
+    if !runtime.launchpad_fullscreen() {
+        return;
+    }
+    let hwnd = runtime.apps_launcher_hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    let visible = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+            windows::Win32::Foundation::HWND(hwnd as _),
+        )
+        .as_bool()
+    };
+    if visible {
+        let _ = shell_compositor::ensure_shell_overlay_topmost(hwnd);
+    }
+}
+
 /// Configures overlay styles and initial physical pixel bounds for a newly created MenuBar `HWND`
 /// BEFORE acquiring `Mutex<MenuBarCompositorState>`.
 pub(crate) fn prepare_menubar_hwnd_unlocked(hwnd: isize, layout: ShellWindowLayout) {
@@ -488,9 +509,9 @@ pub(crate) fn flush_pending_menubar_reconfigure_unlocked(
     let Some(comp_arc) = comp_arc else {
         return;
     };
-    let (hwnd, dpi_slot_opt) = {
+    let (hwnd, dpi_slot_opt, fullscreen_hidden) = {
         let comp = comp_arc.lock().unwrap_or_else(|e| e.into_inner());
-        (comp.hwnd, comp.pending_dpi_slot.clone())
+        (comp.hwnd, comp.pending_dpi_slot.clone(), comp.fullscreen_hidden)
     };
     if hwnd == 0 {
         return;
@@ -509,7 +530,9 @@ pub(crate) fn flush_pending_menubar_reconfigure_unlocked(
             layout.menubar_size_px.1 as i32,
             true,
         );
-        let _ = ensure_menubar_overlay_topmost_interactive(hwnd);
+        if !fullscreen_hidden {
+            let _ = ensure_menubar_overlay_topmost_interactive(hwnd);
+        }
         if let Some(ref slot) = dpi_slot_opt {
             let _ = slot.take_pending_dpi_change();
             let _ = slot.take_pending_geometry_change();

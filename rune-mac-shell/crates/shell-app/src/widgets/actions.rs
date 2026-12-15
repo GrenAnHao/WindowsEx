@@ -118,6 +118,7 @@ impl DesktopWidgetsController {
                 }
                 old.instance_id = inst_id;
                 old.widget_id = widget_id.to_string();
+                old.settings.clear();
             } else {
                 self.layout
                     .accessory_slots
@@ -694,6 +695,7 @@ impl DesktopWidgetsController {
                 let target = self.monitor_target_for_id(mon_id);
                 self.last_active_widget_monitor_id = target.monitor_id;
                 let content = PopoverContent::WidgetGallery(self.build_gallery_state(runtime.locale()));
+                crate::popovers::sync_popover_media_artwork_from_runtime(runtime);
                 let anchor = self.centered_anchor_for_monitor(mon_id, WIDGET_GALLERY_WIDTH_DIP);
                 show_popover_content_on_monitor(
                     ActivePopoverSource::WidgetGallery,
@@ -709,10 +711,7 @@ impl DesktopWidgetsController {
                 true
             }
             "widgets:toggle_desktop" => {
-                self.layout.show_desktop_widgets = !self.layout.show_desktop_widgets;
-                self.persist_layout();
-                self.sync_runtime_summary(runtime);
-                self.sync_ui_and_surface();
+                self.toggle_desktop_widgets(runtime);
                 true
             }
             "widgets:mode:auto"
@@ -922,6 +921,14 @@ impl DesktopWidgetsController {
             }
             _ => false,
         }
+    }
+
+    /// Toggles desktop widgets visibility, persists layout, and refreshes runtime summary & UI.
+    pub fn toggle_desktop_widgets(&mut self, runtime: &Arc<ShellRuntime>) {
+        self.layout.show_desktop_widgets = !self.layout.show_desktop_widgets;
+        self.persist_layout();
+        self.sync_runtime_summary(runtime);
+        self.sync_ui_and_surface();
     }
 
     #[allow(dead_code)]

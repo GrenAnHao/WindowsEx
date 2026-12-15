@@ -17,7 +17,8 @@ use super::super::menu::{
     build_apple_popover_content, build_apps_launcher_menu_content, build_dock_app_menu_content,
     build_dock_settings_menu_content, build_downloads_stack_content,
     build_downloads_stack_menu_content, build_recycle_bin_menu_content,
-    build_widgets_popover_content, build_window_popover_content, build_workspace_popover_content,
+    build_settings_popover_content, build_widgets_popover_content, build_window_popover_content,
+    build_workspace_popover_content,
 };
 use super::super::notification_center::build_notification_center_state;
 use super::super::window_fan::{build_window_fan_content, spawn_window_fan_thumbnail_worker};
@@ -50,6 +51,9 @@ impl PopoverController {
             }
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::Widgets) => {
                 build_widgets_popover_content(locale, runtime)
+            }
+            ActivePopoverSource::MenuBar(MenuBarTriggerKind::Settings) => {
+                build_settings_popover_content(locale, runtime)
             }
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::ControlCenter) => {
                 PopoverContent::ControlCenter(build_control_center_state(runtime))

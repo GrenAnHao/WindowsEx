@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use rune::{AnyWindowSpec, App, AppSpec, WindowHandle, WindowSpec};
 use shell_compositor::DisplayChangeKind;
-use shell_ui::{AppsLauncherState, DockState, MenuBarState, PopoverState, SpotlightState, ToastBannerState};
+use shell_ui::{
+    AppsLauncherState, DockState, MenuBarState, PopoverState, SETTINGS_WINDOW_HEIGHT_DIP,
+    SETTINGS_WINDOW_WIDTH_DIP, SettingsWindowState, SpotlightState, ToastBannerState,
+};
 use shell_win32::{
     enumerate_all_monitor_metrics, install_menubar_appbar_subclass, log_info,
     query_monitor_metrics_for_hwnd,
@@ -43,12 +46,6 @@ pub(super) fn build_all_window_specs(
     // drive physical surface dimensions; in live and `--desktop` modes use exact `layout`.
     let use_layout_px =
         !is_headless || launch_cfg.is_virtual_desktop || launch_cfg.requested_size_dip.is_none();
-    let popover_initially_visible = !launch_cfg.is_virtual_desktop
-        && launch_cfg.targeted_window.as_deref() == Some("popover");
-    let spotlight_initially_visible = !launch_cfg.is_virtual_desktop
-        && launch_cfg.targeted_window.as_deref() == Some("spotlight");
-    let apps_launcher_initially_visible = !launch_cfg.is_virtual_desktop
-        && launch_cfg.targeted_window.as_deref() == Some("apps_launcher");
 
     let layout = surface.layout;
     let runtime = surface.runtime;
@@ -96,68 +93,36 @@ pub(super) fn build_all_window_specs(
             )
         };
 
-    let headless_popover_size_px = (is_headless && use_layout_px).then(|| {
-        let scale = (layout.scale as f32).max(0.5);
-        (
-            (surface.popover_size_dip.0 * scale).ceil().max(1.0) as u32,
-            (surface.popover_size_dip.1 * scale).ceil().max(1.0) as u32,
-        )
-    });
-    let popover_window = WindowSpec::from_app("popover", popover_app)
-        .options(shell_overlay_window_options(
-            layout.monitor_origin,
-            headless_popover_size_px,
-            true, // WS_EX_NOACTIVATE: never steals focus from foreground apps
-            popover_initially_visible,
-        ))
-        .boxed();
+    let settings_app = if !is_headless {
+        configure_settings_windowless(surface.settings_app, &runtime, hosts)
+    } else {
+        surface.settings_app
+    };
 
-    let spotlight_window = WindowSpec::from_app("spotlight", spotlight_app)
-        .options(shell_overlay_window_options(
-            layout.monitor_origin,
-            (is_headless && use_layout_px).then_some(layout.initial_spotlight_size_px()),
-            false, // Focusable: Spotlight accepts immediate keyboard input!
-            spotlight_initially_visible,
-        ))
-        .boxed();
-
-    let apps_launcher_window = WindowSpec::from_app("apps_launcher", apps_launcher_app)
-        .options(shell_overlay_window_options(
-            layout.monitor_origin,
-            None,
-            false, // Focusable: Apps Launcher accepts search & arrow-key input
-            apps_launcher_initially_visible,
-        ))
-        .boxed();
-
-    let volume_hud_window = WindowSpec::from_app("volume_hud", volume_hud_app)
-        .options(shell_overlay_window_options(
-            layout.monitor_origin,
-            None,
-            true, // WS_EX_NOACTIVATE: Tahoe Volume HUD never steals keyboard focus
-            false,
-        ))
-        .boxed();
-
+    let is_win_target = |name: &str| {
+        !launch_cfg.is_virtual_desktop && launch_cfg.targeted_window.as_deref() == Some(name)
+    };
     let mut windows = vec![
         menubar_window,
         dock_window,
-        popover_window,
-        spotlight_window,
-        apps_launcher_window,
-        volume_hud_window,
     ];
-    if let Some(tb_app) = toast_banner_app {
-        let toast_banner_window = WindowSpec::from_app("toast_banner", tb_app)
-            .options(shell_overlay_window_options(
-                layout.monitor_origin,
-                None,
-                true, // WS_EX_NOACTIVATE: desktop toast banners never steal keyboard focus
-                false,
-            ))
-            .boxed();
-        windows.push(toast_banner_window);
-    }
+    windows.extend(build_overlay_window_specs(OverlayWindowSpecsInput {
+        is_headless,
+        use_layout_px,
+        layout,
+        popover_size_dip: surface.popover_size_dip,
+        targeted_scene: launch_cfg.targeted_scene.as_deref(),
+        popover_visible: is_win_target("popover"),
+        spotlight_visible: is_win_target("spotlight"),
+        apps_launcher_visible: is_win_target("apps_launcher"),
+        settings_visible: is_win_target("settings"),
+        popover_app,
+        spotlight_app,
+        apps_launcher_app,
+        settings_app,
+        volume_hud_app,
+        toast_banner_app,
+    }));
     windows.push(crate::widgets::build_desktop_widgets_window_spec(
         is_headless,
         use_layout_px,
@@ -170,6 +135,102 @@ pub(super) fn build_all_window_specs(
         windows.push(build_headless_home_indicator_window(launch_cfg, &runtime));
     }
     windows
+}
+
+struct OverlayWindowSpecsInput<'a> {
+    is_headless: bool,
+    use_layout_px: bool,
+    layout: crate::layout::ShellWindowLayout,
+    popover_size_dip: (f32, f32),
+    targeted_scene: Option<&'a str>,
+    popover_visible: bool,
+    spotlight_visible: bool,
+    apps_launcher_visible: bool,
+    settings_visible: bool,
+    popover_app: App<PopoverState>,
+    spotlight_app: App<SpotlightState>,
+    apps_launcher_app: App<AppsLauncherState>,
+    settings_app: App<SettingsWindowState>,
+    volume_hud_app: App<PopoverState>,
+    toast_banner_app: Option<App<ToastBannerState>>,
+}
+
+fn build_overlay_window_specs(input: OverlayWindowSpecsInput<'_>) -> Vec<AnyWindowSpec> {
+    let layout = input.layout;
+    let scale = (layout.scale as f32).max(0.5);
+    let headless_size = input.is_headless && input.use_layout_px;
+
+    let popover_size_px = headless_size.then(|| {
+        (
+            (input.popover_size_dip.0 * scale).ceil().max(1.0) as u32,
+            (input.popover_size_dip.1 * scale).ceil().max(1.0) as u32,
+        )
+    });
+    let launchpad_size_px = (headless_size
+        && input.targeted_scene.is_some_and(|s| s.starts_with("launchpad-")))
+    .then(|| ((1440.0 * scale).ceil() as u32, (900.0 * scale).ceil() as u32));
+    let settings_size_px = headless_size.then(|| {
+        (
+            (SETTINGS_WINDOW_WIDTH_DIP * scale).ceil().max(1.0) as u32,
+            (SETTINGS_WINDOW_HEIGHT_DIP * scale).ceil().max(1.0) as u32,
+        )
+    });
+
+    let mut overlays = vec![
+        WindowSpec::from_app("popover", input.popover_app)
+            .options(shell_overlay_window_options(
+                layout.monitor_origin,
+                popover_size_px,
+                true, // WS_EX_NOACTIVATE: never steals focus from foreground apps
+                input.popover_visible,
+            ))
+            .boxed(),
+        WindowSpec::from_app("spotlight", input.spotlight_app)
+            .options(shell_overlay_window_options(
+                layout.monitor_origin,
+                headless_size.then_some(layout.initial_spotlight_size_px()),
+                false, // Focusable: Spotlight accepts immediate keyboard input!
+                input.spotlight_visible,
+            ))
+            .boxed(),
+        WindowSpec::from_app("apps_launcher", input.apps_launcher_app)
+            .options(shell_overlay_window_options(
+                layout.monitor_origin,
+                launchpad_size_px,
+                false, // Focusable: Apps Launcher accepts search & arrow-key input
+                input.apps_launcher_visible,
+            ))
+            .boxed(),
+        WindowSpec::from_app("settings", input.settings_app)
+            .options(shell_overlay_window_options(
+                layout.monitor_origin,
+                settings_size_px,
+                false, // Focusable Settings window
+                input.settings_visible,
+            ))
+            .boxed(),
+        WindowSpec::from_app("volume_hud", input.volume_hud_app)
+            .options(shell_overlay_window_options(
+                layout.monitor_origin,
+                None,
+                true, // WS_EX_NOACTIVATE: Tahoe Volume HUD never steals keyboard focus
+                false,
+            ))
+            .boxed(),
+    ];
+    if let Some(tb_app) = input.toast_banner_app {
+        overlays.push(
+            WindowSpec::from_app("toast_banner", tb_app)
+                .options(shell_overlay_window_options(
+                    layout.monitor_origin,
+                    None,
+                    true, // WS_EX_NOACTIVATE: desktop toast banners never steal keyboard focus
+                    false,
+                ))
+                .boxed(),
+        );
+    }
+    overlays
 }
 
 fn build_menubar_window_spec(
@@ -337,6 +398,13 @@ fn create_menubar_display_change_callback(
     let apps_disp = Arc::downgrade(apps_for_dpi);
     Arc::new(move |kind: DisplayChangeKind| {
         if kind == DisplayChangeKind::SettingChangeWorkArea {
+            if let Some(rt_ui) = rt_disp.upgrade()
+                && rt_ui.is_post_frame0_handoff_done()
+                && rt_ui.should_enforce_menubar_workarea()
+                && !shell_win32::is_workarea_update_in_progress()
+            {
+                shell_win32::schedule_debounced_workarea_drift_check();
+            }
             return;
         }
         let (Some(rt_ui), Some(mc_ui), Some(dc_ui), Some(pop_ui), Some(sp_ui), Some(apps_ui)) = (
@@ -467,6 +535,7 @@ fn configure_windowless_overlays(
 
     let apps_created = Arc::clone(&hosts.apps_launcher_controller);
     let rt_apps_created = Arc::clone(runtime);
+    let apps_drawn = Arc::clone(&hosts.apps_launcher_controller);
     let apps_released = Arc::clone(&hosts.apps_launcher_controller);
     let rt_apps_released = Arc::clone(runtime);
     let apps_launcher_app = apps_launcher_app
@@ -479,7 +548,13 @@ fn configure_windowless_overlays(
                 ctrl.attach_hwnd(handle, hwnd, &rt_apps_created, &apps_created);
             }
         })
-        .on_frame_drawn(|_| crate::apps_launcher::note_apps_launcher_frame_drawn())
+        .on_frame_drawn(move |rt| {
+            crate::apps_launcher::note_apps_launcher_frame_drawn();
+            let opacity = rt.state.current_backdrop_opacity();
+            if let Ok(mut ctrl) = apps_drawn.lock() {
+                ctrl.sync_backdrop_opacity(opacity);
+            }
+        })
         .on_window_released(move |_handle| {
             if let Ok(mut ctrl) = apps_released.lock() {
                 ctrl.on_hwnd_released(&rt_apps_released);
@@ -501,6 +576,32 @@ fn configure_windowless_overlays(
         volume_hud_app,
         toast_banner_app,
     )
+}
+
+fn configure_settings_windowless(
+    settings_app: App<SettingsWindowState>,
+    runtime: &Arc<ShellRuntime>,
+    hosts: &ShellHostBundle,
+) -> App<SettingsWindowState> {
+    let settings_created = Arc::clone(&hosts.settings_controller);
+    let rt_created = Arc::clone(runtime);
+    let settings_released = Arc::clone(&hosts.settings_controller);
+    let rt_released = Arc::clone(runtime);
+    settings_app
+        .windowless()
+        .release_gpu_when_closed()
+        .on_window(move |handle| {
+            if let Some(hwnd) = extract_win32_hwnd(handle)
+                && let Ok(mut ctrl) = settings_created.lock()
+            {
+                ctrl.attach_hwnd(handle, hwnd, &rt_created);
+            }
+        })
+        .on_window_released(move |_handle| {
+            if let Ok(mut ctrl) = settings_released.lock() {
+                ctrl.on_hwnd_released(&rt_released);
+            }
+        })
 }
 
 fn configure_hud_and_toast_windowless(
@@ -549,9 +650,11 @@ fn configure_hud_and_toast_windowless(
                         }
                     })
                     .on_frame_drawn(move |rt| {
-                        let presented_rt = rt.state.reduce_transparency;
+                        let backdrop_disabled = rt.state.reduce_transparency
+                            || rt.state.glass_effect_style
+                                == shell_ui::GlassEffectStyle::Translucent;
                         if let Ok(mut ctrl) = tb_drawn.lock() {
-                            ctrl.on_frame_drawn(presented_rt);
+                            ctrl.on_frame_drawn(backdrop_disabled);
                         }
                     })
                     .on_window_released(move |_handle| {

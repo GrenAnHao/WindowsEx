@@ -251,6 +251,7 @@ fn backdrop_style_presets_match_macos_vibrancy_specs_and_attach_cleanly() {
             blur_sigma: 26.0,
             saturation: 1.50,
             use_effect_brush: true,
+            fast_blur: false,
         }
     );
     assert_eq!(
@@ -259,6 +260,7 @@ fn backdrop_style_presets_match_macos_vibrancy_specs_and_attach_cleanly() {
             blur_sigma: 20.0,
             saturation: 1.42,
             use_effect_brush: true,
+            fast_blur: false,
         }
     );
 
@@ -650,6 +652,82 @@ fn pure_translation_skips_squircle_path_geometry_rebuild() {
         }
         _ => panic!("expected squircle clip to be preserved on pure translation"),
     }
+
+    drop(controller);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+fn backdrop_glass_preset_scales_blur_and_live_set_style_updates_brush() {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    let base = BackdropStyle::dock_and_menubar();
+    assert_eq!(
+        base.with_glass_preset(BackdropGlassPreset::LiquidGlass, 100),
+        Some(base)
+    );
+    let low = base
+        .with_glass_preset(BackdropGlassPreset::LiquidGlass, 10)
+        .expect("clamped 25% liquid");
+    assert!((low.blur_sigma - 5.0).abs() < 1e-4);
+    assert!(!low.fast_blur);
+
+    let high = base
+        .with_glass_preset(BackdropGlassPreset::LiquidGlass, 200)
+        .expect("clamped 150% liquid");
+    assert!((high.blur_sigma - 30.0).abs() < 1e-4);
+
+    let light = base
+        .with_glass_preset(BackdropGlassPreset::LightBlur, 100)
+        .expect("light blur");
+    assert!(light.fast_blur);
+    assert!((light.blur_sigma - 13.0).abs() < 1e-4);
+    assert!((light.saturation - 1.21).abs() < 1e-4);
+
+    assert_eq!(
+        base.with_glass_preset(BackdropGlassPreset::Translucent, 100),
+        None
+    );
+    assert_eq!(base.with_glass_preset(BackdropGlassPreset::Solid, 100), None);
+
+    let hwnd = unsafe {
+        let hinstance = GetModuleHandleW(None).expect("GetModuleHandleW");
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-compositor-test-set-style"),
+            WS_POPUP,
+            0,
+            0,
+            240,
+            80,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("CreateWindowExW")
+    };
+    let Ok(mut controller) = HostBackdropController::attach_with_style(hwnd.0 as isize, base)
+    else {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    };
+    controller
+        .update_region(BackdropRegion::new(0.0, 0.0, 240.0, 80.0, 16.0), 1.0)
+        .expect("initial region");
+    controller.set_style(light).expect("switch to LightBlur");
+    assert_eq!(controller.style(), light);
+    controller.set_style(high).expect("switch to strong LiquidGlass");
+    assert_eq!(controller.style(), high);
 
     drop(controller);
     unsafe {

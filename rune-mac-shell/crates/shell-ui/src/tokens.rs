@@ -72,9 +72,9 @@ pub const MENUBAR_HAIRLINE_ALPHA: f32 = 0.08;
 /// Legacy (single-zone) fallback: number of trailing System Tray icons that act as pinned when
 /// no explicit dual-zone partition is available. Never a display cap in explicit dual-zone mode.
 pub const MENUBAR_TRAY_COLLAPSED_MAX: usize = 6;
-/// Estimated left cluster width (`` + App Name + `Window` + `Workspace` + safe margins, DIPs) when
-/// the window title is hidden; the title budget is derived from the remainder.
-pub const MENUBAR_LEFT_CLUSTER_FULL_W_DIP: f32 = 305.0;
+/// Estimated left cluster width (`` + App Name + `Window` + `Workspace` + `Widgets` + `Settings`
+/// + safe margins, DIPs) when the window title is hidden; the title budget is derived from the remainder.
+pub const MENUBAR_LEFT_CLUSTER_FULL_W_DIP: f32 = 328.0;
 /// Minimum left cluster width (`` + `Window` + `Workspace` + safe margins, DIPs) once the App Name
 /// label has been hidden to make room for a wide expanded System Tray strip.
 pub const MENUBAR_LEFT_CLUSTER_MIN_W_DIP: f32 = 214.0;
@@ -88,8 +88,14 @@ pub const MENUBAR_RIGHT_GUTTER_DIP: f32 = 13.0;
 pub const MENUBAR_TRAY_ITEM_W_DIP: f32 = 24.0;
 /// Height of each interactive System Tray icon and chevron capsule in DIPs.
 pub const MENUBAR_TRAY_ITEM_H_DIP: f32 = 22.0;
-/// Horizontal gap between adjacent System Tray icons in DIPs.
+/// Legacy/minimum horizontal gap between adjacent System Tray icons in DIPs.
 pub const MENUBAR_TRAY_ITEM_GAP_DIP: f32 = 1.0;
+/// Default horizontal gap between adjacent System Tray icons in DIPs.
+pub const MENUBAR_TRAY_DEFAULT_SPACING_DIP: f32 = 6.0;
+/// Minimum user-configurable horizontal gap between adjacent System Tray icons in DIPs.
+pub const MENUBAR_TRAY_MIN_SPACING_DIP: f32 = 1.0;
+/// Maximum user-configurable horizontal gap between adjacent System Tray icons in DIPs.
+pub const MENUBAR_TRAY_MAX_SPACING_DIP: f32 = 14.0;
 /// Width of the System Tray collapse/expand chevron button in DIPs.
 pub const MENUBAR_TRAY_CHEVRON_W_DIP: f32 = 22.0;
 /// Horizontal gap between the chevron button and the tray strip in DIPs.
@@ -731,6 +737,19 @@ pub const POPOVER_OUTLINE_ALPHA: f32 = 0.28;
 pub const POPOVER_INNER_BEZEL_TOP_ALPHA: f32 = 0.20;
 /// Bottom opacity of the continuous 1px inner specular highlight (`rgba(255, 255, 255, 0.07)`).
 pub const POPOVER_INNER_BEZEL_BOTTOM_ALPHA: f32 = 0.07;
+
+/// Global Settings window logical width (DIPs).
+pub const SETTINGS_WINDOW_WIDTH_DIP: f32 = 740.0;
+/// Global Settings window logical height (DIPs).
+pub const SETTINGS_WINDOW_HEIGHT_DIP: f32 = 520.0;
+/// Global Settings window outer corner radius (DIPs).
+pub const SETTINGS_WINDOW_CORNER_RADIUS_DIP: f32 = 16.0;
+/// Global Settings window sidebar width (DIPs).
+pub const SETTINGS_SIDEBAR_WIDTH_DIP: f32 = 200.0;
+/// Global Settings window top draggable titlebar height (DIPs).
+pub const SETTINGS_TITLEBAR_HEIGHT_DIP: f32 = 38.0;
+/// Global Settings window grouped section card corner radius (DIPs).
+pub const SETTINGS_CARD_CORNER_RADIUS_DIP: f32 = 10.0;
 
 /// All nested corner-radius specifications enforced against the Corner Concentricity Law.
 pub const CONCENTRIC_CORNER_SPECS: &[ConcentricCornerSpec] = &[

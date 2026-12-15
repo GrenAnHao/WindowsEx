@@ -21,7 +21,7 @@ use crate::tokens::{
 use super::super::icons::{
     BLUETOOTH_ICON, CC_CHEVRON_DOWN_ICON, CC_CHEVRON_RIGHT_ICON, CC_ENERGY_SAVER_ICON,
     CC_NIGHT_SHIFT_ICON, CC_STAGE_MANAGER_ICON, DESKTOP_TOGGLE_ICON, DND_MOON_ICON,
-    DOCK_TOGGLE_ICON, ETHERNET_RJ45_ICON, REDUCE_MOTION_ICON, wifi_signal_icon_for_bars,
+    DOCK_TOGGLE_ICON, ETHERNET_RJ45_ICON, wifi_signal_icon_for_bars,
 };
 use super::super::model::{
     ControlCenterHitZone, ControlCenterSheetKind, ControlCenterState, PopoverContent, PopoverState,
@@ -558,32 +558,7 @@ pub(super) fn build_right_toggles_col(
 
 pub(super) fn build_bento_row2(cc: &ControlCenterState, ctx: &CcThemeContext) -> El {
     let strings = cc.locale.strings();
-    let reduce_motion_btn = memo("cc-toggle-reduce-motion", (ctx.tile_ver, cc.reduce_motion), || {
-        render_bento_toggle_card(
-            "cc-toggle-reduce-motion",
-            strings.cc_reduce_motion,
-            if cc.reduce_motion {
-                strings.cc_on
-            } else {
-                strings.cc_off
-            },
-            cc.reduce_motion,
-            &REDUCE_MOTION_ICON,
-            ctx,
-        )
-        .on_press(|state: &mut PopoverState| {
-            if state.active_slider_drag || state.active_floating_sheet.is_some() {
-                return;
-            }
-            if let PopoverContent::ControlCenter(inner) = &mut state.content {
-                inner.reduce_motion = !inner.reduce_motion;
-                state.reduce_motion = inner.reduce_motion;
-            }
-            if let Some(cb) = &state.callbacks.on_toggle_reduce_motion {
-                cb();
-            }
-        })
-    });
+    let reduce_motion_btn = super::visual_effects_tile::build_reduce_motion_tile(cc, ctx);
 
     let energy_saver_on = cc.energy_saver_enabled.unwrap_or(false);
     let energy_saver_btn = memo("cc-toggle-energy-saver", (ctx.tile_ver, energy_saver_on), || {

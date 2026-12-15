@@ -3,6 +3,8 @@ use shell_widget_ir::{WidgetAppearancePolicy, WidgetRenderMode, WidgetSize};
 use crate::popover::PopoverMenuItem;
 
 use super::UiLocale;
+use super::strings::I18nStrings;
+use crate::appearance::{GlassEffectStyle, WindowAnimationStyle};
 
 /// Builds localized Apple/Shell dropdown menu items covering every Windows `Win+X` Quick Link
 /// capability alongside Rune Shell controls, with `search_hotkey` displayed beside `Search…`.
@@ -175,6 +177,8 @@ pub fn build_dock_settings_menu(
 ) -> Vec<PopoverMenuItem> {
     let s = locale.strings();
     vec![
+        PopoverMenuItem::action("dock_cfg:open_settings", s.menu_shell_settings),
+        PopoverMenuItem::Separator,
         PopoverMenuItem::action("dock_cfg:autohide", s.menu_dock_autohide).checked(dock_auto_hide),
         PopoverMenuItem::action("dock_cfg:show_recents", s.menu_show_recents).checked(show_recents),
         PopoverMenuItem::action("dock_cfg:downloads_stack", s.menu_show_downloads_stack)
@@ -231,9 +235,13 @@ pub fn build_dock_settings_menu_full(
     icon_tiles: bool,
     icon_size_dip: u32,
     magnify_percent: u32,
+    window_animation_style: WindowAnimationStyle,
+    glass_effect_style: GlassEffectStyle,
 ) -> Vec<PopoverMenuItem> {
     let s = locale.strings();
     vec![
+        PopoverMenuItem::action("dock_cfg:open_settings", s.menu_shell_settings),
+        PopoverMenuItem::Separator,
         PopoverMenuItem::action("dock_cfg:autohide", s.menu_dock_autohide).checked(dock_auto_hide),
         PopoverMenuItem::action("dock_cfg:show_recents", s.menu_show_recents).checked(show_recents),
         PopoverMenuItem::action("dock_cfg:downloads_stack", s.menu_show_downloads_stack)
@@ -264,6 +272,95 @@ pub fn build_dock_settings_menu_full(
             .checked((137..=164).contains(&magnify_percent)),
         PopoverMenuItem::action("dock_cfg:magnify:180", s.menu_dock_magnify_strong)
             .checked(magnify_percent >= 165),
+        PopoverMenuItem::Separator,
+        build_window_anim_submenu(s, "dock_cfg:sub:win_anim", window_animation_style),
+        build_glass_effect_submenu(s, "dock_cfg:sub:glass", glass_effect_style),
+    ]
+}
+
+fn build_window_anim_submenu(
+    s: &I18nStrings,
+    submenu_id: &str,
+    active: WindowAnimationStyle,
+) -> PopoverMenuItem {
+    PopoverMenuItem::submenu(
+        submenu_id,
+        s.cc_window_animation_heading,
+        vec![
+            PopoverMenuItem::action("dock_cfg:win_anim:genie", s.cc_anim_genie)
+                .checked(active == WindowAnimationStyle::Genie),
+            PopoverMenuItem::action("dock_cfg:win_anim:scale", s.cc_anim_scale)
+                .checked(active == WindowAnimationStyle::Scale),
+            PopoverMenuItem::action("dock_cfg:win_anim:fade", s.cc_anim_fade)
+                .checked(active == WindowAnimationStyle::Fade),
+            PopoverMenuItem::action("dock_cfg:win_anim:off", s.cc_anim_off)
+                .checked(active == WindowAnimationStyle::Off),
+        ],
+    )
+}
+
+fn build_glass_effect_submenu(
+    s: &I18nStrings,
+    submenu_id: &str,
+    active: GlassEffectStyle,
+) -> PopoverMenuItem {
+    PopoverMenuItem::submenu(
+        submenu_id,
+        s.cc_glass_effect_heading,
+        vec![
+            PopoverMenuItem::action("dock_cfg:glass:liquid_glass", s.cc_glass_liquid)
+                .checked(active == GlassEffectStyle::LiquidGlass),
+            PopoverMenuItem::action("dock_cfg:glass:light_blur", s.cc_glass_light_blur)
+                .checked(active == GlassEffectStyle::LightBlur),
+            PopoverMenuItem::action("dock_cfg:glass:translucent", s.cc_glass_translucent)
+                .checked(active == GlassEffectStyle::Translucent),
+            PopoverMenuItem::action("dock_cfg:glass:solid", s.cc_glass_solid)
+                .checked(active == GlassEffectStyle::Solid),
+        ],
+    )
+}
+
+/// Snapshot of live shell preferences rendered inside the top MenuBar `"Settings"` menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuickSettingsMenuState {
+    pub glass_style: GlassEffectStyle,
+    pub window_anim_style: WindowAnimationStyle,
+    pub reduce_motion: bool,
+    pub dock_auto_hide: bool,
+    pub dock_magnify_enabled: bool,
+    pub launchpad_fullscreen: bool,
+    pub menubar_frosted: bool,
+    pub stage_manager_enabled: bool,
+    pub desktop_icons_visible: bool,
+}
+
+/// Builds localized MenuBar `"Settings"` quick-settings items plus the full Settings launcher.
+pub fn build_settings_menu_items(
+    locale: UiLocale,
+    state: QuickSettingsMenuState,
+) -> Vec<PopoverMenuItem> {
+    let s = locale.strings();
+    vec![
+        build_glass_effect_submenu(s, "settings_menu:sub:glass", state.glass_style),
+        build_window_anim_submenu(s, "settings_menu:sub:win_anim", state.window_anim_style),
+        PopoverMenuItem::action("settings_menu:reduce_motion", s.settings_reduce_motion)
+            .checked(state.reduce_motion),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("settings_menu:dock_autohide", s.menu_dock_autohide)
+            .checked(state.dock_auto_hide),
+        PopoverMenuItem::action("settings_menu:dock_magnify", s.menu_dock_magnify_toggle)
+            .checked(state.dock_magnify_enabled),
+        PopoverMenuItem::action("settings_menu:launchpad_fullscreen", s.menu_launchpad_fullscreen)
+            .checked(state.launchpad_fullscreen),
+        PopoverMenuItem::action("settings_menu:menubar_frosted", s.menu_menubar_frosted)
+            .checked(state.menubar_frosted),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("settings_menu:stage_manager", s.cc_stage_manager)
+            .checked(state.stage_manager_enabled),
+        PopoverMenuItem::action("settings_menu:desktop_icons", s.menu_show_desktop_icons)
+            .checked(state.desktop_icons_visible),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("settings_menu:open_full", s.menu_open_full_settings),
     ]
 }
 

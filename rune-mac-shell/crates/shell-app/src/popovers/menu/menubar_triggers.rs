@@ -27,8 +27,8 @@ use super::super::notification_center::{
     build_notification_center_state, kickoff_notification_center_async_refresh,
 };
 use super::builders::{
-    build_apple_popover_content, build_widgets_popover_content, build_window_popover_content,
-    build_workspace_popover_content,
+    build_apple_popover_content, build_settings_popover_content, build_widgets_popover_content,
+    build_window_popover_content, build_workspace_popover_content,
 };
 
 fn build_menubar_trigger_payload(
@@ -66,6 +66,13 @@ fn build_menubar_trigger_payload(
             },
             build_widgets_popover_content(locale, runtime),
         ),
+        MenuBarPopoverTrigger::Settings { anchor_x_dip } => (
+            PopoverAnchor::BelowMenuBar {
+                anchor_x_dip: (anchor_x_dip - 24.0).max(6.0),
+                menubar_height_dip: MENUBAR_HEIGHT_DIP,
+            },
+            build_settings_popover_content(locale, runtime),
+        ),
         MenuBarPopoverTrigger::ControlCenter { .. } => {
             // NEVER block the STA UI thread on WinRT `IAsyncOperation`; build immediately from the
             // cached snapshot and wake the background MTA status worker to refresh asynchronously.
@@ -101,6 +108,7 @@ fn build_menubar_trigger_payload(
         }
         MenuBarPopoverTrigger::Clock { .. } => {
             // Plain Clock click opens Notification Center (Alt+Click toggles DND before reaching here).
+            crate::popovers::sync_popover_media_artwork_from_runtime(runtime);
             let nc = build_notification_center_state(runtime);
             (
                 PopoverAnchor::TopRight {

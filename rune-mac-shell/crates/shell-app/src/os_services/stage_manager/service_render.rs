@@ -748,19 +748,5 @@ fn append_flight_draws(
 }
 
 pub(super) fn active_stage_rects(st: &OrchestratorState, monitor: &str) -> Vec<Rect2D> {
-    let Some(ws) = st.engine.workspaces.get(monitor) else {
-        return Vec::new();
-    };
-    let Some(active_id) = ws.active_stage else {
-        return Vec::new();
-    };
-    let Some(g) = ws.groups.get(&active_id) else {
-        return Vec::new();
-    };
-    g.windows
-        .iter()
-        .filter_map(|h| st.engine.windows.get(h))
-        .filter(|r| !r.is_minimized)
-        .map(|r| r.desktop_rect_dip)
-        .collect()
+    super::service_events::active_stage_rects_from_engine(&st.engine, monitor)
 }

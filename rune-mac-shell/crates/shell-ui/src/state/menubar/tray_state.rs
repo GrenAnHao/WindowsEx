@@ -298,7 +298,29 @@ impl MenuBarState {
     /// icons on any `>= 1280 DIP` bar and >= 17 on any `>= 960 DIP` bar.
     #[inline]
     pub fn physical_tray_capacity_for_width(bar_w: f32, has_battery: bool) -> usize {
-        let pitch = MENUBAR_TRAY_ITEM_W_DIP + MENUBAR_TRAY_ITEM_GAP_DIP;
+        Self::physical_tray_capacity_for_width_with_gap(
+            bar_w,
+            has_battery,
+            MENUBAR_TRAY_ITEM_GAP_DIP,
+        )
+    }
+
+    /// Explicit-spacing variant of [`Self::physical_tray_capacity_for_width`].
+    #[inline]
+    pub fn physical_tray_capacity_for_width_with_gap(
+        bar_w: f32,
+        has_battery: bool,
+        item_gap_dip: f32,
+    ) -> usize {
+        let gap = if item_gap_dip.is_finite() {
+            item_gap_dip.clamp(
+                crate::tokens::MENUBAR_TRAY_MIN_SPACING_DIP,
+                crate::tokens::MENUBAR_TRAY_MAX_SPACING_DIP,
+            )
+        } else {
+            MENUBAR_TRAY_ITEM_GAP_DIP
+        };
+        let pitch = MENUBAR_TRAY_ITEM_W_DIP + gap;
         let chrome = MENUBAR_TRAY_DIVIDER_SLOT_SPAN_DIP
             + MENUBAR_TRAY_CHEVRON_W_DIP
             + MENUBAR_TRAY_CHEVRON_GAP_DIP;
@@ -316,12 +338,13 @@ impl MenuBarState {
         ((avail / pitch).floor() as usize).max(MENUBAR_TRAY_COLLAPSED_MAX)
     }
 
-    /// [`Self::physical_tray_capacity_for_width`] for this MenuBar's live width / battery state.
+    /// [`Self::physical_tray_capacity_for_width_with_gap`] for this MenuBar's live width / battery state.
     #[inline]
     pub fn tray_capacity(&self) -> usize {
-        Self::physical_tray_capacity_for_width(
+        Self::physical_tray_capacity_for_width_with_gap(
             self.window_width_dip,
             self.battery_percent.is_some(),
+            self.effective_tray_item_gap_dip(),
         )
     }
 

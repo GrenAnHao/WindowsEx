@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicU32;
 
 use rune::{Live, Pixels, TextEdit, Tx};
 
+use crate::appearance::GlassEffectStyle;
 use crate::i18n::UiLocale;
 use crate::motion::{
     AnalyticSpring1D, PANEL_POP_INITIAL_SCALE, SPRING_STACK_EDITOR_CAROUSEL,
@@ -38,6 +39,8 @@ pub struct PopoverState {
     pub locale: UiLocale,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub glass_effect_style: GlassEffectStyle,
+    pub glass_refraction_strength: u32,
     pub option_alt_held: bool,
     pub motion_config: MotionConfig,
     pub hovered_menu_index: Option<usize>,
@@ -97,6 +100,8 @@ pub struct PopoverState {
     pub(crate) window_fan_top: Option<usize>,
     pub(crate) window_fan_last_step_now: f64,
     pub(crate) notification_icons: HashMap<String, Pixels>,
+    pub(crate) cc_media_artwork: Option<Pixels>,
+    pub(crate) cc_media_artwork_hash: u64,
 }
 
 impl Default for PopoverState {
@@ -143,6 +148,8 @@ impl PopoverState {
             locale,
             reduce_motion: false,
             reduce_transparency: false,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_refraction_strength: 100,
             option_alt_held: false,
             motion_config: MotionConfig::default(),
             hovered_menu_index: None,
@@ -204,10 +211,13 @@ impl PopoverState {
             window_fan_top: None,
             window_fan_last_step_now: 0.0,
             notification_icons: HashMap::new(),
+            cc_media_artwork: None,
+            cc_media_artwork_hash: 0,
         };
         st.sync_window_fan_textures();
         st.sync_window_fan_motion_slots(false);
         st.sync_notification_icons();
+        st.sync_cc_media_artwork();
         st
     }
 
@@ -524,36 +534,6 @@ impl PopoverState {
         }
     }
 
-    fn sync_notification_icons(&mut self) {
-        let PopoverContent::NotificationCenter(ref nc) = self.content else {
-            self.notification_icons.clear();
-            return;
-        };
-        let mut live_keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for item in &nc.items {
-            if !item.icon_key.is_empty() && item.icon.as_ref().is_some_and(RgbaImage::is_valid) {
-                live_keys.insert(item.icon_key.as_str());
-            }
-        }
-        self.notification_icons
-            .retain(|k, _| live_keys.contains(k.as_str()));
-
-        for item in &nc.items {
-            if item.icon_key.is_empty() {
-                continue;
-            }
-            if let Some(ref img) = item.icon
-                && img.is_valid()
-                && !self.notification_icons.contains_key(&item.icon_key)
-            {
-                let px = Pixels::new();
-                if load_straight_rgba(&px, img.width, img.height, img.rgba.clone()) {
-                    self.notification_icons.insert(item.icon_key.clone(), px);
-                }
-            }
-        }
-    }
-
     /// Updates `reduce_motion` and snaps any spatial scale to `1.0` if active.
     pub fn set_reduce_motion(&mut self, reduce_motion: bool) {
         self.reduce_motion = reduce_motion;
@@ -570,6 +550,16 @@ impl PopoverState {
     /// Updates `reduce_transparency` (Windows Transparency Effects Off / High Contrast).
     pub fn set_reduce_transparency(&mut self, reduce_transparency: bool) {
         self.reduce_transparency = reduce_transparency;
+    }
+
+    /// Updates the active [`GlassEffectStyle`] for this popover surface.
+    pub fn set_glass_effect_style(&mut self, style: GlassEffectStyle) {
+        self.glass_effect_style = style;
+    }
+
+    /// Updates Liquid Glass edge refraction intensity (`0..=150%`) for this popover surface.
+    pub fn set_glass_refraction_strength(&mut self, strength: u32) {
+        self.glass_refraction_strength = strength.min(150);
     }
 
     /// Updates live `Option/Alt` modifier state for alternate menu labels & destructive styling.
@@ -634,6 +624,7 @@ impl PopoverState {
         self.sync_window_fan_textures();
         self.sync_window_fan_motion_slots(true);
         self.sync_notification_icons();
+        self.sync_cc_media_artwork();
         self.is_open = true;
         self.open_generation = self.open_generation.wrapping_add(1);
         let init_scale = if self.reduce_motion {
@@ -715,6 +706,7 @@ impl PopoverState {
         self.sync_window_fan_textures();
         self.sync_window_fan_motion_slots(true);
         self.sync_notification_icons();
+        self.sync_cc_media_artwork();
         self.is_open = true;
         self.enter_scale.snap(1.0);
         self.enter_opacity.snap(1.0);
@@ -727,6 +719,8 @@ impl PopoverState {
     pub fn close(&mut self) {
         self.flush_confirm_flash_action();
         self.clear_photo_cache();
+        self.cc_media_artwork = None;
+        self.cc_media_artwork_hash = 0;
         self.is_open = false;
         self.drag_out_dimmed = false;
         self.hover_switch_instant = false;
@@ -758,6 +752,8 @@ impl PopoverState {
     pub fn hard_hide(&mut self) {
         self.flush_confirm_flash_action();
         self.clear_photo_cache();
+        self.cc_media_artwork = None;
+        self.cc_media_artwork_hash = 0;
         self.is_open = false;
         self.drag_out_dimmed = false;
         self.hover_switch_instant = false;
@@ -808,6 +804,7 @@ impl PopoverState {
         if matches!(self.content, PopoverContent::ControlCenter(_)) {
             self.locale = next.locale;
             self.content = PopoverContent::ControlCenter(next);
+            self.sync_cc_media_artwork();
         }
     }
 

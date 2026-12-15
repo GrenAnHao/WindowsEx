@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
@@ -20,18 +21,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SPI_SETWORKAREA,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW, WS_CAPTION,
 };
 
 use crate::explorer_guard::{
     are_shell_taskbars_hidden, capture_original_workarea_once, compute_menubar_height_px_for_scale,
-    mark_workarea_modified, register_appbar_hwnd, unregister_appbar_hwnd,
+    mark_workarea_modified, refresh_maximized_windows_on_monitor, register_appbar_hwnd,
+    unregister_appbar_hwnd,
 };
 use crate::monitor_topology::MonitorTopology;
 
 use super::geometry::{
-    PreExistingStartupAlignAction, apply_abm_query_and_setpos_with,
-    compute_preexisting_startup_align_action,
+    PreExistingStartupAlignAction, WorkAreaReservationPolicy, apply_abm_query_and_setpos_with,
+    compute_desired_workarea_for_monitor, compute_preexisting_startup_align_action,
+    should_register_abm_appbar_for_monitor,
 };
 use super::startup_align::{
     PreExistingStartupSnapshot, PreExistingStartupWindow,
@@ -41,8 +44,8 @@ use super::startup_align::{
 };
 use super::subclass::{
     AbnReentrancyGuard, PerMonitorAppBarEntry, WM_MENUBAR_APPBAR_CALLBACK,
-    is_appbar_monitor_fullscreen, is_workarea_setup_aborted, menubar_appbar_registry,
-    unregister_menubar_appbar_hwnd,
+    active_workarea_policy, is_appbar_monitor_fullscreen, is_workarea_setup_aborted,
+    menubar_appbar_registry, set_active_workarea_policy, unregister_menubar_appbar_hwnd,
 };
 
 const INTERIOR_SEAM_FALLBACK_DELAY_MS: u64 = 120;
@@ -97,6 +100,7 @@ struct SetupEpochContext<'a> {
     menubar_hwnds_by_monitor: &'a [(isize, isize)],
     menubar_height_dip: u32,
     hide_native_taskbars: bool,
+    policy: WorkAreaReservationPolicy,
     stop_flag: Option<&'a AtomicBool>,
 }
 
@@ -289,6 +293,19 @@ fn register_per_monitor_appbar_entries(
         // Verify independent MenuBar HWND sits at exact `(mon.left, mon.top)` (never `.max(0)`!).
         snap_menubar_hwnd_to_monitor_origin(hwnd, raw_hwnd, mon.hmonitor, mon_rect);
 
+        let desired_top_px = if ctx.policy.reserve_top_menubar {
+            menubar_px
+        } else {
+            0
+        };
+        let has_dock = ctx.policy.dock_monitor_hmon == mon.hmonitor
+            || (ctx.policy.dock_monitor_hmon == 0 && mon.is_primary);
+        let desired_bottom_px = if ctx.policy.reserve_bottom_dock && has_dock {
+            ctx.policy.dock_reserve_px.max(0)
+        } else {
+            0
+        };
+
         let already_registered = {
             let reg = menubar_appbar_registry()
                 .lock()
@@ -298,8 +315,16 @@ fn register_per_monitor_appbar_entries(
                 .is_some_and(|e| e.abm_registered)
         };
 
-        let mut abm_ok = already_registered;
-        if !already_registered {
+        let use_abm = should_register_abm_appbar_for_monitor(
+            mon.is_primary,
+            ctx.hide_native_taskbars,
+        ) && ctx.policy.reserve_top_menubar;
+
+        let mut abm_ok = already_registered && use_abm;
+        if already_registered && !use_abm {
+            unregister_menubar_appbar_hwnd(raw_hwnd);
+        }
+        if use_abm && !already_registered {
             register_appbar_hwnd(raw_hwnd);
             let mut new_abd = APPBARDATA {
                 cbSize: size_of::<APPBARDATA>() as u32,
@@ -321,7 +346,7 @@ fn register_per_monitor_appbar_entries(
                 .unwrap_or_else(|e| e.into_inner());
             if reg.active_setup_epoch != ctx.topology_epoch {
                 drop(reg);
-                if abm_ok && !already_registered {
+                if abm_ok && use_abm && !already_registered {
                     unregister_menubar_appbar_hwnd(raw_hwnd);
                 }
                 return false;
@@ -330,9 +355,11 @@ fn register_per_monitor_appbar_entries(
                 raw_hwnd,
                 PerMonitorAppBarEntry {
                     hmonitor: mon.hmonitor,
+                    is_primary: mon.is_primary,
                     mon_rect,
                     bar_rect,
-                    menubar_px,
+                    desired_top_px,
+                    desired_bottom_px,
                     hide_native_taskbars: ctx.hide_native_taskbars,
                     abm_registered: abm_ok,
                 },
@@ -373,7 +400,7 @@ fn wait_for_interior_seam_settle(ctx: &SetupEpochContext<'_>) -> bool {
 
 fn apply_interior_seam_spi_fallback(
     ctx: &SetupEpochContext<'_>,
-    pre_setup: &PreSetupMonitors,
+    _pre_setup: &PreSetupMonitors,
     startup_snap: &PreExistingStartupSnapshot,
     report: &mut SetupMonitorWorkAreasReport,
 ) -> bool {
@@ -404,17 +431,19 @@ fn apply_interior_seam_spi_fallback(
             continue;
         }
         let (l, t, r, b) = mon.metrics.monitor_rect_px();
-        let menubar_px = pre_setup
-            .menubar_px_by_hmon
-            .get(&mon.hmonitor)
-            .copied()
-            .unwrap_or_else(|| {
-                compute_menubar_height_px_for_scale(
-                    ctx.menubar_height_dip as f32,
-                    mon.metrics.scale,
-                )
-            });
-        let required_top = t.saturating_add(menubar_px).min(b.saturating_sub(1));
+        let mon_rect = RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        };
+        let mut desired = compute_desired_workarea_for_monitor(
+            mon_rect,
+            mon.metrics.dpi,
+            mon.hmonitor,
+            mon.is_primary,
+            &ctx.policy,
+        );
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -422,18 +451,12 @@ fn apply_interior_seam_spi_fallback(
         if !unsafe { GetMonitorInfoW(HMONITOR(mon.hmonitor as *mut c_void), &mut mi).as_bool() } {
             continue;
         }
-        let bottom_residual_claim = ctx.hide_native_taskbars && mi.rcWork.bottom < b.saturating_sub(2);
-        if mi.rcWork.top < required_top || bottom_residual_claim {
-            let mut work_rect = RECT {
-                left: l,
-                top: required_top,
-                right: r,
-                bottom: if ctx.hide_native_taskbars {
-                    b
-                } else {
-                    mi.rcWork.bottom.max(required_top + 1)
-                },
-            };
+        if !ctx.hide_native_taskbars {
+            desired.bottom = mi.rcWork.bottom.min(desired.bottom).max(desired.top + 1);
+        }
+        if mi.rcWork != desired {
+            let _wa_guard = crate::explorer_guard::WorkAreaReentrancyGuard::try_enter();
+            let mut work_rect = desired;
             if unsafe {
                 SystemParametersInfoW(
                     SPI_SETWORKAREA,
@@ -446,6 +469,7 @@ fn apply_interior_seam_spi_fallback(
             {
                 mark_workarea_modified();
                 report.fallback_spi_monitors += 1;
+                let _ = refresh_maximized_windows_on_monitor(mon.hmonitor, desired);
             }
         }
     }
@@ -580,7 +604,7 @@ fn align_preexisting_startup_windows(
     startup_snap: PreExistingStartupSnapshot,
     report: &mut SetupMonitorWorkAreasReport,
 ) -> bool {
-    if startup_snap.candidates.is_empty() {
+    if !ctx.policy.reserve_top_menubar || startup_snap.candidates.is_empty() {
         return true;
     }
     let runtime = StartupAlignRuntime {
@@ -601,25 +625,15 @@ fn align_preexisting_startup_windows(
     true
 }
 
-/// Executes strict one-shot static multi-monitor WorkArea setup for `topology_epoch`:
-/// 1. Exhaustively hides `Shell_TrayWnd` and all `Shell_SecondaryTrayWnd` instances (registered in
-///    `emergency_restore_all`);
-/// 2. Verifies each monitor's independent top-level `MenuBar` `HWND` sits at exact
-///    `(mon.rc_monitor.left, mon.rc_monitor.top)` (preserving negative-X left origins like `-1920`
-///    and positive stacked origins like `1440` with zero `.max(0)` clamping);
-/// 3. Locks `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, registers per-monitor `ABM_NEW` +
-///    `ABM_QUERYPOS` + forced `abd.rc = bar_rect` + `ABM_SETPOS` on each `MenuBar` `HWND`, then
-///    after a single `120 ms` one-shot delay silently applies `SPI_SETWORKAREA(flags = 0)` on any
-///    monitor whose `mi.rcWork.top < mon.top + menubar_px` (e.g. interior shared top seam);
-/// 4. Realigns pre-existing non-`TrueFullscreen` windows (both `IsZoomed` maximized windows and
-///    floating/half-snapped windows whose visible top intrudes above `mon.top + menubar_px`),
-///    guarded by `HashSet<(isize, u64)>` (`<= 1` per `(hwnd, topology_epoch)`) strictly outside
-///    `menubar_appbar_registry`.
-pub fn setup_monitor_workareas_once(
+/// Executes strict one-shot static multi-monitor WorkArea setup honoring [`WorkAreaReservationPolicy`].
+///
+/// Always ensures `bottom == mon.bottom` whenever `policy.reserve_bottom_dock == false` (and on
+/// every display that does not host the Dock), and `top == mon.top` when
+/// `policy.reserve_top_menubar == false`.
+pub fn setup_monitor_workareas_once_with_policy(
     topology_epoch: u64,
     menubar_hwnds_by_monitor: &[(isize, isize)],
-    menubar_height_dip: u32,
-    hide_native_taskbars: bool,
+    policy: WorkAreaReservationPolicy,
     stop_flag: Option<&AtomicBool>,
 ) -> SetupMonitorWorkAreasReport {
     let mut report = SetupMonitorWorkAreasReport {
@@ -628,7 +642,7 @@ pub fn setup_monitor_workareas_once(
     };
     if topology_epoch == 0
         || stop_flag.is_some_and(|f| f.load(Ordering::Acquire))
-        || (hide_native_taskbars && !are_shell_taskbars_hidden())
+        || (policy.hide_native_taskbars && !are_shell_taskbars_hidden())
     {
         report.aborted = true;
         return report;
@@ -637,17 +651,14 @@ pub fn setup_monitor_workareas_once(
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let _ = capture_original_workarea_once();
     let topology = MonitorTopology::enumerate_live();
-    let pre_setup = capture_pre_setup_monitors(&topology, menubar_height_dip);
+    let pre_setup = capture_pre_setup_monitors(&topology, policy.menubar_height_dip);
+    let startup_snap = if policy.reserve_top_menubar {
+        snapshot_preexisting_startup_windows(&pre_setup.menubar_px_by_hmon)
+    } else {
+        PreExistingStartupSnapshot::default()
+    };
 
-    // Snapshot pre-existing maximized + top-overlapping floating windows AND pre-existing genuine
-    // TrueFullscreen monitors BEFORE mutating `rcWork`, preventing Frame-0 mid-setup fullscreen
-    // misclassification races during the 120 ms settle delay.
-    let startup_snap = snapshot_preexisting_startup_windows(&pre_setup.menubar_px_by_hmon);
-
-    // 1. Wait for `TaskbarKeepHiddenGuard`'s initial `ABM_SETSTATE(ABS_AUTOHIDE)` if in flight,
-    //    then hide primary `Shell_TrayWnd` and ALL `Shell_SecondaryTrayWnd` instances so Explorer
-    //    cannot asynchronously wipe stacked secondary `rcWork` after our 120 ms fallback.
-    if hide_native_taskbars {
+    if policy.hide_native_taskbars {
         crate::explorer_guard::wait_for_native_taskbar_autohide_settled(
             Duration::from_millis(600),
             stop_flag,
@@ -659,28 +670,25 @@ pub fn setup_monitor_workareas_once(
         report.hidden_tray_count = hide_all_native_taskbars_exhaustively();
     }
 
-    // Prune stale AppBar HWNDs that are no longer part of the active topology, and atomically
-    // claim `active_setup_epoch = topology_epoch` (rejecting out-of-order older epochs).
     if !claim_topology_epoch_and_prune_stale(topology_epoch, menubar_hwnds_by_monitor) {
         report.aborted = true;
         return report;
     }
+    set_active_workarea_policy(Some(policy));
 
     let ctx = SetupEpochContext {
         topology: &topology,
         topology_epoch,
         menubar_hwnds_by_monitor,
-        menubar_height_dip,
-        hide_native_taskbars,
+        menubar_height_dip: policy.menubar_height_dip,
+        hide_native_taskbars: policy.hide_native_taskbars,
+        policy,
         stop_flag,
     };
 
-    // Hold `AbnReentrancyGuard` across the entire `ABM_SETPOS` + `120 ms` settle + one-shot
-    // `SPI_SETWORKAREA` window so self-echoed `ABN_POSCHANGED` messages arriving on the UI thread
-    // before the 120 ms interior-seam fallback never consume the `<= 1` per-epoch retry budget.
     let _setup_abn_guard = AbnReentrancyGuard::try_enter();
     if !register_per_monitor_appbar_entries(&ctx, &pre_setup, &startup_snap, &mut report)
-        || !wait_for_interior_seam_settle(&ctx)
+        || (report.registered_appbars > 0 && !wait_for_interior_seam_settle(&ctx))
         || !apply_interior_seam_spi_fallback(&ctx, &pre_setup, &startup_snap, &mut report)
     {
         report.aborted = true;
@@ -688,14 +696,189 @@ pub fn setup_monitor_workareas_once(
     }
     drop(_setup_abn_guard);
 
-    // 4. One-Shot startup alignment strictly for pre-existing non-`TrueFullscreen` windows (BOTH
-    //    `IsZoomed` maximized windows and floating/half-snapped windows whose visible top edge
-    //    intrudes above `mon.top + menubar_px`), capped at `<= 1` per `(hwnd, topology_epoch)` via
-    //    `HashSet<(isize, u64)>` and executed strictly outside `menubar_appbar_registry` mutex.
     if !align_preexisting_startup_windows(&ctx, &pre_setup, startup_snap, &mut report) {
         report.aborted = true;
         return report;
     }
 
     report
+}
+
+/// Backward-compatible entry point defaulting to `reserve_top_menubar = true, reserve_bottom_dock = false`.
+pub fn setup_monitor_workareas_once(
+    topology_epoch: u64,
+    menubar_hwnds_by_monitor: &[(isize, isize)],
+    menubar_height_dip: u32,
+    hide_native_taskbars: bool,
+    stop_flag: Option<&AtomicBool>,
+) -> SetupMonitorWorkAreasReport {
+    let policy = WorkAreaReservationPolicy {
+        reserve_top_menubar: true,
+        menubar_height_dip,
+        reserve_bottom_dock: false,
+        dock_monitor_hmon: 0,
+        dock_reserve_px: 0,
+        hide_native_taskbars,
+    };
+    setup_monitor_workareas_once_with_policy(
+        topology_epoch,
+        menubar_hwnds_by_monitor,
+        policy,
+        stop_flag,
+    )
+}
+
+const WORKAREA_DRIFT_COOLDOWN_MS: u64 = 500;
+static WORKAREA_DRIFT_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+static LAST_WORKAREA_DRIFT_RECONCILE_MS: AtomicU64 = AtomicU64::new(0);
+static DEBOUNCED_WORKAREA_DRIFT_PENDING: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static WORKAREA_DRIFT_RECONCILE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+fn drift_now_ms() -> u64 {
+    let start = WORKAREA_DRIFT_EPOCH.get_or_init(std::time::Instant::now);
+    (start.elapsed().as_millis() as u64).max(1)
+}
+
+#[inline]
+pub(super) fn should_skip_drift_reconcile_for_fullscreen(
+    appbar_fs: bool,
+    live_mode_fs: bool,
+    fg_entering_or_active_fs: bool,
+) -> bool {
+    appbar_fs || live_mode_fs || fg_entering_or_active_fs
+}
+
+fn foreground_window_entering_fullscreen_on_monitor(target_hmon: isize, mon_rect: RECT) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null()
+        || !unsafe { IsWindow(Some(fg)) }.as_bool()
+        || !unsafe { IsWindowVisible(fg) }.as_bool()
+        || unsafe { IsIconic(fg) }.as_bool()
+    {
+        return false;
+    }
+    let fg_hmon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    if fg_hmon.is_invalid() || (fg_hmon.0 as isize) != target_hmon {
+        return false;
+    }
+    let mut raw_rc = RECT::default();
+    if unsafe { GetWindowRect(fg, &mut raw_rc) }.is_err() {
+        return false;
+    }
+    let frame_rc = read_window_extended_bounds_px(fg).map_or(raw_rc, |(_, ext_rc)| ext_rc);
+    if frame_rc.top > mon_rect.top.saturating_add(1) {
+        return false;
+    }
+    let style = unsafe { GetWindowLongPtrW(fg, GWL_STYLE) } as u32;
+    let is_standard_overhanging_zoomed = (style & WS_CAPTION.0) == WS_CAPTION.0
+        && raw_rc.top <= mon_rect.top.saturating_sub(4);
+    (style & WS_CAPTION.0) == 0 || !is_standard_overhanging_zoomed
+}
+
+/// Coalesced, debounced background check repairing `rcWork` drift (`500 ms` settle window).
+///
+/// Safe to invoke when native tray borrows release or on `WM_SETTINGCHANGE(SPI_SETWORKAREA)`
+/// without running synchronously inside WinEvent hooks or fighting `F11` fullscreen transitions.
+pub fn schedule_debounced_workarea_drift_check() {
+    if !are_shell_taskbars_hidden() {
+        return;
+    }
+    if DEBOUNCED_WORKAREA_DRIFT_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    if thread::Builder::new()
+        .name("shell-win32-workarea-drift".into())
+        .spawn(|| {
+            struct ResetPending;
+            impl Drop for ResetPending {
+                fn drop(&mut self) {
+                    DEBOUNCED_WORKAREA_DRIFT_PENDING.store(false, Ordering::Release);
+                }
+            }
+            let _reset = ResetPending;
+            thread::sleep(Duration::from_millis(WORKAREA_DRIFT_COOLDOWN_MS));
+            reconcile_active_workareas_if_drifted();
+        })
+        .is_err()
+    {
+        DEBOUNCED_WORKAREA_DRIFT_PENDING.store(false, Ordering::Release);
+    }
+}
+
+/// Repairs any monitor whose live kernel `rcWork` drifted from the currently active
+/// [`WorkAreaReservationPolicy`] (for instance after Explorer transiently wakes `Shell_TrayWnd`
+/// during a tray UIAutomation borrow and leaves a 48px bottom taskbar reservation behind).
+pub fn reconcile_active_workareas_if_drifted() {
+    #[cfg(test)]
+    WORKAREA_DRIFT_RECONCILE_CALLS.fetch_add(1, Ordering::AcqRel);
+    let Some(_wa_guard) = crate::explorer_guard::WorkAreaReentrancyGuard::try_enter() else {
+        return;
+    };
+    let Some(policy) = active_workarea_policy() else {
+        return;
+    };
+    if !policy.hide_native_taskbars || !are_shell_taskbars_hidden() {
+        return;
+    }
+    let now_ms = drift_now_ms();
+    let prev_ms = LAST_WORKAREA_DRIFT_RECONCILE_MS.load(Ordering::Acquire);
+    if prev_ms != 0 && now_ms.saturating_sub(prev_ms) < WORKAREA_DRIFT_COOLDOWN_MS {
+        return;
+    }
+    LAST_WORKAREA_DRIFT_RECONCILE_MS.store(now_ms, Ordering::Release);
+
+    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
+    let live_modes = crate::window_tracker::query_monitor_window_modes(&[]);
+    let topology = MonitorTopology::enumerate_live();
+    for mon in topology.monitors() {
+        let (l, t, r, b) = mon.metrics.monitor_rect_px();
+        let mon_rect = RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        };
+        let appbar_fs = is_appbar_monitor_fullscreen(mon.hmonitor);
+        let live_fs = live_modes
+            .get(&mon.hmonitor)
+            .is_some_and(|m| m.is_fullscreen());
+        let fg_fs = foreground_window_entering_fullscreen_on_monitor(mon.hmonitor, mon_rect);
+        if should_skip_drift_reconcile_for_fullscreen(appbar_fs, live_fs, fg_fs) {
+            continue;
+        }
+        let desired = compute_desired_workarea_for_monitor(
+            mon_rect,
+            mon.metrics.dpi,
+            mon.hmonitor,
+            mon.is_primary,
+            &policy,
+        );
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { GetMonitorInfoW(HMONITOR(mon.hmonitor as *mut c_void), &mut mi).as_bool() } {
+            continue;
+        }
+        if mi.rcWork != desired {
+            let mut work_rect = desired;
+            if unsafe {
+                SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    Some(&mut work_rect as *mut RECT as *mut c_void),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+            }
+            .is_ok()
+            {
+                mark_workarea_modified();
+                let _ = refresh_maximized_windows_on_monitor(mon.hmonitor, desired);
+            }
+        }
+    }
 }

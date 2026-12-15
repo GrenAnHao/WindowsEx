@@ -161,12 +161,18 @@ impl PopoverController {
         }
 
         let mut hidden_backdrop = None;
-        let active_backdrop = if runtime.effective_reduce_transparency() {
+        let active_backdrop = if runtime.effective_backdrop_disabled() {
             if let Some(bd) = self.backdrop.as_mut() {
                 let _ = bd.hide();
             }
             &mut hidden_backdrop
         } else {
+            if let (Some(bd), Some(style)) = (
+                self.backdrop.as_mut(),
+                runtime.resolved_backdrop_style(shell_compositor::BackdropStyle::popover()),
+            ) {
+                let _ = bd.set_style(style);
+            }
             &mut self.backdrop
         };
         if let Err(err) = show_popover_window_with_regions(

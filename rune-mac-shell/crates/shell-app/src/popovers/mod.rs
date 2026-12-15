@@ -18,7 +18,8 @@ pub use callbacks::{animate_window_placement, build_popover_callbacks};
 #[allow(unused_imports)]
 pub use control_center::{
     apply_locale_everywhere, build_about_pc_state, build_control_center_state,
-    build_network_menu_state, volume_scalar_from_slider_rect_x_dip,
+    build_network_menu_state, sample_media_artwork_for_snap,
+    sync_popover_media_artwork_from_runtime, volume_scalar_from_slider_rect_x_dip,
 };
 #[allow(unused_imports)]
 pub use controller::{

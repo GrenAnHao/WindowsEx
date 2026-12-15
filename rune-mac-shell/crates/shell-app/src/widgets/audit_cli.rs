@@ -369,7 +369,10 @@ fn evaluate_single_widget_audit(
 
     let kv = Arc::new(WidgetKvStore::in_memory());
     let net = Arc::new(SwrNetService::new_headless());
-    let tel = Arc::new(sample_scene_telemetry_for_locale(spec.locale));
+    let mut tel_val = sample_scene_telemetry_for_locale(spec.locale);
+    tel_val.dark_mode = spec.dark;
+    tel_val.reduce_transparency = spec.reduce_transparency;
+    let tel = Arc::new(tel_val);
     let res = eval_widget_sandboxed(SandboxEvalRequest {
         compiled: &compiled,
         instance_id: 1,

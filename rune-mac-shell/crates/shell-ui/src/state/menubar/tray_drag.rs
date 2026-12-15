@@ -4,9 +4,9 @@ use crate::motion::AnalyticSpring1D;
 use crate::tokens::{MENUBAR_HEIGHT_DIP, MENUBAR_TRAY_ITEM_H_DIP, MENUBAR_TRAY_ITEM_W_DIP};
 use crate::tray_strip::{
     PendingTrayPress, TrayDragPhase, TrayDragSession, TrayPointerUpOutcome, TrayReorderCommit,
-    TrayZone, build_tray_reorder_commit, compute_dual_zone_tray_geometry,
-    compute_dual_zone_tray_geometry_ex, compute_tray_drag_preview_layout,
-    compute_tray_drag_target, should_activate_tray_drag,
+    TrayZone, build_tray_reorder_commit, compute_dual_zone_tray_geometry_ex_with_gap,
+    compute_dual_zone_tray_geometry_with_gap, compute_tray_drag_preview_layout_with_gap,
+    compute_tray_drag_target_with_gap, should_activate_tray_drag,
 };
 
 use super::super::tray::{TrayClickEvent, TrayIconViewItem};
@@ -52,8 +52,9 @@ impl MenuBarState {
                 || expand_progress > 0.0
                 || auto_peek_active
                 || self.tray_zones_explicit);
+        let item_gap_dip = self.effective_tray_item_gap_dip();
         let (base_geom, slot_rel_x) = if auto_peek_active {
-            let geom = compute_dual_zone_tray_geometry_ex(
+            let geom = compute_dual_zone_tray_geometry_ex_with_gap(
                 0.0,
                 pinned.len(),
                 peek_items.len(),
@@ -62,6 +63,7 @@ impl MenuBarState {
                 0.0,
                 false,
                 false,
+                item_gap_dip,
             );
             let rel_x = match origin_zone {
                 TrayZone::Pinned => geom
@@ -76,7 +78,7 @@ impl MenuBarState {
             };
             (geom, rel_x)
         } else {
-            let geom = compute_dual_zone_tray_geometry(
+            let geom = compute_dual_zone_tray_geometry_with_gap(
                 0.0,
                 pinned.len(),
                 collapsible.len(),
@@ -84,6 +86,7 @@ impl MenuBarState {
                 expand_progress,
                 0.0,
                 false,
+                item_gap_dip,
             );
             let rel_x = match origin_zone {
                 TrayZone::Pinned => geom
@@ -154,7 +157,8 @@ impl MenuBarState {
                     )
                 };
 
-                let init_geom = compute_dual_zone_tray_geometry(
+                let item_gap_dip = self.effective_tray_item_gap_dip();
+                let init_geom = compute_dual_zone_tray_geometry_with_gap(
                     0.0,
                     pinned_ids.len(),
                     collapsible_ids.len(),
@@ -162,6 +166,7 @@ impl MenuBarState {
                     1.0,
                     0.0,
                     true,
+                    item_gap_dip,
                 );
                 self.tray_slot_springs.clear();
                 for (id, rect) in collapsible_ids.iter().zip(init_geom.overflow.iter()) {
@@ -200,13 +205,14 @@ impl MenuBarState {
                 }
 
                 let cursor_rel = cursor_x_dip - press.tray_right_edge_dip;
-                let (target_zone, target_index) = compute_tray_drag_target(
+                let (target_zone, target_index) = compute_tray_drag_target_with_gap(
                     0.0,
                     rest_collapsible_ids.len(),
                     rest_pinned_ids.len(),
                     press.origin_zone,
                     press.origin_index,
                     cursor_rel,
+                    item_gap_dip,
                 );
 
                 let session = TrayDragSession {
@@ -234,17 +240,19 @@ impl MenuBarState {
             TrayDragPhase::Active(_) => {}
         }
 
+        let item_gap_dip = self.effective_tray_item_gap_dip();
         let updated_session = if let TrayDragPhase::Active(ref mut sess) = self.tray_drag {
             sess.cursor_x_dip = cursor_x_dip;
             sess.cursor_y_dip = cursor_y_dip;
             let cursor_rel = cursor_x_dip - sess.tray_right_edge_dip;
-            let (next_zone, next_index) = compute_tray_drag_target(
+            let (next_zone, next_index) = compute_tray_drag_target_with_gap(
                 0.0,
                 sess.rest_collapsible_ids.len(),
                 sess.rest_pinned_ids.len(),
                 sess.target_zone,
                 sess.target_index,
                 cursor_rel,
+                item_gap_dip,
             );
             sess.target_zone = next_zone;
             sess.target_index = next_index;
@@ -261,7 +269,14 @@ impl MenuBarState {
     }
 
     fn retarget_tray_drag_springs(&mut self, session: &TrayDragSession) {
-        let preview = compute_tray_drag_preview_layout(0.0, session, true, 1.0, 0.0);
+        let preview = compute_tray_drag_preview_layout_with_gap(
+            0.0,
+            session,
+            true,
+            1.0,
+            0.0,
+            self.effective_tray_item_gap_dip(),
+        );
         let rm = self.reduce_motion;
         for (id, &target_x) in &preview.item_target_x {
             self.tray_slot_springs
@@ -323,13 +338,14 @@ impl MenuBarState {
                     session.cursor_x_dip = cursor_x_dip;
                     session.cursor_y_dip = cursor_y_dip;
                     let cursor_rel = cursor_x_dip - session.tray_right_edge_dip;
-                    let (z, idx) = compute_tray_drag_target(
+                    let (z, idx) = compute_tray_drag_target_with_gap(
                         0.0,
                         session.rest_collapsible_ids.len(),
                         session.rest_pinned_ids.len(),
                         session.target_zone,
                         session.target_index,
                         cursor_rel,
+                        self.effective_tray_item_gap_dip(),
                     );
                     session.target_zone = z;
                     session.target_index = idx;

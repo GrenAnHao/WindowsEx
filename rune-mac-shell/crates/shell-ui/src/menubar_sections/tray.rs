@@ -18,8 +18,7 @@ use crate::tokens::{
     MENUBAR_TRAY_DRAG_SHADOW_ALPHA, MENUBAR_TRAY_DRAG_SHADOW_BLUR_DIP,
     MENUBAR_TRAY_DRAG_SHADOW_OFFSET_Y_DIP, MENUBAR_TRAY_EMPTY_DROP_ZONE_ACTIVE_ALPHA,
     MENUBAR_TRAY_EMPTY_DROP_ZONE_ALPHA, MENUBAR_TRAY_EMPTY_DROP_ZONE_BORDER_ALPHA,
-    MENUBAR_TRAY_EMPTY_DROP_ZONE_RADIUS_DIP, MENUBAR_TRAY_ITEM_GAP_DIP, MENUBAR_TRAY_ITEM_H_DIP,
-    MENUBAR_TRAY_ITEM_W_DIP,
+    MENUBAR_TRAY_EMPTY_DROP_ZONE_RADIUS_DIP, MENUBAR_TRAY_ITEM_H_DIP, MENUBAR_TRAY_ITEM_W_DIP,
 };
 use crate::tray_strip::{TrayDragPreviewLayout, TrayDragSession, TrayStripGeometry, TrayZone};
 
@@ -43,6 +42,7 @@ struct TrayThemeColors {
     light_blend: f32,
     fg_alpha: f32,
     reduce_motion: bool,
+    hover_bg_enabled: bool,
     press_motion: (Anim, Anim),
     secondary: Color,
     monogram_bg: Color,
@@ -58,12 +58,14 @@ impl TrayThemeColors {
         secondary: Color,
         fg_alpha: f32,
         reduce_motion: bool,
+        hover_bg_enabled: bool,
         press_motion: (Anim, Anim),
     ) -> Self {
         Self {
             light_blend,
             fg_alpha,
             reduce_motion,
+            hover_bg_enabled,
             press_motion,
             secondary,
             monogram_bg: scale_color_alpha(
@@ -284,7 +286,7 @@ fn build_collapsible_tray_viewport(
         items_by_id,
         colors,
     } = *ctx;
-    let pitch = MENUBAR_TRAY_ITEM_W_DIP + MENUBAR_TRAY_ITEM_GAP_DIP;
+    let pitch = MENUBAR_TRAY_ITEM_W_DIP + s.effective_tray_item_gap_dip();
     let clip_w = if active_drag.is_some() && progress >= 0.99 {
         geom.viewport_w
     } else {
@@ -531,7 +533,14 @@ pub(super) fn system_tray_strip(
     press_motion: (Anim, Anim),
 ) -> El {
     let expanded = s.tray_expanded || active_drag.is_some();
-    let colors = TrayThemeColors::new(light_blend, secondary, fg_alpha, reduce_motion, press_motion);
+    let colors = TrayThemeColors::new(
+        light_blend,
+        secondary,
+        fg_alpha,
+        reduce_motion,
+        s.tray_hover_bg,
+        press_motion,
+    );
     let total_w = geom.total_w();
     let mut strip = el()
         .key("menubar-tray-strip")
@@ -664,11 +673,15 @@ fn tray_item_button(item: &TrayIconViewItem, colors: &TrayThemeColors) -> El {
         .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
         .continuous_corners()
         .fill(Color::TRANSPARENT)
-        .hover_fill(colors.hover_bg)
-        .press_fill(colors.press_bg)
-        .border(1.0, Color::TRANSPARENT)
-        .hover_border(colors.hover_border)
-        .press_border(colors.press_border)
+        .border(1.0, Color::TRANSPARENT);
+    if colors.hover_bg_enabled {
+        btn = btn
+            .hover_fill(colors.hover_bg)
+            .press_fill(colors.press_bg)
+            .hover_border(colors.hover_border)
+            .press_border(colors.press_border);
+    }
+    btn = btn
         .press_scale(if colors.reduce_motion {
             1.0
         } else {

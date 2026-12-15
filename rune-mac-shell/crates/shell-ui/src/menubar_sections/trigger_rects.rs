@@ -31,6 +31,7 @@ pub struct MenuBarTriggerLayoutRects {
     pub window: [f32; 4],
     pub workspace: [f32; 4],
     pub widgets: [f32; 4],
+    pub settings: [f32; 4],
     pub network: [f32; 4],
     pub battery: [f32; 4],
     pub control_center: [f32; 4],
@@ -135,6 +136,11 @@ pub fn menubar_trigger_rects_dip_for_monitor(
                 out.push(snap.widgets);
             }
         }
+        MenuBarTriggerKind::Settings => {
+            if is_valid_rect(snap.settings) {
+                out.push(snap.settings);
+            }
+        }
         MenuBarTriggerKind::Network => {
             if is_valid_rect(snap.network) {
                 out.push(snap.network);
@@ -161,7 +167,8 @@ pub fn menubar_trigger_rects_dip_for_monitor(
             MenuBarTriggerKind::AppleMenu => 28.0,
             MenuBarTriggerKind::WindowMenu
             | MenuBarTriggerKind::WorkspaceMenu
-            | MenuBarTriggerKind::Widgets => 56.0,
+            | MenuBarTriggerKind::Widgets
+            | MenuBarTriggerKind::Settings => 56.0,
             MenuBarTriggerKind::Network => 26.0,
             MenuBarTriggerKind::Battery => 64.0,
             MenuBarTriggerKind::ControlCenter => 36.0,
@@ -233,6 +240,10 @@ pub fn hit_test_menubar_trigger_dip_for_monitor(
         Some(MenuBarPopoverTrigger::Widgets {
             anchor_x_dip: anchor(snap.widgets),
         })
+    } else if rect_contains(snap.settings) {
+        Some(MenuBarPopoverTrigger::Settings {
+            anchor_x_dip: anchor(snap.settings),
+        })
     } else if rect_contains(snap.network) {
         Some(MenuBarPopoverTrigger::Network {
             anchor_x_dip: anchor(snap.network),
@@ -292,6 +303,9 @@ pub(super) fn bind_headless_menubar_trigger(
             },
             MenuBarTriggerKind::Widgets => MenuBarPopoverTrigger::Widgets {
                 anchor_x_dip: state.anchors.widgets_x,
+            },
+            MenuBarTriggerKind::Settings => MenuBarPopoverTrigger::Settings {
+                anchor_x_dip: state.anchors.settings_x,
             },
             MenuBarTriggerKind::Network => MenuBarPopoverTrigger::Network {
                 anchor_x_dip: state.anchors.network_x,

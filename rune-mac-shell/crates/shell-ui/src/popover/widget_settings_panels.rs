@@ -6,9 +6,8 @@ use shell_widget_ir::{SfSymbol, WidgetSize};
 use super::model::PopoverState;
 use super::widget_settings::{
     SettingsPalette, TextActionKind, WidgetSettingsAction, WidgetSettingsCityItem,
-    WidgetSettingsState, emit_action, option_chip_full, parse_notes_from_settings,
-    parse_tasks_from_settings, render_text_action_bar, setting_bool, setting_or, toggle_row,
-    tr_loc,
+    WidgetSettingsState, emit_action, option_chip_full, parse_tasks_from_settings,
+    render_text_action_bar, setting_bool, setting_or, toggle_row, tr_loc,
 };
 use crate::widget_renderer::icon_for_sf_symbol;
 
@@ -569,116 +568,119 @@ fn render_notes_section(
 ) -> El {
     let inst_id = ws.instance_id;
     let loc = p.locale;
-    let folder = setting_or(ws, "folder_name", "__quick__");
-    let is_quick = folder == "__quick__" || folder == "快速备忘录";
-    let is_work = folder == "__work__" || folder == "工作笔记";
-    let is_idea = folder == "__idea__" || folder == "灵感收集";
-    let mode = setting_or(ws, "view_mode", "list");
-    let notes = parse_notes_from_settings(ws);
-    let add_bar = render_text_action_bar(
-        "wset-note-add",
+    let title = ws
+        .settings
+        .get("title")
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| setting_or(ws, "folder_name", "__quick__"));
+    let is_quick = title == "__quick__" || title == "快速备忘录";
+    let is_work = title == "__work__" || title == "工作笔记";
+    let is_idea = title == "__idea__" || title == "灵感收集";
+    let font_sz = setting_or(ws, "font_size", "medium");
+    let paper_tint = setting_or(ws, "paper_tint", "paper");
+    let char_count = ws
+        .settings
+        .get("note_text")
+        .map_or(0, |t| t.chars().count());
+    let title_bar = render_text_action_bar(
+        "wset-note-title",
         s,
-        tr_loc(loc, "输入备忘（可用 标题|正文）…", "輸入備忘（可用 標題|內文）…", "Add note (Title|Body)…"),
-        tr_loc(loc, "添加", "新增", "Add"),
+        tr_loc(loc, "输入自定义便签标题…", "輸入自訂便籤標題…", "Custom notepad title…"),
+        tr_loc(loc, "应用", "套用", "Apply"),
         inst_id,
-        TextActionKind::AddNoteItem,
+        TextActionKind::SaveNoteTitle,
         p,
     );
 
-    let mut list = col()
+    col()
         .w_full()
         .gap(8.0)
-        .child(text(tr_loc(loc, "备忘录文件夹名称", "備忘錄資料夾名稱", "Notes Folder")).font(TextStyle::new(11.5, 650.0)).color(p.sec))
+        .child(
+            text(tr_loc(loc, "速记便签标题", "速記便籤標題", "Notepad Title"))
+                .font(TextStyle::new(11.5, 650.0))
+                .color(p.sec),
+        )
         .child(
             row()
                 .w_full()
                 .gap(6.0)
-                .child(option_chip_full("wset-nf-quick", tr_loc(loc, "快速备忘录", "快速備忘錄", "Quick Notes"), is_quick, inst_id, "folder_name", "__quick__", p))
-                .child(option_chip_full("wset-nf-work", tr_loc(loc, "工作笔记", "工作筆記", "Work Notes"), is_work, inst_id, "folder_name", "__work__", p))
-                .child(option_chip_full("wset-nf-idea", tr_loc(loc, "灵感收集", "靈感收集", "Ideas"), is_idea, inst_id, "folder_name", "__idea__", p)),
+                .child(option_chip_full("wset-nf-quick", tr_loc(loc, "快速备忘录", "快速備忘錄", "Quick Notes"), is_quick, inst_id, "title", "__quick__", p))
+                .child(option_chip_full("wset-nf-work", tr_loc(loc, "工作笔记", "工作筆記", "Work Notes"), is_work, inst_id, "title", "__work__", p))
+                .child(option_chip_full("wset-nf-idea", tr_loc(loc, "灵感收集", "靈感收集", "Ideas"), is_idea, inst_id, "title", "__idea__", p)),
         )
-        .child(text(tr_loc(loc, "中尺寸显示模式", "中尺寸顯示模式", "Medium Layout")).font(TextStyle::new(11.5, 650.0)).color(p.sec))
+        .child(title_bar)
+        .child(
+            text(tr_loc(loc, "正文字号", "正文字級", "Text Size"))
+                .font(TextStyle::new(11.5, 650.0))
+                .color(p.sec),
+        )
         .child(
             row()
                 .w_full()
                 .gap(6.0)
-                .child(option_chip_full("wset-nm-list", tr_loc(loc, "笔记列表", "筆記列表", "Notes List"), mode != "pinned", inst_id, "view_mode", "list", p))
-                .child(option_chip_full("wset-nm-pin", tr_loc(loc, "置顶详情", "置頂詳情", "Pinned Note"), mode == "pinned", inst_id, "view_mode", "pinned", p)),
+                .child(option_chip_full("wset-nfs-sm", tr_loc(loc, "小", "小", "Small"), font_sz == "small", inst_id, "font_size", "small", p))
+                .child(option_chip_full("wset-nfs-md", tr_loc(loc, "标准", "標準", "Medium"), font_sz == "medium", inst_id, "font_size", "medium", p))
+                .child(option_chip_full("wset-nfs-lg", tr_loc(loc, "大", "大", "Large"), font_sz == "large", inst_id, "font_size", "large", p)),
         )
-        .child(text(tr_loc(loc, "备忘内容管理", "備忘內容管理", "Manage Notes")).font(TextStyle::new(11.5, 650.0)).color(p.sec))
-        .child(add_bar);
-
-    for (idx, (title, body)) in notes.into_iter().enumerate() {
-        let subtitle = if body.is_empty() {
-            title.clone()
-        } else {
-            format!("{title} · {body}")
-        };
-        list = list.child(
+        .child(
+            text(tr_loc(loc, "便签外观纸色", "便籤外觀紙色", "Note Paper Style"))
+                .font(TextStyle::new(11.5, 650.0))
+                .color(p.sec),
+        )
+        .child(
             row()
-                .key(format!("wset-note-row-{idx}"))
                 .w_full()
-                .min_h(32.0)
+                .gap(6.0)
+                .child(option_chip_full("wset-npt-paper", tr_loc(loc, "经典纸面", "經典紙面", "Paper"), paper_tint != "glass" && paper_tint != "warm", inst_id, "paper_tint", "paper", p))
+                .child(option_chip_full("wset-npt-glass", tr_loc(loc, "液态玻璃", "液態玻璃", "Liquid Glass"), paper_tint == "glass", inst_id, "paper_tint", "glass", p))
+                .child(option_chip_full("wset-npt-warm", tr_loc(loc, "暖黄便签", "暖黃便籤", "Warm Note"), paper_tint == "warm", inst_id, "paper_tint", "warm", p)),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_h(34.0)
                 .px(10.0)
-                .gap(6.0)
+                .gap(8.0)
                 .items_center()
                 .radius(9.0)
                 .fill(p.card_bg)
                 .border(1.0, p.border)
                 .child(
-                    text(subtitle)
-                        .font(TextStyle::new(12.0, 500.0))
-                        .color(p.pri)
-                        .grow(1.0)
-                        .truncate(),
+                    text(match loc {
+                        crate::i18n::UiLocale::ZhCn => format!("当前已记录 {char_count} 字（点击桌面卡片可直接输入）"),
+                        crate::i18n::UiLocale::ZhTw | crate::i18n::UiLocale::ZhHk => format!("目前已記錄 {char_count} 字（點擊桌面小工具可直接輸入）"),
+                        crate::i18n::UiLocale::EnUs => format!("{char_count} chars (click desktop widget to type directly)"),
+                    })
+                    .font(TextStyle::new(11.5, 500.0))
+                    .color(p.sec)
+                    .grow(1.0)
+                    .truncate(),
                 )
                 .child(
                     row()
-                        .key(format!("wset-note-pin-{idx}"))
+                        .key("wset-note-clear")
                         .role("button")
-                        .label(tr_loc(loc, "置顶备忘", "置頂備忘", "Pin Note"))
-                        .size(24.0, 24.0)
+                        .label(tr_loc(loc, "清空内容", "清空內容", "Clear"))
+                        .h(24.0)
+                        .px(10.0)
                         .center()
                         .radius(12.0)
+                        .fill(p.card_bg)
                         .hover(p.hover_bg)
+                        .border(1.0, p.border)
                         .hit()
                         .on_press(move |st: &mut PopoverState| {
-                            emit_action(
-                                st,
-                                WidgetSettingsAction::PinNoteItem {
-                                    instance_id: inst_id,
-                                    index: idx,
-                                },
-                            );
+                            emit_action(st, WidgetSettingsAction::ClearNoteText { instance_id: inst_id });
                         })
                         .motion(Spring::NONE)
-                        .child(icon(icon_for_sf_symbol(SfSymbol::Pin), 11.5).color(p.accent)),
-                )
-                .child(
-                    row()
-                        .key(format!("wset-note-del-{idx}"))
-                        .role("button")
-                        .label(tr_loc(loc, "删除备忘", "刪除備忘", "Delete Note"))
-                        .size(24.0, 24.0)
-                        .center()
-                        .radius(12.0)
-                        .hover(p.hover_bg)
-                        .hit()
-                        .on_press(move |st: &mut PopoverState| {
-                            emit_action(
-                                st,
-                                WidgetSettingsAction::RemoveNoteItem {
-                                    instance_id: inst_id,
-                                    index: idx,
-                                },
-                            );
-                        })
-                        .motion(Spring::NONE)
-                        .child(icon(icon_for_sf_symbol(SfSymbol::Trash), 12.0).color(p.danger)),
+                        .child(
+                            text(tr_loc(loc, "清空", "清空", "Clear"))
+                                .font(TextStyle::new(11.0, 620.0))
+                                .color(p.danger),
+                        ),
                 ),
-        );
-    }
-    list
+        )
 }
 
 pub(super) fn render_card_size_group(

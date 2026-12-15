@@ -7,6 +7,7 @@ use macos_kit::tokens::sizes::SCROLLBAR_INSET_DIP;
 use macos_optical::MipmapIconHandle;
 use rune::{Color, Live, ScrollPos, TextEdit};
 
+use crate::appearance::GlassEffectStyle;
 use crate::i18n::UiLocale;
 use crate::motion::PANEL_POP_INITIAL_SCALE;
 use crate::motion_config::MotionConfig;
@@ -23,6 +24,7 @@ use super::scrollbar::{
     compute_scrollbar_thumb_metrics, first_visible_item_index_for_offset, scrollbar_thumb_color,
     scrollbar_thumb_rect_for, scrollbar_track_color,
 };
+use super::transition::{LaunchpadAnimPhase, eval_launchpad_transition};
 
 /// Complete state owned by the floating frosted-glass Apps Launcher Rune window.
 pub struct AppsLauncherState {
@@ -40,6 +42,8 @@ pub struct AppsLauncherState {
     pub is_open: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub glass_effect_style: GlassEffectStyle,
+    pub glass_refraction_strength: u32,
     pub motion_config: MotionConfig,
     pub locale: UiLocale,
     pub shadow_margin_dip: f32,
@@ -48,7 +52,23 @@ pub struct AppsLauncherState {
     pub external_filtering: bool,
     pub context_menu_app_id: Option<String>,
     pub context_menu_anchor_dip: [f32; 2],
+    /// When `true`, renders the classic macOS fullscreen paged Launchpad instead of the compact card.
+    pub fullscreen_launchpad: bool,
+    /// Fullscreen viewport logical dimensions `(width_dip, height_dip)`.
+    pub viewport_size_dip: (f32, f32),
+    /// Paged Launchpad grid columns (`5..=9`, default `7`).
+    pub grid_cols: u8,
+    /// Paged Launchpad grid rows (`3..=6`, default `5`).
+    pub grid_rows: u8,
+    /// Active zero-based Launchpad page index.
+    pub current_page: usize,
+    /// Accumulated mouse/trackpad scroll delta (DIPs) before flipping Launchpad pages.
+    pub wheel_page_accum: f32,
     pub callbacks: AppsLauncherCallbacks,
+    pub anim_phase: LaunchpadAnimPhase,
+    pub(super) anim_progress: f32,
+    pub(super) anim_last_now: Option<f64>,
+    pub(super) backdrop_opacity: f32,
     pub(super) open_generation: u64,
     pub(super) enter_scale: Live<f32>,
     pub(super) enter_opacity: Live<f32>,
@@ -89,13 +109,25 @@ impl AppsLauncherState {
             is_open: true,
             reduce_motion: false,
             reduce_transparency: false,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_refraction_strength: 100,
             motion_config: MotionConfig::default(),
             locale: UiLocale::default(),
             shadow_margin_dip: POPOVER_SHADOW_MARGIN_DIP,
             external_filtering: false,
             context_menu_app_id: None,
             context_menu_anchor_dip: [0.0, 0.0],
+            fullscreen_launchpad: false,
+            viewport_size_dip: (1440.0, 900.0),
+            grid_cols: 7,
+            grid_rows: 5,
+            current_page: 0,
+            wheel_page_accum: 0.0,
             callbacks,
+            anim_phase: LaunchpadAnimPhase::Idle,
+            anim_progress: 1.0,
+            anim_last_now: None,
+            backdrop_opacity: 1.0,
             open_generation: 0,
             enter_scale: Live::new(1.0),
             enter_opacity: Live::new(1.0),
@@ -119,14 +151,133 @@ impl AppsLauncherState {
     }
 
     /// Returns the full host-window logical `(width_dip, height_dip)` including symmetric
-    /// [`Self::shadow_margin_dip`] headroom on every side.
+    /// [`Self::shadow_margin_dip`] headroom on every side (or full monitor viewport when fullscreen).
     #[inline]
     pub fn window_size_dip(&self) -> (f32, f32) {
+        if self.fullscreen_launchpad {
+            return (
+                self.viewport_size_dip.0.max(640.0),
+                self.viewport_size_dip.1.max(480.0),
+            );
+        }
         let m = self.shadow_margin_dip.max(0.0);
         (
             APPS_LAUNCHER_WIDTH_DIP + 2.0 * m,
             APPS_LAUNCHER_HEIGHT_DIP + 2.0 * m,
         )
+    }
+
+    /// Switches between classic fullscreen Launchpad (`true`) and compact floating card (`false`).
+    pub fn set_fullscreen_launchpad(&mut self, fullscreen: bool) {
+        self.fullscreen_launchpad = fullscreen;
+        self.clamp_launchpad_page();
+    }
+
+    /// Sets the logical viewport `(width_dip, height_dip)` used in fullscreen Launchpad mode.
+    pub fn set_viewport_size_dip(&mut self, width_dip: f32, height_dip: f32) {
+        if width_dip.is_finite() && height_dip.is_finite() && width_dip >= 640.0 && height_dip >= 480.0
+        {
+            self.viewport_size_dip = (width_dip, height_dip);
+        }
+    }
+
+    /// Updates fullscreen Launchpad `(columns, rows)` clamped cleanly to `(5..=9, 3..=6)`.
+    pub fn set_launchpad_grid(&mut self, columns: u8, rows: u8) {
+        self.grid_cols = columns.clamp(5, 9);
+        self.grid_rows = rows.clamp(3, 6);
+        self.clamp_launchpad_page();
+    }
+
+    /// Returns items per page (`grid_cols * grid_rows`) in fullscreen Launchpad mode.
+    #[inline]
+    pub fn launchpad_page_size(&self) -> usize {
+        usize::from(self.grid_cols.clamp(5, 9)) * usize::from(self.grid_rows.clamp(3, 6))
+    }
+
+    /// Returns total page count (`>= 1`) for the current visible app list.
+    #[inline]
+    pub fn launchpad_page_count(&self) -> usize {
+        let per_page = self.launchpad_page_size().max(1);
+        self.visible_apps_count().max(1).div_ceil(per_page)
+    }
+
+    /// Returns the slice of visible apps for [`Self::current_page`].
+    pub fn launchpad_page_items(&self) -> Vec<&AppsLauncherItem> {
+        let per_page = self.launchpad_page_size().max(1);
+        let page = self.current_page.min(self.launchpad_page_count().saturating_sub(1));
+        let start = page * per_page;
+        let visible = self.visible_apps();
+        if start >= visible.len() {
+            return Vec::new();
+        }
+        let end = (start + per_page).min(visible.len());
+        visible[start..end].to_vec()
+    }
+
+    /// Navigates directly to a specific Launchpad page index.
+    pub fn set_launchpad_page(&mut self, page: usize) {
+        let max_page = self.launchpad_page_count().saturating_sub(1);
+        self.current_page = page.min(max_page);
+        self.wheel_page_accum = 0.0;
+        self.context_menu_app_id = None;
+    }
+
+    /// Advances to the next Launchpad page if available; returns `true` if page changed.
+    pub fn next_launchpad_page(&mut self) -> bool {
+        let max_page = self.launchpad_page_count().saturating_sub(1);
+        if self.current_page < max_page {
+            self.current_page += 1;
+            self.wheel_page_accum = 0.0;
+            self.context_menu_app_id = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns to the previous Launchpad page if available; returns `true` if page changed.
+    pub fn prev_launchpad_page(&mut self) -> bool {
+        if self.current_page > 0 {
+            self.current_page -= 1;
+            self.wheel_page_accum = 0.0;
+            self.context_menu_app_id = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Accumulates vertical/horizontal mouse-wheel delta and flips Launchpad pages once
+    /// `|accum| >= 60.0 DIP`. Returns `true` if the active page changed.
+    pub fn accumulate_launchpad_wheel(&mut self, delta_x: f32, delta_y: f32) -> bool {
+        let delta = if delta_x.is_finite() && (!delta_y.is_finite() || delta_x.abs() > delta_y.abs())
+        {
+            delta_x
+        } else if delta_y.is_finite() {
+            delta_y
+        } else {
+            0.0
+        };
+        if delta.abs() < 1e-4 {
+            return false;
+        }
+        self.wheel_page_accum += delta;
+        if self.wheel_page_accum <= -60.0 {
+            self.wheel_page_accum = 0.0;
+            self.next_launchpad_page()
+        } else if self.wheel_page_accum >= 60.0 {
+            self.wheel_page_accum = 0.0;
+            self.prev_launchpad_page()
+        } else {
+            false
+        }
+    }
+
+    fn clamp_launchpad_page(&mut self) {
+        let max_page = self.launchpad_page_count().saturating_sub(1);
+        if self.current_page > max_page {
+            self.current_page = max_page;
+        }
     }
 
     /// Configures the transparent outer shadow margin (in DIPs, `>= 20.0 DIP` recommended).
@@ -154,6 +305,16 @@ impl AppsLauncherState {
     /// Updates `reduce_transparency` (Windows Transparency Effects Off / High Contrast).
     pub fn set_reduce_transparency(&mut self, reduce_transparency: bool) {
         self.reduce_transparency = reduce_transparency;
+    }
+
+    /// Updates the active [`GlassEffectStyle`] preset for Apps Launcher.
+    pub fn set_glass_effect_style(&mut self, style: GlassEffectStyle) {
+        self.glass_effect_style = style;
+    }
+
+    /// Updates Liquid Glass edge refraction intensity (`0..=150%`) for Apps Launcher.
+    pub fn set_glass_refraction_strength(&mut self, strength: u32) {
+        self.glass_refraction_strength = strength.min(150);
     }
 
     /// Updates the 3-tier [`MotionConfig`] controlling Reduce Motion opacity fade timing.
@@ -385,17 +546,56 @@ impl AppsLauncherState {
         self.selected_category = AppsLauncherCategory::All;
         self.filtered_apps = None;
         self.selected_index = 0;
+        self.current_page = 0;
+        self.wheel_page_accum = 0.0;
         self.context_menu_app_id = None;
         self.reset_scroll_tracking();
         self.is_open = true;
         self.open_generation = self.open_generation.wrapping_add(1);
-        let init_scale = if self.reduce_motion {
-            1.0
-        } else {
-            PANEL_POP_INITIAL_SCALE
-        };
+        self.anim_phase = LaunchpadAnimPhase::Opening;
+        self.anim_progress = 0.0;
+        self.anim_last_now = None;
+        let (init_scale, init_opacity, init_bd) =
+            eval_launchpad_transition(0.0, self.fullscreen_launchpad, self.reduce_motion, false);
         self.enter_scale.snap(init_scale);
-        self.enter_opacity.snap(0.0);
+        self.enter_opacity.snap(init_opacity);
+        self.backdrop_opacity = init_bd;
+    }
+
+    /// Arms smooth fade-out / zoom-out closing while keeping the current app grid visible until
+    /// `apps_launcher_poll` settles and invokes `callbacks.on_close_complete`.
+    pub fn begin_close(&mut self) {
+        if self.anim_phase == LaunchpadAnimPhase::Closing {
+            return;
+        }
+        self.context_menu_app_id = None;
+        self.is_open = false;
+        self.anim_phase = LaunchpadAnimPhase::Closing;
+        self.anim_last_now = None;
+        if self.anim_progress <= 1e-4 {
+            self.anim_progress = 1.0;
+        }
+    }
+
+    /// Reverses an in-flight closing transition back into opening from the current progress.
+    pub fn resume_open_from_closing(&mut self) {
+        self.query.focused = true;
+        self.context_menu_app_id = None;
+        self.is_open = true;
+        self.anim_phase = LaunchpadAnimPhase::Opening;
+        self.anim_last_now = None;
+    }
+
+    /// Returns the current DirectComposition `HostBackdrop` opacity (`0.0..=1.0`).
+    #[inline]
+    pub fn current_backdrop_opacity(&self) -> f32 {
+        self.backdrop_opacity
+    }
+
+    /// Returns `true` while an animated close transition is playing out.
+    #[inline]
+    pub fn is_closing(&self) -> bool {
+        self.anim_phase == LaunchpadAnimPhase::Closing
     }
 
     /// Marks the Apps Launcher closed and clears transient menu/search state.
@@ -405,6 +605,10 @@ impl AppsLauncherState {
         self.selected_index = 0;
         self.reset_scroll_tracking();
         self.is_open = false;
+        self.anim_phase = LaunchpadAnimPhase::Idle;
+        self.anim_progress = 0.0;
+        self.anim_last_now = None;
+        self.backdrop_opacity = 0.0;
         self.enter_scale.snap(if self.reduce_motion {
             1.0
         } else {
@@ -413,9 +617,24 @@ impl AppsLauncherState {
         self.enter_opacity.snap(0.0);
     }
 
+    /// Completes closing and drops heavy item lists cleanly once the closing fade reaches zero.
+    pub fn finish_close_state(&mut self) {
+        self.close();
+        self.all_apps.clear();
+        self.all_apps.shrink_to_fit();
+        self.recent_apps.clear();
+        self.recent_apps.shrink_to_fit();
+        self.filtered_apps = None;
+        self.external_filtering = false;
+    }
+
     /// Immediately settles entrance scale and opacity to `1.0` for deterministic headless snapshots.
     pub fn snap_open_settled(&mut self) {
         self.is_open = true;
+        self.anim_phase = LaunchpadAnimPhase::Idle;
+        self.anim_progress = 1.0;
+        self.anim_last_now = None;
+        self.backdrop_opacity = 1.0;
         self.enter_scale.snap(1.0);
         self.enter_opacity.snap(1.0);
         self.sync_scrollbar_visuals(true);
@@ -436,6 +655,8 @@ impl AppsLauncherState {
         self.query.replace_text(value);
         self.query.focused = true;
         self.selected_index = 0;
+        self.current_page = 0;
+        self.wheel_page_accum = 0.0;
         self.context_menu_app_id = None;
         self.reset_scroll_tracking();
         self.dispatch_query_or_category_change();
@@ -663,8 +884,13 @@ impl AppsLauncherState {
     ) {
         let menu_w = 176.0_f32;
         let menu_h = 38.0_f32;
-        let x = anchor_x_dip.clamp(12.0, (APPS_LAUNCHER_WIDTH_DIP - menu_w - 12.0).max(12.0));
-        let y = anchor_y_dip.clamp(12.0, (APPS_LAUNCHER_HEIGHT_DIP - menu_h - 12.0).max(12.0));
+        let (max_w, max_h) = if self.fullscreen_launchpad {
+            self.window_size_dip()
+        } else {
+            (APPS_LAUNCHER_WIDTH_DIP, APPS_LAUNCHER_HEIGHT_DIP)
+        };
+        let x = anchor_x_dip.clamp(12.0, (max_w - menu_w - 12.0).max(12.0));
+        let y = anchor_y_dip.clamp(12.0, (max_h - menu_h - 12.0).max(12.0));
         self.context_menu_app_id = Some(app_id.into());
         self.context_menu_anchor_dip = [x, y];
     }
@@ -740,6 +966,7 @@ impl AppsLauncherState {
         } else if self.selected_index >= count {
             self.selected_index = count - 1;
         }
+        self.clamp_launchpad_page();
         self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.max_scroll_offset_y());
         let _ = self.sync_virtual_row_window();
         self.sync_scrollbar_visuals(true);

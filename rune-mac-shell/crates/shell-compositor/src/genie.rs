@@ -19,8 +19,9 @@ mod window;
 
 pub use compositor::{GenieSlotOpenParams, GpuGenieCompositor};
 pub use geometry::{
-    GENIE_MESH_ROWS, GenieLook, GenieRect, compute_genie_mesh_rows, compute_genie_mesh_rows_into,
-    eval_genie_asymmetric_bezier,
+    GENIE_MESH_ROWS, GenieAnimationStyle, GenieLook, GenieRect, compute_animation_alpha,
+    compute_animation_mesh_rows_into, compute_fade_mesh_rows_into, compute_genie_mesh_rows,
+    compute_genie_mesh_rows_into, compute_scale_mesh_rows_into, eval_genie_asymmetric_bezier,
 };
 pub use handoff::{
     GenieAnimationCallbacks, GenieHandoffCallback, GenieHandoffReadyPoll, GenieHandoffStrategy,

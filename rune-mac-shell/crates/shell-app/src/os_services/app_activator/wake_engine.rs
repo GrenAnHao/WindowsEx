@@ -16,8 +16,9 @@ use super::window_filter::{
 
 const BLINKING_TRAY_WAIT: Duration = Duration::from_millis(90);
 const CACHED_HWND_UIPI_WAIT: Duration = Duration::from_millis(65);
-const TRAY_LEFT_CLICK_HIJACK_WAIT: Duration = Duration::from_millis(110);
-const TRAY_DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(140);
+const TRAY_POLL_STEP: Duration = Duration::from_millis(25);
+const TRAY_LEFT_CLICK_POLL_STEPS: usize = 7;
+const TRAY_DOUBLE_CLICK_POLL_STEPS: usize = 9;
 const HIDDEN_HEURISTIC_WAIT: Duration = Duration::from_millis(80);
 
 /// Deterministic outcome produced by [`execute_activate_or_launch`].
@@ -100,8 +101,23 @@ fn try_step1a_blinking_tray<B: AppActivationBackend + ?Sized>(
     None
 }
 
-/// Step 1C: Anti-hijack tray left click (`110 ms` -> cancel accidental menu + blacklist ->
-/// `WM_LBUTTONDBLCLK` `140 ms`). Also serves as UIPI penetration relay when Step 1B failed.
+fn poll_for_visible_window<B: AppActivationBackend + ?Sized>(
+    matching_pids: &[u32],
+    steps: usize,
+    backend: &mut B,
+) -> Option<isize> {
+    for _ in 0..steps {
+        backend.sleep(TRAY_POLL_STEP);
+        if let Some(hwnd) = backend.find_visible_top_level_window_for_pids(matching_pids) {
+            return Some(hwnd);
+        }
+    }
+    None
+}
+
+/// Step 1C: Anti-hijack tray left click (25 ms incremental poll up to ~175 ms -> cancel accidental
+/// menu + blacklist -> `WM_LBUTTONDBLCLK` 25 ms poll up to ~225 ms). Also serves as UIPI
+/// penetration relay when Step 1B failed.
 fn try_step1c_tray_clicks<B: AppActivationBackend + ?Sized>(
     matching_tray: Option<&TrayWakeTarget>,
     non_window_tray_utility: bool,
@@ -120,8 +136,9 @@ fn try_step1c_tray_clicks<B: AppActivationBackend + ?Sized>(
         if !tray_left_clicked && !already_hijacked {
             let baseline_popups = backend.snapshot_process_visible_popups(matching_pids);
             if backend.send_tray_left_click(tray) {
-                backend.sleep(TRAY_LEFT_CLICK_HIJACK_WAIT);
-                if let Some(hwnd) = backend.find_visible_top_level_window_for_pids(matching_pids) {
+                if let Some(hwnd) =
+                    poll_for_visible_window(matching_pids, TRAY_LEFT_CLICK_POLL_STEPS, backend)
+                {
                     return Some(ActivationOutcome::WokenViaTrayClick { hwnd });
                 }
                 if backend.detect_hijacked_tray_menu(matching_pids, tray, &baseline_popups) {
@@ -134,11 +151,11 @@ fn try_step1c_tray_clicks<B: AppActivationBackend + ?Sized>(
                 }
             }
         }
-        if backend.send_tray_double_click(tray) {
-            backend.sleep(TRAY_DOUBLE_CLICK_WAIT);
-            if let Some(hwnd) = backend.find_visible_top_level_window_for_pids(matching_pids) {
-                return Some(ActivationOutcome::WokenViaTrayDoubleClick { hwnd });
-            }
+        if backend.send_tray_double_click(tray)
+            && let Some(hwnd) =
+                poll_for_visible_window(matching_pids, TRAY_DOUBLE_CLICK_POLL_STEPS, backend)
+        {
+            return Some(ActivationOutcome::WokenViaTrayDoubleClick { hwnd });
         }
     }
     None
@@ -147,13 +164,17 @@ fn try_step1c_tray_clicks<B: AppActivationBackend + ?Sized>(
 /// Step 1D: Strict whitelist heuristic over hidden root top-level windows.
 /// Returns `(outcome, no_safe_hidden_candidates)` so Step 1E knows whether any candidate existed.
 fn try_step1d_hidden_heuristic<B: AppActivationBackend + ?Sized>(
+    im_blocklisted: bool,
     matching_pids: &[u32],
     backend: &mut B,
 ) -> (Option<ActivationOutcome>, bool) {
     let mut safe_hidden: Vec<HiddenWindowCandidate> = backend
         .enumerate_hidden_root_windows(matching_pids)
         .into_iter()
-        .filter(is_safe_hidden_main_window_candidate)
+        .filter(|c| {
+            is_safe_hidden_main_window_candidate(c)
+                && (!im_blocklisted || is_known_main_window_class(&c.class_name))
+        })
         .collect();
     safe_hidden.sort_by_key(|c| {
         let area = i64::from(c.normal_width).saturating_mul(i64::from(c.normal_height));
@@ -227,7 +248,9 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
             }
             return ActivationOutcome::ActivatedUwpApplication;
         }
-        AppExemption::Explorer | AppExemption::TerminalShell => {
+        AppExemption::Explorer
+        | AppExemption::TerminalShell
+        | AppExemption::MultiWindowBrowser => {
             if !pending_guard.try_acquire_any(&keys, now) {
                 return ActivationOutcome::SuppressedByPendingLaunchGuard;
             }
@@ -312,7 +335,9 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
         return ActivationOutcome::WokenViaCachedHwnd { hwnd: rec.hwnd };
     }
 
-    let (step1d_outcome, no_safe_hidden) = try_step1d_hidden_heuristic(matching_pids, backend);
+    let im_blocklisted = is_multi_instance_im_blocklisted(target);
+    let (step1d_outcome, no_safe_hidden) =
+        try_step1d_hidden_heuristic(im_blocklisted, matching_pids, backend);
     if let Some(outcome) = step1d_outcome {
         return outcome;
     }
@@ -324,7 +349,7 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
     //   block `MULTI_INSTANCE_IM_BLOCKLIST` (WeChat/QQ/TIM -> zero spawns) while allowing
     //   single-instance IPC apps (`steam.exe`, `code.exe`, etc.) one relaunch via their Mutex.
     if !has_valid_cached_hwnd && no_safe_hidden {
-        if is_multi_instance_im_blocklisted(target) {
+        if im_blocklisted {
             return ActivationOutcome::BlockedMultiInstanceImRespawn;
         }
         if !pending_guard.try_acquire_any(&keys, now) {

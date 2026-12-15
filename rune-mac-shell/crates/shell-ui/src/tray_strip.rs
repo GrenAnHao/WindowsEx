@@ -10,7 +10,8 @@ use crate::tokens::{
     MENUBAR_TRAY_DIVIDER_SIDE_MARGIN_DIP, MENUBAR_TRAY_DIVIDER_SLOT_SPAN_DIP,
     MENUBAR_TRAY_DIVIDER_W_DIP, MENUBAR_TRAY_DRAG_THRESHOLD_DIP,
     MENUBAR_TRAY_EMPTY_DROP_ZONE_W_DIP, MENUBAR_TRAY_ITEM_GAP_DIP, MENUBAR_TRAY_ITEM_H_DIP,
-    MENUBAR_TRAY_ITEM_W_DIP, MENUBAR_TRAY_TOOLTIP_DWELL_S, MENUBAR_TRAY_TOOLTIP_KNOWN_FLYOUT_S,
+    MENUBAR_TRAY_ITEM_W_DIP, MENUBAR_TRAY_MAX_SPACING_DIP, MENUBAR_TRAY_MIN_SPACING_DIP,
+    MENUBAR_TRAY_TOOLTIP_DWELL_S, MENUBAR_TRAY_TOOLTIP_KNOWN_FLYOUT_S,
     MENUBAR_TRAY_TOOLTIP_SWITCH_S,
 };
 
@@ -183,6 +184,15 @@ pub fn should_activate_tray_drag(down_x_dip: f32, cursor_x_dip: f32) -> bool {
         && (cursor_x_dip - down_x_dip).abs() >= MENUBAR_TRAY_DRAG_THRESHOLD_DIP
 }
 
+#[inline]
+fn clamp_tray_item_gap_dip(item_gap_dip: f32) -> f32 {
+    if item_gap_dip.is_finite() {
+        item_gap_dip.clamp(MENUBAR_TRAY_MIN_SPACING_DIP, MENUBAR_TRAY_MAX_SPACING_DIP)
+    } else {
+        MENUBAR_TRAY_ITEM_GAP_DIP
+    }
+}
+
 /// Computes right-anchored dual-zone System Tray strip geometry (`[ › ] [ LeftZone ] │ [ Pinned ]`)
 /// with explicit control over empty drop-target reservation:
 /// - `allow_empty_drop_zones == true`: normal expanded / drag layout — reserves a `22.0 DIP`
@@ -201,9 +211,36 @@ pub fn compute_dual_zone_tray_geometry_ex(
     dragging: bool,
     allow_empty_drop_zones: bool,
 ) -> TrayStripGeometry {
+    compute_dual_zone_tray_geometry_ex_with_gap(
+        tray_right_edge,
+        pinned_count,
+        collapsible_count,
+        has_chevron,
+        progress,
+        px_scale,
+        dragging,
+        allow_empty_drop_zones,
+        MENUBAR_TRAY_ITEM_GAP_DIP,
+    )
+}
+
+/// Explicit-spacing variant of [`compute_dual_zone_tray_geometry_ex`] with `item_gap_dip`
+/// clamped to `[MENUBAR_TRAY_MIN_SPACING_DIP, MENUBAR_TRAY_MAX_SPACING_DIP]`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_dual_zone_tray_geometry_ex_with_gap(
+    tray_right_edge: f32,
+    pinned_count: usize,
+    collapsible_count: usize,
+    has_chevron: bool,
+    progress: f32,
+    px_scale: f32,
+    dragging: bool,
+    allow_empty_drop_zones: bool,
+    item_gap_dip: f32,
+) -> TrayStripGeometry {
     let w = MENUBAR_TRAY_ITEM_W_DIP;
     let h = MENUBAR_TRAY_ITEM_H_DIP;
-    let gap = MENUBAR_TRAY_ITEM_GAP_DIP;
+    let gap = clamp_tray_item_gap_dip(item_gap_dip);
     let pitch = w + gap;
     let empty_w = MENUBAR_TRAY_EMPTY_DROP_ZONE_W_DIP;
     let div_w = MENUBAR_TRAY_DIVIDER_W_DIP;
@@ -326,7 +363,31 @@ pub fn compute_dual_zone_tray_geometry(
     px_scale: f32,
     dragging: bool,
 ) -> TrayStripGeometry {
-    compute_dual_zone_tray_geometry_ex(
+    compute_dual_zone_tray_geometry_with_gap(
+        tray_right_edge,
+        pinned_count,
+        collapsible_count,
+        has_chevron,
+        progress,
+        px_scale,
+        dragging,
+        MENUBAR_TRAY_ITEM_GAP_DIP,
+    )
+}
+
+/// Explicit-spacing variant of [`compute_dual_zone_tray_geometry`].
+#[allow(clippy::too_many_arguments)]
+pub fn compute_dual_zone_tray_geometry_with_gap(
+    tray_right_edge: f32,
+    pinned_count: usize,
+    collapsible_count: usize,
+    has_chevron: bool,
+    progress: f32,
+    px_scale: f32,
+    dragging: bool,
+    item_gap_dip: f32,
+) -> TrayStripGeometry {
+    compute_dual_zone_tray_geometry_ex_with_gap(
         tray_right_edge,
         pinned_count,
         collapsible_count,
@@ -335,6 +396,7 @@ pub fn compute_dual_zone_tray_geometry(
         px_scale,
         dragging,
         true,
+        item_gap_dip,
     )
 }
 
@@ -372,8 +434,29 @@ pub fn compute_tray_drag_target(
     current_index: usize,
     cursor_x: f32,
 ) -> (TrayZone, usize) {
+    compute_tray_drag_target_with_gap(
+        tray_right_edge,
+        rest_collapsible_len,
+        rest_pinned_len,
+        current_zone,
+        current_index,
+        cursor_x,
+        MENUBAR_TRAY_ITEM_GAP_DIP,
+    )
+}
+
+/// Explicit-spacing variant of [`compute_tray_drag_target`].
+pub fn compute_tray_drag_target_with_gap(
+    tray_right_edge: f32,
+    rest_collapsible_len: usize,
+    rest_pinned_len: usize,
+    current_zone: TrayZone,
+    current_index: usize,
+    cursor_x: f32,
+    item_gap_dip: f32,
+) -> (TrayZone, usize) {
     let w = MENUBAR_TRAY_ITEM_W_DIP;
-    let gap = MENUBAR_TRAY_ITEM_GAP_DIP;
+    let gap = clamp_tray_item_gap_dip(item_gap_dip);
     let pitch = w + gap;
     let div_slot = MENUBAR_TRAY_DIVIDER_SLOT_SPAN_DIP;
     let empty_w = MENUBAR_TRAY_EMPTY_DROP_ZONE_W_DIP;
@@ -455,12 +538,31 @@ pub fn compute_tray_drag_preview_layout(
     progress: f32,
     px_scale: f32,
 ) -> TrayDragPreviewLayout {
+    compute_tray_drag_preview_layout_with_gap(
+        tray_right_edge,
+        session,
+        has_chevron,
+        progress,
+        px_scale,
+        MENUBAR_TRAY_ITEM_GAP_DIP,
+    )
+}
+
+/// Explicit-spacing variant of [`compute_tray_drag_preview_layout`].
+pub fn compute_tray_drag_preview_layout_with_gap(
+    tray_right_edge: f32,
+    session: &TrayDragSession,
+    has_chevron: bool,
+    progress: f32,
+    px_scale: f32,
+    item_gap_dip: f32,
+) -> TrayDragPreviewLayout {
     let preview_collapsible_count =
         session.rest_collapsible_ids.len() + usize::from(session.target_zone == TrayZone::Collapsible);
     let preview_pinned_count =
         session.rest_pinned_ids.len() + usize::from(session.target_zone == TrayZone::Pinned);
 
-    let full_geom = compute_dual_zone_tray_geometry(
+    let full_geom = compute_dual_zone_tray_geometry_with_gap(
         tray_right_edge,
         preview_pinned_count,
         preview_collapsible_count,
@@ -468,11 +570,12 @@ pub fn compute_tray_drag_preview_layout(
         1.0,
         px_scale,
         true,
+        item_gap_dip,
     );
     let geometry = if (progress - 1.0).abs() <= 1e-4 {
         full_geom.clone()
     } else {
-        compute_dual_zone_tray_geometry(
+        compute_dual_zone_tray_geometry_with_gap(
             tray_right_edge,
             preview_pinned_count,
             preview_collapsible_count,
@@ -480,6 +583,7 @@ pub fn compute_tray_drag_preview_layout(
             progress,
             px_scale,
             false,
+            item_gap_dip,
         )
     };
 

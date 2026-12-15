@@ -1,18 +1,16 @@
 //! Declarative IR -> Rune GPU [`El`] translator for all 17 sandboxed [`WidgetNode`]
 //! primitives, enforcing tabular numbers, WCAG-checked mode ink, and concentric Liquid Glass platters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use rune::{Color, El, Spring, TextStyle, TxHandler, col, el, icon, row, text};
+use rune::{Align, Color, El, Pixels, SurfaceFit, TextEdit, TextStyle, col, el, icon, row, text};
 use shell_widget_ir::{
     CallbackToken, CrossAlign, FontRole, KeyedWidgetNode, SemanticRole, SfSymbol, WidgetNode,
-    WidgetRenderMode, WidgetTree,
+    WidgetTree,
 };
 
-use crate::colors::{
-    widget_calendar_colors, widget_inner_platter_rim, widget_skeleton_fill,
-};
+use crate::colors::{widget_inner_platter_rim, widget_skeleton_fill};
 use crate::i18n::UiLocale;
 use crate::motion::AnalyticSpring1D;
 
@@ -22,6 +20,7 @@ use super::charts::{
     render_linear_gauge, render_progress_ring, render_sparkline,
 };
 use super::mode_color::{ResolvedWidgetPalette, resolve_role_color};
+use super::notepad::{ButtonSpec, NotePadSpec, render_button, render_notepad_node, render_toggle};
 use super::skeleton::skeleton_shimmer_alpha;
 use super::symbols::icon_for_sf_symbol;
 
@@ -49,7 +48,28 @@ pub fn render_widget_tree_localized(
     locale: UiLocale,
     on_action: Option<WidgetNodeActionCallback>,
 ) -> El {
-    render_widget_tree_animated(
+    render_widget_tree_localized_with_photos(
+        instance_id,
+        tree,
+        palette,
+        dark,
+        locale,
+        on_action,
+        None,
+    )
+}
+
+/// Renders a complete [`WidgetTree`] with explicit UI `locale` and optional decoded texture cache.
+pub fn render_widget_tree_localized_with_photos(
+    instance_id: u64,
+    tree: &WidgetTree,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+    locale: UiLocale,
+    on_action: Option<WidgetNodeActionCallback>,
+    photo_cache: Option<&HashMap<String, Pixels>>,
+) -> El {
+    render_widget_tree_animated_with_photos(
         instance_id,
         tree,
         palette,
@@ -60,6 +80,7 @@ pub fn render_widget_tree_localized(
         0.0,
         true,
         locale,
+        photo_cache,
     )
 }
 
@@ -78,6 +99,70 @@ pub fn render_widget_tree_animated(
     reduce_motion: bool,
     locale: UiLocale,
 ) -> El {
+    render_widget_tree_animated_with_photos(
+        instance_id,
+        tree,
+        palette,
+        dark,
+        on_action,
+        live_clock_secs_of_day,
+        value_springs,
+        now_s,
+        reduce_motion,
+        locale,
+        None,
+    )
+}
+
+/// Renders a [`WidgetTree`] with live clock/springs plus optional decoded photo/artwork textures.
+#[allow(clippy::too_many_arguments)]
+pub fn render_widget_tree_animated_with_photos(
+    instance_id: u64,
+    tree: &WidgetTree,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+    on_action: Option<WidgetNodeActionCallback>,
+    live_clock_secs_of_day: Option<f64>,
+    value_springs: Option<&BTreeMap<String, AnalyticSpring1D>>,
+    now_s: f64,
+    reduce_motion: bool,
+    locale: UiLocale,
+    photo_cache: Option<&HashMap<String, Pixels>>,
+) -> El {
+    render_widget_tree_interactive(
+        instance_id,
+        tree,
+        palette,
+        dark,
+        on_action,
+        live_clock_secs_of_day,
+        value_springs,
+        now_s,
+        reduce_motion,
+        locale,
+        photo_cache,
+        None,
+        None,
+    )
+}
+
+/// Internal desktop card entry point supplying live per-instance [`TextEdit`] state for `NotePad`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_widget_tree_interactive(
+    instance_id: u64,
+    tree: &WidgetTree,
+    palette: &ResolvedWidgetPalette,
+    dark: bool,
+    on_action: Option<WidgetNodeActionCallback>,
+    live_clock_secs_of_day: Option<f64>,
+    value_springs: Option<&BTreeMap<String, AnalyticSpring1D>>,
+    now_s: f64,
+    reduce_motion: bool,
+    locale: UiLocale,
+    photo_cache: Option<&HashMap<String, Pixels>>,
+    note_edits: Option<&HashMap<u64, TextEdit>>,
+    focused_notepad_instance: Option<u64>,
+) -> El {
     let ctx = PrimitiveCtx {
         instance_id,
         palette,
@@ -88,20 +173,26 @@ pub fn render_widget_tree_animated(
         value_springs,
         now_s,
         reduce_motion,
+        photo_cache,
+        note_edits,
+        focused_notepad_instance,
     };
     render_keyed_node_in(&tree.root, &ctx, false).w_full().h_full()
 }
 
-struct PrimitiveCtx<'a> {
-    instance_id: u64,
-    palette: &'a ResolvedWidgetPalette,
-    dark: bool,
-    locale: UiLocale,
-    on_action: &'a Option<WidgetNodeActionCallback>,
-    live_clock_secs_of_day: Option<f64>,
-    value_springs: Option<&'a BTreeMap<String, AnalyticSpring1D>>,
-    now_s: f64,
-    reduce_motion: bool,
+pub(super) struct PrimitiveCtx<'a> {
+    pub instance_id: u64,
+    pub palette: &'a ResolvedWidgetPalette,
+    pub dark: bool,
+    pub locale: UiLocale,
+    pub on_action: &'a Option<WidgetNodeActionCallback>,
+    pub live_clock_secs_of_day: Option<f64>,
+    pub value_springs: Option<&'a BTreeMap<String, AnalyticSpring1D>>,
+    pub now_s: f64,
+    pub reduce_motion: bool,
+    pub photo_cache: Option<&'a HashMap<String, Pixels>>,
+    pub note_edits: Option<&'a HashMap<u64, TextEdit>>,
+    pub focused_notepad_instance: Option<u64>,
 }
 
 fn render_keyed_node_in(node: &KeyedWidgetNode, ctx: &PrimitiveCtx<'_>, in_row: bool) -> El {
@@ -289,6 +380,13 @@ fn render_leaf_node(key: &str, node: &WidgetNode, ctx: &PrimitiveCtx<'_>) -> El 
             };
             icon(icon_for_sf_symbol(*symbol), sz).key(key).color(fg)
         }
+        WidgetNode::Image {
+            source,
+            width_dip,
+            height_dip,
+            radius_dip,
+            fallback_icon,
+        } => render_image_leaf(key, source, *width_dip, *height_dip, *radius_dip, *fallback_icon, ctx),
         WidgetNode::Button {
             label,
             icon: sym,
@@ -315,6 +413,39 @@ fn render_leaf_node(key: &str, node: &WidgetNode, ctx: &PrimitiveCtx<'_>) -> El 
             checked,
             token,
         } => render_toggle(key, label, *checked, token.clone(), ctx),
+        WidgetNode::NotePad {
+            text,
+            placeholder,
+            slot_id,
+            font_size_dip,
+            min_height_dip,
+            role,
+            title,
+            compact,
+            show_copy,
+            show_clear,
+            copied,
+            copy_token,
+            clear_token,
+        } => render_notepad_node(
+            key,
+            NotePadSpec {
+                text_val: text,
+                placeholder,
+                slot_id,
+                font_size_dip: *font_size_dip,
+                min_height_dip: *min_height_dip,
+                role: *role,
+                title,
+                compact: *compact,
+                show_copy: *show_copy,
+                show_clear: *show_clear,
+                copied: *copied,
+                copy_token: copy_token.clone(),
+                clear_token: clear_token.clone(),
+            },
+            ctx,
+        ),
         WidgetNode::Badge {
             text: txt,
             icon: sym,
@@ -360,6 +491,71 @@ fn render_leaf_node(key: &str, node: &WidgetNode, ctx: &PrimitiveCtx<'_>) -> El 
     }
 }
 
+fn render_image_leaf(
+    key: &str,
+    source: &str,
+    width_dip: f32,
+    height_dip: f32,
+    radius_dip: f32,
+    fallback_icon: Option<SfSymbol>,
+    ctx: &PrimitiveCtx<'_>,
+) -> El {
+    let w = if width_dip.is_finite() {
+        width_dip.clamp(16.0, 256.0)
+    } else {
+        40.0
+    };
+    let h = if height_dip.is_finite() {
+        height_dip.clamp(16.0, 256.0)
+    } else {
+        40.0
+    };
+    let rad = if radius_dip.is_finite() {
+        radius_dip.clamp(0.0, 48.0)
+    } else {
+        8.0
+    };
+    let (rim_top, rim_bot) = widget_inner_platter_rim(ctx.dark, ctx.palette.dark_text_polarity);
+    let px_opt = (!source.is_empty())
+        .then(|| ctx.photo_cache.and_then(|cache| cache.get(source)))
+        .flatten();
+    if let Some(px) = px_opt {
+        el().key(key)
+            .size(w, h)
+            .shrink_by(0.0)
+            .radius(rad)
+            .continuous_corners()
+            .clip_rounded(rad)
+            .child(
+                el().absolute(0.0, 0.0)
+                    .size(w, h)
+                    .pixels_fit(px, SurfaceFit::Fill)
+                    .surface_anchor(Align::Center, Align::Center),
+            )
+            .child(
+                el().absolute(0.0, 0.0)
+                    .size(w, h)
+                    .radius(rad)
+                    .continuous_corners()
+                    .border_gradient(0.75, rim_top, rim_bot),
+            )
+    } else {
+        let fill = resolve_role_color(ctx.palette, SemanticRole::PlatterFill, ctx.dark);
+        let fg = resolve_role_color(ctx.palette, SemanticRole::OnColor, ctx.dark);
+        let sym = fallback_icon.unwrap_or(SfSymbol::MusicNote);
+        let icon_sz = (w.min(h) * 0.45).clamp(14.0, 36.0);
+        el().key(key)
+            .size(w, h)
+            .shrink_by(0.0)
+            .center()
+            .radius(rad)
+            .continuous_corners()
+            .fill(fill)
+            .border_gradient(0.75, rim_top, rim_bot)
+            .child(icon(icon_for_sf_symbol(sym), icon_sz).color(fg))
+    }
+}
+
 fn is_equal_button_grid_row(children: &[KeyedWidgetNode]) -> bool {
     children.len() >= 2
         && !children
@@ -368,6 +564,22 @@ fn is_equal_button_grid_row(children: &[KeyedWidgetNode]) -> bool {
         && children
             .iter()
             .all(|c| matches!(&c.node, WidgetNode::Button { label, .. } if !label.is_empty()))
+}
+
+fn is_daily_forecast_column(node: &WidgetNode) -> bool {
+    let WidgetNode::Column { children, .. } = node else {
+        return false;
+    };
+    children.len() >= 2
+        && children.iter().all(|c| {
+            matches!(
+                &c.node,
+                WidgetNode::Row { children: row_children, .. }
+                    if row_children
+                        .iter()
+                        .any(|rc| matches!(rc.node, WidgetNode::TempRangeBar { .. }))
+            )
+        })
 }
 
 fn node_wants_flex_in_column(node: &WidgetNode) -> bool {
@@ -380,6 +592,7 @@ fn node_wants_flex_in_column(node: &WidgetNode) -> bool {
         | WidgetNode::TempRangeBar { .. }
         | WidgetNode::Divider
         | WidgetNode::Toggle { .. }
+        | WidgetNode::NotePad { .. }
         | WidgetNode::Skeleton { .. } => true,
         WidgetNode::Column { children, .. } => {
             children.iter().any(|c| node_wants_flex_in_column(&c.node))
@@ -427,6 +640,9 @@ fn render_layout_node(
             if !in_row && (matches!(align, CrossAlign::Stretch) || node_wants_flex_in_column(node)) {
                 c = c.w_full();
             }
+            if is_daily_forecast_column(node) {
+                c = c.justify_between();
+            }
             if *padding_dip > 0.0 {
                 c = c.padding(*padding_dip);
             }
@@ -436,6 +652,10 @@ fn render_layout_node(
                     && matches!(&child.node, WidgetNode::Button { label, .. } if !label.is_empty())
                 {
                     child_el = child_el.w_full();
+                } else if matches!(&child.node, WidgetNode::NotePad { .. })
+                    || is_daily_forecast_column(&child.node)
+                {
+                    child_el = child_el.w_full().grow(1.0);
                 }
                 c = c.child(child_el);
             }
@@ -632,165 +852,6 @@ fn render_text(key: &str, spec: TextSpec<'_>, ctx: &PrimitiveCtx<'_>) -> El {
     t
 }
 
-struct ButtonSpec<'a> {
-    label: &'a str,
-    sym: Option<SfSymbol>,
-    token: CallbackToken,
-    min_width_dip: f32,
-    min_height_dip: f32,
-    role: SemanticRole,
-    pill: bool,
-}
-
-fn render_button(key: &str, spec: ButtonSpec<'_>, ctx: &PrimitiveCtx<'_>) -> El {
-    let bg = resolve_role_color(ctx.palette, SemanticRole::PlatterFill, ctx.dark);
-    let fg = resolve_role_color(ctx.palette, spec.role, ctx.dark);
-    let (rim_top, rim_bot) = widget_inner_platter_rim(ctx.dark, ctx.palette.dark_text_polarity);
-    let is_icon_circle = spec.label.is_empty() && spec.pill;
-    let circle_dim = spec.min_width_dip.max(spec.min_height_dip).max(28.0);
-    let radius = if is_icon_circle {
-        circle_dim * 0.5
-    } else if spec.pill {
-        (spec.min_height_dip * 0.5).max(12.0)
-    } else {
-        8.0
-    };
-    let cb = ctx.on_action.clone();
-    let label_str = if spec.label.is_empty() {
-        spec.sym.map_or("Button", |s| s.as_name()).to_string()
-    } else {
-        spec.label.to_string()
-    };
-
-    let token = spec.token;
-    let mut btn = row()
-        .key(key)
-        .role("button")
-        .label(label_str)
-        .center()
-        .radius(radius)
-        .continuous_corners()
-        .fill(bg)
-        .border_gradient(0.75, rim_top, rim_bot)
-        .hover_brightness(1.12)
-        .hit()
-        .on_press(TxHandler::any(move |_| {
-            if let Some(handler) = &cb {
-                handler(token.clone());
-            }
-        }))
-        .motion(Spring::NONE);
-
-    btn = if is_icon_circle {
-        btn.size(circle_dim, circle_dim)
-    } else {
-        btn.min_w(spec.min_width_dip.max(1.0))
-            .min_h(spec.min_height_dip.max(1.0))
-            .px(9.0)
-            .gap(4.0)
-    };
-
-    if let Some(s) = spec.sym {
-        btn = btn.child(
-            icon(icon_for_sf_symbol(s), 13.0)
-                .key(format!("{key}-ico"))
-                .color(fg),
-        );
-    }
-    if !spec.label.is_empty() {
-        btn = btn.child(
-            text(spec.label.to_string())
-                .key(format!("{key}-lbl"))
-                .font(TextStyle::new(11.5, 600.0))
-                .color(fg)
-                .truncate(),
-        );
-    }
-    btn
-}
-
-fn render_toggle(
-    key: &str,
-    label: &str,
-    checked: bool,
-    token: CallbackToken,
-    ctx: &PrimitiveCtx<'_>,
-) -> El {
-    let pri = resolve_role_color(ctx.palette, SemanticRole::Primary, ctx.dark)
-        .alpha_scale(ctx.palette.aod_dim_alpha);
-    let sec = resolve_role_color(ctx.palette, SemanticRole::Secondary, ctx.dark)
-        .alpha_scale(ctx.palette.aod_dim_alpha);
-    let hover_bg = resolve_role_color(ctx.palette, SemanticRole::PlatterFill, ctx.dark);
-    let is_monochrome = matches!(
-        ctx.palette.mode,
-        WidgetRenderMode::Vibrant | WidgetRenderMode::Clear
-    );
-    let (circle_col, check_ink) = if is_monochrome {
-        let (today_c, today_fg, _, _, _) =
-            widget_calendar_colors(ctx.dark, ctx.palette.dark_text_polarity, true);
-        (today_c, today_fg)
-    } else {
-        (
-            resolve_role_color(ctx.palette, SemanticRole::Accent, ctx.dark),
-            resolve_role_color(ctx.palette, SemanticRole::OnColor, ctx.dark),
-        )
-    };
-    let ring_col = resolve_role_color(ctx.palette, SemanticRole::Tertiary, ctx.dark);
-    let cb = ctx.on_action.clone();
-    let a11y_label = if label.is_empty() {
-        "Toggle".to_string()
-    } else {
-        label.to_string()
-    };
-
-    let mut checkbox_circle = col()
-        .key(format!("{key}-box"))
-        .size(18.0, 18.0)
-        .radius(9.0)
-        .center()
-        .shrink_by(0.0);
-    checkbox_circle = if checked {
-        checkbox_circle
-            .fill(circle_col)
-            .border(1.5, circle_col)
-            .child(icon(icon_for_sf_symbol(SfSymbol::Checkmark), 10.5).color(check_ink))
-    } else {
-        checkbox_circle.border(1.5, ring_col)
-    };
-
-    let mut container = row()
-        .key(key)
-        .role("checkbox")
-        .label(a11y_label)
-        .w_full()
-        .min_h(26.0)
-        .px(4.0)
-        .gap(8.0)
-        .radius(8.0)
-        .continuous_corners()
-        .hover(hover_bg)
-        .items_center()
-        .hit()
-        .on_press(TxHandler::any(move |_| {
-            if let Some(handler) = &cb {
-                handler(token.clone());
-            }
-        }))
-        .motion(Spring::NONE)
-        .child(checkbox_circle);
-
-    if !label.is_empty() {
-        container = container.child(
-            text(label.to_string())
-                .key(format!("{key}-lbl"))
-                .font(TextStyle::new(12.0, if checked { 450.0 } else { 520.0 }))
-                .color(if checked { sec } else { pri })
-                .truncate(),
-        );
-    }
-    container
-}
-
 fn render_badge(
     key: &str,
     txt: &str,
@@ -824,7 +885,7 @@ fn render_badge(
     r
 }
 
-trait AlphaScaleExt {
+pub(super) trait AlphaScaleExt {
     fn alpha_scale(self, factor: f32) -> Self;
 }
 

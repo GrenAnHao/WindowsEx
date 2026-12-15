@@ -618,7 +618,28 @@ fn menubar_tray_and_chevron_hover_capsule_matches_volume() {
         (sample_alpha_2x2(&rest_px, cc_rect[0] + 2.0, bar_mid_y) - bar_scrim_alpha).abs() <= 1.0
     );
 
-    // 2. Hover each button -> uniform capsule fill matching `menubar-control-center`.
+    // 1b. Default `tray_hover_bg == false` -> hovering tray icon adds zero rounded background pill.
+    rt.pointer_move(
+        tray_rect[0] + tray_rect[2] * 0.5,
+        tray_rect[1] + tray_rect[3] * 0.5,
+    );
+    for _ in 0..18 {
+        rt.frame(1.0 / 60.0);
+    }
+    macos_optical::render_runtime_to_offscreen(&mut renderer, &gpu.device, &gpu.queue, &target, &mut rt);
+    let no_hover_bg_px = target.read(&gpu.device);
+    let no_hover_bg_alpha = sample_alpha_2x2(&no_hover_bg_px, tray_rect[0] + 2.0, bar_mid_y);
+    assert!(
+        (no_hover_bg_alpha - bar_scrim_alpha).abs() <= 1.0,
+        "default tray icon hover must not paint background fill (got {no_hover_bg_alpha} vs scrim {bar_scrim_alpha})"
+    );
+
+    // 2. With `tray_hover_bg = true`, hover each button -> uniform capsule fill matching `menubar-control-center`.
+    rt.update(|st, _| st.set_tray_hover_bg(true));
+    rt.pointer_move(10.0, bar_mid_y);
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
     let mut hover_alphas = Vec::new();
     for (key, probe_dx, tag) in [
         ("menubar-tray-chevron", 2.5_f32, "chevron"),
@@ -796,6 +817,7 @@ fn p0_p1_visual_qa_snapshots() {
                 brightness_percent: Some(72),
                 media_title: Some("we never beat".to_string()),
                 media_artist: Some("秋落雨".to_string()),
+                media_artwork: None,
                 media_is_playing: true,
                 cpu_percent: 12,
                 memory_percent: 42,
@@ -815,6 +837,7 @@ fn p0_p1_visual_qa_snapshots() {
                 brightness_percent: Some(85),
                 media_title: Some("Midnight City".to_string()),
                 media_artist: Some("M83".to_string()),
+                media_artwork: None,
                 media_is_playing: false,
                 cpu_percent: 8,
                 memory_percent: 38,

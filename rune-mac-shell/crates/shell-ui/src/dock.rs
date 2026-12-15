@@ -4,14 +4,14 @@
 //! hovering `TooltipPill`.
 
 use macos_kit::materials::liquid_glass_spec_for_tier;
-use macos_kit::tokens::glass::DOCK_GLASS_PRESET;
 use macos_kit::{GlassBackdropMode, GlassTier, MacTheme};
-use macos_optical::{FigmaBlendMode, InnerShadowSpec, LiquidGlassSpec, MacosOpticalElExt, CartoucheSpec};
+use macos_optical::{CartoucheSpec, FigmaBlendMode, LiquidGlassSpec, MacosOpticalElExt};
 use rune::{Color, Cx, El, PointerEvent, Shadow, TextStyle, Transition, Tx, el, text};
 
+use crate::appearance::GlassEffectStyle;
 use crate::colors::{
     GlassMaterialVariant, apply_dock_liquid_glass_rim_with_accessibility, apply_glass_surface,
-    dock_divider_color,
+    apply_glass_surface_for_style, dock_divider_color, unified_liquid_glass_spec,
 };
 use crate::motion::REDUCE_MOTION_MAX_FADE_MS;
 #[cfg(test)]
@@ -185,74 +185,7 @@ pub fn dock_tooltip_capsule_width_dip(text_w_dip: f32) -> f32 {
 /// - Wires the exact symmetric top/bottom `(0, ±2.5) r=1.5 sp=-2.5 #808080 LINEAR_DODGE`
 ///   clear-coat specular highlight bands.
 pub fn dock_liquid_glass_spec(dark: bool) -> LiquidGlassSpec {
-    let p = DOCK_GLASS_PRESET;
-    let spec_rgb = 0x80 as f32 / 255.0;
-    let base_fills = if dark {
-        [
-            (
-                [0x24 as f32 / 255.0, 0x26 as f32 / 255.0, 0x30 as f32 / 255.0, 0.24],
-                FigmaBlendMode::Luminosity,
-            ),
-            (
-                [0x1A as f32 / 255.0, 0x1A as f32 / 255.0, 0x1A as f32 / 255.0, 0.10],
-                FigmaBlendMode::LinearBurn,
-            ),
-            ([1.0, 1.0, 1.0, 0.06], FigmaBlendMode::Lighten),
-        ]
-    } else {
-        [
-            (
-                [0xF2 as f32 / 255.0, 0xF4 as f32 / 255.0, 0xF8 as f32 / 255.0, 0.28],
-                FigmaBlendMode::Luminosity,
-            ),
-            (
-                [0x1A as f32 / 255.0, 0x1A as f32 / 255.0, 0x1A as f32 / 255.0, 0.06],
-                FigmaBlendMode::LinearBurn,
-            ),
-            ([1.0, 1.0, 1.0, 0.08], FigmaBlendMode::Lighten),
-        ]
-    };
-    LiquidGlassSpec {
-        corner_smoothing: 0.6,
-        frost_radius: 0.0,
-        refraction: p.refraction,
-        depth: p.depth,
-        dispersion: p.dispersion,
-        splay: p.splay,
-        light_angle_deg: p.light_angle_deg,
-        light_intensity: p.light_intensity,
-        hollow_shadow: None,
-        unified_drop_shadow: None,
-        base_fills,
-        inner_shadows: [
-            Some(InnerShadowSpec {
-                offset_y: -2.5,
-                blur_radius: 1.5,
-                spread: -2.5,
-                color: [spec_rgb, spec_rgb, spec_rgb, 1.0],
-                blend: FigmaBlendMode::LinearDodge,
-            }),
-            Some(InnerShadowSpec {
-                offset_y: 2.5,
-                blur_radius: 1.5,
-                spread: -2.5,
-                color: [spec_rgb, spec_rgb, spec_rgb, 1.0],
-                blend: FigmaBlendMode::LinearDodge,
-            }),
-        ],
-        inside_stroke: Some((
-            1.0,
-            if dark { 0.26 } else { 0.42 },
-            FigmaBlendMode::Normal,
-        )),
-        cartouche: None,
-        lip_bezel: false,
-        reduce_transparency: false,
-        high_contrast: false,
-        dark_mode: dark,
-        physical: None,
-        directional_specular_rim: true,
-    }
+    unified_liquid_glass_spec(GlassMaterialVariant::Clear, dark, 100)
 }
 
 /// Builds a pure `f32` subpixel vertical Dock zone divider (`dock-divider-pinned` or `dock-divider`)
@@ -299,11 +232,33 @@ fn build_dock_glass_pill(s: &DockState, metrics: &DockScaleMetrics, dpi_scale: f
         .live_rect(&s.pill_rect)
         .radius(metrics.pill_radius_dip)
         .continuous_corners();
-    if s.reduce_transparency {
+    if s.reduce_transparency || s.glass_effect_style == GlassEffectStyle::Solid {
         let matte = apply_glass_surface(base_pill, GlassMaterialVariant::Clear, dark, true);
         apply_dock_liquid_glass_rim_with_accessibility(matte, dpi_scale, dark, true)
+    } else if s.glass_effect_style == GlassEffectStyle::LightBlur {
+        let frosted = apply_glass_surface_for_style(
+            base_pill,
+            GlassMaterialVariant::Clear,
+            dark,
+            false,
+            GlassEffectStyle::LightBlur,
+        );
+        apply_dock_liquid_glass_rim_with_accessibility(frosted, dpi_scale, dark, false)
+    } else if s.glass_effect_style == GlassEffectStyle::Translucent {
+        let tinted = apply_glass_surface_for_style(
+            base_pill,
+            GlassMaterialVariant::Clear,
+            dark,
+            false,
+            GlassEffectStyle::Translucent,
+        );
+        apply_dock_liquid_glass_rim_with_accessibility(tinted, dpi_scale, dark, false)
     } else {
-        base_pill.liquid_glass(dock_liquid_glass_spec(dark))
+        base_pill.liquid_glass(unified_liquid_glass_spec(
+            GlassMaterialVariant::Clear,
+            dark,
+            s.glass_refraction_strength,
+        ))
     }
     .box_shadow(Shadow::core_animation(
         0.0,
@@ -347,7 +302,7 @@ fn build_dock_tooltip_elements(s: &DockState, dark: bool, dpi_scale: f32) -> (El
     tooltip_spec.physical = None;
     tooltip_spec.directional_specular_rim = true;
     if !s.reduce_transparency {
-        tooltip_spec.frost_radius = 18.0;
+        tooltip_spec.frost_radius = 0.0;
         tooltip_spec.refraction = 0.0;
         tooltip_spec.light_intensity = 0.45;
         tooltip_spec.base_fills[0] = if dark {

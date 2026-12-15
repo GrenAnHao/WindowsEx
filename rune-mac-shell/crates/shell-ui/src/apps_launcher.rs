@@ -7,12 +7,13 @@
 
 use rune::{Cx, El, Key, KeyEvent, Spring, Tx, col, el};
 
+use crate::appearance::GlassEffectStyle;
 use crate::colors::{
-    FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow, apply_glass_surface,
-    apply_popover_dual_hairline_bezel_with_accessibility, fg_muted, fg_primary, fg_secondary,
-    popover_card_border, popover_card_fill, popover_hover_fill, popover_separator,
+    FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow,
+    apply_popover_dual_hairline_bezel_with_accessibility, apply_unified_glass_surface, fg_muted,
+    fg_primary, fg_secondary, popover_card_border, popover_card_fill, popover_hover_fill,
+    popover_separator,
 };
-use crate::motion::{SPRING_PANEL_POP, ShellMotionProfile};
 pub use crate::tokens::{
     APPS_LAUNCHER_CHIPS_HEIGHT_DIP, APPS_LAUNCHER_CORNER_RADIUS_DIP, APPS_LAUNCHER_GRID_COLUMNS,
     APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_INNER_RADIUS_DIP, APPS_LAUNCHER_MAX_RECENT,
@@ -24,6 +25,8 @@ pub use crate::tokens::{
     POPOVER_SOFT_CLIP_EDGE_DIP,
 };
 
+#[path = "apps_launcher_sections/launchpad.rs"]
+mod launchpad;
 #[path = "apps_launcher_sections/model.rs"]
 mod model;
 #[path = "apps_launcher_sections/scrollbar.rs"]
@@ -32,6 +35,8 @@ mod scrollbar;
 mod sections;
 #[path = "apps_launcher_sections/state.rs"]
 mod state;
+#[path = "apps_launcher_sections/transition.rs"]
+mod transition;
 
 pub use model::{
     AppsLauncherCallbacks, AppsLauncherCategory, AppsLauncherItem, AppsLauncherPinCallback,
@@ -39,7 +44,10 @@ pub use model::{
     AppsLauncherSyncQueryCallback, AppsLauncherVisibleStartCallback,
 };
 pub use state::AppsLauncherState;
+pub use transition::{LaunchpadAnimPhase, apps_launcher_poll};
 
+#[cfg(test)]
+use launchpad::compute_launchpad_grid_metrics;
 #[cfg(test)]
 use scrollbar::scrollbar_thumb_rect_for;
 use scrollbar::build_scrollbar_track;
@@ -76,18 +84,16 @@ pub(super) fn scrollbar_thumb_tint_spring(reduce_motion: bool) -> Spring {
 }
 
 fn build_launcher_card(s: &AppsLauncherState, clipped_content: El, dark: bool, scale: f32) -> El {
-    let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
-    let scale_spring = motion_profile.spring_or_instant(SPRING_PANEL_POP);
-    let opacity_spring = motion_profile.opacity_spring(SPRING_PANEL_POP);
-
     let margin = s.shadow_margin_dip.max(0.0);
-    let mut card_shell = apply_glass_surface(
+    let mut card_shell = apply_unified_glass_surface(
         col()
             .key(format!("apps-launcher-card-{}", s.open_generation))
             .radius(APPS_LAUNCHER_CORNER_RADIUS_DIP),
         GlassMaterialVariant::Regular,
         dark,
         s.reduce_transparency,
+        s.glass_effect_style,
+        s.glass_refraction_strength,
     );
     card_shell = if margin > 0.0 {
         apply_floating_elevation_shadow(
@@ -99,22 +105,19 @@ fn build_launcher_card(s: &AppsLauncherState, clipped_content: El, dark: bool, s
         card_shell.w_full().h_full()
     };
 
-    apply_popover_dual_hairline_bezel_with_accessibility(
-        card_shell,
-        scale,
-        dark,
-        s.reduce_transparency,
-    )
-    .origin(0.5, 0.0)
-    .live_scale(s.enter_scale.smooth(scale_spring))
-    .live_opacity(s.enter_opacity.smooth(opacity_spring))
-    .on_mount(|state: &mut AppsLauncherState, _tx: &mut Tx| {
-        if state.is_open {
-            state.enter_scale.set(1.0);
-            state.enter_opacity.set(1.0);
-        }
-    })
-    .child(clipped_content)
+    if s.reduce_transparency || s.glass_effect_style != GlassEffectStyle::LiquidGlass {
+        card_shell = apply_popover_dual_hairline_bezel_with_accessibility(
+            card_shell,
+            scale,
+            dark,
+            s.reduce_transparency,
+        );
+    }
+    card_shell
+        .origin(0.5, 0.0)
+        .live_scale(&s.enter_scale)
+        .live_opacity(&s.enter_opacity)
+        .child(clipped_content)
 }
 
 fn wrap_launcher_root(card: El, margin: f32) -> El {
@@ -183,8 +186,12 @@ fn wrap_launcher_root(card: El, margin: f32) -> El {
     }
 }
 
-/// Declarative Rune view for the macOS 26-style frosted-glass floating Apps Launcher window.
+/// Declarative Rune view for the Apps Launcher (classic fullscreen paged Launchpad when
+/// `s.fullscreen_launchpad` is `true`, or compact floating grid card when `false`).
 pub fn apps_launcher_view(s: &AppsLauncherState, cx: &mut Cx<AppsLauncherState>) -> El {
+    if s.fullscreen_launchpad {
+        return launchpad::build_fullscreen_launchpad_view(s, cx);
+    }
     let dark = s.dark;
     let scale = cx.env().scale.max(0.5);
     let ctx = LauncherThemeCtx {

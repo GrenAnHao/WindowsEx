@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rune::{Live, LiveText, Pixels};
 
+use crate::appearance::GlassEffectStyle;
 use crate::dock::{
     DOCK_APPS_LAUNCHER_APP_ID, DOCK_ICON_BASE_SIZE_DIP, DOCK_MAX_SCALE,
     DOCK_TOOLTIP_HEIGHT_DIP, DOCK_WINDOW_HEIGHT_DIP, DockLayoutConfig,
@@ -519,6 +520,10 @@ pub struct DockState {
     pub reduce_motion: bool,
     /// Replaces translucent Liquid Glass with high-contrast near-opaque matte chrome when `true`.
     pub reduce_transparency: bool,
+    /// Selected backdrop frosted glass preset (`LiquidGlass` default).
+    pub glass_effect_style: GlassEffectStyle,
+    /// Liquid Glass edge refraction intensity percentage (`0..=150`).
+    pub glass_refraction_strength: u32,
     /// Mirrors live `VK_MENU` (`Alt`/`Option`) modifier state.
     pub option_alt_held: bool,
     /// 3-tier typed motion configuration.
@@ -648,6 +653,8 @@ impl DockState {
             locale: UiLocale::default(),
             reduce_motion: false,
             reduce_transparency: false,
+            glass_effect_style: GlassEffectStyle::LiquidGlass,
+            glass_refraction_strength: 100,
             option_alt_held: false,
             motion_config: MotionConfig::default(),
             auto_hidden: false,

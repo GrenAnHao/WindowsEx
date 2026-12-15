@@ -12,11 +12,12 @@ use shell_compositor::InteractiveHitRegions;
 use shell_ui::{DockState, MenuBarState, PopoverState, SpotlightState, UiLocale};
 use shell_win32::tray::TrayLayoutStore;
 use shell_win32::{
-    AppsRecentStore, BadgeSeenStore, DisplayDescriptor, DockAppEntry, IconOverrideStore,
-    MediaStatus, MenuSessionFsm, MonitorMetrics, MonitorTopology, PinStore, RecentAppStore,
-    ShellSettingsStore, SpotlightIndexer, SystemLocale, SystemStatus, TrayProxyMode, WifiStatus,
-    format_macos_datetime_for_locale, initial_recycle_bin_status, query_system_min_animate,
-    query_system_reduce_motion, query_system_reduce_transparency,
+    AppsRecentStore, BadgeSeenStore, DisplayDescriptor, DockAppEntry, GlassEffectStyle,
+    IconOverrideStore, MediaStatus, MenuSessionFsm, MonitorMetrics, MonitorTopology, PinStore,
+    RecentAppStore, ShellSettingsStore, SpotlightIndexer, SystemLocale, SystemStatus,
+    TrayProxyMode, WifiStatus, WindowAnimationStyle, format_macos_datetime_for_locale,
+    initial_recycle_bin_status, query_system_min_animate, query_system_reduce_motion,
+    query_system_reduce_transparency,
 };
 
 use super::motion::{
@@ -25,7 +26,7 @@ use super::motion::{
 use super::types::{
     DockAttentionState, DockClickGuardState, DockDragRuntimeState, DockSurfaceMetricsState,
     HomeIndicatorRuntimeState, MonitorTrackingState, MotionRuntimeState, RuntimeCoreCallbacks,
-    RuntimeCoreFlags, ShellRuntime, WidgetRuntimeSummary, WindowFanRuntimeState,
+    RuntimeCoreFlags, RuntimeShellPrefs, ShellRuntime, WidgetRuntimeSummary, WindowFanRuntimeState,
     WorkareaRuntimeState,
 };
 
@@ -170,8 +171,15 @@ fn initial_monitor_topology(layout: ShellWindowLayout) -> MonitorTopology {
 }
 
 struct RuntimeBootContext {
+    cfg: shell_win32::ShellSettings,
     stores: RuntimeBootStores,
     motion_state: MotionRuntimeState,
+    workarea_state: WorkareaRuntimeState,
+    monitor_tracking: MonitorTrackingState,
+    dock_surface: DockSurfaceMetricsState,
+    dock_pill_height_dip_bits: Arc<AtomicU32>,
+    core_flags: RuntimeCoreFlags,
+    shell_prefs: RuntimeShellPrefs,
     initial_personalize: PersonalizeSnapshot,
     initial_status: SystemStatus,
     initial_raw_apps: Vec<DockAppEntry>,
@@ -179,13 +187,14 @@ struct RuntimeBootContext {
 }
 
 fn prepare_runtime_boot_context(
+    layout: ShellWindowLayout,
     is_headless: bool,
     initial_locale: UiLocale,
-    genie_enabled: bool,
     settings_store: &ShellSettingsStore,
     spotlight_indexer: &Option<SpotlightIndexer>,
     initial_entries: &[DockAppEntry],
 ) -> RuntimeBootContext {
+    let cfg = settings_store.settings().clone().normalized();
     // Zero synchronous Win32/COM/Wlan/LCD/SHQueryRecycleBinW calls during `ShellRuntime::new`
     // so MenuBar & Dock Frame 0 render immediately (`< 500ms` cold-start budget). Live values
     // are populated asynchronously by background services right after Dock Frame 0 presents.
@@ -213,15 +222,32 @@ fn prepare_runtime_boot_context(
         .map(|e| (e.app_id.trim().to_ascii_lowercase(), e.clone()))
         .collect();
     let (motion_state, initial_personalize) = init_motion_and_personalize(
-        genie_enabled,
+        cfg.genie_enabled,
         is_headless,
         initial_locale,
         settings_store,
         spotlight_indexer,
     );
+    let workarea_state = WorkareaRuntimeState::default();
+    workarea_state
+        .reserve_menubar_workarea
+        .store(cfg.reserve_menubar_workarea, Ordering::Release);
+    workarea_state
+        .reserve_dock_workarea
+        .store(cfg.reserve_dock_workarea, Ordering::Release);
+    let shell_prefs = RuntimeShellPrefs::from_settings(&cfg);
     RuntimeBootContext {
+        dock_pill_height_dip_bits: Arc::new(AtomicU32::new(
+            layout.current_dock_pill_height_dip().to_bits(),
+        )),
+        dock_surface: DockSurfaceMetricsState::new(layout.dock_pos_px),
+        monitor_tracking: MonitorTrackingState::new(initial_monitor_topology(layout)),
+        core_flags: RuntimeCoreFlags::new(initial_locale, cfg.tray_proxy_on_demand),
+        cfg,
         stores,
         motion_state,
+        workarea_state,
+        shell_prefs,
         initial_personalize,
         initial_status,
         initial_raw_apps,
@@ -246,26 +272,22 @@ impl ShellRuntime {
         initial_dock_auto_hide: bool,
         spotlight_indexer: Option<SpotlightIndexer>,
     ) -> Self {
-        let cfg = settings_store.settings().clone().normalized();
-        let boot = prepare_runtime_boot_context(
+        let b = prepare_runtime_boot_context(
+            layout,
             is_headless,
             initial_locale,
-            cfg.genie_enabled,
             &settings_store,
             &spotlight_indexer,
             &initial_entries,
         );
-        let dock_pos_px = layout.dock_pos_px;
-        let initial_dock_pill_h_bits = layout.current_dock_pill_height_dip().to_bits();
-
         Self {
             layout: RwLock::new(layout),
             primary_monitor_id: AtomicIsize::new(0),
             active_dock_monitor: AtomicIsize::new(0),
             active_focus_monitor: AtomicIsize::new(0),
             active_dock_layout: RwLock::new(layout),
-            monitor_tracking: MonitorTrackingState::new(initial_monitor_topology(layout)),
-            workarea_state: WorkareaRuntimeState::default(),
+            monitor_tracking: b.monitor_tracking,
+            workarea_state: b.workarea_state,
             workarea_setup_in_flight: AtomicBool::new(false),
             workarea_setup_dirty: AtomicBool::new(false),
             shell_quitting: Arc::new(AtomicBool::new(false)),
@@ -279,21 +301,23 @@ impl ShellRuntime {
             tray_entries: RwLock::new(Vec::new()),
             tray_screen_rects: RwLock::new(Default::default()),
             tray_tracker_rects: Mutex::new(None),
-            tray_layout_store: Mutex::new(boot.stores.tray_layout_store),
+            tray_layout_store: Mutex::new(b.stores.tray_layout_store),
             pin_store: Mutex::new(pin_store),
-            recent_store: Mutex::new(boot.stores.recent_store),
-            icon_override_store: Mutex::new(boot.stores.icon_override_store),
-            apps_recent_store: Mutex::new(boot.stores.apps_recent_store),
+            recent_store: Mutex::new(b.stores.recent_store),
+            icon_override_store: Mutex::new(b.stores.icon_override_store),
+            apps_recent_store: Mutex::new(b.stores.apps_recent_store),
             settings_store: Mutex::new(settings_store),
             spotlight_indexer,
             apps_launcher_handle: Mutex::new(None),
             apps_launcher_toggle_cb: Mutex::new(None),
+            settings_handle: Mutex::new(None),
+            settings_open_cb: Mutex::new(None),
             wpn_notifications: RwLock::new(HashMap::new()),
             secondary_menubar_handles: RwLock::new(HashMap::new()),
             window_fan: WindowFanRuntimeState::default(),
-            raw_tracker_apps: RwLock::new(boot.initial_raw_apps),
-            prev_unpinned_running: Mutex::new(boot.initial_unpinned_running),
-            last_system_status: RwLock::new(boot.initial_status),
+            raw_tracker_apps: RwLock::new(b.initial_raw_apps),
+            prev_unpinned_running: Mutex::new(b.initial_unpinned_running),
+            last_system_status: RwLock::new(b.initial_status),
             last_battery_sample: RwLock::new(None),
             last_media_status: RwLock::new(MediaStatus::default()),
             last_recycle_status: RwLock::new(initial_recycle_bin_status()),
@@ -321,7 +345,7 @@ impl ShellRuntime {
             nc_expanded_groups: RwLock::new(Vec::new()),
             nc_icon_warm_busy: AtomicBool::new(false),
             last_media_playback: RwLock::new(MediaPlaybackSnapshot::default()),
-            last_personalize: RwLock::new(boot.initial_personalize),
+            last_personalize: RwLock::new(b.initial_personalize),
             discovered_uwp_apps: RwLock::new(Vec::new()),
             os_services_hub: Mutex::new(None),
             last_brightness: AtomicU8::new(u8::MAX),
@@ -344,7 +368,7 @@ impl ShellRuntime {
             is_window_fan_open: AtomicBool::new(false),
             tooltip_release_deadline_ms: AtomicU64::new(0),
             dock_hit_regions: InteractiveHitRegions::new(),
-            dock_surface: DockSurfaceMetricsState::new(dock_pos_px),
+            dock_surface: b.dock_surface,
             status_ui_pending: AtomicBool::new(false),
             cc_ui_pending: AtomicBool::new(false),
             dock_ui_pending: AtomicBool::new(false),
@@ -359,37 +383,38 @@ impl ShellRuntime {
             tray_local_layout_sync_cb: Mutex::new(None),
             tray_click_notify_cb: Mutex::new(None),
             dock_layout_reconfigure_cb: Mutex::new(None),
-            motion_state: boot.motion_state,
-            show_recents: AtomicBool::new(cfg.show_recents),
-            downloads_stack: AtomicBool::new(cfg.downloads_stack),
-            downloads_folder: RwLock::new(cfg.downloads_folder),
-            icon_tiles: AtomicBool::new(cfg.icon_tiles),
-            show_apps_launcher: AtomicBool::new(cfg.show_apps_launcher),
-            separate_spaces: AtomicBool::new(cfg.separate_spaces),
-            dock_position: RwLock::new(cfg.dock_position),
-            dock_icon_size_dip: AtomicU32::new(cfg.dock_icon_size_dip),
-            dock_magnify_percent: AtomicU32::new(cfg.dock_magnify_percent),
+            motion_state: b.motion_state,
+            show_recents: AtomicBool::new(b.cfg.show_recents),
+            downloads_stack: AtomicBool::new(b.cfg.downloads_stack),
+            downloads_folder: RwLock::new(b.cfg.downloads_folder),
+            icon_tiles: AtomicBool::new(b.cfg.icon_tiles),
+            show_apps_launcher: AtomicBool::new(b.cfg.show_apps_launcher),
+            separate_spaces: AtomicBool::new(b.cfg.separate_spaces),
+            dock_position: RwLock::new(b.cfg.dock_position),
+            dock_icon_size_dip: AtomicU32::new(b.cfg.dock_icon_size_dip),
+            dock_magnify_percent: AtomicU32::new(b.cfg.dock_magnify_percent),
             use_dark_running_dots: AtomicBool::new(false),
             menubar_light_wallpaper: AtomicBool::new(false),
             dock_attention: DockAttentionState::default(),
             do_not_disturb: AtomicBool::new(false),
-            dodge_maximized_enabled: AtomicBool::new(cfg.dodge_maximized),
+            dodge_maximized_enabled: AtomicBool::new(b.cfg.dodge_maximized),
             option_alt_held: AtomicBool::new(false),
             popover_hwnd: AtomicIsize::new(0),
             volume_hud_hwnd: AtomicIsize::new(0),
             menubar_popover_open: AtomicBool::new(false),
             dock_drag: DockDragRuntimeState::default(),
-            dock_pill_height_dip_bits: Arc::new(AtomicU32::new(initial_dock_pill_h_bits)),
+            dock_pill_height_dip_bits: b.dock_pill_height_dip_bits,
             dock_live_hit: Arc::new(RwLock::new(None)),
             window_seq_tracker: Mutex::new(DockWindowSeqTracker::default()),
             menu_session: Mutex::new(MenuSessionFsm::new()),
             volume_override: Mutex::new(VolumeOverrideTracker::default()),
-            badge_seen: Mutex::new(boot.stores.badge_seen),
+            badge_seen: Mutex::new(b.stores.badge_seen),
             latest_toasts: RwLock::new(Vec::new()),
-            dock_badges_enabled: AtomicBool::new(cfg.dock_badges_enabled),
-            genie_enabled: AtomicBool::new(cfg.genie_enabled),
+            dock_badges_enabled: AtomicBool::new(b.cfg.dock_badges_enabled),
+            genie_enabled: AtomicBool::new(b.cfg.genie_enabled),
+            shell_prefs: b.shell_prefs,
             click_guards: DockClickGuardState::default(),
-            core_flags: RuntimeCoreFlags::new(initial_locale, cfg.tray_proxy_on_demand),
+            core_flags: b.core_flags,
             home_indicator: HomeIndicatorRuntimeState::default(),
             widget_summary: RwLock::new(WidgetRuntimeSummary::default()),
             desktop_widgets_ctrl: Mutex::new(None),
@@ -423,11 +448,78 @@ impl ShellRuntime {
         self.genie_enabled.load(Ordering::Acquire)
     }
 
-    /// Updates Shell's `genie_enabled` switch and refreshes [`Self::are_window_animations_disabled`].
+    /// Resolves `shell_win32::GlassEffectStyle` for [`ShellRuntime`].
+    #[inline]
+    pub fn glass_effect_style(&self) -> GlassEffectStyle {
+        GlassEffectStyle::from_u8(self.shell_prefs.glass_effect_style.load(Ordering::Acquire))
+    }
+
+    /// Returns the configured backdrop blur strength percentage (`25..=150`).
+    #[inline]
+    pub fn glass_blur_strength(&self) -> u32 {
+        self.shell_prefs.glass_blur_strength.load(Ordering::Acquire)
+    }
+
+    /// Updates Shell's `genie_enabled` switch, synchronizes [`Self::window_animation_style`], and
+    /// refreshes [`Self::are_window_animations_disabled`].
     #[allow(dead_code)]
     pub fn set_genie_enabled(&self, enabled: bool) {
         self.genie_enabled.store(enabled, Ordering::Release);
+        let next_style = if !enabled {
+            WindowAnimationStyle::Off
+        } else {
+            let cur = self.window_animation_style();
+            if cur == WindowAnimationStyle::Off {
+                WindowAnimationStyle::Genie
+            } else {
+                cur
+            }
+        };
+        self.shell_prefs
+            .window_animation_style
+            .store(next_style.to_u8(), Ordering::Release);
+        if let Some(client) = self.genie_client() {
+            client.set_animation_style(next_style);
+        }
         self.recompute_window_animations_disabled();
+        let ui_anim = super::motion::win32_to_ui_anim_style(next_style);
+        self.popover_handle.update(move |state, _| {
+            if let shell_ui::PopoverContent::ControlCenter(ref mut cc) = state.content {
+                cc.window_animation_style = ui_anim;
+            }
+        });
+    }
+
+    /// Returns the active [`WindowAnimationStyle`].
+    #[inline]
+    pub fn window_animation_style(&self) -> WindowAnimationStyle {
+        WindowAnimationStyle::from_u8(
+            self.shell_prefs
+                .window_animation_style
+                .load(Ordering::Acquire),
+        )
+    }
+
+    /// Persists and applies a new [`WindowAnimationStyle`] immediately across runtime & GPU actor.
+    pub fn set_window_animation_style(&self, style: WindowAnimationStyle) {
+        self.shell_prefs
+            .window_animation_style
+            .store(style.to_u8(), Ordering::Release);
+        self.genie_enabled
+            .store(style != WindowAnimationStyle::Off, Ordering::Release);
+        if let Some(client) = self.genie_client() {
+            client.set_animation_style(style);
+        }
+        let _ = self.persist_settings_mutation("window_animation_style", |store| {
+            store.set_window_animation_style(style)
+        });
+        self.recompute_window_animations_disabled();
+        let ui_anim = super::motion::win32_to_ui_anim_style(style);
+        self.popover_handle.update(move |state, _| {
+            if let shell_ui::PopoverContent::ControlCenter(ref mut cc) = state.content {
+                cc.window_animation_style = ui_anim;
+            }
+        });
     }
 
     /// Returns `true` when window minimize/restore animations are disabled by ANY of:
@@ -477,6 +569,9 @@ impl ShellRuntime {
 
     /// Registers or clears the shared live GPU [`crate::genie_actor::GenieActorClient`].
     pub fn set_genie_client(&self, client: Option<crate::genie_actor::GenieActorClient>) {
+        if let Some(ref c) = client {
+            c.set_animation_style(self.window_animation_style());
+        }
         if let Ok(mut guard) = self.core_flags.genie_client_slot.lock() {
             *guard = client;
         }
@@ -552,12 +647,9 @@ impl ShellRuntime {
             .locale_code
             .store(locale.to_u8(), Ordering::Release);
 
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_language(locale.code())
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_language failed: {err}");
-        }
+        let _ = self.persist_settings_mutation("language", |store| {
+            store.set_language(locale.code())
+        });
 
         let sys_locale = ui_to_system_locale(locale);
         if let Some(ref idx) = self.spotlight_indexer {
@@ -595,17 +687,13 @@ impl ShellRuntime {
         self.wake_dock_surface();
     }
 
-    /// Toggles Smart Auto-Hide mode on/off, persists to `ShellSettingsStore`, and returns the new state.
-    pub fn toggle_dock_auto_hide(&self) -> bool {
-        let next = !self.dock_auto_hide_enabled.load(Ordering::Acquire);
-        self.dock_auto_hide_enabled.store(next, Ordering::Release);
-
-        if !self.is_headless
-            && let Ok(mut store) = self.settings_store.lock()
-            && let Err(err) = store.set_dock_auto_hide(next)
-        {
-            eprintln!("[shell-app] ShellSettingsStore::set_dock_auto_hide failed: {err}");
-        }
+    /// Enables/disables Dock Always Auto-Hide explicitly, persists to settings, updates Dock
+    /// visibility, and immediately refreshes system WorkArea so hidden Dock never wastes bottom space.
+    pub fn set_dock_auto_hide(&self, next: bool) -> bool {
+        let prev = self.dock_auto_hide_enabled.swap(next, Ordering::AcqRel);
+        let _ = self.persist_settings_mutation("dock_auto_hide", |store| {
+            store.set_dock_auto_hide(next)
+        });
 
         if !next && !self.dock_dodge_active.load(Ordering::Acquire) {
             self.dock_currently_hidden.store(false, Ordering::Release);
@@ -622,7 +710,16 @@ impl ShellRuntime {
                 }
             });
         }
+        if prev != next {
+            self.request_workarea_setup_if_active();
+        }
         next
+    }
+
+    /// Toggles Smart Auto-Hide mode on/off, persists to `ShellSettingsStore`, and returns the new state.
+    pub fn toggle_dock_auto_hide(&self) -> bool {
+        let next = !self.dock_auto_hide_enabled.load(Ordering::Acquire);
+        self.set_dock_auto_hide(next)
     }
 
     /// Cleanly restores Explorer & quits the entire multi-window Rune shell.

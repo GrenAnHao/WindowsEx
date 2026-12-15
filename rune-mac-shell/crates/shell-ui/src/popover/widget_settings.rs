@@ -70,17 +70,8 @@ pub enum WidgetSettingsAction {
         instance_id: u64,
         index: usize,
     },
-    AddNoteItem {
+    ClearNoteText {
         instance_id: u64,
-        text: String,
-    },
-    RemoveNoteItem {
-        instance_id: u64,
-        index: usize,
-    },
-    PinNoteItem {
-        instance_id: u64,
-        index: usize,
     },
     PickPhotoFolder {
         instance_id: u64,
@@ -444,7 +435,7 @@ pub(super) enum TextActionKind {
     AddReminderTask,
     SavePhotoCaption,
     SavePhotoFolder,
-    AddNoteItem,
+    SaveNoteTitle,
 }
 
 pub(super) fn render_text_action_bar(
@@ -554,11 +545,12 @@ fn submit_text_action(st: &mut PopoverState, inst_id: u64, kind: TextActionKind)
             key: "photo_dir".to_string(),
             value: txt,
         },
-        TextActionKind::AddNoteItem => {
+        TextActionKind::SaveNoteTitle => {
             st.widget_settings_edit.clear();
-            WidgetSettingsAction::AddNoteItem {
+            WidgetSettingsAction::SetOption {
                 instance_id: inst_id,
-                text: txt,
+                key: "title".to_string(),
+                value: txt,
             }
         }
     };
@@ -741,64 +733,5 @@ pub(super) fn parse_tasks_from_settings(ws: &WidgetSettingsState) -> Vec<String>
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .collect()
-}
-
-pub(super) fn parse_notes_from_settings(ws: &WidgetSettingsState) -> Vec<(String, String)> {
-    let raw = ws.settings.get("notes_list").map(String::as_str).unwrap_or("");
-    if raw.trim().is_empty() {
-        return vec![
-            (
-                tr_loc(ws.locale, "产品评审要点", "產品評審要點", "Design Review").to_string(),
-                tr_loc(
-                    ws.locale,
-                    "对齐桌面小组件视觉叠放与拖拽手感",
-                    "對齊桌面小元件視覺疊放與拖曳手感",
-                    "Refine stack relay motion and drag feel",
-                )
-                .to_string(),
-            ),
-            (
-                tr_loc(ws.locale, "本周迭代计划", "本週迭代計畫", "Sprint Plan").to_string(),
-                tr_loc(
-                    ws.locale,
-                    "补齐备忘录组件与本地相册目录读取",
-                    "補齊備忘錄元件與本機相簿目錄讀取",
-                    "Ship Notes widget and fast local photo loading",
-                )
-                .to_string(),
-            ),
-            (
-                tr_loc(ws.locale, "生活灵感清单", "生活靈感清單", "Ideas List").to_string(),
-                tr_loc(
-                    ws.locale,
-                    "周末整理书桌与摄影素材文件夹",
-                    "週末整理書桌與攝影素材資料夾",
-                    "Organize desk setup and weekend photo library",
-                )
-                .to_string(),
-            ),
-            (
-                tr_loc(ws.locale, "阅读摘录笔记", "閱讀摘錄筆記", "Reading Note").to_string(),
-                tr_loc(
-                    ws.locale,
-                    "好的界面应当安静退后，自然呈现信息",
-                    "好的介面應當安靜退後，把資訊自然呈現",
-                    "Good interfaces recede quietly behind content",
-                )
-                .to_string(),
-            ),
-        ];
-    }
-    raw.split('\n')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|line| {
-            if let Some((t, b)) = line.split_once('|') {
-                (t.trim().to_string(), b.trim().to_string())
-            } else {
-                (line.to_string(), String::new())
-            }
-        })
         .collect()
 }

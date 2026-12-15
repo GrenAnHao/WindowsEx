@@ -22,6 +22,7 @@ use crate::popovers::{
     open_dock_app_context_menu, open_dock_settings_menu, open_downloads_stack_context_menu,
     open_downloads_stack_popover, open_recycle_bin_context_menu,
 };
+use crate::settings_window::build_settings_window_callbacks;
 use crate::spotlight::{SpotlightController, build_spotlight_callbacks};
 use crate::state::ShellRuntime;
 use crate::watchdog::monotonic_now_ms;
@@ -77,6 +78,59 @@ pub(super) fn wire_all_ui_callbacks(
     tray_hover_session
 }
 
+fn wire_overlay_backdrop_sync_callback(surface: &ShellSurfaceApps, hosts: &ShellHostBundle) {
+    let runtime = &surface.runtime;
+    let rt_bd_sync = Arc::downgrade(runtime);
+    let pop_bd_sync = Arc::clone(&hosts.popover_controller);
+    let sp_bd_sync = Arc::clone(&hosts.spotlight_controller);
+    let apps_bd_sync = Arc::clone(&hosts.apps_launcher_controller);
+    let settings_bd_sync = Arc::clone(&hosts.settings_controller);
+    let hud_bd_sync = Arc::clone(&surface.volume_hud_controller);
+    let tb_bd_sync = surface.toast_banner_controller.as_ref().map(Arc::clone);
+    let dw_bd_sync = Arc::clone(&surface.desktop_widgets_controller);
+    runtime.set_overlay_backdrop_sync_callback(Arc::new(move |backdrop_disabled: bool| {
+        let Some(rt_live) = rt_bd_sync.upgrade() else {
+            return;
+        };
+        let pop_ui = Arc::clone(&pop_bd_sync);
+        let sp_ui = Arc::clone(&sp_bd_sync);
+        let apps_ui = Arc::clone(&apps_bd_sync);
+        let settings_ui = Arc::clone(&settings_bd_sync);
+        let hud_ui = Arc::clone(&hud_bd_sync);
+        let tb_ui = tb_bd_sync.as_ref().map(Arc::clone);
+        let dw_ui = Arc::clone(&dw_bd_sync);
+        let rt_ui = Arc::clone(&rt_live);
+        rt_live.menubar_handle.update(move |_, _| {
+            if let Ok(mut pop) = pop_ui.lock() {
+                pop.sync_reduce_transparency_backdrop(backdrop_disabled, &rt_ui);
+            }
+            SpotlightController::sync_reduce_transparency_backdrop(
+                &sp_ui,
+                backdrop_disabled,
+                &rt_ui,
+            );
+            if let Ok(mut apps) = apps_ui.lock() {
+                apps.sync_reduce_transparency_backdrop(backdrop_disabled, &rt_ui);
+            }
+            if let Ok(mut settings) = settings_ui.lock() {
+                settings.sync_reduce_transparency_backdrop(backdrop_disabled, &rt_ui);
+            }
+            if let Ok(mut hud) = hud_ui.lock() {
+                hud.sync_reduce_transparency_backdrop(backdrop_disabled, &rt_ui);
+            }
+            if let Some(ref tb_arc) = tb_ui
+                && let Ok(mut tb) = tb_arc.lock()
+            {
+                tb.sync_backdrop_style(&rt_ui);
+            }
+            if let Ok(mut dw) = dw_ui.lock() {
+                dw.sync_backdrop_and_appearance(&rt_ui);
+            }
+        });
+        rt_live.wake_menubar_surface();
+    }));
+}
+
 fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &ShellHostBundle) {
     let runtime = &surface.runtime;
     runtime.set_apps_launcher_handle(surface.apps_launcher_handle.clone());
@@ -117,34 +171,7 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
         }
     }));
 
-    let rt_bd_sync = Arc::downgrade(runtime);
-    let pop_bd_sync = Arc::clone(&hosts.popover_controller);
-    let sp_bd_sync = Arc::clone(&hosts.spotlight_controller);
-    let apps_bd_sync = Arc::clone(&hosts.apps_launcher_controller);
-    let hud_bd_sync = Arc::clone(&surface.volume_hud_controller);
-    runtime.set_overlay_backdrop_sync_callback(Arc::new(move |reduce_tp: bool| {
-        let Some(rt_live) = rt_bd_sync.upgrade() else {
-            return;
-        };
-        let pop_ui = Arc::clone(&pop_bd_sync);
-        let sp_ui = Arc::clone(&sp_bd_sync);
-        let apps_ui = Arc::clone(&apps_bd_sync);
-        let hud_ui = Arc::clone(&hud_bd_sync);
-        let rt_ui = Arc::clone(&rt_live);
-        rt_live.menubar_handle.update(move |_, _| {
-            if let Ok(mut pop) = pop_ui.lock() {
-                pop.sync_reduce_transparency_backdrop(reduce_tp, &rt_ui);
-            }
-            SpotlightController::sync_reduce_transparency_backdrop(&sp_ui, reduce_tp, &rt_ui);
-            if let Ok(mut apps) = apps_ui.lock() {
-                apps.sync_reduce_transparency_backdrop(reduce_tp, &rt_ui);
-            }
-            if let Ok(mut hud) = hud_ui.lock() {
-                hud.sync_reduce_transparency_backdrop(reduce_tp);
-            }
-        });
-        rt_live.wake_menubar_surface();
-    }));
+    wire_overlay_backdrop_sync_callback(surface, hosts);
 
     // 1. Popover callbacks (including Window Fan card selection)
     let pop_cbs = build_popover_callbacks(
@@ -192,7 +219,45 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
         state.callbacks = apps_cbs;
     });
 
-    // 2c. Desktop Widgets callbacks
+    // 2c. Global Settings window callbacks & open trigger
+    runtime.set_settings_handle(surface.settings_handle.clone());
+    let settings_cbs = build_settings_window_callbacks(
+        Arc::clone(runtime),
+        Arc::clone(&hosts.settings_controller),
+        Arc::clone(&hosts.popover_controller),
+        Arc::clone(&hosts.spotlight_controller),
+    );
+    if let Ok(mut slot) = surface.settings_callbacks_slot.lock() {
+        *slot = Some(settings_cbs.clone());
+    }
+    surface.settings_handle.update(move |state, _| {
+        state.callbacks = settings_cbs;
+    });
+    let rt_settings_open = Arc::downgrade(runtime);
+    let settings_open_ctrl = Arc::clone(&hosts.settings_controller);
+    let pop_settings_open = Arc::clone(&hosts.popover_controller);
+    let sp_settings_open = Arc::clone(&hosts.spotlight_controller);
+    runtime.set_settings_open_callback(Arc::new(move |mon_opt| {
+        let Some(rt_live) = rt_settings_open.upgrade() else {
+            return;
+        };
+        let rt_ui = Arc::clone(&rt_live);
+        let ctrl_ui = Arc::clone(&settings_open_ctrl);
+        let pop_ui = Arc::clone(&pop_settings_open);
+        let sp_ui = Arc::clone(&sp_settings_open);
+        rt_live.menubar_handle.update(move |_, _| {
+            let spotlight_open = sp_ui.lock().is_ok_and(|sp| sp.is_open());
+            if spotlight_open {
+                SpotlightController::close_arc(&sp_ui, &rt_ui);
+            }
+            if let Ok(mut ctrl) = ctrl_ui.lock() {
+                ctrl.open(mon_opt, &rt_ui, &pop_ui);
+            }
+        });
+        rt_live.wake_menubar_surface();
+    }));
+
+    // 2d. Desktop Widgets callbacks
     let widgets_cbs = crate::widgets::build_desktop_widgets_callbacks(
         Arc::clone(runtime),
         Arc::clone(&surface.desktop_widgets_controller),

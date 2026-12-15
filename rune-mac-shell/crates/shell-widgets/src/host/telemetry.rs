@@ -51,7 +51,27 @@ pub struct HostTelemetrySnapshot {
     pub media_artist: String,
     pub media_album: String,
     pub media_playing: bool,
+    #[serde(default)]
+    pub media_has_artwork: bool,
     pub media_progress_01: f64,
+    #[serde(default)]
+    pub media_active: bool,
+    #[serde(default)]
+    pub media_app_name: String,
+    #[serde(default)]
+    pub media_position_secs: u32,
+    #[serde(default)]
+    pub media_duration_secs: u32,
+    #[serde(default)]
+    pub media_can_prev: bool,
+    #[serde(default)]
+    pub media_can_next: bool,
+    #[serde(default)]
+    pub media_can_toggle: bool,
+    #[serde(default)]
+    pub media_bg_top: Option<[u8; 3]>,
+    #[serde(default)]
+    pub media_bg_bottom: Option<[u8; 3]>,
     pub clipboard_preview: String,
     pub clipboard_mime: String,
     pub clipboard_char_count: usize,
@@ -130,7 +150,17 @@ impl Default for HostTelemetrySnapshot {
             media_artist: "M83".to_string(),
             media_album: "Hurry Up, We're Dreaming".to_string(),
             media_playing: true,
+            media_has_artwork: false,
             media_progress_01: 0.44,
+            media_active: false,
+            media_app_name: String::new(),
+            media_position_secs: 0,
+            media_duration_secs: 0,
+            media_can_prev: true,
+            media_can_next: true,
+            media_can_toggle: true,
+            media_bg_top: None,
+            media_bg_bottom: None,
             clipboard_preview: "https://developer.apple.com/design/human-interface-guidelines/widgets".to_string(),
             clipboard_mime: "text/plain".to_string(),
             clipboard_char_count: 68,

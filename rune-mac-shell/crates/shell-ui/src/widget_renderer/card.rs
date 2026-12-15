@@ -4,12 +4,14 @@
 //! - Drag-to-snap & same-size drag-to-merge (`1.035x` halo target / `0.90x` dragged hint)
 //! - Inline HIG fault fallback card (`ERR` / `TRAP`) and zero-overhead Dev Mode caliper overlay
 
-use rune::{El, Phase, Spring, TextStyle, TxHandler, col, el, icon, row, text};
-use shell_widget_ir::{SfSymbol, WidgetBackground, WidgetHealthState};
+use rune::{Cursor, El, Phase, Spring, TextStyle, TxHandler, col, el, icon, row, text};
+use shell_widget_ir::{
+    KeyedWidgetNode, SfSymbol, WidgetBackground, WidgetHealthState, WidgetNode,
+};
 
 use crate::colors::{
-    widget_card_shadow_color, widget_merge_halo_colors, widget_semantic_color,
-    widget_stack_dot_color,
+    widget_button_interaction_colors, widget_card_shadow_color, widget_merge_halo_colors,
+    widget_semantic_color, widget_stack_dot_color,
 };
 use crate::i18n::UiLocale;
 use crate::motion::{
@@ -19,7 +21,7 @@ use crate::motion::{
 use super::dev_overlay::{render_card_wireframe_and_caliper, render_dev_status_pill};
 use super::grid::{CardRectDip, compute_stack_dot_center_x, find_merge_target_card, resolve_non_overlapping_position};
 use super::mode_color::resolve_widget_palette;
-use super::primitives::render_widget_tree_animated;
+use super::primitives::render_widget_tree_interactive;
 use super::skeleton::render_widget_skeleton_card;
 use super::stack_motion::{render_card_face_for_entry, render_stack_relay_body};
 use super::symbols::icon_for_sf_symbol;
@@ -68,8 +70,12 @@ pub fn render_desktop_widget_card(state: &DesktopWidgetsState, card: &DesktopWid
             .is_some();
 
     let hovered = state.hovered_card_id == Some(card.card_id);
+    let has_interactive_controls = active_entry
+        .and_then(|e| e.tree.as_ref())
+        .is_some_and(|t| tree_has_interactive_controls(&t.root));
+    let lift_on_hover = hovered && !has_interactive_controls;
     let outer_r = card.size.outer_radius_dip();
-    let card_scale = resolve_card_scale(drag_shrinking, is_merge_target, is_dragging, hovered, state.reduce_motion);
+    let card_scale = resolve_card_scale(drag_shrinking, is_merge_target, is_dragging, lift_on_hover, state.reduce_motion);
     let scale_spring = if is_dragging || is_merge_target || drag_shrinking {
         SPRING_WIDGET_MERGE_HALO
     } else {
@@ -261,7 +267,7 @@ pub(super) fn render_entry_or_fault(
         WidgetHealthState::Ok { .. } | WidgetHealthState::UiWarn { .. } => {
             match &entry.tree {
                 Some(tree) if !tree.skeleton_loading && tree.size == card.size => {
-                    render_widget_tree_animated(
+                    render_widget_tree_interactive(
                         entry.instance_id,
                         tree,
                         palette,
@@ -272,6 +278,9 @@ pub(super) fn render_entry_or_fault(
                         state.now_s,
                         state.reduce_motion,
                         state.locale,
+                        Some(&state.photo_cache),
+                        Some(&state.note_edits),
+                        state.focused_notepad_instance,
                     )
                 }
                 _ => render_widget_skeleton_card(
@@ -324,6 +333,8 @@ fn render_fault_fallback_card(
     let retry_cb = state.callbacks.on_retry_instance.clone();
     let inst_insp = entry.instance_id;
     let insp_cb = state.callbacks.on_open_inspector.clone();
+    let (_, btn_hover, btn_press, btn_hover_border, _) =
+        widget_button_interaction_colors(state.dark, state.dark, None);
 
     col()
         .key(format!("w{}-chrome-fault", entry.instance_id))
@@ -372,6 +383,12 @@ fn render_fault_fallback_card(
                         .radius(7.0)
                         .continuous_corners()
                         .fill(platter)
+                        .border(1.0, rune::Color::TRANSPARENT)
+                        .hover_fill(btn_hover)
+                        .press_fill(btn_press)
+                        .hover_border(btn_hover_border)
+                        .cursor(Cursor::Pointer)
+                        .press_scale(if state.reduce_motion { 1.0 } else { 0.95 })
                         .hit()
                         .on_press(TxHandler::any(move |_| {
                             if let Some(cb) = &retry_cb {
@@ -396,6 +413,12 @@ fn render_fault_fallback_card(
                         .radius(7.0)
                         .continuous_corners()
                         .fill(platter)
+                        .border(1.0, rune::Color::TRANSPARENT)
+                        .hover_fill(btn_hover)
+                        .press_fill(btn_press)
+                        .hover_border(btn_hover_border)
+                        .cursor(Cursor::Pointer)
+                        .press_scale(if state.reduce_motion { 1.0 } else { 0.95 })
                         .hit()
                         .on_press(TxHandler::any(move |_| {
                             if let Some(cb) = &insp_cb {
@@ -519,7 +542,11 @@ fn render_floating_stack_dots(
                 .role("button")
                 .label(format!("Stack page {}", page_pos + 1))
                 .size(12.0, 10.0)
+                .radius(5.0)
                 .center()
+                .cursor(Cursor::Pointer)
+                .hover_scale(if state.reduce_motion { 1.0 } else { 1.25 })
+                .press_scale(if state.reduce_motion { 1.0 } else { 0.88 })
                 .hit()
                 .on_press(move |s: &mut DesktopWidgetsState| {
                     s.dots_visible_until.insert(card_id, s.now_s + 1.2);
@@ -744,5 +771,16 @@ fn handle_card_drag(state: &mut DesktopWidgetsState, card_id: u64, d: &rune::Dra
                 cb(card_id, sx, sy, None);
             }
         }
+    }
+}
+
+fn tree_has_interactive_controls(node: &KeyedWidgetNode) -> bool {
+    match &node.node {
+        WidgetNode::Button { .. } | WidgetNode::Toggle { .. } | WidgetNode::NotePad { .. } => true,
+        WidgetNode::Column { children, .. }
+        | WidgetNode::Row { children, .. }
+        | WidgetNode::ZStack { children } => children.iter().any(tree_has_interactive_controls),
+        WidgetNode::CardSection { child, .. } => tree_has_interactive_controls(child),
+        _ => false,
     }
 }

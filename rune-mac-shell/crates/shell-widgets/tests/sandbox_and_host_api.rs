@@ -4,12 +4,15 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use shell_widget_ir::{CallbackToken, TrapKind, WidgetSize, contains_forbidden_emoji};
+use shell_widget_ir::{
+    CallbackToken, MEDIA_ARTWORK_PHOTO_KEY, TrapKind, WidgetNode, WidgetSize,
+    contains_forbidden_emoji,
+};
 use shell_widgets::host::net::validate_fetch_url;
 use shell_widgets::{
     HostLogBuffer, HostTelemetrySnapshot, SandboxEvalRequest, SwrNetService, WidgetCommand,
     WidgetKvStore, WidgetMountSpec, WidgetRuntimeHandle, builtin_widgets, compile_widget_source,
-    eval_widget_sandboxed, is_ssrf_blocked_ip, sanitize_clipboard_summary,
+    eval_widget_sandboxed, find_builtin_source, is_ssrf_blocked_ip, sanitize_clipboard_summary,
 };
 
 #[test]
@@ -847,4 +850,112 @@ fn shared_compiled_widget_isolates_per_instance_logs_and_selective_reload_skips_
 
     handle.shutdown();
     let _ = fs::remove_dir_all(&tmp);
+}
+
+fn find_first_image_source(node: &shell_widget_ir::KeyedWidgetNode) -> Option<String> {
+    match &node.node {
+        WidgetNode::Image { source, .. } => Some(source.clone()),
+        WidgetNode::Column { children, .. }
+        | WidgetNode::Row { children, .. }
+        | WidgetNode::ZStack { children } => children.iter().find_map(find_first_image_source),
+        WidgetNode::CardSection { child, .. } => find_first_image_source(child),
+        _ => None,
+    }
+}
+
+#[test]
+fn desk_hub_emits_media_artwork_image_key_when_present_and_empty_when_absent() {
+    let src = find_builtin_source("desk_hub").expect("desk_hub builtin");
+    let logs = HostLogBuffer::new(true);
+    let compiled = compile_widget_source("desk_hub.rn", "desk_hub", src, false, Some(&logs))
+        .expect("desk_hub compiles cleanly");
+    let kv = Arc::new(WidgetKvStore::in_memory());
+    let net = Arc::new(SwrNetService::new_headless());
+
+    for has_art in [false, true] {
+        let tel = Arc::new(HostTelemetrySnapshot {
+            media_has_artwork: has_art,
+            ..HostTelemetrySnapshot::default()
+        });
+        for size in [WidgetSize::Small, WidgetSize::Medium, WidgetSize::Large] {
+            let res = eval_widget_sandboxed(SandboxEvalRequest {
+                compiled: &compiled,
+                instance_id: 900,
+                generation: 1,
+                size,
+                dev_mode: false,
+                stress_once: None,
+                telemetry: Arc::clone(&tel),
+                kv_store: Arc::clone(&kv),
+                net_service: Arc::clone(&net),
+                logs: logs.clone(),
+                action_slot: None,
+                settings: Arc::default(),
+            });
+            let tree = res.tree.expect("desk_hub tree");
+            let found = find_first_image_source(&tree.root);
+            assert_eq!(
+                found.as_deref(),
+                Some(if has_art { MEDIA_ARTWORK_PHOTO_KEY } else { "" }),
+                "desk_hub {size:?} has_art={has_art} should set image source cleanly"
+            );
+        }
+    }
+}
+
+#[test]
+fn multiple_instances_of_same_widget_have_isolated_kv_storage() {
+    let dir = std::env::temp_dir().join("shell_widgets_multi_instance_kv");
+    let _ = fs::remove_dir_all(&dir);
+    let scripts_dir = dir.join("scripts");
+    let kv_dir = dir.join("kv");
+    fs::create_dir_all(&scripts_dir).unwrap();
+
+    let script_path = scripts_dir.join("iso_counter.rn");
+    fs::write(
+        &script_path,
+        r#"
+            pub fn manifest() { #{ id: "iso_counter", name: "Counter", sizes: ["small"], permissions: ["storage.kv"] } }
+            pub fn on_action(_ctx, slot) { ::host::storage::set_str("val", slot); }
+            pub fn render(_ctx) {
+                let v = ::host::storage::get_str("val").unwrap_or("none");
+                ui::tree(ui::glass_bg(), 300, 0.5, ui::text("t", v, "body", 12.0, "primary"))
+            }
+        "#,
+    ).unwrap();
+
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let updates_cb = Arc::clone(&updates);
+    let handle = WidgetRuntimeHandle::start(
+        scripts_dir.clone(),
+        kv_dir.clone(),
+        false,
+        Arc::new(move |batch| updates_cb.lock().unwrap().extend(batch)),
+    );
+
+    for id in [201_u64, 202] {
+        handle.send(WidgetCommand::Mount(WidgetMountSpec {
+            instance_id: id,
+            widget_id: "iso_counter".to_string(),
+            script_path: script_path.clone(),
+            size: WidgetSize::Small,
+            settings: BTreeMap::new(),
+        }));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    handle.send(WidgetCommand::InvokeCallback(CallbackToken::new(201, 1, "alpha_only")));
+    handle.send(WidgetCommand::InvokeCallback(CallbackToken::new(202, 1, "beta_only")));
+    std::thread::sleep(Duration::from_millis(200));
+
+    let list = updates.lock().unwrap();
+    let latest_201 = list.iter().rev().find(|u| u.instance_id == 201).and_then(|u| u.tree.as_ref()).unwrap();
+    let latest_202 = list.iter().rev().find(|u| u.instance_id == 202).and_then(|u| u.tree.as_ref()).unwrap();
+    let d1 = format!("{:?}", latest_201.root);
+    let d2 = format!("{:?}", latest_202.root);
+    assert!(d1.contains("alpha_only") && !d1.contains("beta_only"), "inst 201 leaked: {d1}");
+    assert!(d2.contains("beta_only") && !d2.contains("alpha_only"), "inst 202 leaked: {d2}");
+
+    drop(list);
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -540,6 +540,8 @@ fn multi_monitor_vertical_stack_guards_hot_unplug_and_settings() {
         true,
         44,
         148,
+        shell_ui::WindowAnimationStyle::Genie,
+        shell_ui::GlassEffectStyle::LiquidGlass,
     );
     let has_action = |target: &str| {
         menu_items.iter().any(|item| match item {

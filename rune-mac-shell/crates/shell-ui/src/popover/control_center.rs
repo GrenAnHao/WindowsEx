@@ -28,6 +28,8 @@ mod floating_sheet;
 mod media_and_footer;
 #[path = "cc_sections/sliders.rs"]
 mod sliders;
+#[path = "cc_sections/visual_effects_tile.rs"]
+mod visual_effects_tile;
 
 const CC_PULL_SPRING: Spring = Spring::new(0.12, 0.0);
 
@@ -357,7 +359,7 @@ pub(super) fn control_center_body(
     let night_light_row = connectivity_and_toggles::build_night_light_row(s, cc, &ctx);
     let sound_card = sliders::build_sound_card(s, cc, &ctx);
     let display_card = sliders::build_display_card(cc, &ctx);
-    let media_card = media_and_footer::build_media_card(cc, &ctx);
+    let media_card = media_and_footer::build_media_card(s, cc, &ctx);
     let footer_row = media_and_footer::build_footer_row(cc, &ctx);
 
     // Layer 0 — Bento grid stays crisp at `1.0` scale behind the dimmed depth scrim so

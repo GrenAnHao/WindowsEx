@@ -1184,6 +1184,7 @@ fn gpu_compositor_concurrent_multi_slot_isolation_and_lifecycle() {
             icon: icon_a,
             look: GenieLook::flat(win_a.w, win_a.h),
             initial_u: 0.0,
+            style: GenieAnimationStyle::Genie,
             reduce_motion: false,
             insert_after_hwnd: 0,
         },
@@ -1207,6 +1208,7 @@ fn gpu_compositor_concurrent_multi_slot_isolation_and_lifecycle() {
             icon: icon_b,
             look: GenieLook::flat(win_b.w, win_b.h),
             initial_u: 1.0,
+            style: GenieAnimationStyle::Genie,
             reduce_motion: false,
             insert_after_hwnd: 0,
         },
@@ -1284,6 +1286,7 @@ fn gpu_compositor_concurrent_multi_slot_isolation_and_lifecycle() {
             icon: icon_c,
             look: GenieLook::flat(win_c.w, win_c.h),
             initial_u: 0.0,
+            style: GenieAnimationStyle::Genie,
             reduce_motion: true,
             insert_after_hwnd: 0,
         },
@@ -1302,6 +1305,7 @@ fn gpu_compositor_concurrent_multi_slot_isolation_and_lifecycle() {
                 icon: icon_c,
                 look: GenieLook::flat(win_c.w, win_c.h),
                 initial_u: 0.0,
+                style: GenieAnimationStyle::Genie,
                 reduce_motion: false,
                 insert_after_hwnd: 0,
             },
@@ -1333,6 +1337,7 @@ fn gpu_compositor_concurrent_multi_slot_isolation_and_lifecycle() {
             icon: icon_a,
             look: GenieLook::flat(win_a.w, win_a.h),
             initial_u: 0.0,
+            style: GenieAnimationStyle::Genie,
             reduce_motion: false,
             insert_after_hwnd: 0,
         },
@@ -1358,4 +1363,46 @@ fn gpu_compositor_concurrent_multi_slot_isolation_and_lifecycle() {
 
     comp.release_idle_slots();
     assert_eq!(comp.idle_slot_count(), 0);
+}
+
+#[test]
+fn genie_scale_and_fade_styles_preserve_rectangular_geometry_and_alpha() {
+    let win = GenieRect {
+        x: 100.0,
+        y: 80.0,
+        w: 800.0,
+        h: 600.0,
+    };
+    let icon = GenieRect {
+        x: 480.0,
+        y: 1020.0,
+        w: 44.0,
+        h: 44.0,
+    };
+    let mut rows = Vec::new();
+
+    // Scale stays rectangular (constant row widths) and interpolates monotonically from win to icon.
+    compute_animation_mesh_rows_into(GenieAnimationStyle::Scale, win, icon, 0.5, &mut rows);
+    assert_eq!(rows.len(), GENIE_MESH_ROWS + 1);
+    let first_w = rows[0].1 - rows[0].0;
+    for &(l, r, _y) in &rows {
+        assert!((r - l - first_w).abs() < 1e-6, "scale rows must be uniform");
+    }
+    assert!(first_w < win.w && first_w > icon.w);
+
+    // Fade keeps gentle rectangular bounds around win and smoothly fades alpha across 0..=1.
+    compute_animation_mesh_rows_into(GenieAnimationStyle::Fade, win, icon, 0.5, &mut rows);
+    assert_eq!(rows.len(), GENIE_MESH_ROWS + 1);
+    let fade_w = rows[0].1 - rows[0].0;
+    assert!((fade_w - win.w * 0.97).abs() < 1e-4);
+    for &(l, r, _y) in &rows {
+        assert!((r - l - fade_w).abs() < 1e-6, "fade rows must stay rectangular");
+    }
+
+    let a0 = compute_animation_alpha(GenieAnimationStyle::Fade, 0.0, false, 1.0);
+    let a_mid = compute_animation_alpha(GenieAnimationStyle::Fade, 0.5, false, 1.0);
+    let a1 = compute_animation_alpha(GenieAnimationStyle::Fade, 1.0, false, 1.0);
+    assert!((a0 - 1.0).abs() < 1e-6);
+    assert!((a_mid - 0.5).abs() < 1e-6);
+    assert!(a1.abs() < 1e-6);
 }

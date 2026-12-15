@@ -3,6 +3,7 @@ use rune::{
     Transition, Tx, col, el, icon, row, spacer, text,
 };
 
+use crate::appearance::GlassEffectStyle;
 use crate::colors::{
     FloatingElevation, accent_blue_for, apply_floating_elevation_shadow,
     apply_popover_dual_hairline_bezel_with_accessibility, cc_medallion_blue, cc_medallion_inactive,
@@ -18,11 +19,11 @@ use crate::tokens::{
 
 use super::super::control_center_sheets::{
     build_bluetooth_sheet_content, build_sound_sheet_content, build_stage_manager_sheet_content,
-    build_wifi_sheet_content, build_wired_sheet_content,
+    build_visual_effects_sheet_content, build_wifi_sheet_content, build_wired_sheet_content,
 };
 use super::super::icons::{
     BLUETOOTH_ICON, CC_CHEVRON_RIGHT_ICON, CC_STAGE_MANAGER_ICON, ETHERNET_RJ45_ICON,
-    SPEAKER_ICON, SPEAKER_MUTED_ICON, wifi_signal_icon_for_bars,
+    REDUCE_MOTION_ICON, SPEAKER_ICON, SPEAKER_MUTED_ICON, wifi_signal_icon_for_bars,
 };
 use super::super::layout::compute_popover_size_dip;
 use super::super::model::{
@@ -108,6 +109,21 @@ fn resolve_sheet_header_meta(
                 },
                 active: enabled,
                 glyph: &CC_STAGE_MANAGER_ICON,
+                dimmed: false,
+            }
+        }
+        ControlCenterSheetKind::VisualEffects => {
+            let glass_label = match cc.glass_effect_style {
+                GlassEffectStyle::LiquidGlass => strings.cc_glass_liquid,
+                GlassEffectStyle::LightBlur => strings.cc_glass_light_blur,
+                GlassEffectStyle::Translucent => strings.cc_glass_translucent,
+                GlassEffectStyle::Solid => strings.cc_glass_solid,
+            };
+            SheetHeaderMeta {
+                title: strings.cc_visual_effects_title,
+                subtitle: glass_label.to_string(),
+                active: !cc.reduce_motion,
+                glyph: &REDUCE_MOTION_ICON,
                 dimmed: false,
             }
         }
@@ -241,6 +257,15 @@ fn render_sheet_header_row(
                     cb();
                 }
             }
+            ControlCenterSheetKind::VisualEffects => {
+                if let PopoverContent::ControlCenter(inner) = &mut state.content {
+                    inner.reduce_motion = !inner.reduce_motion;
+                    state.reduce_motion = inner.reduce_motion;
+                }
+                if let Some(cb) = &state.callbacks.on_toggle_reduce_motion {
+                    cb();
+                }
+            }
         })
         .child(icon(meta.glyph, 17.0).color(if meta.active {
             Color::WHITE.alpha(0.98)
@@ -342,6 +367,7 @@ fn render_sheet_settings_footer(
                             &state.callbacks.on_open_bluetooth_settings
                         }
                         ControlCenterSheetKind::Sound => &state.callbacks.on_open_sound_settings,
+                        ControlCenterSheetKind::VisualEffects => &state.callbacks.on_open_settings,
                         ControlCenterSheetKind::StageManager => &None,
                     };
                     if let Some(f) = cb {
@@ -486,6 +512,14 @@ fn render_sheet_scroll_body(
             medallion_blue,
             reduce_transparency,
         ),
+        ControlCenterSheetKind::VisualEffects => build_visual_effects_sheet_content(
+            cc,
+            dark,
+            item_card_bg,
+            hover_bg,
+            medallion_blue,
+            reduce_transparency,
+        ),
     };
 
     let mut scroll_body = col()
@@ -572,6 +606,7 @@ pub(super) fn build_cc_floating_sheet(
         ControlCenterSheetKind::Wifi => Some(strings.cc_open_wifi_settings),
         ControlCenterSheetKind::Bluetooth => Some(strings.cc_open_bluetooth_settings),
         ControlCenterSheetKind::Sound => Some(strings.cc_open_sound_settings),
+        ControlCenterSheetKind::VisualEffects => Some(strings.cc_open_settings),
         ControlCenterSheetKind::StageManager => None,
     };
     let settings_footer = footer_label.map(|lbl| {

@@ -90,6 +90,13 @@ impl OpticalPass {
                 resolved.push(PreResolvedSpec::Unchecked);
                 continue;
             }
+            if site.opacity <= 1e-4
+                || site.instance.rect[2] <= 0.5
+                || site.instance.rect[3] <= 0.5
+            {
+                resolved.push(PreResolvedSpec::Missing);
+                continue;
+            }
             let handle = site.data[0].to_bits();
             match site.mark {
                 MARK_LIQUID_GLASS => {
@@ -149,7 +156,12 @@ impl OpticalPass {
         frame_size: (u32, u32),
         batch: &mut PreparedBatch,
     ) {
-        if !is_optical_effect_mark(site.mark) || matches!(pre_spec, PreResolvedSpec::Missing) {
+        if !is_optical_effect_mark(site.mark)
+            || matches!(pre_spec, PreResolvedSpec::Missing)
+            || site.opacity <= 1e-4
+            || site.instance.rect[2] <= 0.5
+            || site.instance.rect[3] <= 0.5
+        {
             return;
         }
         let handle = site.data[0].to_bits();

@@ -23,10 +23,10 @@ pub(in crate::explorer_guard) static HOOKS_INSTALLED: Once = Once::new();
 pub(in crate::explorer_guard) static HID_SHELL_WINDOWS: AtomicBool = AtomicBool::new(false);
 pub(super) static WORKAREA_UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
-pub(in crate::explorer_guard) struct WorkAreaReentrancyGuard;
+pub(crate) struct WorkAreaReentrancyGuard;
 
 impl WorkAreaReentrancyGuard {
-    pub(in crate::explorer_guard) fn try_enter() -> Option<Self> {
+    pub(crate) fn try_enter() -> Option<Self> {
         (!WORKAREA_UPDATE_IN_PROGRESS.swap(true, Ordering::AcqRel)).then_some(Self)
     }
 }

@@ -3,8 +3,8 @@ use std::sync::{Arc, Weak};
 
 use rune::WindowHandle;
 use shell_compositor::{
-    ClickThroughSubclass, HostBackdropController, InteractiveHitRegions, PendingDpiSlot, RectPx,
-    ensure_shell_overlay_topmost, set_shell_overlay_fullscreen_hidden,
+    BackdropStyle, ClickThroughSubclass, HostBackdropController, InteractiveHitRegions,
+    PendingDpiSlot, RectPx, ensure_shell_overlay_topmost, set_shell_overlay_fullscreen_hidden,
     sync_window_click_through_ex_style,
 };
 use shell_ui::{DOCK_AUTO_HIDE_OFFSET_Y_DIP, DOCK_WINDOW_HEIGHT_DIP, DockBoundsDip};
@@ -40,6 +40,7 @@ pub(crate) struct DockCompositorState {
     pub(crate) subclass: Option<ClickThroughSubclass>,
     pub(crate) pending_dpi_slot: Option<Arc<PendingDpiSlot>>,
     pub(crate) backdrop: Option<HostBackdropController>,
+    pub(crate) applied_backdrop_style: Option<BackdropStyle>,
     pub(crate) latest_bounds: Option<DockBoundsDip>,
     pub(crate) latest_hit_rect: Option<DockBoundsDip>,
     pub(crate) last_hit_rect_px: Option<RectPx>,
@@ -62,6 +63,7 @@ impl DockCompositorState {
             subclass: None,
             pending_dpi_slot: None,
             backdrop: None,
+            applied_backdrop_style: None,
             latest_bounds: None,
             latest_hit_rect: None,
             last_hit_rect_px: None,
@@ -229,6 +231,25 @@ impl DockCompositorState {
         }
         let scale = self.dpi_scale.max(0.5);
 
+        let (backdrop_disabled, desired_backdrop_style) = self
+            .runtime
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map_or_else(
+                || {
+                    (
+                        reduce_transparency,
+                        (!reduce_transparency).then(BackdropStyle::dock_and_menubar),
+                    )
+                },
+                |rt| {
+                    (
+                        rt.effective_backdrop_disabled(),
+                        rt.resolved_backdrop_style(BackdropStyle::dock_and_menubar()),
+                    )
+                },
+            );
+
         if self.auto_hidden {
             self.hit_regions.set_click_through_all(true);
             self.hit_regions.clear();
@@ -239,11 +260,17 @@ impl DockCompositorState {
                 .as_ref()
                 .and_then(Weak::upgrade)
                 .is_some_and(|rt| rt.effective_reduce_motion());
-            if self.reduce_transparency || rt_reduce_motion || bounds.y >= window_h_dip - 1.0 {
+            if backdrop_disabled || rt_reduce_motion || bounds.y >= window_h_dip - 1.0 {
                 if let Some(backdrop) = self.backdrop.as_mut() {
                     let _ = backdrop.hide();
                 }
             } else if let Some(backdrop) = self.backdrop.as_mut() {
+                if let Some(style) = desired_backdrop_style
+                    && self.applied_backdrop_style != Some(style)
+                    && backdrop.set_style(style).is_ok()
+                {
+                    self.applied_backdrop_style = Some(style);
+                }
                 if backdrop.bounds_clip_size_px() != Some(self.window_size_px) {
                     let _ = backdrop.set_bounds_clip_px(
                         self.window_size_px.0 as f32,
@@ -284,9 +311,15 @@ impl DockCompositorState {
                 );
             }
             let window_h_dip = (self.window_size_px.1 as f32) / scale;
-            if self.reduce_transparency {
+            if backdrop_disabled {
                 let _ = backdrop.hide();
             } else if let Some(region) = dock_backdrop_region(bounds, window_h_dip, scale) {
+                if let Some(style) = desired_backdrop_style
+                    && self.applied_backdrop_style != Some(style)
+                    && backdrop.set_style(style).is_ok()
+                {
+                    self.applied_backdrop_style = Some(style);
+                }
                 if let Err(err) = backdrop.update_circular_rounded_region(region, scale) {
                     eprintln!(
                         "[shell-app] Dock HostBackdrop update_circular_rounded_region failed: {err}"

@@ -1,6 +1,7 @@
 //! Independent per-widget settings orchestration, live IP geolocation, and Open-Meteo city search.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use shell_ui::{
@@ -19,15 +20,6 @@ use crate::state::ShellRuntime;
 use super::controller::DesktopWidgetsController;
 use super::layout_store::resolve_monitor_id_for_card_key;
 use super::popover_routing::show_popover_content_on_monitor;
-
-const WEATHER_SHARED_KEYS: [&str; 6] = [
-    "location_mode",
-    "city",
-    "lat",
-    "lon",
-    "unit",
-    "show_details",
-];
 
 pub(super) fn desktop_card_supported_sizes(
     raw: Vec<WidgetSize>,
@@ -278,13 +270,11 @@ impl DesktopWidgetsController {
                 lon,
             } => self.apply_select_weather_city_action(instance_id, city, lat, lon, runtime),
             WidgetSettingsAction::DetectWeatherLocation { instance_id } => {
-                let next_gen = self
-                    .weather_loc_gen
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                    .wrapping_add(1);
+                let loc_gen = self.weather_loc_gen_for(instance_id);
+                let next_gen = loc_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                 spawn_weather_location_detection(
                     controller_arc,
-                    Arc::clone(&self.weather_loc_gen),
+                    loc_gen,
                     next_gen,
                     instance_id,
                     runtime,
@@ -309,14 +299,8 @@ impl DesktopWidgetsController {
             WidgetSettingsAction::RemoveReminderTask { instance_id, index } => {
                 self.apply_remove_reminder_task(instance_id, index, runtime);
             }
-            WidgetSettingsAction::AddNoteItem { instance_id, text } => {
-                self.apply_add_note_item(instance_id, &text, runtime);
-            }
-            WidgetSettingsAction::RemoveNoteItem { instance_id, index } => {
-                self.apply_remove_note_item(instance_id, index, runtime);
-            }
-            WidgetSettingsAction::PinNoteItem { instance_id, index } => {
-                self.apply_pin_note_item(instance_id, index, runtime);
+            WidgetSettingsAction::ClearNoteText { instance_id } => {
+                self.clear_widget_note_text(instance_id, Some(runtime));
             }
             WidgetSettingsAction::PickPhotoFolder { instance_id } => {
                 spawn_photo_folder_picker(controller_arc, instance_id, runtime, popovers);
@@ -354,25 +338,20 @@ impl DesktopWidgetsController {
         runtime: &Arc<ShellRuntime>,
     ) {
         if key == "location_mode" && value != "auto" {
-            self.weather_loc_gen
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.weather_loc_gen_for(instance_id)
+                .fetch_add(1, Ordering::AcqRel);
         }
         self.mutate_instance_settings(instance_id, |cfg| {
             cfg.insert(key.clone(), value.clone());
         });
-        if WEATHER_SHARED_KEYS.contains(&key.as_str()) {
-            self.sync_shared_weather_key(&key, &value);
-        }
         self.persist_layout();
         self.sync_popover_settings_snapshot(instance_id, runtime);
         if key == "location_mode" && value == "auto" {
-            let next_gen = self
-                .weather_loc_gen
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                .wrapping_add(1);
+            let loc_gen = self.weather_loc_gen_for(instance_id);
+            let next_gen = loc_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
             spawn_weather_location_detection(
                 controller_arc,
-                Arc::clone(&self.weather_loc_gen),
+                loc_gen,
                 next_gen,
                 instance_id,
                 runtime,
@@ -399,10 +378,9 @@ impl DesktopWidgetsController {
         lon: f64,
         runtime: &ShellRuntime,
     ) {
-        self.weather_loc_gen
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.weather_search_gen
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.weather_loc_gen_for(instance_id)
+            .fetch_add(1, Ordering::AcqRel);
+        self.weather_search_gen.fetch_add(1, Ordering::AcqRel);
         let lat_s = format!("{lat:.4}");
         let lon_s = format!("{lon:.4}");
         let updates = [
@@ -411,7 +389,11 @@ impl DesktopWidgetsController {
             ("lat".to_string(), lat_s),
             ("lon".to_string(), lon_s),
         ];
-        self.apply_shared_weather_updates(instance_id, &updates);
+        self.mutate_instance_settings(instance_id, |cfg| {
+            for (k, v) in &updates {
+                cfg.insert(k.clone(), v.clone());
+            }
+        });
         self.persist_layout();
         let selected_hint = match runtime.locale() {
             UiLocale::ZhCn => format!("已设为 {city}"),
@@ -458,38 +440,56 @@ impl DesktopWidgetsController {
         });
     }
 
-    fn apply_add_note_item(&mut self, instance_id: u64, text: &str, runtime: &ShellRuntime) {
-        let loc = runtime.locale();
-        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-            let mut list = read_notes_raw_list(cfg, loc);
-            if !text.trim().is_empty() && list.len() < 8 {
-                list.insert(0, text.trim().to_string());
+    /// Updates an inline `notes_quick` scratchpad's persisted text (`settings["note_text"]`)
+    /// strictly for `instance_id` without overwriting other mounted note instances.
+    pub fn set_widget_note_text(&mut self, instance_id: u64, mut text: String) {
+        if text.len() > 4096 {
+            let mut end = 4096;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
             }
-            cfg.insert("notes_list".to_string(), list.join("\n"));
+            text.truncate(end);
+        }
+        self.mutate_instance_settings(instance_id, |cfg| {
+            cfg.insert("note_text".to_string(), text.clone());
         });
+        self.persist_layout();
     }
 
-    fn apply_remove_note_item(&mut self, instance_id: u64, index: usize, runtime: &ShellRuntime) {
-        let loc = runtime.locale();
-        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-            let mut list = read_notes_raw_list(cfg, loc);
-            if index < list.len() && list.len() > 1 {
-                list.remove(index);
-            }
-            cfg.insert("notes_list".to_string(), list.join("\n"));
-        });
+    /// Clears `instance_id`'s scratchpad text both in settings and live `DesktopWidgetsState`.
+    pub fn clear_widget_note_text(&mut self, instance_id: u64, runtime: Option<&ShellRuntime>) {
+        self.set_widget_note_text(instance_id, String::new());
+        let clear_in_handle = |handle: &rune::AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>| {
+            handle.update(move |st, tx| {
+                if let Some(ed) = st.note_edits.get_mut(&instance_id) {
+                    ed.clear();
+                    ed.set_return_inserts_newline(true);
+                    st.note_edit_synced_text.insert(instance_id, String::new());
+                    st.note_edit_pending_text.remove(&instance_id);
+                    tx.wake_after(std::time::Duration::ZERO);
+                }
+            });
+        };
+        if let Some(h) = &self.app_handle {
+            clear_in_handle(h);
+        }
+        for sec in self.secondary_surfaces.values() {
+            clear_in_handle(&sec.app_handle);
+        }
+        if let Some(rt) = runtime {
+            self.sync_popover_settings_snapshot(instance_id, rt);
+        }
     }
 
-    fn apply_pin_note_item(&mut self, instance_id: u64, index: usize, runtime: &ShellRuntime) {
-        let loc = runtime.locale();
-        self.mutate_and_sync_setting(instance_id, runtime, |cfg| {
-            let mut list = read_notes_raw_list(cfg, loc);
-            if index < list.len() && index > 0 {
-                let chosen = list.remove(index);
-                list.insert(0, chosen);
-            }
-            cfg.insert("notes_list".to_string(), list.join("\n"));
-        });
+    /// Copies `instance_id`'s current scratchpad note text to the Windows clipboard.
+    pub fn copy_widget_note_text(&self, instance_id: u64) {
+        if let Some(txt) = self
+            .find_instance_settings(instance_id)
+            .and_then(|cfg| cfg.get("note_text"))
+            .filter(|s| !s.is_empty())
+        {
+            let _ = shell_win32::copy_text_to_clipboard(txt);
+        }
     }
 
     fn mutate_and_sync_setting<F>(
@@ -612,38 +612,12 @@ impl DesktopWidgetsController {
         updated
     }
 
-    fn sync_shared_weather_key(&mut self, key: &str, value: &str) {
-        self.apply_shared_weather_updates(0, &[(key.to_string(), value.to_string())]);
-    }
-
-    fn apply_shared_weather_updates(&mut self, _origin_id: u64, pairs: &[(String, String)]) {
-        let mut pushed_ids = Vec::new();
-        for card in &mut self.layout.cards {
-            for item in &mut card.entries {
-                if item.widget_id == "weather_air" {
-                    for (k, v) in pairs {
-                        item.settings.insert(k.clone(), v.clone());
-                    }
-                    pushed_ids.push((item.instance_id, item.settings.clone()));
-                }
-            }
-        }
-        for acc in &mut self.layout.accessory_slots {
-            if acc.widget_id == "weather_air" {
-                for (k, v) in pairs {
-                    acc.settings.insert(k.clone(), v.clone());
-                }
-                pushed_ids.push((acc.instance_id, acc.settings.clone()));
-            }
-        }
-        if let Some(h) = &self.runtime_handle {
-            for (id, cfg) in pushed_ids {
-                h.send(WidgetCommand::UpdateSettings {
-                    instance_id: id,
-                    settings: cfg,
-                });
-            }
-        }
+    fn weather_loc_gen_for(&mut self, instance_id: u64) -> Arc<AtomicU64> {
+        Arc::clone(
+            self.weather_loc_gens
+                .entry(instance_id)
+                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+        )
     }
 
     fn sync_popover_settings_snapshot(&self, instance_id: u64, runtime: &ShellRuntime) {
@@ -703,7 +677,7 @@ fn spawn_weather_location_detection(
         if let Some(arc) = ctrl_weak.upgrade()
             && let Ok(mut ctrl) = arc.lock()
         {
-            if ctrl.weather_loc_gen.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+            if loc_gen.load(Ordering::Acquire) != expected_gen {
                 return;
             }
             let switched_manual = ctrl
@@ -713,7 +687,11 @@ fn spawn_weather_location_detection(
             if switched_manual {
                 return;
             }
-            ctrl.apply_shared_weather_updates(instance_id, &updates);
+            ctrl.mutate_instance_settings(instance_id, |cfg| {
+                for (k, v) in &updates {
+                    cfg.insert(k.clone(), v.clone());
+                }
+            });
             ctrl.persist_layout();
         }
         let loc_gen_ui = Arc::clone(&loc_gen);
@@ -826,37 +804,6 @@ fn read_tasks_list(cfg: &BTreeMap<String, String>, locale: UiLocale) -> Vec<Stri
         .collect()
 }
 
-fn read_notes_raw_list(cfg: &BTreeMap<String, String>, locale: UiLocale) -> Vec<String> {
-    let raw = cfg.get("notes_list").map(String::as_str).unwrap_or("");
-    if raw.trim().is_empty() {
-        return match locale {
-            UiLocale::ZhCn => vec![
-                "产品评审要点|对齐桌面小组件视觉叠放、流畅接替动画与拖拽手感。".to_string(),
-                "本周迭代计划|补齐备忘录组件，完善本地相册目录读取与预览性能优化。".to_string(),
-                "生活灵感清单|周末整理书桌与摄影素材文件夹，挑选壁纸主题。".to_string(),
-                "阅读摘录笔记|好的界面应当安静退后，把信息与操作自然交到用户手中。".to_string(),
-            ],
-            UiLocale::ZhTw | UiLocale::ZhHk => vec![
-                "產品評審要點|對齊桌面小元件視覺疊放、流暢接替動畫與拖曳手感。".to_string(),
-                "本週迭代計畫|補齊備忘錄與本機相簿目錄讀取，最佳化預覽效能。".to_string(),
-                "生活靈感清單|週末整理書桌與攝影素材資料夾，挑選桌布主題。".to_string(),
-                "閱讀摘錄筆記|好的介面應當安靜退後，把資訊與操作自然交到使用者手中。".to_string(),
-            ],
-            UiLocale::EnUs => vec![
-                "Design Review|Refine stack relay motion and drag feel.".to_string(),
-                "Sprint Plan|Ship Notes widget and fast local photo loading.".to_string(),
-                "Ideas List|Organize desk setup and weekend photo library.".to_string(),
-                "Reading Note|Good interfaces recede quietly behind content.".to_string(),
-            ],
-        };
-    }
-    raw.split('\n')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 fn spawn_photo_folder_picker(
     controller_arc: &Arc<Mutex<DesktopWidgetsController>>,
     instance_id: u64,
@@ -895,4 +842,137 @@ fn spawn_photo_folder_picker(
                 pop.resume_dismiss_guard_after_sheet(&rt_bg, &pop_bg);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widgets::layout_store::{PersistedWidgetCard, PersistedWidgetItem};
+
+    #[test]
+    fn weather_settings_stay_isolated_across_multiple_instances() {
+        let mut ctrl = DesktopWidgetsController::new(
+            true,
+            false,
+            [0.0, 0.0, 1440.0, 900.0],
+            (0, 0),
+            1.0,
+            true,
+            false,
+        );
+        ctrl.layout.cards = vec![
+            PersistedWidgetCard {
+                card_id: 1001,
+                x_dip: 24.0,
+                y_dip: 48.0,
+                size: WidgetSize::Medium,
+                monitor_key: None,
+                mode_override: None,
+                smart_rotate_enabled: false,
+                active_index: 0,
+                entries: vec![PersistedWidgetItem {
+                    instance_id: 1001,
+                    widget_id: "weather_air".to_string(),
+                    enabled: true,
+                    settings: BTreeMap::from([("city".into(), "上海".into()), ("unit".into(), "c".into())]),
+                }],
+            },
+            PersistedWidgetCard {
+                card_id: 1002,
+                x_dip: 24.0,
+                y_dip: 240.0,
+                size: WidgetSize::Large,
+                monitor_key: None,
+                mode_override: None,
+                smart_rotate_enabled: false,
+                active_index: 0,
+                entries: vec![PersistedWidgetItem {
+                    instance_id: 1002,
+                    widget_id: "weather_air".to_string(),
+                    enabled: true,
+                    settings: BTreeMap::from([("city".into(), "北京".into()), ("unit".into(), "c".into())]),
+                }],
+            },
+        ];
+
+        ctrl.mutate_instance_settings(1002, |cfg| {
+            cfg.insert("city".to_string(), "东京".to_string());
+            cfg.insert("unit".to_string(), "f".to_string());
+        });
+
+        let s1 = ctrl.find_instance_settings(1001).unwrap();
+        let s2 = ctrl.find_instance_settings(1002).unwrap();
+        assert_eq!(s1.get("city").map(String::as_str), Some("上海"));
+        assert_eq!(s1.get("unit").map(String::as_str), Some("c"));
+        assert_eq!(s2.get("city").map(String::as_str), Some("东京"));
+        assert_eq!(s2.get("unit").map(String::as_str), Some("f"));
+    }
+
+    #[test]
+    fn notes_scratchpad_text_stays_isolated_across_multiple_instances() {
+        let mut ctrl = DesktopWidgetsController::new(
+            true,
+            false,
+            [0.0, 0.0, 1440.0, 900.0],
+            (0, 0),
+            1.0,
+            true,
+            false,
+        );
+        ctrl.layout.cards = vec![
+            PersistedWidgetCard {
+                card_id: 2001,
+                x_dip: 24.0,
+                y_dip: 48.0,
+                size: WidgetSize::Medium,
+                monitor_key: None,
+                mode_override: None,
+                smart_rotate_enabled: false,
+                active_index: 0,
+                entries: vec![PersistedWidgetItem {
+                    instance_id: 2001,
+                    widget_id: "notes_quick".to_string(),
+                    enabled: true,
+                    settings: BTreeMap::new(),
+                }],
+            },
+            PersistedWidgetCard {
+                card_id: 2002,
+                x_dip: 24.0,
+                y_dip: 240.0,
+                size: WidgetSize::Medium,
+                monitor_key: None,
+                mode_override: None,
+                smart_rotate_enabled: false,
+                active_index: 0,
+                entries: vec![PersistedWidgetItem {
+                    instance_id: 2002,
+                    widget_id: "notes_quick".to_string(),
+                    enabled: true,
+                    settings: BTreeMap::new(),
+                }],
+            },
+        ];
+
+        ctrl.set_widget_note_text(2001, "第一张备忘\n周一完成测试".to_string());
+        ctrl.set_widget_note_text(2002, "Second note".to_string());
+        assert_eq!(
+            ctrl.find_instance_settings(2001).and_then(|s| s.get("note_text")).map(String::as_str),
+            Some("第一张备忘\n周一完成测试")
+        );
+        assert_eq!(
+            ctrl.find_instance_settings(2002).and_then(|s| s.get("note_text")).map(String::as_str),
+            Some("Second note")
+        );
+
+        ctrl.clear_widget_note_text(2001, None);
+        assert_eq!(
+            ctrl.find_instance_settings(2001).and_then(|s| s.get("note_text")).map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            ctrl.find_instance_settings(2002).and_then(|s| s.get("note_text")).map(String::as_str),
+            Some("Second note")
+        );
+    }
 }

@@ -176,6 +176,12 @@ fn handle_audio_changed(
         });
         rt.wake_all_menubar_surfaces();
         push_control_center_update_if_open(rt, pop);
+        if let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(rt) {
+            let sample = crate::widgets::telemetry_bridge::sample_os_telemetry_background(rt, None);
+            if let Ok(mut ctrl) = ctrl_arc.try_lock() {
+                ctrl.apply_telemetry_sample(sample, false);
+            }
+        }
     }
 }
 
@@ -298,6 +304,11 @@ fn handle_media_changed(
     rt: &Arc<ShellRuntime>,
     pop: &Arc<Mutex<PopoverController>>,
 ) {
+    let artwork = if media.active {
+        media.thumbnail_rgba.clone()
+    } else {
+        None
+    };
     {
         let mut guard = rt
             .last_media_playback
@@ -317,7 +328,15 @@ fn handle_media_changed(
         legacy.can_prev = media.can_prev;
         legacy.can_next = media.can_next;
     }
+    crate::popovers::sync_popover_media_artwork_from_runtime(rt);
     push_control_center_update_if_open(rt, pop);
+    if let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(rt) {
+        let sample = crate::widgets::telemetry_bridge::sample_os_telemetry_background(rt, None);
+        if let Ok(mut ctrl) = ctrl_arc.lock() {
+            ctrl.broadcast_media_artwork(artwork);
+            ctrl.apply_telemetry_sample(sample, false);
+        }
+    }
 }
 
 fn handle_notifications_changed(

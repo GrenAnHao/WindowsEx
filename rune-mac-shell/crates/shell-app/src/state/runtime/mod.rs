@@ -6,13 +6,15 @@ mod foreground;
 mod init;
 mod motion;
 mod os_sync;
+mod shell_prefs;
 mod types;
 mod workers;
 
 pub use init::{system_to_ui_locale, ui_to_system_locale};
 pub use motion::{
     compute_window_animations_disabled, default_motion_config_path, load_or_init_motion_config_at,
-    persist_motion_config_at,
+    persist_motion_config_at, ui_to_win32_anim_style, ui_to_win32_glass_style,
+    win32_to_ui_anim_style, win32_to_ui_glass_style,
 };
 #[allow(unused_imports)]
 pub(super) use types::{

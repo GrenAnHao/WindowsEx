@@ -81,6 +81,21 @@ fn set_mipmapped_rgba(pixels: &Pixels, width: u32, height: u32, rgba: Vec<u8>) {
     let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
 }
 
+/// Loads straight-alpha sRGB RGBA8 bytes into a [`Pixels`] handle without padding non-square
+/// textures, preserving native aspect ratio for center-cropped artwork and photos while still
+/// generating GPU mipmaps. Returns `true` when `width > 0`, `height > 0`, and
+/// `rgba.len() == width * height * 4`.
+pub fn load_straight_rgba_unpadded(pixels: &Pixels, width: u32, height: u32, rgba: Vec<u8>) -> bool {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if width == 0 || height == 0 || expected != Some(rgba.len()) {
+        return false;
+    }
+    set_mipmapped_rgba(pixels, width, height, rgba);
+    true
+}
+
 /// Loads straight-alpha sRGB RGBA8 bytes into a [`Pixels`] handle, normalizing any non-square
 /// icon onto a centered `max(w, h) x max(w, h)` transparent square canvas at 1:1 aspect ratio.
 /// Returns `true` when `width > 0`, `height > 0`, and `rgba.len() == width * height * 4`.

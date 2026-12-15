@@ -306,6 +306,7 @@ pub struct HostBackdropController {
     root_clip_size_px: Option<(i32, i32)>,
     last_region: Option<PhysicalBackdropRegion>,
     last_corner_smoothing: f32,
+    last_opacity: f32,
     is_visible: bool,
     cleared_hidden: bool,
     last_fallback_reason: Option<String>,
@@ -383,36 +384,8 @@ impl HostBackdropController {
             .CreateHostBackdropBrush()
             .map_err(|e| CompositorError::win32("CreateHostBackdropBrush", e.to_string()))?;
 
-        let raw_backdrop_override = raw_host_backdrop_override_enabled();
-        if raw_backdrop_override && style.use_effect_brush {
-            eprintln!(
-                "[shell-compositor] info: {RAW_HOST_BACKDROP_ENV} enabled; skipping D2D1 effect brush and using raw HostBackdropBrush"
-            );
-        }
-        let use_effect_brush = style.use_effect_brush && !raw_backdrop_override;
-
-        let mut last_fallback_reason = None;
-        let (active_brush, effect_factory) = if use_effect_brush {
-            match try_create_frosted_effect_brush(&compositor, &host_backdrop, style) {
-                Ok((brush, factory)) => (brush, Some(factory)),
-                Err(err) => {
-                    let msg = format!(
-                        "HostBackdrop D2D1 effect brush failed ({err}); falling back to raw HostBackdropBrush"
-                    );
-                    eprintln!("[shell-compositor] warning: {msg}");
-                    last_fallback_reason = Some(msg);
-                    let fallback: CompositionBrush = host_backdrop.cast().map_err(|e| {
-                        CompositorError::win32("cast HostBackdropBrush", e.to_string())
-                    })?;
-                    (fallback, None)
-                }
-            }
-        } else {
-            let brush: CompositionBrush = host_backdrop
-                .cast()
-                .map_err(|e| CompositorError::win32("cast HostBackdropBrush", e.to_string()))?;
-            (brush, None)
-        };
+        let (active_brush, effect_factory, mut last_fallback_reason) =
+            build_active_brush(&compositor, &host_backdrop, style)?;
 
         let visual = compositor
             .CreateSpriteVisual()
@@ -460,6 +433,7 @@ impl HostBackdropController {
             root_clip_size_px: None,
             last_region: None,
             last_corner_smoothing: FIGMA_CORNER_SMOOTHING_DEFAULT,
+            last_opacity: 1.0,
             is_visible: false,
             cleared_hidden: false,
             last_fallback_reason,
@@ -698,6 +672,25 @@ impl HostBackdropController {
         self.atomic_clear_and_hide()
     }
 
+    /// Smoothly updates the DirectComposition root visual opacity (`0.0..=1.0`) for
+    /// fade-in/fade-out transitions (e.g. fullscreen Launchpad open/close).
+    pub fn set_opacity(&mut self, opacity: f32) -> Result<()> {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if (self.last_opacity - clamped).abs() < 1e-3 {
+            return Ok(());
+        }
+        self.root
+            .SetOpacity(clamped)
+            .map_err(|e| CompositorError::win32("ContainerVisual::SetOpacity", e.to_string()))?;
+        self.last_opacity = clamped;
+        self.request_commit();
+        Ok(())
+    }
+
     /// Clips the root `ContainerVisual` strictly to physical window bounds
     /// `[0, width_px] x [0, height_px]` so an internally sliding Dock backdrop (`translate_y > 0`
     /// during auto-hide, maximized dodge, or cross-monitor retraction) never bleeds past
@@ -774,11 +767,38 @@ impl HostBackdropController {
         self.hwnd.0 as isize
     }
 
-    /// Returns the [`BackdropStyle`] (`blur_sigma`, `saturation`, `use_effect_brush`) bound to
-    /// this DirectComposition `HostBackdrop` visual.
+    /// Returns the [`BackdropStyle`] (`blur_sigma`, `saturation`, `use_effect_brush`, `fast_blur`)
+    /// bound to this DirectComposition `HostBackdrop` visual.
     #[inline]
     pub const fn style(&self) -> BackdropStyle {
         self.style
+    }
+
+    /// Live-swaps the DirectComposition [`BackdropStyle`] brush without detaching the HWND target.
+    pub fn set_style(&mut self, style: BackdropStyle) -> Result<()> {
+        if self.style == style {
+            return Ok(());
+        }
+        let (active_brush, effect_factory, fallback_reason) =
+            build_active_brush(&self.compositor, &self.host_backdrop, style)?;
+        self.visual
+            .SetBrush(&active_brush)
+            .map_err(|e| CompositorError::win32("SpriteVisual::SetBrush", e.to_string()))?;
+        for slot in &self.extra_visuals {
+            slot.visual.SetBrush(&active_brush).map_err(|e| {
+                CompositorError::win32("SpriteVisual::SetBrush(extra)", e.to_string())
+            })?;
+        }
+        let old_brush = std::mem::replace(&mut self.active_brush, active_brush);
+        let old_factory = std::mem::replace(&mut self.effect_factory, effect_factory);
+        if let Some(prev_factory) = old_factory {
+            let _ = old_brush.Close();
+            let _ = prev_factory.Close();
+        }
+        self.style = style;
+        self.last_fallback_reason = fallback_reason;
+        self.request_commit();
+        Ok(())
     }
 
     /// Returns `true` if the enhanced D2D1 `GaussianBlur` + `ColorMatrix` effect brush is active.
@@ -806,6 +826,41 @@ impl HostBackdropController {
     fn request_commit(&self) {
         // Fire-and-forget asynchronous composition commit; never blocks the UI thread.
         let _ = self.compositor.RequestCommitAsync();
+    }
+}
+
+fn build_active_brush(
+    compositor: &Compositor,
+    host_backdrop: &CompositionBackdropBrush,
+    style: BackdropStyle,
+) -> Result<(CompositionBrush, Option<CompositionEffectFactory>, Option<String>)> {
+    let raw_backdrop_override = raw_host_backdrop_override_enabled();
+    if raw_backdrop_override && style.use_effect_brush {
+        eprintln!(
+            "[shell-compositor] info: {RAW_HOST_BACKDROP_ENV} enabled; skipping D2D1 effect brush and using raw HostBackdropBrush"
+        );
+    }
+    let use_effect_brush = style.use_effect_brush && !raw_backdrop_override;
+
+    if use_effect_brush {
+        match try_create_frosted_effect_brush(compositor, host_backdrop, style) {
+            Ok((brush, factory)) => Ok((brush, Some(factory), None)),
+            Err(err) => {
+                let msg = format!(
+                    "HostBackdrop D2D1 effect brush failed ({err}); falling back to raw HostBackdropBrush"
+                );
+                eprintln!("[shell-compositor] warning: {msg}");
+                let fallback: CompositionBrush = host_backdrop
+                    .cast()
+                    .map_err(|e| CompositorError::win32("cast HostBackdropBrush", e.to_string()))?;
+                Ok((fallback, None, Some(msg)))
+            }
+        }
+    } else {
+        let brush: CompositionBrush = host_backdrop
+            .cast()
+            .map_err(|e| CompositorError::win32("cast HostBackdropBrush", e.to_string()))?;
+        Ok((brush, None, None))
     }
 }
 

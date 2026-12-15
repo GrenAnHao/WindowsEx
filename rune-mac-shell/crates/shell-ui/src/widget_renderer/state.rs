@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rune::{Cx, El, ElementInfo, Pixels, Tx, el};
+use rune::{Cx, El, ElementInfo, Pixels, TextEdit, Tx, el};
 use shell_widget_ir::{
     KeyedWidgetNode, UiAuditIssue, WidgetAppearancePolicy, WidgetCategory, WidgetHealthState,
     WidgetNode, WidgetRenderMode, WidgetSize, WidgetTree,
@@ -17,10 +17,14 @@ use crate::motion::{
     AnalyticSpring1D, SPRING_WIDGET_DOTS_REVEAL, SPRING_WIDGET_GRID_SNAP,
     SPRING_WIDGET_STACK_RELAY, SPRING_WIDGET_VALUE_SMOOTH,
 };
-use crate::state::load_straight_rgba;
+use crate::state::{load_straight_rgba, load_straight_rgba_unpadded};
 
 use super::card::render_desktop_widget_card;
 use super::grid::{CardRectDip, compute_stack_dot_center_x};
+use super::notepad::{
+    WidgetNoteTextChangeCallback, active_live_clock_sweep, flush_and_blur_focused_notepad,
+    sync_note_edits_from_cards,
+};
 use super::primitives::WidgetNodeActionCallback;
 use super::stack_motion::render_external_drag_preview;
 
@@ -149,6 +153,8 @@ pub struct DesktopWidgetsCallbacks {
     pub on_open_context_menu: Option<WidgetContextMenuCallback>,
     pub on_open_inspector: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     pub on_retry_instance: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    pub on_note_text_change: Option<WidgetNoteTextChangeCallback>,
+    pub on_release_keyboard_focus: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Debug for DesktopWidgetsCallbacks {
@@ -212,6 +218,10 @@ pub struct DesktopWidgetsState {
     pub photo_cache_order: VecDeque<String>,
     pub flash_rect: Option<(u64, [f32; 4], f64)>,
     pub last_elements: Vec<ElementInfo>,
+    pub note_edits: HashMap<u64, TextEdit>,
+    pub note_edit_synced_text: HashMap<u64, String>,
+    pub note_edit_pending_text: HashMap<u64, (String, Instant)>,
+    pub focused_notepad_instance: Option<u64>,
     pub callbacks: DesktopWidgetsCallbacks,
 }
 
@@ -248,17 +258,27 @@ impl DesktopWidgetsState {
             photo_cache_order: VecDeque::new(),
             flash_rect: None,
             last_elements: Vec::new(),
+            note_edits: HashMap::new(),
+            note_edit_synced_text: HashMap::new(),
+            note_edit_pending_text: HashMap::new(),
+            focused_notepad_instance: None,
             callbacks: DesktopWidgetsCallbacks::default(),
         }
     }
 
-    /// Stores a decoded local photo texture in a bounded 24-entry LRU cache.
+    /// Stores a decoded local photo or album-cover texture in a bounded 24-entry LRU cache.
     pub fn set_photo_rgba(&mut self, path: String, width: u32, height: u32, rgba: Vec<u8>) {
         if path.is_empty() || width == 0 || height == 0 {
             return;
         }
+        let is_media_art = path == shell_widget_ir::MEDIA_ARTWORK_PHOTO_KEY;
         let px = self.photo_cache.entry(path.clone()).or_default();
-        if load_straight_rgba(px, width, height, rgba) {
+        let loaded = if is_media_art {
+            load_straight_rgba_unpadded(px, width, height, rgba)
+        } else {
+            load_straight_rgba(px, width, height, rgba)
+        };
+        if loaded {
             self.photo_cache_order.retain(|p| p != &path);
             self.photo_cache_order.push_back(path);
             while self.photo_cache_order.len() > 24 {
@@ -267,6 +287,12 @@ impl DesktopWidgetsState {
                 }
             }
         }
+    }
+
+    /// Removes a previously cached photo entry by key (e.g. when playback stops).
+    pub fn remove_photo_rgba(&mut self, path: &str) {
+        self.photo_cache.remove(path);
+        self.photo_cache_order.retain(|p| p != path);
     }
 
     /// Synchronizes `cards` from the controller while preserving real-time spring physics for
@@ -359,6 +385,7 @@ impl DesktopWidgetsState {
             .retain(|id, _| live_card_ids.contains(id));
         self.value_springs.retain(|k, _| live_val_keys.contains(k));
         self.cards = next_cards;
+        sync_note_edits_from_cards(self);
     }
 
     /// Returns the live DIP rectangle for `card`, reflecting in-flight drags or snap springs.
@@ -513,6 +540,11 @@ impl DesktopWidgetsState {
             ));
         }
         out
+    }
+
+    /// Commits any active IME composition, flushes edited scratchpad text, and blurs focus.
+    pub fn blur_and_flush_focused_notepad(&mut self, tx: &mut Tx) -> bool {
+        flush_and_blur_focused_notepad(self, tx, false)
     }
 }
 
@@ -732,50 +764,6 @@ fn any_card_skeleton_loading(s: &DesktopWidgetsState) -> bool {
     })
 }
 
-fn active_live_clock_sweep(s: &DesktopWidgetsState) -> Option<bool> {
-    if !s.clock_live_enabled || s.aod_mode {
-        return None;
-    }
-    let mut found = false;
-    let mut sweep = false;
-    for card in &s.cards {
-        if let Some(entry) = card.active_entry()
-            && let Some(tree) = &entry.tree
-            && let Some(sw) = tree_live_clock_sweep(&tree.root)
-        {
-            found = true;
-            sweep |= sw;
-        }
-    }
-    found.then_some(sweep)
-}
-
-fn tree_live_clock_sweep(node: &KeyedWidgetNode) -> Option<bool> {
-    match &node.node {
-        WidgetNode::AnalogClock {
-            live: true,
-            show_seconds: true,
-            sweep_seconds,
-            ..
-        } => Some(*sweep_seconds),
-        WidgetNode::Column { children, .. }
-        | WidgetNode::Row { children, .. }
-        | WidgetNode::ZStack { children } => {
-            let mut found = false;
-            let mut sweep = false;
-            for c in children {
-                if let Some(sw) = tree_live_clock_sweep(c) {
-                    found = true;
-                    sweep |= sw;
-                }
-            }
-            found.then_some(sweep)
-        }
-        WidgetNode::CardSection { child, .. } => tree_live_clock_sweep(child),
-        _ => None,
-    }
-}
-
 /// Root declarative Rune view function for the transparent `desktop_widgets` surface.
 pub fn desktop_widgets_view(
     state: &DesktopWidgetsState,
@@ -784,7 +772,12 @@ pub fn desktop_widgets_view(
     let mut root = el()
         .key("desktop-widgets-root")
         .w(state.work_area[2].max(1.0))
-        .h(state.work_area[3].max(1.0));
+        .h(state.work_area[3].max(1.0))
+        .on_window_focus(|st: &mut DesktopWidgetsState, focused, tx| {
+            if !focused {
+                flush_and_blur_focused_notepad(st, tx, true);
+            }
+        });
     for card in &state.cards {
         root = root.child(render_desktop_widget_card(state, card));
     }

@@ -334,3 +334,109 @@ fn apps_launcher_sync_query_updates_filtered_apps_before_immediate_enter() {
 
     assert_eq!(launched.lock().unwrap().as_slice(), &["app:steam"]);
 }
+
+#[test]
+fn fullscreen_launchpad_7x5_pagination_wheel_search_reset_and_esc() {
+    let launched = Arc::new(Mutex::new(Vec::<String>::new()));
+    let launched_cb = Arc::clone(&launched);
+    let dismissed = Arc::new(AtomicUsize::new(0));
+    let dismissed_cb = Arc::clone(&dismissed);
+
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks {
+        on_launch_app: Some(Arc::new(move |id| {
+            launched_cb.lock().unwrap().push(id.to_string());
+        })),
+        on_dismiss: Some(Arc::new(move || {
+            dismissed_cb.fetch_add(1, Ordering::SeqCst);
+        })),
+        ..Default::default()
+    });
+    st.set_fullscreen_launchpad(true);
+    st.set_viewport_size_dip(1440.0, 900.0);
+    st.set_launchpad_grid(7, 5);
+    assert_eq!(st.launchpad_page_size(), 35);
+
+    let catalog: Vec<AppsLauncherItem> = (0..42)
+        .map(|i| {
+            let title = if i == 38 {
+                "Zebra Studio".to_string()
+            } else {
+                format!("App {i:02}")
+            };
+            AppsLauncherItem::new(format!("lp-{i:02}"), title, AppsLauncherCategory::Productivity)
+        })
+        .collect();
+    st.set_all_apps(catalog);
+    st.snap_open_settled();
+
+    assert_eq!(st.launchpad_page_count(), 2);
+    assert_eq!(st.current_page, 0);
+    assert_eq!(st.launchpad_page_items().len(), 35);
+
+    // Wheel notch crosses 60 DIP threshold and flips to page 2 (remaining 7 apps).
+    assert!(!st.accumulate_launchpad_wheel(0.0, -30.0));
+    assert!(st.accumulate_launchpad_wheel(0.0, -35.0));
+    assert_eq!(st.current_page, 1);
+    assert_eq!(st.launchpad_page_items().len(), 7);
+
+    // Filtering via search resets page back to 0 cleanly.
+    st.set_query("zebra");
+    assert_eq!(st.current_page, 0);
+    assert_eq!(st.launchpad_page_count(), 1);
+    assert_eq!(st.launchpad_page_items().len(), 1);
+
+    let mut rt = rune::Runtime::new(
+        st,
+        apps_launcher_view,
+        (1440.0, 900.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("launchpad-search-pill").is_some());
+    assert!(rt.presented("launchpad-tile-lp-38").is_some());
+
+    // Pressing Escape dismisses Launchpad via `on_dismiss`.
+    let (sx, sy) = rt.find("launchpad-backdrop-dismiss").expect("backdrop");
+    rt.pointer_down(sx, sy);
+    rt.pointer_up(sx, sy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(dismissed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn fullscreen_launchpad_metrics_scale_responsively_across_1440p_and_900p() {
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks::default());
+    st.set_fullscreen_launchpad(true);
+    st.set_launchpad_grid(7, 5);
+
+    let m_900 = compute_launchpad_grid_metrics(&st, 1440.0, 900.0);
+    assert!(m_900.grid_w >= 1440.0 * 0.68, "900p grid_w={}", m_900.grid_w);
+    assert!(m_900.icon_sz >= 60.0, "900p icon_sz={}", m_900.icon_sz);
+    assert!(m_900.header_h + m_900.grid_h + m_900.footer_h <= 900.0);
+
+    let m_1440 = compute_launchpad_grid_metrics(&st, 2560.0, 1440.0);
+    assert!(m_1440.grid_w >= 2560.0 * 0.68, "1440p grid_w={}", m_1440.grid_w);
+    assert!(m_1440.grid_h >= 1440.0 * 0.68, "1440p grid_h={}", m_1440.grid_h);
+    assert!(
+        (84.0..=96.0).contains(&m_1440.icon_sz),
+        "1440p icon_sz={}",
+        m_1440.icon_sz
+    );
+    assert!(m_1440.grid_w + (56.0 + m_1440.arrow_gap) * 2.0 < 2560.0);
+
+    st.set_viewport_size_dip(2560.0, 1440.0);
+    st.set_all_apps(sample_catalog());
+    st.snap_open_settled();
+
+    let mut rt = rune::Runtime::new(
+        st,
+        apps_launcher_view,
+        (2560.0, 1440.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("launchpad-search-pill").is_some());
+    assert!(rt.presented("launchpad-grid").is_some());
+}

@@ -140,6 +140,21 @@ fn register_leaves(m: &mut Module) -> Result<(), ContextError> {
         VmResult::Ok(obj)
     }).build()?;
 
+    m.function("image", |key: &str, source: &str, width: f64, height: f64, extra: Value| -> VmResult<Object> {
+        let mut obj = base_node("image", key);
+        put_str(&mut obj, "source", source);
+        put_val(&mut obj, "w", width.to_value().unwrap());
+        put_val(&mut obj, "h", height.to_value().unwrap());
+        if let Ok(sym) = rune_script::from_value::<String>(extra.clone()) {
+            put_str(&mut obj, "fallback", &sym);
+        } else if let Ok(opts) = rune_script::from_value::<Object>(extra) {
+            for (k, v) in opts {
+                put_val(&mut obj, k.as_str(), v);
+            }
+        }
+        VmResult::Ok(obj)
+    }).build()?;
+
     m.function("button", |key: &str, label: &str, slot_id: &str, role: &str, extra: Value| -> VmResult<Object> {
         let mut obj = base_node("button", key);
         put_str(&mut obj, "label", label);
@@ -163,6 +178,27 @@ fn register_leaves(m: &mut Module) -> Result<(), ContextError> {
         put_str(&mut obj, "label", label);
         put_val(&mut obj, "checked", checked.to_value().unwrap());
         put_str(&mut obj, "slot_id", slot_id);
+        VmResult::Ok(obj)
+    }).build()?;
+
+    m.function("notepad", |key: &str, text: &str, placeholder: &str, slot_id: &str, extra: Value| -> VmResult<Object> {
+        let mut obj = base_node("notepad", key);
+        put_str(&mut obj, "text", text);
+        put_str(&mut obj, "placeholder", placeholder);
+        put_str(&mut obj, "slot_id", slot_id);
+        put_val(&mut obj, "font_size", 12.5_f64.to_value().unwrap());
+        put_val(&mut obj, "min_h", 72.0_f64.to_value().unwrap());
+        put_str(&mut obj, "role", "primary");
+        put_str(&mut obj, "title", "");
+        put_val(&mut obj, "compact", false.to_value().unwrap());
+        put_val(&mut obj, "show_copy", false.to_value().unwrap());
+        put_val(&mut obj, "show_clear", false.to_value().unwrap());
+        put_val(&mut obj, "copied", false.to_value().unwrap());
+        if let Ok(opts) = rune_script::from_value::<Object>(extra) {
+            for (k, v) in opts {
+                put_val(&mut obj, k.as_str(), v);
+            }
+        }
         VmResult::Ok(obj)
     }).build()?;
 

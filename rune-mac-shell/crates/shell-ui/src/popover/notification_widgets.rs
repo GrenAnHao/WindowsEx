@@ -1,7 +1,9 @@
 //! Notification Center top shelf rendering up to 4 Accessory widget tiles (`AccRect`) in a
 //! strictly clipped 2-column Bento grid with interactive widget & Gallery/AOD controls.
 
-use rune::{El, Spring, TextStyle, col, icon, row, spacer, text};
+use std::collections::HashMap;
+
+use rune::{El, Pixels, Spring, TextStyle, col, icon, row, spacer, text};
 use shell_widget_ir::{SfSymbol, WidgetBackground, WidgetRenderMode};
 
 use crate::colors::{
@@ -12,7 +14,7 @@ use crate::i18n::UiLocale;
 use crate::tokens::CC_GAP_DIP;
 use crate::widget_renderer::{
     DesktopWidgetItemView, WidgetNodeActionCallback, icon_for_sf_symbol,
-    render_accessory_skeleton, render_widget_tree_localized, resolve_widget_palette,
+    render_accessory_skeleton, render_widget_tree_localized_with_photos, resolve_widget_palette,
 };
 
 use super::model::{PopoverContent, PopoverState};
@@ -57,12 +59,14 @@ struct NcAccessorySlotCtx<'a> {
     aod_mode: bool,
     card_bg: rune::Color,
     locale: UiLocale,
+    photo_cache: &'a HashMap<String, Pixels>,
     on_widget_node_action: &'a Option<WidgetNodeActionCallback>,
 }
 
 /// Renders the compact 2-column Bento Accessory shelf + Add/AOD pills inside Notification Center.
 pub(super) fn render_nc_accessory_strip(
     nc: &NotificationCenterState,
+    photo_cache: &HashMap<String, Pixels>,
     dark: bool,
     reduce_transparency: bool,
     on_widget_node_action: Option<WidgetNodeActionCallback>,
@@ -159,6 +163,7 @@ pub(super) fn render_nc_accessory_strip(
         aod_mode: nc.aod_mode,
         card_bg,
         locale: nc.locale,
+        photo_cache,
         on_widget_node_action: &on_widget_node_action,
     };
 
@@ -242,13 +247,14 @@ fn render_accessory_slot(
     };
 
     if let Some(tree) = item.tree.as_ref().filter(|t| !t.skeleton_loading) {
-        slot.child(render_widget_tree_localized(
+        slot.child(render_widget_tree_localized_with_photos(
             item.instance_id,
             tree,
             &palette,
             ctx.dark,
             ctx.locale,
             ctx.on_widget_node_action.clone(),
+            Some(ctx.photo_cache),
         ))
     } else {
         slot.child(render_accessory_skeleton(

@@ -14,13 +14,13 @@ use shell_win32::{
 };
 
 use crate::multi_monitor::{
-    ForegroundLocationTracker, ForegroundLocationUpdate, resolve_menubar_backdrop_mode,
+    ForegroundLocationTracker, ForegroundLocationUpdate, resolve_menubar_backdrop_mode_with_frosted,
 };
 use crate::state::{ShellRuntime, TopmostReassertCoalescer};
 
 use super::super::dock_compositor::{
-    keep_open_popover_above_dock, reassert_non_fullscreen_menubars_topmost,
-    reassert_visible_home_indicators_topmost,
+    keep_open_popover_above_dock, keep_visible_fullscreen_launchpad_topmost,
+    reassert_non_fullscreen_menubars_topmost, reassert_visible_home_indicators_topmost,
 };
 use super::super::menubar_compositor::MenuBarCompositorState;
 
@@ -85,6 +85,9 @@ impl WindowEcologyState {
             if focus_hmon != 0 {
                 runtime.set_active_focus_monitor(focus_hmon);
             }
+            if let Some(sm) = runtime.stage_manager_handle() {
+                sm.notify_active_window_geometry_changed(0);
+            }
             self.fg_location_tracker.seed_focus_monitor(focus_hmon);
             modes_refreshed = true;
         } else if !window_movesize_active
@@ -123,6 +126,11 @@ impl WindowEcologyState {
             return false;
         };
         runtime.set_active_focus_monitor(fg_hmon);
+        if fg_hwnd != 0
+            && let Some(sm) = runtime.stage_manager_handle()
+        {
+            sm.notify_active_window_geometry_changed(fg_hwnd);
+        }
         match self
             .fg_location_tracker
             .on_probe(fg_hwnd, fg_hmon, next_mode)
@@ -182,10 +190,11 @@ impl WindowEcologyState {
         self.cached_primary_fs = primary_mode.is_fullscreen();
         self.cached_dock_fs = self.cached_dock_mode.is_fullscreen();
 
-        let desired_menubar_mode = resolve_menubar_backdrop_mode(
+        let desired_menubar_mode = resolve_menubar_backdrop_mode_with_frosted(
             primary_mode,
             primary_mode,
             runtime.effective_reduce_transparency(),
+            runtime.menubar_frosted_bar(),
         );
         if desired_menubar_mode != self.cached_menubar_mode {
             self.cached_menubar_mode = desired_menubar_mode;
@@ -228,6 +237,7 @@ impl WindowEcologyState {
             reassert_non_fullscreen_menubars_topmost(runtime);
             reassert_visible_home_indicators_topmost(runtime);
             keep_open_popover_above_dock(runtime);
+            keep_visible_fullscreen_launchpad_topmost(runtime);
         }
 
         let immersive_probe_due = self.cached_immersive_snap.is_none()

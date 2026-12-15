@@ -13,14 +13,15 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT, IsWindow, LWA_ALPHA,
-    MA_NOACTIVATE, PostMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPOS,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN,
+    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT, IsWindow,
+    LWA_ALPHA, MA_ACTIVATE, MA_NOACTIVATE, PostMessageW, SW_HIDE, SWP_FRAMECHANGED,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KILLFOCUS, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_WINDOWPOSCHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -35,7 +36,8 @@ use crate::hit_test::{
     validate_and_complete_paint,
 };
 use crate::window_style::{
-    get_hwnd_dpi_scale, is_win11_or_newer, subclass_detach_msg, validate_hwnd,
+    get_hwnd_dpi_scale, is_win11_or_newer, subclass_detach_msg, sync_window_noactivate_ex_style,
+    validate_hwnd,
 };
 use crate::{CompositorError, Result};
 
@@ -219,6 +221,7 @@ fn hide_desktop_widgets_window(
 
 struct DesktopWidgetsSubclassState {
     hit_regions: InteractiveHitRegions,
+    editable_regions: InteractiveHitRegions,
     wake: DesktopWidgetsSurfaceWakeHandle,
     on_sync: Arc<dyn Fn() + Send + Sync>,
     on_display_change: Option<Arc<dyn Fn(f32) + Send + Sync>>,
@@ -240,6 +243,7 @@ impl DesktopWidgetsSubclass {
     fn install(
         hwnd: isize,
         hit_regions: InteractiveHitRegions,
+        editable_regions: InteractiveHitRegions,
         wake: DesktopWidgetsSurfaceWakeHandle,
         on_sync: Arc<dyn Fn() + Send + Sync>,
         on_display_change: Option<Arc<dyn Fn(f32) + Send + Sync>>,
@@ -248,6 +252,7 @@ impl DesktopWidgetsSubclass {
         let subclass_id = NEXT_WIDGET_SUBCLASS_ID.fetch_add(1, Ordering::Relaxed);
         let state = Arc::new(DesktopWidgetsSubclassState {
             hit_regions,
+            editable_regions,
             wake,
             on_sync,
             on_display_change,
@@ -351,6 +356,16 @@ fn handle_widget_nchittest(hwnd: HWND, lparam: LPARAM, dw_ref_data: usize) -> LR
     LRESULT(HTTRANSPARENT as isize)
 }
 
+fn cursor_in_editable_region(hwnd: HWND, editable: &InteractiveHitRegions) -> bool {
+    let mut pt = POINT::default();
+    // SAFETY: `GetCursorPos` + `ScreenToClient` are read-only coordinate transforms on `hwnd`.
+    unsafe {
+        GetCursorPos(&raw mut pt).is_ok()
+            && ScreenToClient(hwnd, &raw mut pt).as_bool()
+            && editable.contains_point(pt.x, pt.y)
+    }
+}
+
 fn handle_widget_pointer_msg(hwnd: HWND, umsg: u32, lparam: LPARAM, dw_ref_data: usize) {
     if dw_ref_data == 0 {
         return;
@@ -358,7 +373,24 @@ fn handle_widget_pointer_msg(hwnd: HWND, umsg: u32, lparam: LPARAM, dw_ref_data:
     // SAFETY: `dw_ref_data` holds a live `Arc::into_raw` pointer owned by this subclass.
     let st = unsafe { &*(dw_ref_data as *const DesktopWidgetsSubclassState) };
     match umsg {
-        WM_LBUTTONDOWN => st.wake.set_button_pressed(0x01, true),
+        WM_LBUTTONDOWN => {
+            st.wake.set_button_pressed(0x01, true);
+            let (cx, cy) = decode_lparam_screen_xy(lparam.0);
+            if st.editable_regions.contains_point(cx, cy) {
+                let _ = sync_window_noactivate_ex_style(hwnd.0 as isize, false);
+                st.wake.set_keyboard_focus_active(true);
+                // SAFETY: `hwnd` is a valid top-level window on the calling UI thread.
+                // `WM_WINDOWPOSCHANGING` preserves desktop Z-order behind normal app windows.
+                unsafe {
+                    if GetFocus() != hwnd {
+                        let _ = SetForegroundWindow(hwnd);
+                        let _ = SetFocus(Some(hwnd));
+                    }
+                }
+            } else if st.wake.is_keyboard_focus_active() {
+                st.wake.release_keyboard_focus();
+            }
+        }
         WM_LBUTTONUP => st.wake.set_button_pressed(0x01, false),
         WM_RBUTTONDOWN => st.wake.set_button_pressed(0x02, true),
         WM_RBUTTONUP => st.wake.set_button_pressed(0x02, false),
@@ -451,7 +483,39 @@ unsafe fn desktop_widgets_subclass_proc_inner(
             // SAFETY: Forward to next subclass/default proc.
             unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => {
+            if dw_ref_data != 0 {
+                // SAFETY: `dw_ref_data` holds a live `Arc::into_raw` pointer owned by this subclass.
+                let st = unsafe { &*(dw_ref_data as *const DesktopWidgetsSubclassState) };
+                if cursor_in_editable_region(hwnd, &st.editable_regions) {
+                    let _ = sync_window_noactivate_ex_style(hwnd.0 as isize, false);
+                    st.wake.set_keyboard_focus_active(true);
+                    return LRESULT(MA_ACTIVATE as isize);
+                }
+                if st.wake.is_keyboard_focus_active() {
+                    st.wake.release_keyboard_focus();
+                }
+            }
+            LRESULT(MA_NOACTIVATE as isize)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) == (WA_INACTIVE as usize) && dw_ref_data != 0 {
+                // SAFETY: `dw_ref_data` holds a live `Arc::into_raw` pointer owned by this subclass.
+                let st = unsafe { &*(dw_ref_data as *const DesktopWidgetsSubclassState) };
+                st.wake.release_keyboard_focus();
+            }
+            // SAFETY: Forward activation transition so Rune updates focus/blur cleanly.
+            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+        }
+        WM_KILLFOCUS => {
+            if dw_ref_data != 0 {
+                // SAFETY: `dw_ref_data` holds a live `Arc::into_raw` pointer owned by this subclass.
+                let st = unsafe { &*(dw_ref_data as *const DesktopWidgetsSubclassState) };
+                st.wake.release_keyboard_focus();
+            }
+            // SAFETY: Forward focus loss to Rune/winit untouched.
+            unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+        }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_CANCELMODE
         | WM_CAPTURECHANGED => {
             handle_widget_pointer_msg(hwnd, umsg, lparam, dw_ref_data);
@@ -520,6 +584,8 @@ pub struct DesktopWidgetsSurfaceController {
     dpi_scale: f32,
     hit_regions: InteractiveHitRegions,
     last_hit_rects_px: Vec<RectPx>,
+    editable_regions: InteractiveHitRegions,
+    last_editable_rects_px: Vec<RectPx>,
     subclass: DesktopWidgetsSubclass,
     backdrop: Option<HostBackdropController>,
     visible: bool,
@@ -542,12 +608,15 @@ impl DesktopWidgetsSurfaceController {
         wake.bind_hwnd(hwnd, dpi_scale);
         let hit_regions = wake.hit_regions();
         hit_regions.set_click_through_all(true);
+        let editable_regions = wake.editable_regions();
+        editable_regions.set_click_through_all(true);
         wake.set_surface_bounds_visible(false, 0, 0);
         wake.set_click_through_forced(true);
 
         let subclass = DesktopWidgetsSubclass::install(
             hwnd,
             hit_regions.clone(),
+            editable_regions.clone(),
             wake,
             on_sync,
             on_display_change,
@@ -575,6 +644,8 @@ impl DesktopWidgetsSurfaceController {
             dpi_scale,
             hit_regions,
             last_hit_rects_px: Vec::new(),
+            editable_regions,
+            last_editable_rects_px: Vec::new(),
             subclass,
             backdrop,
             visible: false,
@@ -598,6 +669,26 @@ impl DesktopWidgetsSurfaceController {
             self.last_hit_rects_px = rects_px;
         }
         self.hit_regions.set_click_through_all(false);
+    }
+
+    fn sync_editable_rects(&mut self, editable_rects_dip: &[[f32; 4]], dpi_scale: f32) {
+        if editable_rects_dip.is_empty() {
+            if !self.last_editable_rects_px.is_empty() {
+                self.editable_regions.clear();
+                self.last_editable_rects_px.clear();
+            }
+            self.editable_regions.set_click_through_all(true);
+            if self.subclass.state.wake.is_keyboard_focus_active() {
+                self.subclass.state.wake.release_keyboard_focus();
+            }
+            return;
+        }
+        let rects_px = widget_hit_rects_dip_to_px(editable_rects_dip, dpi_scale);
+        if rects_px != self.last_editable_rects_px {
+            self.editable_regions.set_regions(&rects_px);
+            self.last_editable_rects_px = rects_px;
+        }
+        self.editable_regions.set_click_through_all(false);
     }
 
     /// Reconciles pending visibility, Win32 geometry, and wallpaper-aware Z-order on the UI thread.
@@ -652,6 +743,7 @@ impl DesktopWidgetsSurfaceController {
     pub fn sync_frame_drawn_ui(
         &mut self,
         hit_rects_dip: &[[f32; 4]],
+        editable_rects_dip: &[[f32; 4]],
         backdrop_specs_dip: &[([f32; 4], f32, bool)],
         dpi_scale: f32,
         reduce_transparency: bool,
@@ -664,6 +756,7 @@ impl DesktopWidgetsSurfaceController {
         };
         self.dpi_scale = scale;
         self.sync_hit_rects(hit_rects_dip, scale);
+        self.sync_editable_rects(editable_rects_dip, scale);
 
         let needs_window_sync = (hit_rects_dip.is_empty() && self.visible)
             || (!hit_rects_dip.is_empty() && !self.visible);
@@ -690,10 +783,16 @@ impl DesktopWidgetsSurfaceController {
             self.hit_regions.clear();
             self.last_hit_rects_px.clear();
         }
+        self.editable_regions.set_click_through_all(true);
+        if !self.last_editable_rects_px.is_empty() {
+            self.editable_regions.clear();
+            self.last_editable_rects_px.clear();
+        }
         self.visible = false;
         self.last_rect_px = None;
         self.subclass.state.wake.set_surface_bounds_visible(false, 0, 0);
         self.subclass.state.wake.clear_pressed_buttons();
+        self.subclass.state.wake.release_keyboard_focus();
         self.subclass.state.wake.set_click_through_forced(true);
         hide_desktop_widgets_window(self.hwnd, self.backdrop.as_mut())
     }
@@ -706,5 +805,12 @@ impl DesktopWidgetsSurfaceController {
     #[inline]
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// Updates the backing [`BackdropStyle`] if a `HostBackdropController` is attached.
+    pub fn set_backdrop_style(&mut self, style: BackdropStyle) {
+        if let Some(bd) = self.backdrop.as_mut() {
+            let _ = bd.set_style(style);
+        }
     }
 }

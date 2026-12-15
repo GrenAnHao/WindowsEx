@@ -62,6 +62,12 @@ impl FullscreenTransitionMachine {
         self.os_hidden
     }
 
+    /// Synchronizes tracked OS visibility state after an external peek or self-heal update.
+    #[inline]
+    pub fn set_os_hidden(&mut self, os_hidden: bool) {
+        self.os_hidden = os_hidden;
+    }
+
     /// Returns the latest requested fullscreen state.
     #[inline]
     pub const fn target_fullscreen(&self) -> bool {

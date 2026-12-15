@@ -238,6 +238,8 @@ pub struct AppsLauncherCallbacks {
     pub on_toggle_pin_app: Option<AppsLauncherPinCallback>,
     /// Fired when `Escape` dismisses the Apps Launcher window.
     pub on_dismiss: Option<AppsLauncherSimpleCallback>,
+    /// Fired when a closing transition reaches `0.0` opacity and the native HWND can hide.
+    pub on_close_complete: Option<AppsLauncherSimpleCallback>,
     /// Fired with the first visible grid item index when wheel/keyboard scrolling moves the grid.
     pub on_visible_range_change: Option<AppsLauncherVisibleStartCallback>,
 }

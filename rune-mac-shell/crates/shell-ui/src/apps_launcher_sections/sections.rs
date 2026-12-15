@@ -10,11 +10,11 @@ use rune::{
     SurfaceFit, TextStyle, Tx, col, el, icon, row, spacer, text, text_input,
 };
 
+use crate::appearance::GlassEffectStyle;
 use crate::colors::{
     FloatingElevation, GlassMaterialVariant, accent_blue, accent_blue_for,
-    apply_floating_elevation_shadow, apply_glass_surface,
-    apply_popover_dual_hairline_bezel_with_accessibility, fallback_monogram,
-    fallback_tile_gradient,
+    apply_floating_elevation_shadow, apply_popover_dual_hairline_bezel_with_accessibility,
+    apply_unified_glass_surface, fallback_monogram, fallback_tile_gradient,
 };
 use crate::i18n::I18nStrings;
 use crate::tokens::{
@@ -59,12 +59,12 @@ pub(super) fn reveal_selected_row(state: &AppsLauncherState, tx: &mut Tx) {
     tx.scroll_into_view_in(APPS_LAUNCHER_SCROLL_KEY, format!("apps-grid-row-{row_idx}"));
 }
 
-fn launcher_tile_icon(item: &AppsLauncherItem, size_dip: f32, key_prefix: &str) -> El {
+pub(super) fn launcher_tile_icon(item: &AppsLauncherItem, size_dip: f32, key_prefix: &str) -> El {
     // `apply_squircle_tile` renders the macOS continuous squircle at 88% of its canvas (`r = 0.44`)
     // leaving symmetric shadow headroom around the perimeter. Match fallback monogram tiles to the
     // exact same 88% visual footprint centered inside `size_dip x size_dip` so every tile aligns.
     let visual_sq = (size_dip * 0.88).round();
-    let radius = (visual_sq * 10.0 / 44.0).clamp(6.0, 12.0);
+    let radius = (visual_sq * 10.0 / 44.0).clamp(6.0, 22.0);
     let base = if item.has_icon {
         let icon_el = el()
             .key(format!("{key_prefix}-img-{}", item.id))
@@ -81,7 +81,7 @@ fn launcher_tile_icon(item: &AppsLauncherItem, size_dip: f32, key_prefix: &str) 
     } else {
         let (top, bottom) = fallback_tile_gradient(&item.id);
         let letter = fallback_monogram(&item.title, &item.id);
-        let font_sz = (visual_sq * 0.44).clamp(12.0, 22.0);
+        let font_sz = (visual_sq * 0.44).clamp(12.0, 38.0);
         el().key(format!("{key_prefix}-fallback-{}", item.id))
             .size(size_dip, size_dip)
             .center()
@@ -107,15 +107,20 @@ fn launcher_tile_icon(item: &AppsLauncherItem, size_dip: f32, key_prefix: &str) 
     };
     if item.is_pinned {
         let inset = (size_dip - visual_sq) * 0.5;
+        let badge_sz = (size_dip * 0.21).clamp(13.0, 17.0);
+        let badge_icon = (badge_sz * 0.62).clamp(8.0, 10.5);
         base.child(
             el().key(format!("{key_prefix}-pinned-dot-{}", item.id))
-                .absolute(size_dip - inset - 11.0, (inset - 2.0).max(-1.0))
-                .size(13.0, 13.0)
+                .absolute(
+                    size_dip - inset - badge_sz + 2.0,
+                    (inset - 2.0).max(-1.0),
+                )
+                .size(badge_sz, badge_sz)
                 .center()
-                .radius(6.5)
+                .radius(badge_sz * 0.5)
                 .fill(accent_blue().alpha(0.95))
                 .border(1.0, Color::WHITE.alpha(0.45))
-                .child(icon(&LAUNCHER_PIN_ICON, 8.0).color(Color::WHITE)),
+                .child(icon(&LAUNCHER_PIN_ICON, badge_icon).color(Color::WHITE)),
         )
     } else {
         base
@@ -565,27 +570,33 @@ pub(super) fn build_tile_context_menu(
         ctx.strings.apps_pin_to_dock
     };
     let [mx, my] = s.context_menu_anchor_dip;
-    apply_popover_dual_hairline_bezel_with_accessibility(
-        apply_floating_elevation_shadow(
-            apply_glass_surface(
-                row()
-                    .key("apps-launcher-tile-context-menu")
-                    .absolute(mx, my)
-                    .w(176.0)
-                    .h(36.0)
-                    .padding(5.0)
-                    .radius(10.0),
-                GlassMaterialVariant::Regular,
-                ctx.dark,
-                ctx.reduce_transparency,
-            ),
-            FloatingElevation::Popover,
+    let mut menu_shell = apply_floating_elevation_shadow(
+        apply_unified_glass_surface(
+            row()
+                .key("apps-launcher-tile-context-menu")
+                .absolute(mx, my)
+                .w(176.0)
+                .h(36.0)
+                .padding(5.0)
+                .radius(10.0),
+            GlassMaterialVariant::Regular,
             ctx.dark,
+            ctx.reduce_transparency,
+            s.glass_effect_style,
+            s.glass_refraction_strength,
         ),
-        ctx.scale,
+        FloatingElevation::Popover,
         ctx.dark,
-        ctx.reduce_transparency,
-    )
+    );
+    if ctx.reduce_transparency || s.glass_effect_style != GlassEffectStyle::LiquidGlass {
+        menu_shell = apply_popover_dual_hairline_bezel_with_accessibility(
+            menu_shell,
+            ctx.scale,
+            ctx.dark,
+            ctx.reduce_transparency,
+        );
+    }
+    menu_shell
     .child(
         row()
             .key("apps-launcher-ctx-pin-toggle")

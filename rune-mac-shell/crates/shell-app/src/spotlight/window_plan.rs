@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use rune::WindowHandle;
 use shell_compositor::{
-    HostBackdropController, MAX_SAFE_WINDOW_EXTENT_PX, PendingDpiSlot, RepositionGuard,
-    get_hwnd_dpi_scale, get_window_rect_px, hide_overlay_window, notify_window_geometry_sync,
-    reposition_window_px_atomic, show_spotlight_window, show_spotlight_window_with_margin,
+    BackdropStyle, HostBackdropController, MAX_SAFE_WINDOW_EXTENT_PX, PendingDpiSlot,
+    RepositionGuard, get_hwnd_dpi_scale, get_window_rect_px, hide_overlay_window,
+    notify_window_geometry_sync, reposition_window_px_atomic, show_spotlight_window,
+    show_spotlight_window_with_margin,
 };
 use shell_ui::SPOTLIGHT_CORNER_RADIUS_DIP;
 
@@ -20,6 +21,7 @@ pub(super) struct SpotlightPresentPlan {
     pub(super) placement: SpotlightPlacementPx,
     pub(super) release_on_close: bool,
     pub(super) reduce_transparency: bool,
+    pub(super) desired_backdrop_style: Option<BackdropStyle>,
     pub(super) backdrop: Option<HostBackdropController>,
     pub(super) err_ctx: &'static str,
 }
@@ -69,6 +71,11 @@ pub(super) fn execute_present_plan(
                 }
                 &mut hidden_backdrop
             } else {
+                if let (Some(bd), Some(style)) =
+                    (plan.backdrop.as_mut(), plan.desired_backdrop_style)
+                {
+                    let _ = bd.set_style(style);
+                }
                 &mut plan.backdrop
             };
             show_spotlight_window_with_margin(
@@ -87,6 +94,11 @@ pub(super) fn execute_present_plan(
                 }
                 None
             } else {
+                if let (Some(bd), Some(style)) =
+                    (plan.backdrop.as_mut(), plan.desired_backdrop_style)
+                {
+                    let _ = bd.set_style(style);
+                }
                 plan.backdrop.as_mut()
             };
             show_spotlight_window(

@@ -343,7 +343,31 @@ pub enum AppExemption {
     /// Pure terminal interpreter (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `wsl.exe`): only
     /// Stage 0 visible/minimized windows may be activated; never unhide background script consoles.
     TerminalShell,
+    /// Multi-window browsers (`chrome.exe`, `msedge.exe`, etc.) that remain resident for background
+    /// extensions or side panels (e.g. Gemini) after the last browser window closes: when Stage 0
+    /// has zero live desktop windows, spawn the executable directly so native single-instance IPC
+    /// opens a fresh browser window rather than unhiding an internal plugin HWND.
+    MultiWindowBrowser,
 }
+
+const MULTI_WINDOW_BROWSER_EXES: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "firefox.exe",
+    "waterfox.exe",
+    "arc.exe",
+    "zen.exe",
+    "floorp.exe",
+    "librewolf.exe",
+    "360chrome.exe",
+    "360se.exe",
+    "qqbrowser.exe",
+    "centbrowser.exe",
+    "thorium.exe",
+];
 
 pub(super) fn leaf_file_name_lower(path: &Path) -> Option<String> {
     let norm = normalize_path_key(path);
@@ -414,6 +438,16 @@ pub fn classify_app_exemption(target: &AppTargetSpec) -> AppExemption {
         if virtual_uwp || (exe_is_packaged && on_disk_launch_missing) {
             return AppExemption::UwpPackaged { aumid };
         }
+    }
+
+    if exe_leaf
+        .as_deref()
+        .is_some_and(|leaf| MULTI_WINDOW_BROWSER_EXES.contains(&leaf))
+        || launch_leaf
+            .as_deref()
+            .is_some_and(|leaf| MULTI_WINDOW_BROWSER_EXES.contains(&leaf))
+    {
+        return AppExemption::MultiWindowBrowser;
     }
 
     AppExemption::None

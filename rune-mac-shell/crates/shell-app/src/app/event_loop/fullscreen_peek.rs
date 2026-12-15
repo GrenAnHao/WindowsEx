@@ -11,17 +11,40 @@ use shell_win32::{
 };
 
 use crate::layout::ShellWindowLayout;
-use crate::multi_monitor::{SecondaryMenuBarRuntime, resolve_menubar_backdrop_mode};
+use crate::multi_monitor::{SecondaryMenuBarRuntime, resolve_menubar_backdrop_mode_with_frosted};
 use crate::popovers::PopoverController;
 use crate::state::ShellRuntime;
 use crate::watchdog::{UiStage, enter_ui_stage};
 
 use super::super::menubar_compositor::{MenuBarCompositorState, SecondaryMenuBarHost};
 
+#[inline]
+fn is_hwnd_visible(hwnd: isize) -> bool {
+    hwnd != 0
+        && unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+                windows::Win32::Foundation::HWND(hwnd as *mut _),
+            )
+            .as_bool()
+        }
+}
+
+#[inline]
+fn wake_secondary_menubar(
+    sec_rt: &SecondaryMenuBarRuntime,
+    sec_comp: &Mutex<MenuBarCompositorState>,
+) {
+    if let Ok(c) = sec_comp.lock() {
+        let _ = c.post_state_updated();
+    }
+    sec_rt.app_handle.wake();
+}
+
 pub(super) struct PrimaryMenubarFsState {
     pub(super) machine: FullscreenTransitionMachine,
     pub(super) peek: FullscreenOverlayPeek,
     pub(super) peeking: bool,
+    pub(super) last_hide_self_heal_ms: Option<u64>,
 }
 
 impl PrimaryMenubarFsState {
@@ -30,6 +53,7 @@ impl PrimaryMenubarFsState {
             machine: FullscreenTransitionMachine::new(),
             peek: FullscreenOverlayPeek::new(),
             peeking: false,
+            last_hide_self_heal_ms: None,
         }
     }
 }
@@ -60,6 +84,25 @@ pub(super) fn tick_primary_menubar_fullscreen(
     }
     if ctx.cached_primary_fs && !state.machine.is_transitioning() {
         tick_primary_menubar_fs_peek(state, &ctx);
+        if !state.peeking {
+            let mb_hwnd = ctx.runtime.menubar_hwnd();
+            if is_hwnd_visible(mb_hwnd)
+                && state
+                    .last_hide_self_heal_ms
+                    .is_none_or(|t| ctx.now_ms.saturating_sub(t) >= 250)
+            {
+                state.last_hide_self_heal_ms = Some(ctx.now_ms);
+                state.machine.set_os_hidden(true);
+                let menu_comp_ui = Arc::clone(ctx.menubar_compositor);
+                ctx.runtime.menubar_handle.update(move |mb_state, _| {
+                    mb_state.set_fullscreen_hidden(true);
+                    if let Ok(mut comp) = menu_comp_ui.lock() {
+                        comp.finish_fullscreen_hide();
+                    }
+                });
+                ctx.runtime.wake_menubar_surface();
+            }
+        }
     }
 }
 
@@ -89,6 +132,7 @@ fn handle_primary_menubar_fs_event(
                     comp.begin_fullscreen_hide();
                 }
             });
+            ctx.runtime.wake_menubar_surface();
         }
         FullscreenTransitionEvent::FinishHide => {
             let menu_comp_ui = Arc::clone(ctx.menubar_compositor);
@@ -98,10 +142,12 @@ fn handle_primary_menubar_fs_event(
                     comp.finish_fullscreen_hide();
                 }
             });
+            ctx.runtime.wake_menubar_surface();
         }
         FullscreenTransitionEvent::BeginShow => {
             state.peek.reset();
             state.peeking = false;
+            state.last_hide_self_heal_ms = None;
             let menu_comp_ui = Arc::clone(ctx.menubar_compositor);
             ctx.runtime.menubar_handle.update(move |mb_state, _| {
                 let _stage = enter_ui_stage(UiStage::WindowLifecycle);
@@ -110,8 +156,10 @@ fn handle_primary_menubar_fs_event(
                 }
                 mb_state.set_fullscreen_hidden(false);
             });
+            ctx.runtime.wake_menubar_surface();
         }
         FullscreenTransitionEvent::FinishShow => {
+            state.last_hide_self_heal_ms = None;
             let menu_comp_ui = Arc::clone(ctx.menubar_compositor);
             ctx.runtime.menubar_handle.update(move |_state, _| {
                 let _stage = enter_ui_stage(UiStage::WindowLifecycle);
@@ -119,6 +167,7 @@ fn handle_primary_menubar_fs_event(
                     comp.finish_fullscreen_show();
                 }
             });
+            ctx.runtime.wake_menubar_surface();
         }
     }
 }
@@ -161,6 +210,10 @@ fn tick_primary_menubar_fs_peek(state: &mut PrimaryMenubarFsState, ctx: &Primary
     }
     state.peeking = peek_dec.show_menubar_overlay;
     let show = state.peeking;
+    state.machine.set_os_hidden(!show);
+    if show {
+        state.last_hide_self_heal_ms = None;
+    }
     let mb_hwnd = ctx.runtime.menubar_hwnd();
     let mc_ui = Arc::clone(ctx.menubar_compositor);
     ctx.runtime.menubar_handle.update(move |mb_state, _| {
@@ -177,6 +230,7 @@ fn tick_primary_menubar_fs_peek(state: &mut PrimaryMenubarFsState, ctx: &Primary
             let _ = ensure_menubar_overlay_topmost_interactive(mb_hwnd);
         }
     });
+    ctx.runtime.wake_menubar_surface();
 }
 
 pub(super) struct SecondaryMenubarsFsCtx<'a> {
@@ -214,6 +268,7 @@ pub(super) fn tick_secondary_menubars_fullscreen(ctx: SecondaryMenubarsFsCtx<'_>
                 ctx.cached_primary_mode,
                 sec_mode,
                 ctx.runtime.effective_reduce_transparency(),
+                ctx.runtime.menubar_frosted_bar(),
             );
         }
 
@@ -240,11 +295,32 @@ pub(super) fn tick_secondary_menubars_fullscreen(ctx: SecondaryMenubarsFsCtx<'_>
                 .lock()
                 .map(|m| m.is_transitioning())
                 .unwrap_or(false);
-            if sec_fs
-                && !transitioning
-                && tick_secondary_menubar_fs_peek(sec_rt, sec_comp, &ctx)
-            {
-                any_active_motion = true;
+            if sec_fs && !transitioning {
+                if tick_secondary_menubar_fs_peek(sec_rt, sec_comp, &ctx) {
+                    any_active_motion = true;
+                }
+                if !sec_rt.fullscreen_peeking.load(Ordering::Acquire) {
+                    let sec_hwnd = sec_rt.menubar_hwnd.load(Ordering::Acquire);
+                    let prev = sec_rt.last_hide_self_heal_ms.load(Ordering::Acquire);
+                    if is_hwnd_visible(sec_hwnd)
+                        && (prev == 0 || ctx.now_ms.saturating_sub(prev) >= 250)
+                    {
+                        sec_rt
+                            .last_hide_self_heal_ms
+                            .store(ctx.now_ms.max(1), Ordering::Release);
+                        if let Ok(mut fsm) = sec_rt.fs_machine.lock() {
+                            fsm.set_os_hidden(true);
+                        }
+                        let comp_ui = Arc::clone(sec_comp);
+                        sec_rt.app_handle.update(move |state, _| {
+                            state.set_fullscreen_hidden(true);
+                            if let Ok(mut c) = comp_ui.lock() {
+                                c.finish_fullscreen_hide();
+                            }
+                        });
+                        wake_secondary_menubar(sec_rt, sec_comp);
+                    }
+                }
             }
         }
     }
@@ -257,8 +333,14 @@ fn sync_secondary_menubar_backdrop(
     primary_mode: MonitorWindowMode,
     sec_mode: MonitorWindowMode,
     reduce_transparency: bool,
+    force_frosted_bar: bool,
 ) {
-    let desired_mode = resolve_menubar_backdrop_mode(primary_mode, sec_mode, reduce_transparency);
+    let desired_mode = resolve_menubar_backdrop_mode_with_frosted(
+        primary_mode,
+        sec_mode,
+        reduce_transparency,
+        force_frosted_bar,
+    );
     if desired_mode == sec_rt.current_backdrop_mode() {
         return;
     }
@@ -296,6 +378,7 @@ fn handle_secondary_menubar_fs_event(
                     c.begin_fullscreen_hide();
                 }
             });
+            wake_secondary_menubar(sec_rt, sec_comp);
         }
         FullscreenTransitionEvent::FinishHide => {
             let comp_ui = Arc::clone(sec_comp);
@@ -304,10 +387,12 @@ fn handle_secondary_menubar_fs_event(
                     c.finish_fullscreen_hide();
                 }
             });
+            wake_secondary_menubar(sec_rt, sec_comp);
         }
         FullscreenTransitionEvent::BeginShow => {
             sec_rt.fullscreen_active.store(false, Ordering::Release);
             sec_rt.fullscreen_peeking.store(false, Ordering::Release);
+            sec_rt.last_hide_self_heal_ms.store(0, Ordering::Release);
             if let Ok(mut pk) = sec_rt.fs_peek.lock() {
                 pk.reset();
             }
@@ -318,14 +403,17 @@ fn handle_secondary_menubar_fs_event(
                 }
                 state.set_fullscreen_hidden(false);
             });
+            wake_secondary_menubar(sec_rt, sec_comp);
         }
         FullscreenTransitionEvent::FinishShow => {
+            sec_rt.last_hide_self_heal_ms.store(0, Ordering::Release);
             let comp_ui = Arc::clone(sec_comp);
             sec_rt.app_handle.update(move |_, _| {
                 if let Ok(mut c) = comp_ui.lock() {
                     c.finish_fullscreen_show();
                 }
             });
+            wake_secondary_menubar(sec_rt, sec_comp);
         }
     }
 }
@@ -369,6 +457,12 @@ fn tick_secondary_menubar_fs_peek(
     if peek_dec.show_menubar_overlay != prev_peek {
         let show = peek_dec.show_menubar_overlay;
         sec_rt.fullscreen_peeking.store(show, Ordering::Release);
+        if let Ok(mut fsm) = sec_rt.fs_machine.lock() {
+            fsm.set_os_hidden(!show);
+        }
+        if show {
+            sec_rt.last_hide_self_heal_ms.store(0, Ordering::Release);
+        }
         let comp_ui = Arc::clone(sec_comp);
         let sec_hwnd = sec_rt.menubar_hwnd.load(Ordering::Acquire);
         sec_rt.app_handle.update(move |state, _| {
@@ -385,6 +479,7 @@ fn tick_secondary_menubar_fs_peek(
                 let _ = ensure_menubar_overlay_topmost_interactive(sec_hwnd);
             }
         });
+        wake_secondary_menubar(sec_rt, sec_comp);
     }
     sec_rt.fullscreen_peeking.load(Ordering::Acquire) || at_top_2dip
 }

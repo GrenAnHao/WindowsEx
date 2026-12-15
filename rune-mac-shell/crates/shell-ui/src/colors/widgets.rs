@@ -3,8 +3,9 @@
 //! and WCAG contrast verification helpers.
 
 use rune::Color;
+use shell_widget_ir::WidgetRenderMode;
 
-use super::core::srgb_rgba;
+use super::core::{lerp_color, srgb_rgba};
 
 /// Returns `(top, bottom)` gradient colors for widget glass substrates by render mode,
 /// theme polarity, and `Reduce Transparency` accessibility setting.
@@ -587,5 +588,236 @@ pub fn widget_gallery_pedestal_colors(
             srgb_rgba(0, 0, 0, 0.08),
             srgb_rgba(0, 122, 255, 0.78),
         )
+    }
+}
+
+/// Tactile widget inner button state colors:
+/// `(rest_border, hover_fill, press_fill, hover_border, press_border)`.
+pub fn widget_button_interaction_colors(
+    dark: bool,
+    on_dark_bg: bool,
+    accent_col: Option<Color>,
+) -> (Color, Color, Color, Color, Color) {
+    let light_fg = dark || on_dark_bg;
+    if light_fg {
+        let base_hover = srgb_rgba(255, 255, 255, 0.24);
+        let base_press = srgb_rgba(255, 255, 255, 0.34);
+        let (hover_fill, press_fill) = match accent_col {
+            Some(acc) => (
+                lerp_color(base_hover, acc.alpha(0.32), 0.38),
+                lerp_color(base_press, acc.alpha(0.46), 0.42),
+            ),
+            None => (base_hover, base_press),
+        };
+        (
+            srgb_rgba(255, 255, 255, 0.14),
+            hover_fill,
+            press_fill,
+            srgb_rgba(255, 255, 255, 0.44),
+            srgb_rgba(255, 255, 255, 0.62),
+        )
+    } else {
+        let base_hover = srgb_rgba(0, 0, 0, 0.12);
+        let base_press = srgb_rgba(0, 0, 0, 0.19);
+        let (hover_fill, press_fill) = match accent_col {
+            Some(acc) => (
+                lerp_color(base_hover, acc.alpha(0.18), 0.40),
+                lerp_color(base_press, acc.alpha(0.28), 0.44),
+            ),
+            None => (base_hover, base_press),
+        };
+        (
+            srgb_rgba(0, 0, 0, 0.09),
+            hover_fill,
+            press_fill,
+            srgb_rgba(0, 0, 0, 0.24),
+            srgb_rgba(0, 0, 0, 0.36),
+        )
+    }
+}
+
+/// Tactile widget toggle row state colors `(hover_fill, press_fill, hover_border)`.
+pub fn widget_toggle_interaction_colors(dark: bool, on_dark_bg: bool) -> (Color, Color, Color) {
+    if dark || on_dark_bg {
+        (
+            srgb_rgba(255, 255, 255, 0.13),
+            srgb_rgba(255, 255, 255, 0.22),
+            srgb_rgba(255, 255, 255, 0.26),
+        )
+    } else {
+        (
+            srgb_rgba(0, 0, 0, 0.08),
+            srgb_rgba(0, 0, 0, 0.15),
+            srgb_rgba(0, 0, 0, 0.18),
+        )
+    }
+}
+
+/// Interactive scratchpad surface colors `(fill, border, hover_border, placeholder)`.
+pub fn widget_notepad_surface_colors(
+    dark: bool,
+    on_dark_bg: bool,
+    focused: bool,
+    accent: Color,
+) -> (Color, Color, Color, Color) {
+    let light_fg = dark || on_dark_bg;
+    if light_fg {
+        (
+            if focused {
+                srgb_rgba(255, 255, 255, 0.11)
+            } else {
+                srgb_rgba(255, 255, 255, 0.07)
+            },
+            if focused {
+                accent.alpha(0.84)
+            } else {
+                srgb_rgba(255, 255, 255, 0.16)
+            },
+            if focused {
+                accent.alpha(0.95)
+            } else {
+                srgb_rgba(255, 255, 255, 0.34)
+            },
+            srgb_rgba(204, 212, 224, 0.72),
+        )
+    } else {
+        (
+            if focused {
+                srgb_rgba(255, 255, 255, 0.68)
+            } else {
+                srgb_rgba(255, 255, 255, 0.46)
+            },
+            if focused {
+                accent.alpha(0.86)
+            } else {
+                srgb_rgba(0, 0, 0, 0.12)
+            },
+            if focused {
+                accent.alpha(0.96)
+            } else {
+                srgb_rgba(0, 0, 0, 0.28)
+            },
+            srgb_rgba(74, 82, 96, 0.72),
+        )
+    }
+}
+
+/// Official Apple Notes-inspired widget header & paper interaction palette.
+#[derive(Clone, Copy, Debug)]
+pub struct NotesHeaderColors {
+    pub bg_top: Color,
+    pub bg_bottom: Color,
+    pub ink: Color,
+    pub icon_ink: Color,
+    pub btn_hover: Color,
+    pub btn_press: Color,
+    pub sep: Color,
+    pub sep_focused: Color,
+    pub pill_bg: Color,
+    pub body_hover: Color,
+    pub body_focused: Color,
+    pub caret: Color,
+    pub text_shadow: Color,
+}
+
+/// Returns the `(bg_top, bg_bottom)` sRGB stops of the FullColor Apple Notes header band.
+pub fn widget_notes_fullcolor_header_rgb(dark: bool) -> ([u8; 3], [u8; 3]) {
+    if dark {
+        ([246, 192, 18], [228, 166, 0])
+    } else {
+        ([249, 196, 22], [233, 171, 0])
+    }
+}
+
+/// Returns the Apple Notes header band & paper interaction palette for `mode`, `dark`, and
+/// monochrome fallback `primary_ink`.
+pub fn widget_notes_header_colors(
+    mode: WidgetRenderMode,
+    dark: bool,
+    primary_ink: Color,
+) -> NotesHeaderColors {
+    if mode != WidgetRenderMode::FullColor {
+        let (bg_top, bg_bottom, btn_hover, btn_press, sep, pill_bg, body_hover, body_focused) =
+            if dark {
+                (
+                    srgb_rgba(255, 255, 255, 0.13),
+                    srgb_rgba(255, 255, 255, 0.07),
+                    srgb_rgba(255, 255, 255, 0.18),
+                    srgb_rgba(255, 255, 255, 0.28),
+                    srgb_rgba(255, 255, 255, 0.20),
+                    srgb_rgba(255, 255, 255, 0.16),
+                    srgb_rgba(255, 255, 255, 0.03),
+                    srgb_rgba(255, 255, 255, 0.05),
+                )
+            } else {
+                (
+                    srgb_rgba(0, 0, 0, 0.07),
+                    srgb_rgba(0, 0, 0, 0.04),
+                    srgb_rgba(0, 0, 0, 0.10),
+                    srgb_rgba(0, 0, 0, 0.17),
+                    srgb_rgba(0, 0, 0, 0.12),
+                    srgb_rgba(0, 0, 0, 0.08),
+                    srgb_rgba(0, 0, 0, 0.03),
+                    srgb_rgba(0, 0, 0, 0.05),
+                )
+            };
+        return NotesHeaderColors {
+            bg_top,
+            bg_bottom,
+            ink: primary_ink,
+            icon_ink: primary_ink.alpha((primary_ink.a * 0.86).clamp(0.0, 1.0)),
+            btn_hover,
+            btn_press,
+            sep,
+            sep_focused: primary_ink,
+            pill_bg,
+            body_hover,
+            body_focused,
+            caret: primary_ink,
+            text_shadow: Color::TRANSPARENT,
+        };
+    }
+
+    let (top_rgb, bot_rgb) = widget_notes_fullcolor_header_rgb(dark);
+    let bg_top = srgb_rgba(top_rgb[0], top_rgb[1], top_rgb[2], 1.0);
+    let bg_bottom = srgb_rgba(bot_rgb[0], bot_rgb[1], bot_rgb[2], 1.0);
+    let hdr_ink = srgb_rgba(255, 255, 255, 1.0);
+    let hdr_icon_ink = srgb_rgba(255, 255, 255, 0.95);
+    let hdr_btn_hover = srgb_rgba(0, 0, 0, 0.12);
+    let hdr_btn_press = srgb_rgba(0, 0, 0, 0.22);
+    let hdr_pill_bg = srgb_rgba(0, 0, 0, 0.16);
+    let hdr_text_shadow = srgb_rgba(0, 0, 0, 0.16);
+    if dark {
+        NotesHeaderColors {
+            bg_top,
+            bg_bottom,
+            ink: hdr_ink,
+            icon_ink: hdr_icon_ink,
+            btn_hover: hdr_btn_hover,
+            btn_press: hdr_btn_press,
+            sep: srgb_rgba(246, 192, 18, 0.36),
+            sep_focused: srgb_rgba(255, 212, 42, 1.0),
+            pill_bg: hdr_pill_bg,
+            body_hover: srgb_rgba(246, 192, 18, 0.03),
+            body_focused: srgb_rgba(246, 192, 18, 0.06),
+            caret: srgb_rgba(255, 212, 42, 1.0),
+            text_shadow: hdr_text_shadow,
+        }
+    } else {
+        NotesHeaderColors {
+            bg_top,
+            bg_bottom,
+            ink: hdr_ink,
+            icon_ink: hdr_icon_ink,
+            btn_hover: hdr_btn_hover,
+            btn_press: hdr_btn_press,
+            sep: srgb_rgba(204, 152, 8, 0.42),
+            sep_focused: srgb_rgba(233, 171, 0, 1.0),
+            pill_bg: hdr_pill_bg,
+            body_hover: srgb_rgba(249, 196, 22, 0.04),
+            body_focused: srgb_rgba(249, 196, 22, 0.07),
+            caret: srgb_rgba(224, 162, 0, 1.0),
+            text_shadow: hdr_text_shadow,
+        }
     }
 }

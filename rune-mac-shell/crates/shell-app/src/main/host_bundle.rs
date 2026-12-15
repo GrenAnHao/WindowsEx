@@ -10,6 +10,7 @@ use crate::app::menubar_compositor::{MenuBarCompositorState, SecondaryMenuBarHos
 use crate::app::safety::{LiveServices, PostFrame0Gate};
 use crate::apps_launcher::AppsLauncherController;
 use crate::popovers::PopoverController;
+use crate::settings_window::SettingsWindowController;
 use crate::spotlight::SpotlightController;
 use crate::widgets::SecondaryDesktopWidgetsHost;
 
@@ -25,6 +26,7 @@ pub(super) struct ShellHostBundle {
     pub(super) home_indicator_host: Arc<Mutex<HomeIndicatorHost>>,
     pub(super) secondary_desktop_widgets_host: Arc<Mutex<SecondaryDesktopWidgetsHost>>,
     pub(super) apps_launcher_controller: Arc<Mutex<AppsLauncherController>>,
+    pub(super) settings_controller: Arc<Mutex<SettingsWindowController>>,
     pub(super) popover_controller: Arc<Mutex<PopoverController>>,
     pub(super) spotlight_controller: Arc<Mutex<SpotlightController>>,
     pub(super) dock_compositor: Arc<Mutex<DockCompositorState>>,
@@ -44,6 +46,7 @@ impl ShellHostBundle {
                 SecondaryDesktopWidgetsHost::default(),
             )),
             apps_launcher_controller: Arc::new(Mutex::new(AppsLauncherController::new(!is_headless))),
+            settings_controller: Arc::new(Mutex::new(SettingsWindowController::new(!is_headless))),
             popover_controller: Arc::new(Mutex::new(PopoverController::new(
                 hotkey_label,
                 !is_headless,
