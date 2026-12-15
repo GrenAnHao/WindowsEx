@@ -12,17 +12,23 @@ use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, SPI_GETDESKWALLPAPER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindowAsync,
+    SystemParametersInfoW,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
 use crate::raii::{OwnedCompatDc, OwnedHBitmap, OwnedScreenDc, SelectedGdiObject};
 use crate::{Result, utf16_slice_to_string};
 
+use super::tray_cloak::{
+    cloak_tray_hwnd_transparent, drain_all_cloaked_tray_baselines_and_restore,
+    hide_tray_window_async, hide_tray_window_nonblocking,
+};
 use super::tray_guard::{
-    TaskbarKeepHiddenGuard, clear_tracked_tray_hwnds, hide_tray_window_async,
-    is_explorer_exe_hwnd, is_own_process_hwnd, is_tray_window_class, is_valid_explorer_tray_hwnd,
-    mark_autohide_settled, record_tracked_tray_hwnd, shell_owner_pid,
+    TaskbarKeepHiddenGuard, clear_tracked_tray_hwnds, is_explorer_exe_hwnd, is_own_process_hwnd,
+    is_tray_window_class, is_valid_explorer_tray_hwnd, mark_autohide_settled,
+    record_tracked_tray_hwnd, shell_owner_pid, snapshot_tracked_tray_hwnds,
 };
 use super::workarea::{
     HID_SHELL_WINDOWS, HOOKS_INSTALLED, capture_original_workarea_once, console_ctrl_handler,
@@ -131,8 +137,12 @@ impl ExplorerGuard {
         if options.hide_desktop_icons
             && let Some(listview) = find_desktop_listview_hwnd()
         {
+            let mut tracked_listviews = Vec::with_capacity(1);
+            hide_desktop_listview_and_track(listview, &mut tracked_listviews);
             let mut inner = guard.inner.lock().unwrap_or_else(|e| e.into_inner());
-            hide_and_track(listview, &mut inner.hidden_hwnds);
+            for raw in tracked_listviews {
+                push_unique(&mut inner.hidden_hwnds, raw);
+            }
         }
 
         Ok(guard)
@@ -161,11 +171,13 @@ impl ExplorerGuard {
         if !self.hide_taskbar {
             return false;
         }
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.restored || inner.taskbars_hidden {
-            return false;
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.restored || inner.taskbars_hidden {
+                return false;
+            }
+            inner.taskbars_hidden = true;
         }
-        inner.taskbars_hidden = true;
 
         let trays = find_trays();
         let shell_pid = shell_owner_pid();
@@ -177,19 +189,78 @@ impl ExplorerGuard {
                 .collect::<Vec<_>>()
         ));
         for &raw in &trays {
-            record_tracked_tray_hwnd(raw);
+            if raw != 0 {
+                record_tracked_tray_hwnd(raw);
+                register_hidden_hwnd(raw);
+            }
         }
         HID_SHELL_WINDOWS.store(true, Ordering::Release);
-        for raw in trays.iter().copied() {
-            hide_and_track(raw, &mut inner.hidden_hwnds);
+
+        // Pass 1: Synchronously apply `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `LWA_ALPHA = 0` across
+        // ALL primary and secondary taskbars so every monitor vanishes in the same DWM frame.
+        for &raw in &trays {
+            if raw != 0 {
+                let _ = cloak_tray_hwnd_transparent(HWND(raw as *mut c_void));
+            }
         }
-        if start_guard_thread {
+
+        // Pass 2: Hide windows without blocking the UI thread on cross-process synchronous
+        // `ShowWindow(SW_HIDE)` when the background keep-hidden guard thread is active.
+        let mut hidden_trays = Vec::with_capacity(trays.len());
+        for raw in trays.iter().copied() {
+            if raw == 0 || hidden_trays.contains(&raw) {
+                continue;
+            }
+            hidden_trays.push(raw);
+            let hwnd = HWND(raw as *mut c_void);
+            if start_guard_thread {
+                hide_tray_window_nonblocking(hwnd);
+            } else {
+                hide_tray_window_async(hwnd);
+            }
+        }
+
+        let mut started_guard = if start_guard_thread {
             match TaskbarKeepHiddenGuard::start_async(enable_autohide && !trays.is_empty()) {
-                Ok(guard) => inner.tray_guard = Some(guard),
+                Ok(guard) => Some(guard),
                 Err(err) => {
                     eprintln!("[shell-win32] warning: TaskbarKeepHiddenGuard failed: {err}");
+                    None
                 }
             }
+        } else {
+            None
+        };
+
+        let raced_with_restore = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.restored {
+                inner.taskbars_hidden = false;
+                true
+            } else {
+                for raw in &hidden_trays {
+                    push_unique(&mut inner.hidden_hwnds, *raw);
+                }
+                if let Some(guard) = started_guard.take() {
+                    inner.tray_guard = Some(guard);
+                }
+                false
+            }
+        };
+        if raced_with_restore {
+            HID_SHELL_WINDOWS.store(false, Ordering::Release);
+            mark_autohide_settled(true);
+            if let Some(mut guard) = started_guard {
+                guard.stop();
+            }
+            clear_tracked_tray_hwnds();
+            restore_original_tray_state();
+            drain_all_cloaked_tray_baselines_and_restore();
+            for raw in hidden_trays {
+                unregister_hidden_hwnd(raw);
+                restore_single_hwnd(raw);
+            }
+            return false;
         }
         true
     }
@@ -230,26 +301,36 @@ impl ExplorerGuard {
 
         // Disarm and join TaskbarKeepHiddenGuard FIRST so Explorer's taskbar cannot be re-hidden
         // while we restore ABM_SETSTATE and SW_SHOW.
-        if self.hide_taskbar && was_taskbars_hidden {
+        let tracked_trays = if self.hide_taskbar && was_taskbars_hidden {
             HID_SHELL_WINDOWS.store(false, Ordering::Release);
             mark_autohide_settled(true);
             if let Some(mut guard) = tray_guard {
                 guard.stop();
             }
+            let snap = snapshot_tracked_tray_hwnds();
             clear_tracked_tray_hwnds();
-        }
+            snap
+        } else {
+            Vec::new()
+        };
 
-        // Ensure original tray auto-hide state is restored BEFORE showing Shell_TrayWnd so
-        // Explorer immediately reclaims its native taskbar geometry cleanly.
+        // Ensure original tray auto-hide state and original layered styles are restored BEFORE
+        // showing Shell_TrayWnd / Shell_SecondaryTrayWnd so Explorer reclaims geometry cleanly.
         restore_original_tray_state();
+        drain_all_cloaked_tray_baselines_and_restore();
 
-        for raw in hidden_hwnds {
+        for &raw in &hidden_hwnds {
             unregister_hidden_hwnd(raw);
             restore_single_hwnd(raw);
         }
         let _ = crate::dock_click::restore_all_app_hidden_windows();
         if self.hide_taskbar && was_taskbars_hidden {
             let mut tray_extras = find_all_tray_hwnds();
+            for raw in tracked_trays {
+                if !hidden_hwnds.contains(&raw) {
+                    push_unique(&mut tray_extras, raw);
+                }
+            }
             {
                 let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
                 let taken = std::mem::take(&mut reg.hidden_hwnds);
@@ -311,15 +392,32 @@ impl Drop for ExplorerGuard {
     }
 }
 
-fn hide_and_track(raw: isize, local: &mut Vec<isize>) {
+fn hide_desktop_listview_and_track(raw: isize, local: &mut Vec<isize>) {
     if raw == 0 || local.contains(&raw) {
         return;
     }
-    // Register BEFORE hiding so even a crash immediately after hiding restores it.
+    // Desktop `SysListView32` is a `WS_CHILD` of `SHELLDLL_DefView`; never apply top-level
+    // `WS_EX_LAYERED` cloaking to it, and register BEFORE hiding so crashes still restore it.
     register_hidden_hwnd(raw);
     local.push(raw);
     let hwnd = HWND(raw as *mut c_void);
-    hide_tray_window_async(hwnd);
+    unsafe {
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW
+                | SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_ASYNCWINDOWPOS,
+        );
+    }
 }
 
 /// Pure offline descriptor of a discovered top-level window for multi-monitor Explorer tray

@@ -28,6 +28,42 @@ pub(crate) fn is_appbar_hwnd_registered(hwnd: isize) -> bool {
     reg.registered_appbars.contains(&hwnd)
 }
 
+fn pump_test_window_msgs() {
+    use windows::Win32::UI::WindowsAndMessaging::PM_REMOVE;
+    let mut msg = MSG::default();
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn create_test_topmost_dummy(title: windows::core::PCWSTR) -> HWND {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            w!("STATIC"),
+            title,
+            WS_POPUP,
+            -32000,
+            -32000,
+            24,
+            24,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW test dummy")
+    }
+}
+
 #[test]
 fn emergency_restore_is_idempotent_and_drains_registry() {
     let _state_guard = TEST_STATE_LOCK
@@ -1155,5 +1191,288 @@ fn instance_startup_lock_serializes_concurrent_acquirers() {
     assert!(
         handle.join().expect("startup lock test thread"),
         "second acquirer should acquire lock once first releases"
+    );
+}
+
+#[test]
+fn tray_cloak_baseline_sanitizer_strips_orphan_alpha_zero_and_preserves_third_party_alpha() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        LWA_ALPHA, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    };
+
+    let base_ex = (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) as isize;
+    let layered_bit = WS_EX_LAYERED.0 as isize;
+    let transparent_bit = WS_EX_TRANSPARENT.0 as isize;
+
+    // 1. Standard non-layered taskbar (`0x88`): clean baseline with no layered attrs.
+    assert_eq!(
+        sanitize_tray_cloak_baseline(base_ex, None),
+        SavedTrayCloakBaseline {
+            orig_ex_style: base_ex,
+            orig_layered: None,
+        }
+    );
+    assert_eq!(
+        sanitize_tray_cloak_baseline(base_ex | transparent_bit, None),
+        SavedTrayCloakBaseline {
+            orig_ex_style: base_ex,
+            orig_layered: None,
+        }
+    );
+
+    // 2. Orphaned `LWA_ALPHA = 0` left behind by a killed previous run is stripped cleanly.
+    let orphan_ex = base_ex | layered_bit | transparent_bit;
+    let orphan_attrs = SavedTrayLayeredAttrs {
+        color_key: 0,
+        alpha: 0,
+        flags: LWA_ALPHA.0,
+    };
+    assert_eq!(
+        sanitize_tray_cloak_baseline(orphan_ex, Some(orphan_attrs)),
+        SavedTrayCloakBaseline {
+            orig_ex_style: base_ex,
+            orig_layered: None,
+        }
+    );
+
+    // 3. Genuine third-party non-zero translucency preserves alpha while stripping click-through.
+    let third_party_attrs = SavedTrayLayeredAttrs {
+        color_key: 0,
+        alpha: 200,
+        flags: LWA_ALPHA.0,
+    };
+    assert_eq!(
+        sanitize_tray_cloak_baseline(orphan_ex, Some(third_party_attrs)),
+        SavedTrayCloakBaseline {
+            orig_ex_style: base_ex | layered_bit,
+            orig_layered: Some(third_party_attrs),
+        }
+    );
+
+    // 4. Layered window without queried attributes retains its original ex_style safely.
+    assert_eq!(
+        sanitize_tray_cloak_baseline(base_ex | layered_bit, None),
+        SavedTrayCloakBaseline {
+            orig_ex_style: base_ex | layered_bit,
+            orig_layered: None,
+        }
+    );
+}
+
+#[test]
+fn multi_monitor_tray_cloak_shields_and_restores_primary_and_secondary_dummies_without_flicker() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, EVENT_OBJECT_CREATE, GWL_EXSTYLE, GetLayeredWindowAttributes,
+        GetWindowLongPtrW, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SetLayeredWindowAttributes,
+        WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _state_guard = lock_test_state();
+
+    struct MultiDummyCleanup {
+        hwnds: Vec<HWND>,
+        guard: Option<TaskbarKeepHiddenGuard>,
+    }
+    impl Drop for MultiDummyCleanup {
+        fn drop(&mut self) {
+            HID_SHELL_WINDOWS.store(false, Ordering::Release);
+            TRAY_GUARD_SKIP_OWN_PROCESS.store(true, Ordering::Release);
+            if let Some(mut g) = self.guard.take() {
+                g.stop();
+            }
+            clear_tracked_tray_hwnds();
+            {
+                let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+                for &h in &self.hwnds {
+                    let raw = h.0 as isize;
+                    reg.hidden_hwnds.retain(|&x| x != raw);
+                    reg.cloaked_tray_baselines.remove(&raw);
+                }
+            }
+            for &h in &self.hwnds {
+                unsafe {
+                    if !h.0.is_null() {
+                        let _ = DestroyWindow(h);
+                    }
+                }
+            }
+        }
+    }
+
+    let primary = create_test_topmost_dummy(w!("shell-win32-mm-primary"));
+    let sec1 = create_test_topmost_dummy(w!("shell-win32-mm-sec1"));
+    let sec2 = create_test_topmost_dummy(w!("shell-win32-mm-sec2"));
+    let sec3_late = create_test_topmost_dummy(w!("shell-win32-mm-sec3-late"));
+    let mut cleanup = MultiDummyCleanup {
+        hwnds: vec![primary, sec1, sec2, sec3_late],
+        guard: None,
+    };
+    for h in [primary, sec1, sec2] {
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOW);
+        }
+    }
+    pump_test_window_msgs();
+
+    let orig_ex: Vec<isize> = [primary, sec1, sec2, sec3_late]
+        .into_iter()
+        .map(|h| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) })
+        .collect();
+    let read_alpha = |h: HWND| -> Option<(u8, u32)> {
+        let mut cr = COLORREF(0);
+        let mut alpha = 0u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        unsafe { GetLayeredWindowAttributes(h, Some(&mut cr), Some(&mut alpha), Some(&mut flags)) }
+            .is_ok()
+            .then_some((alpha, flags.0))
+    };
+
+    let guard = ExplorerGuard::engage(ExplorerGuardOptions {
+        hide_taskbar: true,
+        hide_desktop_icons: false,
+        defer_taskbar_hide: true,
+    })
+    .expect("deferred engage must succeed");
+    let tray_raws = vec![primary.0 as isize, sec1.0 as isize, sec2.0 as isize];
+    assert!(guard.hide_taskbars_with_finder(move || tray_raws, false, false));
+
+    let deadline_hide = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline_hide
+        && [primary, sec1, sec2]
+            .iter()
+            .any(|&h| unsafe { IsWindowVisible(h) }.as_bool())
+    {
+        pump_test_window_msgs();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let shield_bits = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+    for h in [primary, sec1, sec2] {
+        assert!(!unsafe { IsWindowVisible(h) }.as_bool());
+        assert_eq!(unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & shield_bits, shield_bits);
+        assert_eq!(read_alpha(h), Some((0, LWA_ALPHA.0)));
+    }
+
+    TRAY_GUARD_SKIP_OWN_PROCESS.store(false, Ordering::Release);
+    cleanup.guard =
+        Some(TaskbarKeepHiddenGuard::start_internal(false, false).expect("start keep-hidden guard"));
+
+    unsafe {
+        let _ = SetLayeredWindowAttributes(sec1, COLORREF(0), 255, LWA_ALPHA);
+        let _ = ShowWindow(sec1, SW_SHOW);
+    }
+    let deadline_rehide = Instant::now() + Duration::from_millis(800);
+    let mut recloaked = false;
+    while Instant::now() < deadline_rehide {
+        pump_test_window_msgs();
+        if !unsafe { IsWindowVisible(sec1) }.as_bool() && read_alpha(sec1) == Some((0, LWA_ALPHA.0))
+        {
+            recloaked = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        recloaked,
+        "keep-hidden guard must re-hide resurfaced secondary taskbar and force alpha back to 0"
+    );
+
+    let self_pid = std::process::id();
+    enforce_tray_target_on_win_event(sec3_late, EVENT_OBJECT_CREATE, self_pid, self_pid);
+    assert!(is_tracked_tray_hwnd(sec3_late.0 as isize));
+    assert!(!unsafe { IsWindowVisible(sec3_late) }.as_bool());
+    assert_eq!(
+        unsafe { GetWindowLongPtrW(sec3_late, GWL_EXSTYLE) } & shield_bits,
+        shield_bits
+    );
+    assert_eq!(read_alpha(sec3_late), Some((0, LWA_ALPHA.0)));
+
+    TRAY_GUARD_SKIP_OWN_PROCESS.store(true, Ordering::Release);
+    if let Some(mut g) = cleanup.guard.take() {
+        g.stop();
+    }
+    guard.restore_now();
+    pump_test_window_msgs();
+
+    for (h, expected_ex) in [primary, sec1, sec2, sec3_late].into_iter().zip(orig_ex) {
+        assert!(unsafe { IsWindowVisible(h) }.as_bool());
+        assert_eq!(unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) }, expected_ex);
+    }
+}
+
+#[test]
+fn emergency_restore_and_orphan_repair_clear_layered_alpha_zero_cloaks() {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SW_HIDE,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _state_guard = lock_test_state();
+
+    struct Cleanup(Vec<HWND>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            HID_SHELL_WINDOWS.store(false, Ordering::Release);
+            clear_tracked_tray_hwnds();
+            for &h in &self.0 {
+                unregister_hidden_hwnd(h.0 as isize);
+                unsafe {
+                    if !h.0.is_null() {
+                        let _ = DestroyWindow(h);
+                    }
+                }
+            }
+        }
+    }
+
+    let tracked = create_test_topmost_dummy(w!("shell-win32-emergency-cloak"));
+    let orphan = create_test_topmost_dummy(w!("shell-win32-orphan-cloak"));
+    let _cleanup = Cleanup(vec![tracked, orphan]);
+
+    unsafe {
+        let _ = ShowWindow(tracked, SW_SHOW);
+        let _ = ShowWindow(orphan, SW_SHOW);
+    }
+    pump_test_window_msgs();
+
+    let tracked_orig_ex = unsafe { GetWindowLongPtrW(tracked, GWL_EXSTYLE) };
+    let orphan_orig_ex = unsafe { GetWindowLongPtrW(orphan, GWL_EXSTYLE) };
+
+    register_hidden_hwnd(tracked.0 as isize);
+    assert!(cloak_tray_hwnd_transparent(tracked));
+    unsafe {
+        let _ = ShowWindow(tracked, SW_HIDE);
+    }
+    emergency_restore_all();
+    pump_test_window_msgs();
+    assert!(unsafe { IsWindowVisible(tracked) }.as_bool());
+    assert_eq!(
+        unsafe { GetWindowLongPtrW(tracked, GWL_EXSTYLE) },
+        tracked_orig_ex
+    );
+
+    unsafe {
+        SetWindowLongPtrW(
+            orphan,
+            GWL_EXSTYLE,
+            orphan_orig_ex | (WS_EX_LAYERED.0 as isize) | (WS_EX_TRANSPARENT.0 as isize),
+        );
+        SetLayeredWindowAttributes(orphan, COLORREF(0), 0, LWA_ALPHA)
+            .expect("apply orphan LWA_ALPHA = 0");
+    }
+    assert!(repair_orphaned_tray_cloak(orphan));
+    assert!(!repair_orphaned_tray_cloak(orphan));
+    assert_eq!(
+        unsafe { GetWindowLongPtrW(orphan, GWL_EXSTYLE) },
+        orphan_orig_ex
     );
 }

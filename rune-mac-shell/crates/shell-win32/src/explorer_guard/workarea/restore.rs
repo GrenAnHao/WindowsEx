@@ -323,8 +323,10 @@ pub fn emergency_restore_all() {
         remove_single_appbar(raw);
     }
 
-    // 2. Restore original taskbar auto-hide/always-on-top state via ABM_SETSTATE.
+    // 2. Restore original taskbar auto-hide/always-on-top state via ABM_SETSTATE and clear
+    //    any persistent transparent cloaks BEFORE showing taskbars.
     restore_original_tray_state();
+    super::super::tray_cloak::drain_all_cloaked_tray_baselines_and_restore();
 
     // 3. Show hidden Explorer taskbar and desktop icon windows.
     for raw in hidden {
@@ -375,11 +377,13 @@ pub fn restore_desktop_environment_now() -> DesktopRestoreReport {
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let mut report = DesktopRestoreReport::default();
 
+    super::super::tray_cloak::drain_all_cloaked_tray_baselines_and_restore();
     for raw in find_all_tray_hwnds() {
         let hwnd = HWND(raw as *mut c_void);
         let was_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        let was_cloaked_orphan = super::super::tray_cloak::repair_orphaned_tray_cloak(hwnd);
         restore_single_hwnd(raw);
-        if !was_visible {
+        if !was_visible || was_cloaked_orphan {
             report.shown_tray_hwnds += 1;
         }
     }

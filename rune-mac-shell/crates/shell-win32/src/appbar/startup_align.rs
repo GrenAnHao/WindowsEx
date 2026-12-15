@@ -23,7 +23,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::explorer_guard::{are_shell_taskbars_hidden, find_all_tray_hwnds, register_hidden_hwnd};
+use crate::explorer_guard::{
+    are_shell_taskbars_hidden, cloak_tray_hwnd_transparent, find_all_tray_hwnds,
+    notify_tray_guard_display_change, record_tracked_tray_hwnd, register_hidden_hwnd,
+};
 
 use super::geometry::is_preexisting_floating_overlap_candidate;
 use super::subclass::menubar_appbar_registry;
@@ -100,8 +103,10 @@ pub(super) fn hide_all_native_taskbars_exhaustively() -> usize {
         if raw == 0 {
             continue;
         }
+        record_tracked_tray_hwnd(raw);
         register_hidden_hwnd(raw);
         let hwnd = HWND(raw as *mut c_void);
+        let _ = cloak_tray_hwnd_transparent(hwnd);
         unsafe {
             if IsWindow(Some(hwnd)).as_bool() {
                 let _ = ShowWindowAsync(hwnd, SW_HIDE);
@@ -126,6 +131,7 @@ pub(super) fn hide_all_native_taskbars_exhaustively() -> usize {
             }
         }
     }
+    notify_tray_guard_display_change();
     hidden_count
 }
 

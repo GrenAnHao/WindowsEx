@@ -268,6 +268,10 @@ pub(crate) fn refresh_original_workarea_for_display_change(work_rect: RECT) {
         .retain(|hmon, _| active_set.contains(hmon));
     reg.original_monitor_rects
         .retain(|hmon, _| active_set.contains(hmon));
+    drop(reg);
+    if are_shell_taskbars_hidden() {
+        crate::explorer_guard::notify_tray_guard_display_change();
+    }
 }
 
 pub(super) fn query_visible_bottom_taskbar_top_on_monitor(mon_rc: &RECT) -> Option<i32> {

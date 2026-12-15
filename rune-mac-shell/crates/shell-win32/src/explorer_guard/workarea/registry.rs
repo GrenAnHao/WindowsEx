@@ -8,6 +8,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 #[derive(Default)]
 pub(in crate::explorer_guard) struct RestoreRegistry {
     pub(in crate::explorer_guard) hidden_hwnds: Vec<isize>,
+    pub(in crate::explorer_guard) cloaked_tray_baselines:
+        HashMap<isize, super::super::tray_cloak::SavedTrayCloakBaseline>,
     pub(in crate::explorer_guard) registered_appbars: Vec<isize>,
     pub(in crate::explorer_guard) original_workarea: Option<RECT>,
     pub(in crate::explorer_guard) original_monitor_workareas: HashMap<isize, RECT>,

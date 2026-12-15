@@ -1,5 +1,7 @@
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 
@@ -7,19 +9,21 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER,
-    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, FindWindowExW, FindWindowW, GA_ROOT, GetAncestor,
-    GetClassNameW, GetMessageW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
+    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, FindWindowExW, GA_ROOT,
+    GetAncestor, GetClassNameW, GetMessageW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, KillTimer, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    SW_HIDE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync, TranslateMessage,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_QUIT, WM_TIMER,
+    SetTimer, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_QUIT,
+    WM_TIMER,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::{Result, ShellWin32Error};
 
 use super::guard::find_all_tray_hwnds;
+use super::tray_cloak::{
+    cloak_tray_hwnd_transparent, hide_tray_window_async, is_native_tray_borrowed,
+};
 use super::workarea::{
     HID_SHELL_WINDOWS, backup_and_enable_native_taskbar_autohide, register_hidden_hwnd,
     restore_original_tray_state,
@@ -38,64 +42,6 @@ static FOLLOWUP_TIMER_PENDING: AtomicBool = AtomicBool::new(false);
 pub(super) static TRAY_WIN_EVENT_PROMOTE_CALLS: AtomicUsize = AtomicUsize::new(0);
 static LAST_REHIDE_WARN_SECS: AtomicU64 = AtomicU64::new(0);
 pub(super) static AUTOHIDE_SETTLED_FAST: AtomicBool = AtomicBool::new(true);
-/// Depth of an active "native tray borrow": while `> 0` the keep-hidden guard must NOT re-hide
-/// Explorer's taskbar, because the borrower deliberately shows it (transparently, alpha `0`) for
-/// a few hundred milliseconds to drive its XAML tray through UIAutomation. See
-/// [`with_native_tray_borrow`].
-static NATIVE_TRAY_BORROWS: AtomicUsize = AtomicUsize::new(0);
-
-/// `true` while a caller holds a native-tray borrow ([`with_native_tray_borrow`]).
-#[inline]
-pub(crate) fn is_native_tray_borrowed() -> bool {
-    NATIVE_TRAY_BORROWS.load(Ordering::Acquire) != 0
-}
-
-/// Suspends the taskbar keep-hidden guard for the duration of `f`.
-///
-/// Inside the closure the caller may transiently show Explorer's `Shell_TrayWnd` (rendered fully
-/// transparent) and its overflow flyout so their XAML `NotifyIconView` elements become reachable
-/// through UIAutomation; every guard path (WinEvent hook, sweep, watchdog) skips re-hiding while
-/// the borrow is held. When the last borrower releases, the native taskbars are hidden again
-/// synchronously (if the guard is active), so a panic inside `f` can never leave them visible.
-pub(crate) fn with_native_tray_borrow<R>(f: impl FnOnce() -> R) -> R {
-    NATIVE_TRAY_BORROWS.fetch_add(1, Ordering::AcqRel);
-    struct Release;
-    impl Drop for Release {
-        fn drop(&mut self) {
-            if NATIVE_TRAY_BORROWS.fetch_sub(1, Ordering::AcqRel) == 1 {
-                hide_native_trays_now();
-            }
-        }
-    }
-    let _release = Release;
-    f()
-}
-
-/// Synchronously hides every native taskbar (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`) and the
-/// NotifyIcon overflow flyout, regardless of any active borrow. No-op while the guard is inactive.
-pub(crate) fn hide_native_trays_now() {
-    if !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
-        return;
-    }
-    for raw in find_all_tray_hwnds() {
-        let hwnd = HWND(raw as *mut c_void);
-        unsafe {
-            if IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-    }
-    unsafe {
-        if let Ok(overflow) = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
-            && !overflow.0.is_null()
-            && IsWindowVisible(overflow).as_bool()
-        {
-            let _ = ShowWindow(overflow, SW_HIDE);
-        }
-    }
-    crate::tray::promote_active_tray_proxy_zorder();
-    crate::appbar::schedule_debounced_workarea_drift_check();
-}
 static AUTOHIDE_SETTLE_SYNC: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
 
 fn autohide_settle_sync() -> &'static (Mutex<bool>, Condvar) {
@@ -160,13 +106,13 @@ fn log_rehide_throttled(reason: &str, raw_hwnd: isize) {
             .compare_exchange(prev, now_secs, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     {
-        crate::logger::log_warn(format!(
+        crate::logger::log_info(format!(
             "explorer_guard re-hid resurfaced native taskbar hwnd=0x{raw_hwnd:x} via {reason}"
         ));
     }
 }
 
-pub(super) fn record_tracked_tray_hwnd(raw: isize) {
+pub(crate) fn record_tracked_tray_hwnd(raw: isize) {
     if raw == 0 {
         return;
     }
@@ -190,6 +136,16 @@ pub(super) fn clear_tracked_tray_hwnds() {
         slot.store(0, Ordering::Release);
     }
     FOLLOWUP_TIMER_PENDING.store(false, Ordering::Release);
+}
+
+pub(super) fn snapshot_tracked_tray_hwnds() -> Vec<isize> {
+    TRACKED_TRAY_HWNDS
+        .iter()
+        .filter_map(|slot| {
+            let raw = slot.load(Ordering::Acquire);
+            (raw != 0).then_some(raw)
+        })
+        .collect()
 }
 
 pub(super) fn is_tracked_tray_hwnd(raw: isize) -> bool {
@@ -321,39 +277,6 @@ pub(super) fn is_tray_window_class(hwnd: HWND) -> bool {
     utf16_eq_ascii(slice, "Shell_TrayWnd") || utf16_eq_ascii(slice, "Shell_SecondaryTrayWnd")
 }
 
-/// Hides an Explorer taskbar (`Shell_TrayWnd` or any `Shell_SecondaryTrayWnd`) while preserving
-/// its shell Z-order band (`SWP_NOZORDER`) so `ExplorerGuard::restore` / `emergency_restore_all`
-/// restore it 100% losslessly.
-///
-/// Always runs non-blocking `ShowWindowAsync(SW_HIDE)` + `SetWindowPos(SWP_HIDEWINDOW |
-/// SWP_ASYNCWINDOWPOS)`; for cross-process Explorer trays that remain visible immediately after,
-/// issues `ShowWindow(hwnd, SW_HIDE)` so Win11 secondary XAML taskbars clear `WS_VISIBLE` reliably.
-pub(super) fn hide_tray_window_async(hwnd: HWND) {
-    if hwnd.0.is_null() {
-        return;
-    }
-    unsafe {
-        let _ = ShowWindowAsync(hwnd, SW_HIDE);
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            0,
-            0,
-            0,
-            0,
-            SWP_HIDEWINDOW
-                | SWP_NOMOVE
-                | SWP_NOSIZE
-                | SWP_NOZORDER
-                | SWP_NOACTIVATE
-                | SWP_ASYNCWINDOWPOS,
-        );
-        if !is_own_process_hwnd(hwnd) && IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-    }
-}
-
 /// Verifies that an untracked top-level window is a genuine Windows Explorer taskbar
 /// (`Shell_TrayWnd` or `Shell_SecondaryTrayWnd` owned by `shell_owner_pid()` or `explorer.exe`),
 /// rejecting own-process proxy windows and third-party class-name spoofs.
@@ -427,6 +350,29 @@ fn schedule_tray_guard_followup() {
     }
 }
 
+fn sync_discovered_trays(reason: &str, always_register_hidden: bool) -> bool {
+    let mut rehid_any = false;
+    for raw in find_all_tray_hwnds() {
+        if raw == 0 {
+            continue;
+        }
+        if always_register_hidden || !is_tracked_tray_hwnd(raw) {
+            record_tracked_tray_hwnd(raw);
+            register_hidden_hwnd(raw);
+        }
+        let hwnd = HWND(raw as *mut c_void);
+        if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            let _ = cloak_tray_hwnd_transparent(hwnd);
+            if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                hide_tray_window_async(hwnd);
+                log_rehide_throttled(reason, raw);
+                rehid_any = true;
+            }
+        }
+    }
+    rehid_any
+}
+
 /// Immediately re-hides any visible native Windows taskbar (`Shell_TrayWnd` or
 /// `Shell_SecondaryTrayWnd`) while [`ExplorerGuard`] is actively suppressing the native taskbar.
 /// Uses non-blocking `ShowWindowAsync(SW_HIDE)` + `SetWindowPos(SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS)`.
@@ -434,19 +380,7 @@ pub(crate) fn rehide_visible_taskbars() {
     if !HID_SHELL_WINDOWS.load(Ordering::Acquire) || is_native_tray_borrowed() {
         return;
     }
-    let mut rehid_any = false;
-    for raw in find_all_tray_hwnds() {
-        record_tracked_tray_hwnd(raw);
-        register_hidden_hwnd(raw);
-        let hwnd = HWND(raw as *mut c_void);
-        unsafe {
-            if IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() {
-                hide_tray_window_async(hwnd);
-                log_rehide_throttled("sweep", raw);
-                rehid_any = true;
-            }
-        }
-    }
+    let mut rehid_any = sync_discovered_trays("sweep", true);
     // Also check any already-tracked HWNDs (including test dummy windows or newly spawned trays).
     for slot in &TRACKED_TRAY_HWNDS {
         let raw = slot.load(Ordering::Acquire);
@@ -507,17 +441,8 @@ pub(super) fn verify_tracked_taskbars_hidden_fast(allow_rediscover: bool) {
             rehide_visible_taskbars();
             return;
         }
-        for raw in find_all_tray_hwnds() {
-            if !is_tracked_tray_hwnd(raw) {
-                record_tracked_tray_hwnd(raw);
-                register_hidden_hwnd(raw);
-            }
-            let hwnd = HWND(raw as *mut c_void);
-            if unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() } {
-                hide_tray_window_async(hwnd);
-                log_rehide_throttled("watchdog_rediscover", raw);
-                rehid_any = true;
-            }
+        if sync_discovered_trays("watchdog_rediscover", false) {
+            rehid_any = true;
         }
     }
     if rehid_any {
@@ -529,6 +454,26 @@ const TRAY_SETTLE_DELAYS_MS: [u32; 4] = [150, 500, 1500, 3500];
 const TRAY_FOLLOWUP_DELAY_MS: u32 = 120;
 const WM_TRAY_GUARD_REBIND_EXPLORER: u32 = WM_APP + 0x201;
 const WM_TRAY_GUARD_SCHEDULE_FOLLOWUP: u32 = WM_APP + 0x202;
+const WM_TRAY_GUARD_DISPLAY_CHANGE: u32 = WM_APP + 0x203;
+
+/// Wakes `shell-win32-tray-guard` after a display topology or DPI change so newly spawned
+/// `Shell_SecondaryTrayWnd` windows are cloaked immediately and re-swept during settle timers.
+pub(crate) fn notify_tray_guard_display_change() {
+    if !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
+        return;
+    }
+    let guard_tid = TRAY_GUARD_THREAD_ID.load(Ordering::Acquire);
+    if guard_tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(
+                guard_tid,
+                WM_TRAY_GUARD_DISPLAY_CHANGE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
 
 pub(super) unsafe extern "system" fn tray_keep_hidden_win_event_proc(
     _hook: HWINEVENTHOOK,
@@ -565,12 +510,23 @@ unsafe fn tray_keep_hidden_win_event_proc_inner(event: u32, hwnd: HWND) {
     let Some(target) = resolve_root_tray_target_hwnd(hwnd, event) else {
         return;
     };
+    enforce_tray_target_on_win_event(target, event, pid, current_pid);
+}
+
+pub(super) fn enforce_tray_target_on_win_event(
+    target: HWND,
+    event: u32,
+    pid: u32,
+    current_pid: u32,
+) {
     let raw = target.0 as isize;
     let was_tracked = is_tracked_tray_hwnd(raw);
     let is_visible = unsafe { IsWindowVisible(target).as_bool() };
     if !was_tracked {
         record_tracked_tray_hwnd(raw);
         register_hidden_hwnd(raw);
+        // Pre-cloak newly discovered/created taskbars before Explorer's first visible paint.
+        let _ = cloak_tray_hwnd_transparent(target);
     }
     if event != EVENT_OBJECT_LOCATIONCHANGE && event != EVENT_OBJECT_REORDER {
         let guard_tid = TRAY_GUARD_THREAD_ID.load(Ordering::Acquire);
@@ -643,6 +599,7 @@ impl Drop for TrayGuardGlobalsCleanup {
 struct TrayGuardRuntime {
     flags: u32,
     location_pid: u32,
+    hook_create: HWINEVENTHOOK,
     hook_show: HWINEVENTHOOK,
     hook_uncloaked: HWINEVENTHOOK,
     hook_location: HWINEVENTHOOK,
@@ -695,6 +652,7 @@ impl TrayGuardRuntime {
         // Explorer restarts creating fresh `Shell_TrayWnd` handles), but scope high-volume
         // `EVENT_OBJECT_LOCATIONCHANGE` and `EVENT_OBJECT_REORDER` strictly to Explorer's
         // PID in production so unrelated apps never wake `shell-win32-tray-guard`.
+        let hook_create = set_win_event_hook(EVENT_OBJECT_CREATE, 0, flags);
         let hook_show = set_win_event_hook(EVENT_OBJECT_SHOW, 0, flags);
         let hook_uncloaked = set_win_event_hook(EVENT_OBJECT_UNCLOAKED, 0, flags);
         let location_pid = resolve_initial_location_pid(skip_own_process);
@@ -713,6 +671,7 @@ impl TrayGuardRuntime {
         Self {
             flags,
             location_pid,
+            hook_create,
             hook_show,
             hook_uncloaked,
             hook_location,
@@ -742,6 +701,17 @@ impl TrayGuardRuntime {
         self.followup_timer_id = unsafe { SetTimer(None, 0, TRAY_FOLLOWUP_DELAY_MS, None) };
     }
 
+    fn restart_settle_timers(&mut self, run_startup_settle_timers: bool) {
+        if !run_startup_settle_timers {
+            return;
+        }
+        kill_timer_if_set(&mut self.active_timer_id);
+        self.settle_idx = 0;
+        let delay = TRAY_SETTLE_DELAYS_MS[self.settle_idx];
+        self.settle_idx += 1;
+        self.active_timer_id = unsafe { SetTimer(None, 0, delay, None) };
+    }
+
     fn handle_timer(&mut self, timer_id: usize, run_startup_settle_timers: bool) -> bool {
         if self.followup_timer_id != 0 && timer_id == self.followup_timer_id {
             kill_timer_if_set(&mut self.followup_timer_id);
@@ -765,6 +735,7 @@ impl TrayGuardRuntime {
         kill_timer_if_set(&mut self.active_timer_id);
         kill_timer_if_set(&mut self.followup_timer_id);
         for hook in [
+            self.hook_create,
             self.hook_show,
             self.hook_uncloaked,
             self.hook_location,
@@ -834,12 +805,13 @@ fn run_tray_guard_thread(
         let _ = sender.send(Ok(tid));
     }
 
-    // Perform blocking Explorer `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)` on this
-    // dedicated background guard thread so Dock Frame 0 / UI thread NEVER stalls.
+    // Pre-hide & cloak all trays synchronously before switching Explorer to `ABS_AUTOHIDE`, then
+    // re-hide afterward on this dedicated guard thread so Dock Frame 0 / UI thread never stalls.
     if enable_autohide
         && !stop_clone.load(Ordering::Acquire)
         && HID_SHELL_WINDOWS.load(Ordering::Acquire)
     {
+        rehide_visible_taskbars();
         backup_and_enable_native_taskbar_autohide();
         if stop_clone.load(Ordering::Acquire) || !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
             restore_original_tray_state();
@@ -859,6 +831,11 @@ fn run_tray_guard_thread(
         }
         if msg.message == WM_TRAY_GUARD_SCHEDULE_FOLLOWUP {
             runtime.schedule_followup();
+            continue;
+        }
+        if msg.message == WM_TRAY_GUARD_DISPLAY_CHANGE {
+            rehide_visible_taskbars();
+            runtime.restart_settle_timers(run_startup_settle_timers);
             continue;
         }
         if msg.message == WM_TIMER

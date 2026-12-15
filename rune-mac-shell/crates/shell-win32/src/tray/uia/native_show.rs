@@ -417,13 +417,23 @@ impl Drop for NativeTrayShow {
             {
                 let _ = ShowWindow(bridge, SW_HIDE);
             }
-            // Hide `Shell_TrayWnd` BEFORE restoring `alpha = 255` so DWM never composites a 1-frame
-            // opaque native taskbar flash, then restore layered alpha and original `GWL_EXSTYLE`.
-            if !self.primary_was_visible {
-                let _ = ShowWindow(self.primary, SW_HIDE);
+            if crate::explorer_guard::are_shell_taskbars_hidden() {
+                // Keep `Shell_TrayWnd` invisible under the persistent `LWA_ALPHA = 0` cloak while
+                // `ExplorerGuard` owns the taskbar; NEVER reset alpha back to 255 here.
+                if !self.primary_was_visible {
+                    let _ = ShowWindow(self.primary, SW_HIDE);
+                }
+                let _ = crate::explorer_guard::cloak_tray_hwnd_transparent(self.primary);
+            } else {
+                // Hide `Shell_TrayWnd` BEFORE restoring `alpha = 255` so DWM never composites a
+                // 1-frame opaque native taskbar flash, then restore layered alpha and original
+                // `GWL_EXSTYLE`.
+                if !self.primary_was_visible {
+                    let _ = ShowWindow(self.primary, SW_HIDE);
+                }
+                let _ = SetLayeredWindowAttributes(self.primary, COLORREF(0), 255, LWA_ALPHA);
+                SetWindowLongPtrW(self.primary, GWL_EXSTYLE, self.primary_ex_style);
             }
-            let _ = SetLayeredWindowAttributes(self.primary, COLORREF(0), 255, LWA_ALPHA);
-            SetWindowLongPtrW(self.primary, GWL_EXSTYLE, self.primary_ex_style);
         }
     }
 }
