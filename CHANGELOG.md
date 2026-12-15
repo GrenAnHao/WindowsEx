@@ -4,6 +4,32 @@ All notable changes to **WindowsEx (`rune-mac-shell`)** are documented in this f
 
 ---
 
+## [v0.1.8] - 2026-12-15
+
+### 新增功能 / Features
+
+- **游戏模式（Game Mode, #2）**：
+  - 在桌面设置「工作区与桌面」与菜单栏快捷「设置」菜单中新增可选「游戏模式」开关（默认关闭，持久化于 `settings.json` schema v7）。
+  - 当无边框全屏或独占 D3D 全屏应用/游戏持有前景焦点时，按当前焦点显示器立即隐藏顶部菜单栏、底部程序坞与底部横条，禁用边缘呼出与跨屏 Dock 召唤；切换至桌面、其他显示器或退出游戏后自动恢复。
+- **早期崩溃诊断与单实例启动串行化**：
+  - 新增 `crash_report`（panic / Ctrl+C / 未处理 Win32 SEH 异常落盘至 `%TEMP%\rune-mac-shell-crash.log`）、主线程 `8 MiB` 栈预留以及 `InstanceStartupLock` 跨进程启动互斥锁，提升冷启动与重复拉起接管的可靠性。
+
+### 性能优化与问题修复 / Improvements & Fixes
+
+- **Dock 多窗口预览缓存（Window Fan）**：
+  - 引入共享 WGC D3D11 设备的 LRU 异步缩略图缓存与最小化窗口末帧保留（`window_preview_cache`），提升预览响应速度并统一最小化窗口卡片清晰度。
+- **桌面小组件遮挡 `0 Hz` 休眠与沙盒加固**：
+  - 桌面小组件画布按显示器感知全屏/最大化窗口遮挡及截图退让并在完全遮挡时停止唤醒；模拟时钟升级为分层刷新（聚焦 `15 Hz` / 非聚焦 `1 Hz` / 遮挡 `0 Hz`）。
+  - 加固内置脚本对旧版 `ctx` 字段的兼容性与沙盒缺失索引行号报错，并将小组件布局、动效配置、台前调度配置与内嵌 `tray_tap.dll` 统一改为带短暂重试的原子写盘。
+- **AppBar 工作区防漂移**：
+  - 新增后台防漂移对账（`workarea_drift`），主屏始终保持正式顶部 AppBar 注册并准确区分最大化窗口（如浏览器）与真实无边框全屏。
+
+### 发布产物 / Release Artifacts
+
+- `WindowsEx-v0.1.8-win64.exe` / `WindowsEx-win64.exe`（单文件便携版）
+- `WindowsEx-v0.1.8-win64.zip` / `WindowsEx-win64.zip`（发布压缩包）
+- `SHA256SUMS.txt`
+
 ## [v0.1.7] - 2026-12-15
 
 ### 新增功能 / Features
