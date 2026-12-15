@@ -311,8 +311,8 @@ impl GenieActorClient {
     }
 
     /// Handles post-drag/post-move window geometry without ever blocking `MOVESIZEEND`:
-    /// - `size_changed == false` (pure translation): invokes `reanchor_to_placement` only
-    ///   (`< 200 ns`, 0 `PrintWindow`, 0 WGC captures) and cancels any pending resize work.
+    /// - `size_changed == false` (pure translation): cancels any pending resize work with
+    ///   `0` `PrintWindow` / WGC captures (snapshots lazily re-anchor via `reanchor_to_placement`).
     /// - `size_changed == true` (resize): schedules a `>= 1200 ms` idle debounced background
     ///   refresh that immediately cancels if a new drag or `VK_LBUTTON` press begins.
     pub fn handle_window_moved_with_size_flag(
@@ -326,7 +326,6 @@ impl GenieActorClient {
         }
         if !size_changed {
             self.resize_debouncer.cancel();
-            let _ = self.reanchor_pure_move(GenieRect::default(), None, None);
             return;
         }
         if is_effective_drag_active() || is_left_mouse_button_down() {

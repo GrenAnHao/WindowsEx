@@ -37,6 +37,12 @@ struct NetThroughputMeter {
 }
 
 static NET_THROUGHPUT_METER: OnceLock<Mutex<Option<NetThroughputMeter>>> = OnceLock::new();
+static LAST_SANITIZED_CLIP_CACHE: OnceLock<Mutex<(u32, String)>> = OnceLock::new();
+
+#[inline]
+fn last_sanitized_clip_cache() -> &'static Mutex<(u32, String)> {
+    LAST_SANITIZED_CLIP_CACHE.get_or_init(|| Mutex::new((0, String::new())))
+}
 
 fn decode_utf16_nul(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -334,7 +340,30 @@ pub fn sample_os_telemetry_background(
         Some((prev_seq, prev_text)) if hw_clip_seq != 0 && prev_seq == hw_clip_seq => {
             prev_text.to_string()
         }
-        _ => sanitize_clipboard_summary(&try_read_clipboard_text_preview(300).unwrap_or_default()),
+        _ => {
+            let cached_process = (hw_clip_seq != 0)
+                .then(|| {
+                    let cache = last_sanitized_clip_cache()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    (cache.0 == hw_clip_seq).then(|| cache.1.clone())
+                })
+                .flatten();
+            if let Some(hit) = cached_process {
+                hit
+            } else if let Some(raw) = try_read_clipboard_text_preview(300) {
+                let sanitized = sanitize_clipboard_summary(&raw);
+                if hw_clip_seq != 0 {
+                    let mut cache = last_sanitized_clip_cache()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *cache = (hw_clip_seq, sanitized.clone());
+                }
+                sanitized
+            } else {
+                String::new()
+            }
+        }
     };
     let unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

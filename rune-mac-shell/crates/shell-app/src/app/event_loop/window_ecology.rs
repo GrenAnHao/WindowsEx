@@ -87,6 +87,8 @@ impl WindowEcologyState {
         window_movesize_active: bool,
         menubar_compositor: &Arc<Mutex<MenuBarCompositorState>>,
     ) -> bool {
+        let had_fs = !self.cached_fs_monitors.is_empty();
+        let prev_fs = had_fs.then(|| self.cached_fs_monitors.clone());
         let mut modes_refreshed = false;
         if discrete_due {
             self.initial_modes_seeded = true;
@@ -115,6 +117,11 @@ impl WindowEcologyState {
 
         if modes_refreshed {
             self.sync_primary_modes_and_menubar_backdrop(runtime, menubar_compositor);
+            if let Some(prev) = prev_fs
+                && prev.iter().any(|m| !self.cached_fs_monitors.contains(m))
+            {
+                shell_win32::schedule_debounced_workarea_drift_check();
+            }
         }
         if modes_refreshed || discrete_due {
             crate::widgets::sync_widgets_visibility_from_ecology(runtime);

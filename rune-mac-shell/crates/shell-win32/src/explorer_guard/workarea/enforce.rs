@@ -191,6 +191,28 @@ pub(crate) fn send_workarea_setting_change_and_placement(
     (placed, have_wp.then_some(wp))
 }
 
+#[inline]
+pub(super) fn should_skip_exit_restore_fullscreen(
+    d3d_fs: bool,
+    win_rc: RECT,
+    vis: RECT,
+    mon_rc: RECT,
+    work_rc: RECT,
+) -> bool {
+    let mon = rect_tuple(mon_rc);
+    crate::window_tracker::is_true_fullscreen_window_on_monitor_with_policy(
+        d3d_fs,
+        rect_tuple(vis),
+        Some(rect_tuple(win_rc)),
+        mon,
+        rect_tuple(work_rc),
+        28,
+        true,
+        WS_CAPTION.0,
+        false,
+    )
+}
+
 fn is_exit_restore_fullscreen_skip(win_hmon: HMONITOR, win_rc: RECT, vis: RECT) -> bool {
     let Some(mi) = query_monitor_info(win_hmon.0 as isize) else {
         return false;
@@ -201,18 +223,7 @@ fn is_exit_restore_fullscreen_skip(win_hmon: HMONITOR, win_rc: RECT, vis: RECT) 
             let fg = unsafe { GetForegroundWindow() };
             !fg.0.is_null() && unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } == win_hmon
         };
-    let mon = rect_tuple(mi.rcMonitor);
-    crate::window_tracker::is_true_fullscreen_window_on_monitor_with_policy(
-        d3d_fs,
-        rect_tuple(vis),
-        Some(rect_tuple(win_rc)),
-        mon,
-        mon,
-        28,
-        true,
-        WS_CAPTION.0,
-        false,
-    )
+    should_skip_exit_restore_fullscreen(d3d_fs, win_rc, vis, mi.rcMonitor, mi.rcWork)
 }
 
 fn apply_zoomed_window_realign(
@@ -322,5 +333,24 @@ pub fn trim_process_working_set() -> bool {
             SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
         )
         .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_restore_skips_uwp_fullscreen_overhang_when_native_taskbar_occupies_bottom_workarea() {
+        let mon = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let restored_work = RECT { left: 0, top: 0, right: 2560, bottom: 1368 };
+        let uwp_fs_raw = RECT { left: -8, top: -8, right: 2568, bottom: 1448 };
+        assert!(should_skip_exit_restore_fullscreen(
+            false,
+            uwp_fs_raw,
+            mon,
+            mon,
+            restored_work,
+        ));
     }
 }
