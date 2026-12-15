@@ -22,14 +22,21 @@ use super::super::dock_compositor::{
     reassert_visible_home_indicators_topmost,
 };
 
-const SCREENSHOT_PROBE_COOLDOWN_MS: u64 = 180;
-
 pub(super) struct ScreenshotYieldController {
     active: bool,
     active_hwnd: isize,
     non_topmost_target: Option<isize>,
-    last_probe_ms: u64,
     last_pushed_fs_rects: Vec<(i32, i32, i32, i32)>,
+}
+
+/// Pure event-driven gate for inactive screenshot-overlay probing (`0 Hz` on idle cursor motion
+/// and during active window drags).
+#[inline]
+pub(super) fn should_probe_inactive_screenshot_overlay(
+    effective_drag_active: bool,
+    overlay_dirty: bool,
+) -> bool {
+    !effective_drag_active && overlay_dirty
 }
 
 impl ScreenshotYieldController {
@@ -38,28 +45,23 @@ impl ScreenshotYieldController {
             active: false,
             active_hwnd: 0,
             non_topmost_target: None,
-            last_probe_ms: 0,
             last_pushed_fs_rects: Vec::new(),
         }
     }
 
     /// Synchronizes screenshot overlay yield state and Stage Manager fullscreen monitor rects.
     /// Returns `true` while an active fullscreen screenshot overlay holds shell yield.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn tick(
         &mut self,
         runtime: &ShellRuntime,
         popovers: &Arc<Mutex<PopoverController>>,
-        now_ms: u64,
-        discrete_due: bool,
-        cursor_moved: bool,
-        dirty: bool,
+        effective_drag_active: bool,
         cached_fs_monitors: &HashSet<isize>,
     ) -> bool {
         let fs_rects = resolve_fullscreen_monitor_rects(runtime, cached_fs_monitors);
-        let event_dirty = take_screenshot_overlay_dirty();
 
         if self.active {
+            let event_dirty = take_screenshot_overlay_dirty();
             let still_active =
                 self.active_hwnd != 0 && is_screenshot_overlay_hwnd_still_active(self.active_hwnd);
             if !still_active || event_dirty {
@@ -86,12 +88,13 @@ impl ScreenshotYieldController {
             return self.active;
         }
 
-        let probe_due = event_dirty
-            || discrete_due
-            || ((cursor_moved || dirty)
-                && now_ms.saturating_sub(self.last_probe_ms) >= SCREENSHOT_PROBE_COOLDOWN_MS);
+        // Pure event-driven gate: idle cursor moves and drag frames never run `EnumWindows`.
+        let probe_due = if effective_drag_active {
+            false
+        } else {
+            should_probe_inactive_screenshot_overlay(false, take_screenshot_overlay_dirty())
+        };
         if probe_due {
-            self.last_probe_ms = now_ms;
             let own_hwnds = runtime.own_hwnds_vec();
             let next_state = query_active_screenshot_overlay(&own_hwnds);
             if next_state.active {
@@ -250,5 +253,18 @@ fn push_stage_overlay_yield(
             non_topmost_target_hwnd,
             fullscreen_monitor_rects.to_vec(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_probe_inactive_screenshot_overlay;
+
+    #[test]
+    fn inactive_screenshot_probe_is_purely_event_driven_and_drag_suppressed() {
+        assert!(!should_probe_inactive_screenshot_overlay(false, false));
+        assert!(!should_probe_inactive_screenshot_overlay(true, false));
+        assert!(!should_probe_inactive_screenshot_overlay(true, true));
+        assert!(should_probe_inactive_screenshot_overlay(false, true));
     }
 }

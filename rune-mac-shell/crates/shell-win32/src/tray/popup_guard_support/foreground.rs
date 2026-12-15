@@ -304,6 +304,20 @@ pub(in crate::tray) fn record_tray_menu_owner(owner_hwnd: isize, owner_pid: u32)
 /// cheap atomic so `win_event_proc` pays a single load while no tray click is pending.
 static TRAY_MENU_ALIGN_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// Lock-free single-load hint checked by `win_event_proc_inner` Statement 2 (`< 1 ns`, zero syscalls).
+#[inline]
+pub(crate) fn is_tray_menu_align_active() -> bool {
+    TRAY_MENU_ALIGN_ACTIVE.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_tray_menu_align_for_test() {
+    TRAY_MENU_ALIGN_ACTIVE.store(false, Ordering::Release);
+    if let Ok(mut guard) = tray_menu_align_fsm().lock() {
+        *guard = None;
+    }
+}
+
 fn tray_menu_align_fsm() -> &'static Mutex<Option<TrayMenuMenubarAlignFsm>> {
     static SLOT: OnceLock<Mutex<Option<TrayMenuMenubarAlignFsm>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))

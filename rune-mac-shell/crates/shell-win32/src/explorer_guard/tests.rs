@@ -721,7 +721,6 @@ fn tray_keep_hidden_win_event_proc_filters_non_root_own_process_and_hidden_idle_
         fn drop(&mut self) {
             HID_SHELL_WINDOWS.store(false, Ordering::Release);
             TRAY_GUARD_SKIP_OWN_PROCESS.store(true, Ordering::Release);
-            TRAY_GUARD_LOCATION_PID.store(0, Ordering::Release);
             clear_tracked_tray_hwnds();
             unregister_hidden_hwnd(self.parent.0 as isize);
             unsafe {

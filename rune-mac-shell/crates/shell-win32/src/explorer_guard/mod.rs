@@ -53,11 +53,10 @@ use tray_cloak::{
 #[cfg(test)]
 #[allow(unused_imports)]
 use tray_guard::{
-    TRAY_GUARD_LOCATION_PID, TRAY_GUARD_SKIP_OWN_PROCESS, TRAY_WIN_EVENT_PROMOTE_CALLS,
-    TaskbarKeepHiddenGuard, clear_tracked_tray_hwnds, enforce_tray_target_on_win_event,
-    is_explorer_exe_path, is_tracked_tray_hwnd, resolve_root_tray_target_hwnd,
-    resolve_tray_target_hwnd, tray_keep_hidden_win_event_proc,
-    verify_tracked_taskbars_hidden_fast,
+    TRAY_GUARD_SKIP_OWN_PROCESS, TRAY_WIN_EVENT_PROMOTE_CALLS, TaskbarKeepHiddenGuard,
+    clear_tracked_tray_hwnds, enforce_tray_target_on_win_event, is_explorer_exe_path,
+    is_tracked_tray_hwnd, resolve_root_tray_target_hwnd, resolve_tray_target_hwnd,
+    tray_keep_hidden_win_event_proc, verify_tracked_taskbars_hidden_fast,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

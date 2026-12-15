@@ -29,8 +29,8 @@ use super::coalescing::{
     resolve_flash_event_for_snapshot,
 };
 use super::hooks::{
-    PENDING_GENIE_RECAPTURE_HWND, QueuedWinEvent, WINEVENT_GEOMETRY_PENDING,
-    drain_incremental_win_events,
+    QueuedWinEvent, WINEVENT_GEOMETRY_PENDING, drain_incremental_win_events,
+    set_pending_moved_with_size_flag, take_drag_start_size_changed,
 };
 use super::state::{
     TrackerWindowState, borrow_tracker_state, emit_foreground_changed_if_new,
@@ -194,15 +194,22 @@ unsafe fn process_incremental_win_event(
         EVENT_SYSTEM_MOVESIZEEND => {
             if ev.hwnd != 0 {
                 let mut rc = RECT::default();
-                if unsafe { GetWindowRect(HWND(ev.hwnd as *mut c_void), &mut rc) }.is_ok() {
-                    let mut inner = state.inner.borrow_mut();
-                    let _ = record_geometry_rect_change(
-                        &mut inner.last_geometry_rects,
-                        ev.hwnd,
-                        (rc.left, rc.top, rc.right, rc.bottom),
-                    );
-                }
-                PENDING_GENIE_RECAPTURE_HWND.store(ev.hwnd, Ordering::Release);
+                let size_changed =
+                    if unsafe { GetWindowRect(HWND(ev.hwnd as *mut c_void), &mut rc) }.is_ok() {
+                        let cur_w = (rc.right - rc.left).max(0);
+                        let cur_h = (rc.bottom - rc.top).max(0);
+                        let mut inner = state.inner.borrow_mut();
+                        let (_, map_size_changed) = record_geometry_rect_change(
+                            &mut inner.last_geometry_rects,
+                            ev.hwnd,
+                            (rc.left, rc.top, rc.right, rc.bottom),
+                        );
+                        take_drag_start_size_changed(ev.hwnd, cur_w, cur_h)
+                            .unwrap_or(map_size_changed)
+                    } else {
+                        false
+                    };
+                set_pending_moved_with_size_flag(ev.hwnd, size_changed);
             }
             unsafe { trigger_geometry_change(tracker_hwnd, state) };
             false
@@ -309,17 +316,23 @@ unsafe fn handle_geometry_message(hwnd: HWND, event: u32, target_raw: isize) {
                 return;
             }
             if size_changed {
-                PENDING_GENIE_RECAPTURE_HWND.store(target_raw, Ordering::Release);
+                set_pending_moved_with_size_flag(target_raw, true);
             }
         } else if target_raw != 0 && event == EVENT_SYSTEM_MOVESIZEEND {
             let target = HWND(target_raw as *mut c_void);
             let mut rc = RECT::default();
-            if unsafe { GetWindowRect(target, &mut rc) }.is_ok() {
+            let size_changed = if unsafe { GetWindowRect(target, &mut rc) }.is_ok() {
+                let cur_w = (rc.right - rc.left).max(0);
+                let cur_h = (rc.bottom - rc.top).max(0);
                 let rect = (rc.left, rc.top, rc.right, rc.bottom);
                 let mut inner = state.inner.borrow_mut();
-                let _ = record_geometry_rect_change(&mut inner.last_geometry_rects, target_raw, rect);
-            }
-            PENDING_GENIE_RECAPTURE_HWND.store(target_raw, Ordering::Release);
+                let (_, map_size_changed) =
+                    record_geometry_rect_change(&mut inner.last_geometry_rects, target_raw, rect);
+                take_drag_start_size_changed(target_raw, cur_w, cur_h).unwrap_or(map_size_changed)
+            } else {
+                false
+            };
+            set_pending_moved_with_size_flag(target_raw, size_changed);
         }
         unsafe { trigger_geometry_change(hwnd, &state) };
     }

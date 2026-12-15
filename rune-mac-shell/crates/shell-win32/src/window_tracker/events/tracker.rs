@@ -44,8 +44,8 @@ use super::coalescing::{
     WindowFlashEvent,
 };
 use super::hooks::{
-    WINDOW_MOVESIZE_ACTIVE, WINDOW_MOVESIZE_HWND, reset_tracker_global_flags, tracker_hwnd_slot,
-    win_event_proc,
+    CACHED_FG_ROOT_HWND, WINDOW_MOVESIZE_ACTIVE, WINDOW_MOVESIZE_HWND, current_process_id_cached,
+    reset_tracker_global_flags, tracker_hwnd_slot, win_event_proc,
 };
 use super::state::{
     ChangeCallback, FlashCallback, GeometryCallback, ShellChangeCallback, TrackerCallbacks,
@@ -410,8 +410,7 @@ fn cleanup_tracker_thread(
         }
     }
     {
-        WINDOW_MOVESIZE_ACTIVE.store(false, Ordering::Release);
-        WINDOW_MOVESIZE_HWND.store(0, Ordering::Release);
+        reset_tracker_global_flags();
         let mut slot = tracker_hwnd_slot().lock().unwrap_or_else(|e| e.into_inner());
         if *slot == raw_hwnd {
             *slot = 0;
@@ -492,6 +491,19 @@ fn run_tracker_thread(
     {
         WINDOW_MOVESIZE_ACTIVE.store(false, Ordering::Release);
         WINDOW_MOVESIZE_HWND.store(0, Ordering::Release);
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if !fg.0.is_null() {
+            let mut fg_pid = 0u32;
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    fg,
+                    Some(&mut fg_pid),
+                );
+            }
+            if fg_pid != 0 && fg_pid != current_process_id_cached() {
+                CACHED_FG_ROOT_HWND.store(fg.0 as isize, Ordering::Release);
+            }
+        }
         let mut slot = tracker_hwnd_slot().lock().unwrap_or_else(|e| e.into_inner());
         *slot = raw_hwnd;
     }

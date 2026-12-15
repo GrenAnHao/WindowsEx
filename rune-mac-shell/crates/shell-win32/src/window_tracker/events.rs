@@ -21,15 +21,20 @@ pub(super) use coalescing::{
 
 pub use hooks::{
     ScreenshotWakeCallback, TrayHoverWinEventCallback, dispatch_win_event_for_test,
-    is_foreground_location_dirty, is_screenshot_overlay_dirty, is_window_movesize_active,
-    set_screenshot_overlay_active_hint, set_screenshot_overlay_wake_callback,
-    set_tray_hover_winevent_watch, should_dispatch_tray_hover_winevent,
-    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
-    take_pending_genie_recapture_hwnd, take_screenshot_overlay_dirty,
+    is_effective_drag_active, is_foreground_location_dirty, is_screenshot_overlay_dirty,
+    is_window_movesize_active, poll_and_heal_drag_state, set_screenshot_overlay_active_hint,
+    set_screenshot_overlay_wake_callback, set_tray_hover_winevent_watch,
+    should_dispatch_tray_hover_winevent, take_external_foreground_zorder_dirty,
+    take_foreground_location_dirty, take_pending_genie_recapture_hwnd,
+    take_pending_moved_with_size_flag, take_screenshot_overlay_dirty,
 };
 pub(crate) use hooks::current_process_id_cached;
 #[cfg(test)]
-pub(super) use hooks::tracker_hwnd_slot;
+#[allow(unused_imports)]
+pub(super) use hooks::{
+    SYNTHETIC_DRAG_WINDOW_MS, is_synthetic_drag_active_for_test, reset_hooks_state_for_test,
+    set_synthetic_drag_test_overrides, tracker_hwnd_slot, try_advance_synthetic_drag_streak_at,
+};
 
 #[cfg(test)]
 pub(super) use state::{

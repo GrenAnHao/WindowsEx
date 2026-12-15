@@ -142,9 +142,11 @@ pub use uia::release_thread_tray_uia;
 
 #[allow(unused_imports)]
 pub(crate) use core::{downscale_icon_rgba, parse_traydata_version};
+#[cfg(test)]
+pub(crate) use popup_guard::reset_tray_menu_align_for_test;
 #[allow(unused_imports)]
 pub(crate) use popup_guard::{
-    is_tray_popup_or_flyout_candidate, on_tray_menu_align_win_event,
+    is_tray_menu_align_active, is_tray_popup_or_flyout_candidate, on_tray_menu_align_win_event,
     set_window_pos_topmost_with_foreground_rights,
 };
 #[allow(unused_imports)]

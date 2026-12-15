@@ -44,13 +44,14 @@ pub(crate) use enumerate::read_window_title_nonblocking;
 pub use events::{
     CoalescedWinEventBatch, HSHELL_FLASH_CODE, ScreenshotWakeCallback, TrayHoverWinEventCallback,
     WINEVENT_FRAME_COALESCE_MS, WinEventFrameCoalescer, WindowFlashEvent, WindowTracker,
-    dispatch_win_event_for_test, is_focus_or_minimize_win_event, is_foreground_location_dirty,
-    is_screenshot_overlay_dirty, is_shell_flash_code, is_window_movesize_active,
-    resolve_flash_event_for_snapshot, set_screenshot_overlay_active_hint,
-    set_screenshot_overlay_wake_callback, set_tray_hover_winevent_watch,
-    should_accept_winevent_entry, should_dispatch_tray_hover_winevent,
-    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
-    take_pending_genie_recapture_hwnd, take_screenshot_overlay_dirty,
+    dispatch_win_event_for_test, is_effective_drag_active, is_focus_or_minimize_win_event,
+    is_foreground_location_dirty, is_screenshot_overlay_dirty, is_shell_flash_code,
+    is_window_movesize_active, poll_and_heal_drag_state, resolve_flash_event_for_snapshot,
+    set_screenshot_overlay_active_hint, set_screenshot_overlay_wake_callback,
+    set_tray_hover_winevent_watch, should_accept_winevent_entry,
+    should_dispatch_tray_hover_winevent, take_external_foreground_zorder_dirty,
+    take_foreground_location_dirty, take_pending_genie_recapture_hwnd,
+    take_pending_moved_with_size_flag, take_screenshot_overlay_dirty,
 };
 pub(crate) use events::current_process_id_cached;
 

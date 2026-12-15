@@ -362,3 +362,35 @@ fn genie_hook_worker_bypasses_all_captures_and_triggers_when_animations_disabled
     assert_eq!(ops.up_check_calls, 1);
     assert_eq!(*triggers.lock().unwrap(), vec![0x1234]);
 }
+
+#[test]
+fn middle_titlebar_click_rejects_min_button_hotzone_before_nchittest_ipc() {
+    // 1280x800 window at 1.0x DPI: caption band is top 56px; corners are left 120px & right 220px.
+    assert!(!is_point_in_min_button_hotzone_for_dpi(
+        640, 20, 0, 0, 1280, 800, 1.0
+    ));
+    assert!(!is_point_in_min_button_hotzone_for_dpi(
+        1059, 20, 0, 0, 1280, 800, 1.0
+    ));
+    assert!(!is_point_in_min_button_hotzone_for_dpi(
+        120, 20, 0, 0, 1280, 800, 1.0
+    ));
+    // Below 56px height band on right corner -> rejected too.
+    assert!(!is_point_in_min_button_hotzone_for_dpi(
+        1240, 60, 0, 0, 1280, 800, 1.0
+    ));
+    // Inside right-edge minimize button corner or left-edge corner -> allowed to query WM_NCHITTEST.
+    assert!(is_point_in_min_button_hotzone_for_dpi(
+        1180, 24, 0, 0, 1280, 800, 1.0
+    ));
+    assert!(is_point_in_min_button_hotzone_for_dpi(
+        40, 20, 0, 0, 1280, 800, 1.0
+    ));
+    // At 2.0x DPI, bands scale to 112px tall, 440px right, 240px left; middle still rejected.
+    assert!(!is_point_in_min_button_hotzone_for_dpi(
+        640, 40, 0, 0, 1280, 800, 2.0
+    ));
+    assert!(is_point_in_min_button_hotzone_for_dpi(
+        900, 90, 0, 0, 1280, 800, 2.0
+    ));
+}

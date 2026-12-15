@@ -983,3 +983,246 @@ fn uwp_application_frame_host_reprobe_identity_resolution_emits_shown_again() {
     );
 }
 
+#[test]
+fn synthetic_custom_titlebar_drag_freezes_within_80ms_and_rejects_slow_interval() {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+
+    let _gui_serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    struct HookTestReset(HWND);
+    impl Drop for HookTestReset {
+        fn drop(&mut self) {
+            super::events::reset_hooks_state_for_test();
+            unsafe {
+                if !self.0.0.is_null() {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-win32-synthetic-drag-test"),
+            WS_POPUP | WS_CAPTION,
+            100,
+            120,
+            360,
+            240,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW synthetic drag test window")
+    };
+    let _reset = HookTestReset(hwnd);
+    let raw = hwnd.0 as isize;
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(true));
+
+    // 1. Slow interval (> 80ms) must NOT trigger synthetic drag freeze.
+    assert!(!super::events::try_advance_synthetic_drag_streak_at(
+        raw, hwnd, true, 100
+    ));
+    assert!(!super::events::try_advance_synthetic_drag_streak_at(
+        raw,
+        hwnd,
+        true,
+        100 + super::events::SYNTHETIC_DRAG_WINDOW_MS + 5
+    ));
+    assert!(!is_effective_drag_active());
+
+    // 2. Live WinEvent sequence on foreground window: 2x LOCATIONCHANGE within 80ms while
+    //    LBUTTON is down activates SYNTHETIC_DRAG_ACTIVE cleanly and freezes further updates.
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(true));
+    let _ = take_foreground_location_dirty();
+    dispatch_win_event_for_test(
+        EVENT_SYSTEM_FOREGROUND,
+        raw,
+        windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0,
+        windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
+    );
+    dispatch_win_event_for_test(
+        EVENT_OBJECT_LOCATIONCHANGE,
+        raw,
+        windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0,
+        windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
+    );
+    assert!(!is_effective_drag_active());
+    dispatch_win_event_for_test(
+        EVENT_OBJECT_LOCATIONCHANGE,
+        raw,
+        windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0,
+        windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
+    );
+    assert!(is_effective_drag_active());
+    assert!(super::events::is_synthetic_drag_active_for_test());
+    assert!(!is_foreground_location_dirty());
+}
+
+#[test]
+fn dual_mode_drag_state_heals_on_left_button_release_and_tracks_pure_move_vs_resize() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, EVENT_SYSTEM_MOVESIZESTART, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowPos,
+    };
+
+    let _gui_serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    struct HealTestReset(HWND);
+    impl Drop for HealTestReset {
+        fn drop(&mut self) {
+            super::events::reset_hooks_state_for_test();
+            unsafe {
+                if !self.0.0.is_null() {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-win32-heal-move-resize-test"),
+            WS_POPUP | WS_CAPTION,
+            150,
+            160,
+            320,
+            200,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW heal test window")
+    };
+    let _reset = HealTestReset(hwnd);
+    let raw = hwnd.0 as isize;
+    let obj = windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0;
+    let child = windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32;
+
+    // 1. Custom-titlebar synthetic drag stays locked while LBUTTON is held and heals on release.
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(true));
+    dispatch_win_event_for_test(EVENT_SYSTEM_FOREGROUND, raw, obj, child);
+    dispatch_win_event_for_test(EVENT_OBJECT_LOCATIONCHANGE, raw, obj, child);
+    dispatch_win_event_for_test(EVENT_OBJECT_LOCATIONCHANGE, raw, obj, child);
+    assert!(poll_and_heal_drag_state(true));
+    assert!(!poll_and_heal_drag_state(false));
+    assert!(!is_effective_drag_active());
+    assert!(!super::events::is_synthetic_drag_active_for_test());
+    assert_eq!(take_pending_moved_with_size_flag(), Some((raw, false)));
+
+    // 2. Native WINDOW_MOVESIZE_ACTIVE without MOVESIZEEND auto-heals via GetGUIThreadInfo(0)
+    //    once LBUTTON releases, preserving pure-move size_changed == false.
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(true));
+    dispatch_win_event_for_test(EVENT_SYSTEM_MOVESIZESTART, raw, obj, child);
+    assert!(poll_and_heal_drag_state(true));
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, 260, 220, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
+    assert!(!poll_and_heal_drag_state(false));
+    assert!(!is_effective_drag_active());
+    assert!(!is_window_movesize_active());
+    assert_eq!(take_pending_moved_with_size_flag(), Some((raw, false)));
+
+    // 3. Resize via MOVESIZESTART -> SetWindowPos(size changed) -> MOVESIZEEND sets size_changed=true.
+    dispatch_win_event_for_test(EVENT_SYSTEM_MOVESIZESTART, raw, obj, child);
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, 0, 0, 440, 290, SWP_NOMOVE | SWP_NOZORDER);
+    }
+    dispatch_win_event_for_test(EVENT_SYSTEM_MOVESIZEEND, raw, obj, child);
+    assert!(!is_effective_drag_active());
+    assert_eq!(take_pending_moved_with_size_flag(), Some((raw, true)));
+}
+
+#[test]
+fn bench_100k_drag_locationchange_dispatch_under_100ns() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, EVENT_SYSTEM_MOVESIZESTART,
+    };
+
+    let _gui_serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    struct BenchReset(HWND);
+    impl Drop for BenchReset {
+        fn drop(&mut self) {
+            super::events::reset_hooks_state_for_test();
+            unsafe {
+                if !self.0.0.is_null() {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-win32-drag-bench"),
+            WS_POPUP,
+            10,
+            10,
+            200,
+            150,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW bench window")
+    };
+    let _reset = BenchReset(hwnd);
+    let raw = hwnd.0 as isize;
+    let obj = windows::Win32::UI::WindowsAndMessaging::OBJID_WINDOW.0;
+    let child = windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32;
+
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(true));
+    dispatch_win_event_for_test(EVENT_SYSTEM_MOVESIZESTART, raw, obj, child);
+    assert!(is_effective_drag_active());
+
+    // Warm up branch predictors / instruction cache, then take best of 3x 100,000-call batches
+    // so parallel unit-test OS scheduling jitter never masks true fast-path latency.
+    for _ in 0..1024 {
+        dispatch_win_event_for_test(EVENT_OBJECT_LOCATIONCHANGE, raw, obj, child);
+    }
+    const ITERS: u32 = 100_000;
+    let mut best_ns = u128::MAX;
+    for _ in 0..3 {
+        let start = Instant::now();
+        for _ in 0..ITERS {
+            dispatch_win_event_for_test(
+                std::hint::black_box(EVENT_OBJECT_LOCATIONCHANGE),
+                std::hint::black_box(raw),
+                obj,
+                child,
+            );
+        }
+        best_ns = best_ns.min(start.elapsed().as_nanos());
+    }
+    let avg_ns = best_ns as f64 / f64::from(ITERS);
+    eprintln!(
+        "[drag-perf bench] {ITERS} drag LOCATIONCHANGE calls: best_total_us={} avg_ns={avg_ns:.2}",
+        best_ns / 1000
+    );
+    assert!(
+        avg_ns < 100.0,
+        "drag-period LOCATIONCHANGE amortized latency {avg_ns:.2}ns exceeded 100ns budget"
+    );
+}
+

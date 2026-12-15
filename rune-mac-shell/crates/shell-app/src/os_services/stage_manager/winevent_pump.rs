@@ -3,7 +3,7 @@
 //! `EVENT_OBJECT_LOCATIONCHANGE` (`0x800B`) storms.
 
 use std::mem::{size_of, zeroed};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::{self, JoinHandle};
 
@@ -36,6 +36,30 @@ static GLOBAL_PUMP_BUS: ArcSwapOption<LockFreeShellBus> = ArcSwapOption::const_e
 static RAW_INPUT_DOWN_PT: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static SHELLHOOK_CLASS_ONCE: Once = Once::new();
 static SHELLHOOK_MSG_ID: AtomicU32 = AtomicU32::new(0);
+static SHELL_POPOVER_OPEN: AtomicBool = AtomicBool::new(false);
+static LEFT_POINTER_CANCEL_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub(super) fn set_popover_open_hint(open: bool) {
+    SHELL_POPOVER_OPEN.store(open, Ordering::Release);
+}
+
+#[inline]
+pub(super) fn left_pointer_cancel_epoch() -> u64 {
+    LEFT_POINTER_CANCEL_EPOCH.load(Ordering::Acquire)
+}
+
+#[inline]
+pub(super) const fn should_post_external_pointer_down(
+    stage_enabled: bool,
+    popover_open: bool,
+    btn_flags: u16,
+) -> bool {
+    let down_mask = RI_MOUSE_LEFT_BUTTON_DOWN_FLAG
+        | RI_MOUSE_RIGHT_BUTTON_DOWN_FLAG
+        | RI_MOUSE_MIDDLE_BUTTON_DOWN_FLAG;
+    stage_enabled && popover_open && (btn_flags & down_mask) != 0
+}
 
 /// Exact 5 narrow `SetWinEventHook` intervals subscribed by Stage Manager:
 /// excludes `0x8004..=0x8016` (`REORDER`, `FOCUS`, `LOCATIONCHANGE`, `NAMECHANGE`) completely.
@@ -107,6 +131,9 @@ impl WinEventPumpGuard {
 }
 
 fn handle_stage_raw_mouse_button(bus: &LockFreeShellBus, btn_flags: u16, pt: (i32, i32)) {
+    if (btn_flags & RI_MOUSE_LEFT_BUTTON_DOWN_FLAG) != 0 {
+        LEFT_POINTER_CANCEL_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
     if !bus.is_stage_enabled() {
         return;
     }
@@ -119,7 +146,13 @@ fn handle_stage_raw_mouse_button(bus: &LockFreeShellBus, btn_flags: u16, pt: (i3
         {
             *slot = Some(pt);
         }
-        bus.post(BusEvent::ExternalPointerDown { pt_phys: pt });
+        if should_post_external_pointer_down(
+            true,
+            SHELL_POPOVER_OPEN.load(Ordering::Acquire),
+            btn_flags,
+        ) {
+            bus.post(BusEvent::ExternalPointerDown { pt_phys: pt });
+        }
     }
     if (btn_flags & RI_MOUSE_LEFT_BUTTON_UP_FLAG) != 0 {
         let down_pt = RAW_INPUT_DOWN_PT.lock().ok().and_then(|mut s| s.take());

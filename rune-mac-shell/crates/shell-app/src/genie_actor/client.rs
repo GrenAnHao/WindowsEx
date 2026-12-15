@@ -1,15 +1,15 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use shell_compositor::GenieRect;
+use shell_compositor::{GenieRect, is_left_mouse_button_down};
 use shell_win32::{
     GenieRegistry, GenieSnapshotCache, MinAnimateSuppressor, WindowAnimationStyle,
-    WindowBgraSnapshot, global_genie_registry, is_valid_window_snapshot_with, minimize_window,
-    next_focus_intent_gen,
+    WindowBgraSnapshot, global_genie_registry, is_effective_drag_active,
+    is_valid_window_snapshot_with, minimize_window, next_focus_intent_gen,
 };
 
 use super::routing::{
@@ -19,6 +19,7 @@ use super::runtime_loop;
 
 pub(super) const PRE_CAPTURE_THROTTLE: Duration = Duration::from_millis(2500);
 pub(super) const PRE_CAPTURE_MOVE_THROTTLE: Duration = Duration::from_millis(1500);
+pub(super) const RESIZE_RECAPTURE_DEBOUNCE: Duration = Duration::from_millis(1200);
 /// Bounded command channel capacity for the concurrent Genie actor.
 pub(super) const GENIE_ACTOR_CHANNEL_CAPACITY: usize = 128;
 /// Cap on simultaneously queued low-priority `PreCapture` commands so rapid focus churn can never
@@ -71,6 +72,163 @@ pub(super) enum GenieActorCmd {
     Shutdown,
 }
 
+/// Pending resize pre-capture entry awaiting the `>= 1200 ms` idle window.
+pub(super) type ResizeIdleAction = Box<dyn FnOnce(isize) -> bool + Send>;
+
+#[derive(Default)]
+pub(super) struct ResizeDebounceSlot {
+    pub(super) target: Option<(isize, Instant, u64)>,
+    pub(super) on_idle: Option<ResizeIdleAction>,
+    pub(super) worker_running: bool,
+    pub(super) next_gen: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResizeDebounceDecision {
+    Idle,
+    Cancelled,
+    Wait(Duration),
+    Fire(isize),
+}
+
+impl ResizeDebounceSlot {
+    pub(super) fn arm(
+        &mut self,
+        hwnd: isize,
+        now: Instant,
+        on_idle: ResizeIdleAction,
+    ) -> u64 {
+        self.next_gen = self.next_gen.wrapping_add(1).max(1);
+        let generation = self.next_gen;
+        self.target = Some((hwnd, now + RESIZE_RECAPTURE_DEBOUNCE, generation));
+        self.on_idle = Some(on_idle);
+        generation
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.target = None;
+        self.on_idle = None;
+        self.next_gen = self.next_gen.wrapping_add(1).max(1);
+    }
+
+    pub(super) fn poll_step(
+        &mut self,
+        now: Instant,
+        drag_active: bool,
+        lbutton_down: bool,
+    ) -> ResizeDebounceDecision {
+        if drag_active || lbutton_down {
+            self.cancel();
+            return ResizeDebounceDecision::Cancelled;
+        }
+        let Some((hwnd, deadline, _)) = self.target else {
+            return ResizeDebounceDecision::Idle;
+        };
+        if now < deadline {
+            ResizeDebounceDecision::Wait(deadline.saturating_duration_since(now))
+        } else {
+            self.target = None;
+            ResizeDebounceDecision::Fire(hwnd)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ResizePreCaptureDebouncer {
+    slot: Mutex<ResizeDebounceSlot>,
+    cancel_epoch: AtomicU64,
+}
+
+impl ResizePreCaptureDebouncer {
+    pub(super) fn cancel(&self) {
+        self.cancel_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut guard) = self.slot.lock() {
+            guard.cancel();
+        }
+    }
+
+    pub(super) fn schedule(
+        self: &Arc<Self>,
+        hwnd: isize,
+        client: GenieActorClient,
+        on_idle: impl FnOnce(isize) -> bool + Send + 'static,
+    ) {
+        if hwnd == 0 {
+            return;
+        }
+        let start_worker = {
+            let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = guard.arm(hwnd, Instant::now(), Box::new(on_idle));
+            if guard.worker_running {
+                false
+            } else {
+                guard.worker_running = true;
+                true
+            }
+        };
+        if !start_worker {
+            return;
+        }
+        let debouncer = Arc::clone(self);
+        crate::os_services::thread_pool::submit_mta(move || {
+            run_resize_debounce_worker(debouncer, client);
+        });
+    }
+}
+
+fn run_resize_debounce_worker(debouncer: Arc<ResizePreCaptureDebouncer>, client: GenieActorClient) {
+    loop {
+        let step = {
+            let mut guard = debouncer.slot.lock().unwrap_or_else(|e| e.into_inner());
+            let decision = guard.poll_step(
+                Instant::now(),
+                is_effective_drag_active(),
+                is_left_mouse_button_down(),
+            );
+            match decision {
+                ResizeDebounceDecision::Fire(hwnd) => {
+                    let cb = guard.on_idle.take();
+                    guard.worker_running = false;
+                    Ok(Some((hwnd, cb)))
+                }
+                ResizeDebounceDecision::Wait(rem) => Err(rem),
+                ResizeDebounceDecision::Idle | ResizeDebounceDecision::Cancelled => {
+                    guard.worker_running = false;
+                    Ok(None)
+                }
+            }
+        };
+        match step {
+            Err(rem) => {
+                thread::sleep(rem.min(Duration::from_millis(40)));
+            }
+            Ok(Some((hwnd, cb_opt))) => {
+                if !is_effective_drag_active()
+                    && !is_left_mouse_button_down()
+                    && cb_opt.is_some_and(|cb| cb(hwnd))
+                {
+                    client.pre_capture_moved(hwnd);
+                }
+                if debouncer
+                    .slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .target
+                    .is_some()
+                {
+                    let mut guard = debouncer.slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.target.is_some() && !guard.worker_running {
+                        guard.worker_running = true;
+                        continue;
+                    }
+                }
+                return;
+            }
+            Ok(None) => return,
+        }
+    }
+}
+
 /// Non-blocking cloneable client handle for queueing GPU Genie minimize/restore/unhide transitions
 /// and background RAM snapshot pre-captures.
 #[derive(Clone)]
@@ -80,6 +238,7 @@ pub struct GenieActorClient {
     pub(super) animations_disabled: Arc<AtomicBool>,
     pub(super) animation_style: Arc<AtomicU8>,
     pub(super) queued_pre_captures: Arc<AtomicUsize>,
+    pub(super) resize_debouncer: Arc<ResizePreCaptureDebouncer>,
 }
 
 impl GenieActorClient {
@@ -135,7 +294,50 @@ impl GenieActorClient {
         self.try_send_pre_capture(hwnd, false);
     }
 
-    /// Refreshes the RAM pre-capture for `hwnd` after a window move/resize (`350ms` coalesce).
+    /// Cancels any pending resize pre-capture debounce timer (e.g. on new drag or pointer down).
+    pub fn cancel_pending_resize_pre_capture(&self) {
+        self.resize_debouncer.cancel();
+    }
+
+    /// Re-anchors a rect after pure translation (`< 200 ns`, zero `PrintWindow` / WGC captures).
+    #[inline]
+    pub fn reanchor_pure_move(
+        &self,
+        win: GenieRect,
+        at_capture: Option<(i32, i32, i32, i32)>,
+        now: Option<(i32, i32, i32, i32)>,
+    ) -> GenieRect {
+        reanchor_to_placement(win, at_capture, now)
+    }
+
+    /// Handles post-drag/post-move window geometry without ever blocking `MOVESIZEEND`:
+    /// - `size_changed == false` (pure translation): invokes `reanchor_to_placement` only
+    ///   (`< 200 ns`, 0 `PrintWindow`, 0 WGC captures) and cancels any pending resize work.
+    /// - `size_changed == true` (resize): schedules a `>= 1200 ms` idle debounced background
+    ///   refresh that immediately cancels if a new drag or `VK_LBUTTON` press begins.
+    pub fn handle_window_moved_with_size_flag(
+        &self,
+        hwnd: isize,
+        size_changed: bool,
+        on_resize_idle: impl FnOnce(isize) -> bool + Send + 'static,
+    ) {
+        if hwnd == 0 {
+            return;
+        }
+        if !size_changed {
+            self.resize_debouncer.cancel();
+            let _ = self.reanchor_pure_move(GenieRect::default(), None, None);
+            return;
+        }
+        if is_effective_drag_active() || is_left_mouse_button_down() {
+            self.resize_debouncer.cancel();
+            return;
+        }
+        self.resize_debouncer
+            .schedule(hwnd, self.clone(), on_resize_idle);
+    }
+
+    /// Refreshes the RAM pre-capture for `hwnd` after a window resize (`1200ms+` debounced).
     pub fn pre_capture_moved(&self, hwnd: isize) {
         self.try_send_pre_capture(hwnd, true);
     }
@@ -471,12 +673,14 @@ impl GenieActorGuard {
         let shared_cache = Arc::new(Mutex::new(GenieSnapshotCache::default()));
         let animation_style = Arc::new(AtomicU8::new(WindowAnimationStyle::Genie.to_u8()));
         let queued_pre_captures = Arc::new(AtomicUsize::new(0));
+        let resize_debouncer = Arc::new(ResizePreCaptureDebouncer::default());
         let client = GenieActorClient {
             tx: tx.clone(),
             preview_cache: Arc::clone(&shared_cache),
             animations_disabled: Arc::clone(&animations_disabled),
             animation_style: Arc::clone(&animation_style),
             queued_pre_captures: Arc::clone(&queued_pre_captures),
+            resize_debouncer,
         };
         let thread = std::thread::Builder::new()
             .name("rune-genie-actor".into())
@@ -506,5 +710,78 @@ impl Drop for GenieActorGuard {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod resize_debounce_tests {
+    use super::*;
+    use std::sync::mpsc::TryRecvError;
+
+    #[test]
+    fn pure_move_issues_zero_captures_and_reanchors_under_200ns() {
+        let (tx, rx) = mpsc::sync_channel::<GenieActorCmd>(8);
+        let client = GenieActorClient {
+            tx,
+            preview_cache: Arc::new(Mutex::new(GenieSnapshotCache::new(4, 1024, None))),
+            animations_disabled: Arc::new(AtomicBool::new(false)),
+            animation_style: Arc::new(AtomicU8::new(0)),
+            queued_pre_captures: Arc::new(AtomicUsize::new(0)),
+            resize_debouncer: Arc::new(ResizePreCaptureDebouncer::default()),
+        };
+        let idle_called = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&idle_called);
+        client.handle_window_moved_with_size_flag(0x1234, false, move |_| {
+            flag.store(true, Ordering::Release);
+            true
+        });
+        assert!(!idle_called.load(Ordering::Acquire));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(client.queued_pre_captures.load(Ordering::Acquire), 0);
+
+        let base = GenieRect {
+            x: 100.0,
+            y: 120.0,
+            w: 800.0,
+            h: 600.0,
+        };
+        let start = Instant::now();
+        for i in 0..10_000i32 {
+            let shifted = client.reanchor_pure_move(
+                std::hint::black_box(base),
+                Some((100, 120, 800, 600)),
+                Some((100 + i, 120 + i, 800, 600)),
+            );
+            std::hint::black_box(shifted);
+        }
+        let avg_ns = start.elapsed().as_nanos() as f64 / 10_000.0;
+        eprintln!("[drag-perf bench] reanchor_pure_move avg_ns={avg_ns:.2}");
+        assert!(avg_ns < 200.0, "pure move reanchor {avg_ns:.2}ns exceeded 200ns budget");
+    }
+
+    #[test]
+    fn resize_debounce_waits_1200ms_and_cancels_on_new_drag_or_lbutton() {
+        let mut slot = ResizeDebounceSlot::default();
+        let t0 = Instant::now();
+        let _ = slot.arm(0x5555, t0, Box::new(|_| true));
+        assert!(matches!(
+            slot.poll_step(t0 + Duration::from_millis(1199), false, false),
+            ResizeDebounceDecision::Wait(_)
+        ));
+        // LBUTTON down or new drag cancels immediately before capture fires.
+        assert_eq!(
+            slot.poll_step(t0 + Duration::from_millis(1200), false, true),
+            ResizeDebounceDecision::Cancelled
+        );
+        assert_eq!(
+            slot.poll_step(t0 + Duration::from_millis(1300), false, false),
+            ResizeDebounceDecision::Idle
+        );
+
+        let _ = slot.arm(0x6666, t0, Box::new(|_| true));
+        assert_eq!(
+            slot.poll_step(t0 + Duration::from_millis(1200), false, false),
+            ResizeDebounceDecision::Fire(0x6666)
+        );
     }
 }

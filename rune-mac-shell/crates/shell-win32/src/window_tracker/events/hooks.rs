@@ -2,20 +2,25 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicI8;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
     EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
     EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPSTART,
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, WS_CAPTION,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GUI_INMOVESIZE,
+    GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetForegroundWindow,
+    GetGUIThreadInfo, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, OBJID_WINDOW, PostMessageW, WS_CAPTION, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 use super::super::enumerate::{is_shell_desktop_or_taskbar_class, read_window_class};
@@ -26,6 +31,9 @@ use super::coalescing::{
 
 /// Maximum queued incremental WinEvents before degrading to a single baseline resync.
 const MAX_QUEUED_WIN_EVENTS: usize = 256;
+/// Window (ms) within which `>= 2` foreground `LOCATIONCHANGE` events while `VK_LBUTTON` is down
+/// activate [`SYNTHETIC_DRAG_ACTIVE`] for custom-drawn titlebars that bypass `MOVESIZESTART`.
+pub(in super::super) const SYNTHETIC_DRAG_WINDOW_MS: u64 = 80;
 
 /// Real-time WinEvent preemption callback invoked by `WindowTracker`'s persistent `win_event_proc`
 /// when a hovered tray icon's owning process (or a native `#32768` popup menu) emits
@@ -63,8 +71,24 @@ static WINEVENT_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 pub(super) static WINEVENT_GEOMETRY_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub(super) static PENDING_GENIE_RECAPTURE_HWND: AtomicIsize = AtomicIsize::new(0);
+static PENDING_GENIE_RECAPTURE_SIZE_CHANGED: AtomicBool = AtomicBool::new(true);
 pub(super) static WINDOW_MOVESIZE_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static WINDOW_MOVESIZE_HWND: AtomicIsize = AtomicIsize::new(0);
+static SYNTHETIC_DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SYNTHETIC_DRAG_HWND: AtomicIsize = AtomicIsize::new(0);
+pub(super) static CACHED_FG_ROOT_HWND: AtomicIsize = AtomicIsize::new(0);
+static DRAG_START_HWND: AtomicIsize = AtomicIsize::new(0);
+static DRAG_START_W: AtomicI32 = AtomicI32::new(-1);
+static DRAG_START_H: AtomicI32 = AtomicI32::new(-1);
+static SYNTHETIC_STREAK_HWND: AtomicIsize = AtomicIsize::new(0);
+static SYNTHETIC_STREAK_FIRST_MS: AtomicU64 = AtomicU64::new(0);
+static SYNTHETIC_STREAK_COUNT: AtomicU32 = AtomicU32::new(0);
+static SYNTHETIC_STREAK_W: AtomicI32 = AtomicI32::new(-1);
+static SYNTHETIC_STREAK_H: AtomicI32 = AtomicI32::new(-1);
+#[cfg(test)]
+static TEST_ALLOW_OWN_PID_FOR_WINEVENT: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static TEST_LBUTTON_DOWN_OVERRIDE: AtomicI8 = AtomicI8::new(-1);
 static CACHED_CURRENT_PID: AtomicU32 = AtomicU32::new(0);
 static FOREGROUND_LOCATION_DIRTY: AtomicBool = AtomicBool::new(false);
 static EXTERNAL_FOREGROUND_ZORDER_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -183,10 +207,122 @@ pub(super) fn reset_tracker_global_flags() {
     }
     WINEVENT_WAKE_PENDING.store(false, Ordering::Release);
     WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
+    PENDING_GENIE_RECAPTURE_HWND.store(0, Ordering::Release);
+    PENDING_GENIE_RECAPTURE_SIZE_CHANGED.store(true, Ordering::Release);
+    WINDOW_MOVESIZE_ACTIVE.store(false, Ordering::Release);
+    WINDOW_MOVESIZE_HWND.store(0, Ordering::Release);
+    SYNTHETIC_DRAG_ACTIVE.store(false, Ordering::Release);
+    SYNTHETIC_DRAG_HWND.store(0, Ordering::Release);
+    CACHED_FG_ROOT_HWND.store(0, Ordering::Release);
+    clear_drag_start_size();
+    clear_synthetic_streak();
     FOREGROUND_LOCATION_DIRTY.store(false, Ordering::Release);
     EXTERNAL_FOREGROUND_ZORDER_DIRTY.store(false, Ordering::Release);
     SCREENSHOT_OVERLAY_DIRTY.store(false, Ordering::Release);
     SCREENSHOT_OVERLAY_ACTIVE.store(false, Ordering::Release);
+}
+
+#[inline]
+fn monotonic_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+#[inline]
+fn is_physical_lbutton_down() -> bool {
+    #[cfg(test)]
+    {
+        match TEST_LBUTTON_DOWN_OVERRIDE.load(Ordering::Acquire) {
+            0 => return false,
+            1 => return true,
+            _ => {}
+        }
+    }
+    unsafe { ((GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16) & 0x8000) != 0 }
+}
+
+fn query_window_wh(hwnd: HWND) -> Option<(i32, i32)> {
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+        Some(((rc.right - rc.left).max(0), (rc.bottom - rc.top).max(0)))
+    } else {
+        None
+    }
+}
+
+fn store_drag_start_size(raw: isize, w: i32, h: i32) {
+    DRAG_START_W.store(w, Ordering::Release);
+    DRAG_START_H.store(h, Ordering::Release);
+    DRAG_START_HWND.store(raw, Ordering::Release);
+}
+
+fn clear_drag_start_size() {
+    DRAG_START_HWND.store(0, Ordering::Release);
+    DRAG_START_W.store(-1, Ordering::Release);
+    DRAG_START_H.store(-1, Ordering::Release);
+}
+
+fn clear_synthetic_streak() {
+    SYNTHETIC_STREAK_COUNT.store(0, Ordering::Release);
+    SYNTHETIC_STREAK_HWND.store(0, Ordering::Release);
+    SYNTHETIC_STREAK_FIRST_MS.store(0, Ordering::Release);
+    SYNTHETIC_STREAK_W.store(-1, Ordering::Release);
+    SYNTHETIC_STREAK_H.store(-1, Ordering::Release);
+}
+
+fn record_drag_start_from_hwnd(raw: isize, hwnd: HWND) {
+    if let Some((w, h)) = query_window_wh(hwnd) {
+        store_drag_start_size(raw, w, h);
+    } else {
+        store_drag_start_size(raw, -1, -1);
+    }
+}
+
+pub(super) fn take_drag_start_size_changed(raw: isize, cur_w: i32, cur_h: i32) -> Option<bool> {
+    if raw == 0 {
+        return None;
+    }
+    let start_hwnd = DRAG_START_HWND.swap(0, Ordering::AcqRel);
+    let start_w = DRAG_START_W.swap(-1, Ordering::AcqRel);
+    let start_h = DRAG_START_H.swap(-1, Ordering::AcqRel);
+    if start_hwnd == raw && start_w >= 0 && start_h >= 0 {
+        Some(cur_w != start_w || cur_h != start_h)
+    } else {
+        None
+    }
+}
+
+pub(super) fn set_pending_moved_with_size_flag(raw: isize, size_changed: bool) {
+    PENDING_GENIE_RECAPTURE_SIZE_CHANGED.store(size_changed, Ordering::Release);
+    PENDING_GENIE_RECAPTURE_HWND.store(raw, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(in super::super) fn set_synthetic_drag_test_overrides(
+    allow_own_pid: bool,
+    lbutton_down: Option<bool>,
+) {
+    TEST_ALLOW_OWN_PID_FOR_WINEVENT.store(allow_own_pid, Ordering::Release);
+    let flag = match lbutton_down {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    };
+    TEST_LBUTTON_DOWN_OVERRIDE.store(flag, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(in super::super) fn is_synthetic_drag_active_for_test() -> bool {
+    SYNTHETIC_DRAG_ACTIVE.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(in super::super) fn reset_hooks_state_for_test() {
+    set_synthetic_drag_test_overrides(false, None);
+    TRAY_HOVER_WATCH_PID.store(0, Ordering::Release);
+    TRAY_HOVER_WATCH_OWNER_HWND.store(0, Ordering::Release);
+    crate::tray::reset_tray_menu_align_for_test();
+    reset_tracker_global_flags();
 }
 
 /// Arms or clears the real-time tray hover WinEvent preemption fast path inside `win_event_proc`.
@@ -345,19 +481,105 @@ pub fn dispatch_win_event_for_test(event: u32, hwnd: isize, id_object: i32, id_c
     }
 }
 
-/// Returns `true` while an external top-level window is in an active `EVENT_SYSTEM_MOVESIZE`
-/// drag/resize modal loop (auto-self-heals if the tracked HWND vanished before `MOVESIZEEND`).
-pub fn is_window_movesize_active() -> bool {
-    if !WINDOW_MOVESIZE_ACTIVE.load(Ordering::Acquire) {
-        return false;
+/// Returns `true` when either native `EVENT_SYSTEM_MOVESIZE` or custom-titlebar synthetic
+/// drag freeze is currently active (`< 2 ns` atomic check, 0 Win32 syscalls).
+#[inline]
+pub fn is_effective_drag_active() -> bool {
+    WINDOW_MOVESIZE_ACTIVE.load(Ordering::Acquire) || SYNTHETIC_DRAG_ACTIVE.load(Ordering::Acquire)
+}
+
+#[inline]
+fn thread_in_native_movesize() -> bool {
+    let mut gti = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(0, &mut gti) }.is_ok() && (gti.flags.0 & GUI_INMOVESIZE.0) != 0
+}
+
+#[inline]
+fn is_window_alive_hwnd(raw: isize) -> bool {
+    raw != 0 && unsafe { IsWindow(Some(HWND(raw as *mut c_void))) }.as_bool()
+}
+
+fn dispatch_healed_drag_exit_refresh(raw: isize) {
+    if raw == 0 {
+        return;
     }
-    let raw = WINDOW_MOVESIZE_HWND.load(Ordering::Acquire);
-    if raw == 0 || !unsafe { IsWindow(Some(HWND(raw as *mut c_void))) }.as_bool() {
+    WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
+    FOREGROUND_LOCATION_DIRTY.store(true, Ordering::Release);
+    let tracker_raw = *tracker_hwnd_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if tracker_raw != 0 {
+        post_geometry_event(EVENT_SYSTEM_MOVESIZEEND, HWND(raw as *mut c_void));
+    } else if let Some((cur_w, cur_h)) = query_window_wh(HWND(raw as *mut c_void)) {
+        let size_changed = take_drag_start_size_changed(raw, cur_w, cur_h).unwrap_or(false);
+        set_pending_moved_with_size_flag(raw, size_changed);
+    }
+}
+
+/// Dual-mode drag self-healing probe invoked each poller tick.
+///
+/// - When `!mouse_left_down`, immediately clears `SYNTHETIC_DRAG_ACTIVE` and verifies stuck
+///   native `WINDOW_MOVESIZE_ACTIVE` against `GetGUIThreadInfo(0)` (`GUI_INMOVESIZE`), triggering a
+///   single coalesced exit refresh (`<= 60 ms`) when an orphaned drag heals.
+/// - Also clears either flag if its tracked `HWND` is no longer live (`!IsWindow`).
+pub fn poll_and_heal_drag_state(mouse_left_down: bool) -> bool {
+    let mut exited_hwnd = 0isize;
+
+    if WINDOW_MOVESIZE_ACTIVE.load(Ordering::Acquire) {
+        let raw = WINDOW_MOVESIZE_HWND.load(Ordering::Acquire);
+        let dead = !is_window_alive_hwnd(raw);
+        let stuck = !mouse_left_down && !thread_in_native_movesize();
+        if dead || stuck {
+            WINDOW_MOVESIZE_ACTIVE.store(false, Ordering::Release);
+            WINDOW_MOVESIZE_HWND.store(0, Ordering::Release);
+            if raw != 0 {
+                exited_hwnd = raw;
+            }
+        }
+    }
+
+    if SYNTHETIC_DRAG_ACTIVE.load(Ordering::Acquire) {
+        let raw = SYNTHETIC_DRAG_HWND.load(Ordering::Acquire);
+        let dead = !is_window_alive_hwnd(raw);
+        if !mouse_left_down || dead {
+            SYNTHETIC_DRAG_ACTIVE.store(false, Ordering::Release);
+            SYNTHETIC_DRAG_HWND.store(0, Ordering::Release);
+            clear_synthetic_streak();
+            if raw != 0 {
+                exited_hwnd = raw;
+            }
+        }
+    }
+
+    if exited_hwnd != 0 {
+        dispatch_healed_drag_exit_refresh(exited_hwnd);
+    }
+
+    is_effective_drag_active()
+}
+
+/// Returns `true` while an external top-level window is in an active `EVENT_SYSTEM_MOVESIZE`
+/// drag/resize modal loop or synthetic titlebar drag (auto-self-heals dead HWNDs).
+pub fn is_window_movesize_active() -> bool {
+    if WINDOW_MOVESIZE_ACTIVE.load(Ordering::Acquire) {
+        let raw = WINDOW_MOVESIZE_HWND.load(Ordering::Acquire);
+        if is_window_alive_hwnd(raw) {
+            return true;
+        }
         WINDOW_MOVESIZE_ACTIVE.store(false, Ordering::Release);
         WINDOW_MOVESIZE_HWND.store(0, Ordering::Release);
-        return false;
     }
-    true
+    if SYNTHETIC_DRAG_ACTIVE.load(Ordering::Acquire) {
+        let raw = SYNTHETIC_DRAG_HWND.load(Ordering::Acquire);
+        if is_window_alive_hwnd(raw) {
+            return true;
+        }
+        SYNTHETIC_DRAG_ACTIVE.store(false, Ordering::Release);
+        SYNTHETIC_DRAG_HWND.store(0, Ordering::Release);
+        clear_synthetic_streak();
+    }
+    false
 }
 
 pub(super) fn tracked_window_hwnds() -> &'static RwLock<HashSet<isize>> {
@@ -374,10 +596,21 @@ fn is_tracked_window_hwnd(raw: isize) -> bool {
             .unwrap_or(false)
 }
 
+/// Atomically consumes the latest pending moved/resized window and whether its `(w, h)` changed
+/// compared to drag start (`(hwnd, size_changed)`), returning `None` when none is pending.
+pub fn take_pending_moved_with_size_flag() -> Option<(isize, bool)> {
+    let hwnd = PENDING_GENIE_RECAPTURE_HWND.swap(0, Ordering::AcqRel);
+    if hwnd == 0 {
+        return None;
+    }
+    let size_changed = PENDING_GENIE_RECAPTURE_SIZE_CHANGED.swap(true, Ordering::AcqRel);
+    Some((hwnd, size_changed))
+}
+
 /// Takes the most recent top-level `HWND` whose size changed (e.g. maximize/restore/snap) or that
 /// completed a user move/resize (`EVENT_SYSTEM_MOVESIZEEND`), returning `0` when none is pending.
 pub fn take_pending_genie_recapture_hwnd() -> isize {
-    PENDING_GENIE_RECAPTURE_HWND.swap(0, Ordering::AcqRel)
+    take_pending_moved_with_size_flag().map_or(0, |(hwnd, _)| hwnd)
 }
 
 fn post_geometry_event(event: u32, hwnd: HWND) {
@@ -402,6 +635,13 @@ fn post_geometry_event(event: u32, hwnd: HWND) {
         }
     } else {
         WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
+        let raw = hwnd.0 as isize;
+        if event == EVENT_SYSTEM_MOVESIZEEND && raw != 0 {
+            let size_changed = query_window_wh(hwnd)
+                .and_then(|(w, h)| take_drag_start_size_changed(raw, w, h))
+                .unwrap_or(false);
+            set_pending_moved_with_size_flag(raw, size_changed);
+        }
     }
 }
 
@@ -422,13 +662,139 @@ pub(super) unsafe extern "system" fn win_event_proc(
     }));
 }
 
+pub(in super::super) fn try_advance_synthetic_drag_streak_at(
+    raw: isize,
+    hwnd: HWND,
+    lbutton_down: bool,
+    now_ms: u64,
+) -> bool {
+    if !lbutton_down || raw == 0 {
+        clear_synthetic_streak();
+        return false;
+    }
+    let prev_hwnd = SYNTHETIC_STREAK_HWND.load(Ordering::Acquire);
+    let prev_ms = SYNTHETIC_STREAK_FIRST_MS.load(Ordering::Acquire);
+    let prev_cnt = SYNTHETIC_STREAK_COUNT.load(Ordering::Acquire);
+    if prev_hwnd == raw && prev_cnt >= 1 && now_ms.saturating_sub(prev_ms) <= SYNTHETIC_DRAG_WINDOW_MS
+    {
+        SYNTHETIC_STREAK_COUNT.store(prev_cnt.saturating_add(1), Ordering::Release);
+        let cached_w = SYNTHETIC_STREAK_W.load(Ordering::Acquire);
+        let cached_h = SYNTHETIC_STREAK_H.load(Ordering::Acquire);
+        if cached_w >= 0 && cached_h >= 0 {
+            store_drag_start_size(raw, cached_w, cached_h);
+        } else {
+            record_drag_start_from_hwnd(raw, hwnd);
+        }
+        WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
+        FOREGROUND_LOCATION_DIRTY.store(false, Ordering::Release);
+        SYNTHETIC_DRAG_HWND.store(raw, Ordering::Release);
+        SYNTHETIC_DRAG_ACTIVE.store(true, Ordering::Release);
+        return true;
+    }
+    let (w, h) = query_window_wh(hwnd).unwrap_or((-1, -1));
+    SYNTHETIC_STREAK_W.store(w, Ordering::Release);
+    SYNTHETIC_STREAK_H.store(h, Ordering::Release);
+    SYNTHETIC_STREAK_FIRST_MS.store(now_ms, Ordering::Release);
+    SYNTHETIC_STREAK_HWND.store(raw, Ordering::Release);
+    SYNTHETIC_STREAK_COUNT.store(1, Ordering::Release);
+    false
+}
+
+fn handle_location_change_idle_or_synthetic(raw: isize, hwnd: HWND) {
+    let mut cached_fg = CACHED_FG_ROOT_HWND.load(Ordering::Acquire);
+    if cached_fg == 0 {
+        cached_fg = unsafe { GetForegroundWindow() }.0 as isize;
+        if cached_fg != 0 {
+            CACHED_FG_ROOT_HWND.store(cached_fg, Ordering::Release);
+        }
+    }
+    if raw == 0 || raw != cached_fg {
+        return;
+    }
+    if is_physical_lbutton_down() {
+        let _ = try_advance_synthetic_drag_streak_at(raw, hwnd, true, monotonic_ms());
+        return;
+    }
+    if SYNTHETIC_STREAK_COUNT.load(Ordering::Acquire) != 0 {
+        clear_synthetic_streak();
+    }
+    FOREGROUND_LOCATION_DIRTY.store(true, Ordering::Release);
+    post_geometry_event(EVENT_OBJECT_LOCATIONCHANGE, hwnd);
+}
+
+fn maybe_flag_screenshot_overlay_candidate(event: u32, hwnd: HWND) {
+    if !matches!(
+        event,
+        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_FOREGROUND
+    ) {
+        return;
+    }
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    if (ex_style & WS_EX_TRANSPARENT.0) == 0
+        && ((ex_style & WS_EX_TOPMOST.0) != 0 || (style & WS_CAPTION.0) == 0)
+    {
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
+            && (rc.right - rc.left) >= 640
+            && (rc.bottom - rc.top) >= 400
+        {
+            mark_screenshot_overlay_dirty_and_wake();
+        }
+    }
+}
+
+fn should_enqueue_remaining_win_event(event: u32, hwnd: HWND, raw: isize) -> bool {
+    match event {
+        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => {
+            if event == EVENT_OBJECT_CREATE && !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                return false;
+            }
+            if event == EVENT_OBJECT_CLOAKED {
+                return is_tracked_window_hwnd(raw);
+            }
+            let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
+                .map(|h| !h.0.is_null())
+                .unwrap_or(false);
+            if should_ignore_win_event_window(true, false, ex_style, has_owner, false) {
+                return false;
+            }
+            let class_name = read_window_class(hwnd);
+            !is_shell_desktop_or_taskbar_class(&class_name)
+        }
+        EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY => is_tracked_window_hwnd(raw),
+        EVENT_OBJECT_NAMECHANGE if !is_tracked_window_hwnd(raw) => {
+            let is_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+            let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
+                .map(|h| !h.0.is_null())
+                .unwrap_or(false);
+            !should_ignore_win_event_window(is_visible, false, ex_style, has_owner, false)
+                && unsafe { GetForegroundWindow() } == hwnd
+        }
+        _ => true,
+    }
+}
+
 unsafe fn win_event_proc_inner(event: u32, hwnd: HWND) {
     let raw = hwnd.0 as isize;
+    if event == EVENT_OBJECT_LOCATIONCHANGE
+        && is_effective_drag_active()
+        && TRAY_HOVER_WATCH_PID.load(Ordering::Acquire) == 0
+        && !crate::tray::is_tray_menu_align_active()
+    {
+        return;
+    }
     let mut pid: u32 = 0;
     unsafe {
         let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
-    if pid == current_process_id_cached() {
+    #[cfg(test)]
+    let skip_own = !TEST_ALLOW_OWN_PID_FOR_WINEVENT.load(Ordering::Acquire);
+    #[cfg(not(test))]
+    let skip_own = true;
+    if skip_own && pid == current_process_id_cached() {
         return;
     }
     if SCREENSHOT_OVERLAY_ACTIVE.load(Ordering::Acquire)
@@ -444,30 +810,8 @@ unsafe fn win_event_proc_inner(event: u32, hwnd: HWND) {
     if !tracked_teardown && (pid == 0 || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd) {
         return;
     }
-    if matches!(
-        event,
-        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_FOREGROUND
-    ) {
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        if (ex_style & WS_EX_TRANSPARENT.0) == 0
-            && ((ex_style & WS_EX_TOPMOST.0) != 0 || (style & WS_CAPTION.0) == 0)
-        {
-            let mut rc = RECT::default();
-            if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
-                && (rc.right - rc.left) >= 640
-                && (rc.bottom - rc.top) >= 400
-            {
-                mark_screenshot_overlay_dirty_and_wake();
-            }
-        }
-    }
-
-    // Zero-lock atomic fast check for real-time tray hover custom flyout / popup menu preemption.
+    maybe_flag_screenshot_overlay_candidate(event, hwnd);
     maybe_dispatch_tray_hover_win_event(event, pid, hwnd, raw);
-    // Click-triggered MenuBar alignment (armed for 1000 ms after a tray click): a single atomic
-    // load while inactive; aligns the owner's freshly shown `#32768` menu / popup beneath the
-    // clicked icon on the clicked monitor (with bounded `LOCATIONCHANGE` re-correction).
     if matches!(
         event,
         EVENT_SYSTEM_MENUPOPUPSTART | EVENT_OBJECT_SHOW | EVENT_OBJECT_LOCATIONCHANGE
@@ -477,87 +821,57 @@ unsafe fn win_event_proc_inner(event: u32, hwnd: HWND) {
     if event == EVENT_SYSTEM_MENUPOPUPSTART {
         return;
     }
-
     if event == EVENT_SYSTEM_MOVESIZESTART {
+        clear_synthetic_streak();
+        SYNTHETIC_DRAG_ACTIVE.store(false, Ordering::Release);
+        SYNTHETIC_DRAG_HWND.store(0, Ordering::Release);
+        WINEVENT_GEOMETRY_PENDING.store(false, Ordering::Release);
+        record_drag_start_from_hwnd(raw, hwnd);
         WINDOW_MOVESIZE_HWND.store(raw, Ordering::Release);
         WINDOW_MOVESIZE_ACTIVE.store(true, Ordering::Release);
         return;
     }
     if event == EVENT_SYSTEM_MOVESIZEEND
         || ((event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_HIDE)
-            && raw == WINDOW_MOVESIZE_HWND.load(Ordering::Acquire))
+            && (raw == WINDOW_MOVESIZE_HWND.load(Ordering::Acquire)
+                || raw == SYNTHETIC_DRAG_HWND.load(Ordering::Acquire)))
     {
         WINDOW_MOVESIZE_ACTIVE.store(false, Ordering::Release);
         WINDOW_MOVESIZE_HWND.store(0, Ordering::Release);
+        SYNTHETIC_DRAG_ACTIVE.store(false, Ordering::Release);
+        SYNTHETIC_DRAG_HWND.store(0, Ordering::Release);
+        clear_synthetic_streak();
     }
-
-    // Strict zero-`EnumWindows` / zero-`DwmGetWindowAttribute` rule on `EVENT_OBJECT_LOCATIONCHANGE`:
-    // only mark an `AtomicBool` dirty flag when the active foreground window itself changes rect
-    // (e.g. `F11` fullscreen toggle), sampled on the main loop with `>= 120 ms` cooldown.
+    if (event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_HIDE)
+        && raw == CACHED_FG_ROOT_HWND.load(Ordering::Acquire)
+    {
+        CACHED_FG_ROOT_HWND.store(0, Ordering::Release);
+    }
     if event == EVENT_OBJECT_LOCATIONCHANGE {
-        if !WINDOW_MOVESIZE_ACTIVE.load(Ordering::Acquire) && hwnd == unsafe { GetForegroundWindow() }
-        {
-            FOREGROUND_LOCATION_DIRTY.store(true, Ordering::Release);
-            post_geometry_event(event, hwnd);
+        if !is_effective_drag_active() {
+            handle_location_change_idle_or_synthetic(raw, hwnd);
         }
         return;
     }
-
     if event == EVENT_SYSTEM_FOREGROUND {
+        if SYNTHETIC_DRAG_HWND.load(Ordering::Acquire) != raw {
+            SYNTHETIC_DRAG_ACTIVE.store(false, Ordering::Release);
+            SYNTHETIC_DRAG_HWND.store(0, Ordering::Release);
+            clear_synthetic_streak();
+        }
+        CACHED_FG_ROOT_HWND.store(raw, Ordering::Release);
         EXTERNAL_FOREGROUND_ZORDER_DIRTY.store(true, Ordering::Release);
     }
-
     if is_focus_or_minimize_win_event(event) {
         enqueue_incremental_win_event(event, raw, pid);
         return;
     }
-
-    match event {
-        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => {
-            if event == EVENT_OBJECT_CREATE && !unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                return;
-            }
-            if event == EVENT_OBJECT_CLOAKED {
-                if !is_tracked_window_hwnd(raw) {
-                    return;
-                }
-            } else {
-                let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-                let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
-                    .map(|h| !h.0.is_null())
-                    .unwrap_or(false);
-                if should_ignore_win_event_window(true, false, ex_style, has_owner, false) {
-                    return;
-                }
-                let class_name = read_window_class(hwnd);
-                if is_shell_desktop_or_taskbar_class(&class_name) {
-                    return;
-                }
-            }
-        }
-        EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY => {
-            if !is_tracked_window_hwnd(raw) {
-                return;
-            }
-        }
-        EVENT_OBJECT_NAMECHANGE if !is_tracked_window_hwnd(raw) => {
-            let is_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-            let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-            let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
-                .map(|h| !h.0.is_null())
-                .unwrap_or(false);
-            if should_ignore_win_event_window(is_visible, false, ex_style, has_owner, false)
-                || unsafe { GetForegroundWindow() } != hwnd
-            {
-                return;
-            }
-        }
-        EVENT_SYSTEM_MOVESIZEEND => {
-            post_geometry_event(event, hwnd);
-            return;
-        }
-        _ => {}
+    if event == EVENT_SYSTEM_MOVESIZEEND {
+        post_geometry_event(event, hwnd);
+        return;
     }
-
+    if !should_enqueue_remaining_win_event(event, hwnd, raw) {
+        return;
+    }
     enqueue_incremental_win_event(event, raw, pid);
 }

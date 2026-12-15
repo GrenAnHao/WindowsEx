@@ -13,7 +13,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use shell_ui::{
     STAGE_DOCK_SNAP_BAND_DIP, STAGE_SPRING_TARGET_DEADZONE_PX, SidebarEdge,
@@ -37,6 +38,48 @@ use super::service_render::{
     active_stage_rects, hit_test_sidebar_screen_px, sidebar_screen_hit_boxes_px,
 };
 use super::topology::{is_minimized_or_sentinel_rect, is_sidebar_occluded};
+use super::winevent_pump::left_pointer_cancel_epoch;
+
+pub(super) const STAGE_RESIZE_WGC_DEBOUNCE_MS: u64 = 1200;
+
+static ARMED_RESIZE_WGC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ARMED_RESIZE_WGC_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub(super) fn arm_resize_wgc_debounce_epoch() {
+    ARMED_RESIZE_WGC_EPOCH.store(left_pointer_cancel_epoch(), Ordering::Release);
+    ARMED_RESIZE_WGC_ACTIVE.store(true, Ordering::Release);
+}
+
+#[inline]
+pub(super) fn disarm_resize_wgc_debounce() {
+    ARMED_RESIZE_WGC_ACTIVE.store(false, Ordering::Release);
+}
+
+#[inline]
+pub(super) fn was_resize_wgc_cancelled_by_pointer() -> bool {
+    ARMED_RESIZE_WGC_ACTIVE.load(Ordering::Acquire)
+        && left_pointer_cancel_epoch() != ARMED_RESIZE_WGC_EPOCH.load(Ordering::Acquire)
+}
+
+/// Decides post-drag WGC recapture delay: `None` on pure translation (`0` WGC captures,
+/// reusing cached texture), or `>= 1200 ms` idle debounce when width/height changed.
+#[inline]
+pub(super) fn classify_post_drag_wgc_plan(
+    orig_size_px: (i32, i32),
+    end_size_px: (i32, i32),
+) -> Option<Duration> {
+    if orig_size_px.0 > 0
+        && orig_size_px.1 > 0
+        && end_size_px.0 > 0
+        && end_size_px.1 > 0
+        && orig_size_px != end_size_px
+    {
+        Some(Duration::from_millis(STAGE_RESIZE_WGC_DEBOUNCE_MS))
+    } else {
+        None
+    }
+}
 
 /// Precomputed physical-pixel drop-zone and sidebar slot rects captured ONCE on `MOVESIZESTART`.
 #[derive(Clone, Debug)]
@@ -98,6 +141,7 @@ pub struct DragFreezeSession {
     pub hwnd: isize,
     pub monitor: String,
     pub orig_normal_rect_px: (i32, i32, i32, i32),
+    pub orig_bounds_size_px: (i32, i32),
     pub intent: DragIntent,
     pub in_snap_band: bool,
     pub target_slot: Option<usize>,
@@ -122,6 +166,10 @@ impl DragFreezeSession {
             hwnd,
             monitor,
             orig_normal_rect_px,
+            orig_bounds_size_px: (
+                (orig_normal_rect_px.2 - orig_normal_rect_px.0).max(0),
+                (orig_normal_rect_px.3 - orig_normal_rect_px.1).max(0),
+            ),
             intent,
             in_snap_band: false,
             target_slot: None,
@@ -228,6 +276,7 @@ pub(super) fn handle_move_size_start(st: &mut OrchestratorState, hwnd: isize) {
 
     shell_compositor::set_shell_overlay_topmost_drag_paused(true);
     st.wgc.pause_for_drag();
+    disarm_resize_wgc_debounce();
     st.wgc_resume_after = None;
     st.pending_post_drag_wgc_hwnd = None;
     let mut hid_flight = false;
@@ -295,14 +344,16 @@ pub(super) fn handle_move_size_start(st: &mut OrchestratorState, hwnd: isize) {
         })
         .collect();
 
-    st.drag_visuals.external = Some(DragFreezeSession::new(
+    let mut sess = DragFreezeSession::new(
         hwnd,
         rec.monitor_device,
         orig_normal_rect_px,
         intent,
         drop_zones,
         frozen_occluded,
-    ));
+    );
+    sess.orig_bounds_size_px = ((rc.right - rc.left).max(0), (rc.bottom - rc.top).max(0));
+    st.drag_visuals.external = Some(sess);
     st.last_drag_sample_at = Some(Instant::now());
 }
 
@@ -346,14 +397,26 @@ pub(super) fn poll_external_drag_sample(st: &mut OrchestratorState) {
     }
 }
 
-/// Exits Drag-Freeze Mode on `EVENT_SYSTEM_MOVESIZEEND`: restores topmost checks, schedules
-/// 250ms delayed WGC resume, performs 1x post-drop Aero-Snap undo/merge + 1x occlusion check.
+/// Exits Drag-Freeze Mode on `EVENT_SYSTEM_MOVESIZEEND`: restores topmost checks, reuses existing
+/// WGC cache with `0` recapture on pure translation (or schedules `>= 1200 ms` idle-debounced WGC
+/// resume on resize), and performs 1x post-drop Aero-Snap undo/merge + 1x occlusion check.
 pub(super) fn handle_move_size_end(st: &mut OrchestratorState, hwnd: isize) {
     let mut ext_opt = st.drag_visuals.external.take();
     st.last_drag_sample_at = None;
     shell_compositor::set_shell_overlay_topmost_drag_paused(false);
-    st.wgc_resume_after = Some(Instant::now() + std::time::Duration::from_millis(250));
-    st.pending_post_drag_wgc_hwnd = Some(hwnd);
+    let orig_size_px = ext_opt.as_ref().map_or((0, 0), |e| e.orig_bounds_size_px);
+    let end_rc = query_extended_or_window_rect(HWND(hwnd as *mut c_void));
+    let end_size_px = ((end_rc.right - end_rc.left).max(0), (end_rc.bottom - end_rc.top).max(0));
+    if let Some(delay) = classify_post_drag_wgc_plan(orig_size_px, end_size_px) {
+        st.wgc_resume_after = Some(Instant::now() + delay);
+        st.pending_post_drag_wgc_hwnd = Some(hwnd);
+        arm_resize_wgc_debounce_epoch();
+    } else {
+        disarm_resize_wgc_debounce();
+        st.wgc_resume_after = None;
+        st.pending_post_drag_wgc_hwnd = None;
+        st.wgc.resume_after_drag(None);
+    }
     if let Some(ref mut ext) = ext_opt {
         let _ = ext.finish_drag_and_recompute_occlusion();
         if ext.in_snap_band {

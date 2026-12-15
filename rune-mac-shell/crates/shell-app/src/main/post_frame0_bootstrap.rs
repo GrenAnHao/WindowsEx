@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 use shell_compositor::{
     CompositorHotkeySpec, GlobalHotkeyGuard, HOTKEY_MOD_ALT, HOTKEY_MOD_NOREPEAT,
     HOTKEY_MOD_SHIFT, VK_OEM_3_U32, WINDOW_CYCLE_HOTKEY_ID, WinXHotkeyGuard,
+    is_left_mouse_button_down,
 };
 use shell_win32::{
     ComGuard, DEFAULT_SPOTLIGHT_SCAN_DELAY_MS, DockSnapshot, GenieMinimizeHook,
     GlobalHotkeyListener, HotkeySpec, TrayTracker, WindowFlashEvent,
-    WindowLifecycleEvent, WindowTracker, cycle_foreground_app_windows, log_info, log_warn,
-    prune_dead_app_hidden_hwnds, query_recycle_bin_async, take_pending_genie_recapture_hwnd,
+    WindowLifecycleEvent, WindowTracker, cycle_foreground_app_windows, is_effective_drag_active,
+    log_info, log_warn, prune_dead_app_hidden_hwnds, query_recycle_bin_async,
+    take_pending_moved_with_size_flag,
 };
 
 use crate::app::dock_compositor::{
@@ -402,6 +404,8 @@ impl DebouncedForegroundPreCapturer {
                 };
                 if let Some(h) = ready_hwnd
                     && !stop.load(Ordering::Acquire)
+                    && !is_effective_drag_active()
+                    && !is_left_mouse_button_down()
                     && rt.active_foreground_target_hwnd() == Some(h)
                 {
                     rt.schedule_window_fan_preview_capture(h);
@@ -447,16 +451,16 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
         },
         move || {
             rt_geo.mark_window_event_dirty();
-            let moved_hwnd = take_pending_genie_recapture_hwnd();
-            if moved_hwnd != 0 {
-                rt_geo.schedule_window_fan_preview_capture(moved_hwnd);
-                if !rt_geo.are_window_animations_disabled()
-                    && let Some(fg) = rt_geo.active_foreground_target_hwnd()
-                    && moved_hwnd == fg
-                    && let Some(client) = rt_geo.genie_client()
-                {
-                    client.pre_capture_moved(fg);
-                }
+            let Some((moved_hwnd, size_changed)) = take_pending_moved_with_size_flag() else {
+                return;
+            };
+            if let Some(client) = rt_geo.genie_client() {
+                let rt_fan = Arc::clone(&rt_geo);
+                client.handle_window_moved_with_size_flag(moved_hwnd, size_changed, move |h| {
+                    rt_fan.schedule_window_fan_preview_capture(h);
+                    !rt_fan.are_window_animations_disabled()
+                        && rt_fan.active_foreground_target_hwnd() == Some(h)
+                });
             }
         },
         move || {

@@ -55,8 +55,11 @@ pub use foreground::{
     arm_tray_menu_menubar_align, cancel_previous_tray_menu_owner, force_grant_tray_foreground,
     tray_foreground_handoff_step,
 };
+#[cfg(test)]
+pub(crate) use foreground::reset_tray_menu_align_for_test;
 pub(crate) use foreground::{
-    on_tray_menu_align_win_event, set_window_pos_topmost_with_foreground_rights,
+    is_tray_menu_align_active, on_tray_menu_align_win_event,
+    set_window_pos_topmost_with_foreground_rights,
 };
 #[allow(unused_imports)]
 pub(super) use foreground::{

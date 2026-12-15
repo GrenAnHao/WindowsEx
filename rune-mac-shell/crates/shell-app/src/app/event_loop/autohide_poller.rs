@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use shell_compositor::{is_alt_key_down, is_any_mouse_button_down, sync_cursor_screen_point};
+use shell_compositor::{
+    is_alt_key_down, is_any_mouse_button_down, is_left_mouse_button_down, sync_cursor_screen_point,
+};
 use shell_ui::MotionConfig;
 use shell_win32::interaction::compute_cursor_velocity_dip_per_sec;
 use shell_win32::{
     ComGuard, DockMigrationController, GameModeLockState, is_window_movesize_active,
-    set_screenshot_overlay_active_hint, set_screenshot_overlay_wake_callback,
-    take_external_foreground_zorder_dirty,
+    poll_and_heal_drag_state, set_screenshot_overlay_active_hint,
+    set_screenshot_overlay_wake_callback, take_external_foreground_zorder_dirty,
 };
 
 use crate::apps_launcher::AppsLauncherController;
@@ -134,6 +136,19 @@ struct PollerTickFlags {
     pending_mm_reconcile: bool,
 }
 
+/// Pure zero-allocation fast-path gate: when window ecology has seeded and an external drag
+/// (`MOVESIZE` or custom-titlebar synthetic drag) is active outside Dock icon dragging, skip all
+/// ecology queries, screenshot yield probes, StageManager notifications, topmost assertions, and
+/// heap `Vec` clones (`MonitorTopology`, `DesktopWidgets`, `SecondaryMenuBar`).
+#[inline]
+pub(super) const fn should_run_autohide_drag_fast_path(
+    initial_modes_seeded: bool,
+    effective_drag_active: bool,
+    dock_drag_active: bool,
+) -> bool {
+    initial_modes_seeded && effective_drag_active && !dock_drag_active
+}
+
 fn run_autohide_poller_loop(svc: PollerServices) {
     let mut state = PollerLoopState {
         started_at: Instant::now(),
@@ -155,6 +170,18 @@ fn run_autohide_poller_loop(svc: PollerServices) {
     })));
 
     while !svc.stop_flag.load(Ordering::Acquire) {
+        let left_button_down = is_left_mouse_button_down();
+        let effective_drag_active = poll_and_heal_drag_state(left_button_down);
+        if should_run_autohide_drag_fast_path(
+            state.ecology.initial_modes_seeded,
+            effective_drag_active,
+            svc.runtime.is_dock_drag_active(),
+        ) {
+            svc.runtime
+                .wait_autohide_poller_tick(Duration::from_millis(CURSOR_ACTIVE_TICK_MS));
+            continue;
+        }
+
         let now_ms = state.started_at.elapsed().as_millis() as u64;
         let display_dirty = poll_display_change_burst(&svc, &mut state, now_ms);
         let pending_mm_reconcile = poll_hud_expiry_and_hot_actions(&svc);
@@ -164,22 +191,20 @@ fn run_autohide_poller_loop(svc: PollerServices) {
         let external_fg_dirty = take_external_foreground_zorder_dirty();
         let discrete_due =
             !state.ecology.initial_modes_seeded || dirty || display_dirty || external_fg_dirty;
+        let window_movesize_active = effective_drag_active || frame.window_movesize_active;
         let modes_refreshed = state.ecology.refresh_modes_tick(
             &svc.runtime,
             now_ms,
             frame.cursor_opt,
             discrete_due,
-            frame.window_movesize_active,
+            window_movesize_active,
             &svc.menubar_compositor,
         );
         let cursor_moved = frame.cursor_opt != state.last_cursor;
         let screenshot_yield_active = state.screenshot_yield.tick(
             &svc.runtime,
             &svc.popovers,
-            now_ms,
-            discrete_due,
-            cursor_moved,
-            dirty,
+            effective_drag_active,
             &state.ecology.cached_fs_monitors,
         );
         if screenshot_yield_active != state.last_screenshot_yield_active {
@@ -590,5 +615,18 @@ fn sample_cursor_and_motion_frame(
         window_movesize_active,
         dock_horiz_speed_dip_per_sec,
         dock_vert_speed_dip_per_sec,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_run_autohide_drag_fast_path;
+
+    #[test]
+    fn autohide_drag_fast_path_skips_external_drags_only_after_seeding() {
+        assert!(!should_run_autohide_drag_fast_path(false, true, false));
+        assert!(should_run_autohide_drag_fast_path(true, true, false));
+        assert!(!should_run_autohide_drag_fast_path(true, true, true));
+        assert!(!should_run_autohide_drag_fast_path(true, false, false));
     }
 }

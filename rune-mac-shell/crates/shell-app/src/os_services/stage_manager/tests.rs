@@ -1077,3 +1077,59 @@ fn live_stage_rect_sync_detects_maximize_occlusion_and_restore_without_location_
         Some(("MON1".to_string(), true))
     );
 }
+
+#[test]
+fn external_pointer_down_skips_when_no_popover_open_and_never_prunes_dead_windows() {
+    use super::bus::BusEvent;
+    use super::service::should_prune_before_bus_event;
+    use super::winevent_pump::should_post_external_pointer_down;
+    use shell_compositor::RI_MOUSE_LEFT_BUTTON_DOWN_FLAG;
+
+    // 1. Winevent pump ignores external pointer-down completely while no popover is open.
+    assert!(!should_post_external_pointer_down(
+        true,
+        false,
+        RI_MOUSE_LEFT_BUTTON_DOWN_FLAG
+    ));
+    assert!(should_post_external_pointer_down(
+        true,
+        true,
+        RI_MOUSE_LEFT_BUTTON_DOWN_FLAG
+    ));
+    assert!(!should_post_external_pointer_down(
+        false,
+        true,
+        RI_MOUSE_LEFT_BUTTON_DOWN_FLAG
+    ));
+
+    // 2. Even if an ExternalPointerDown arrives while a popover is open, it NEVER triggers
+    //    `prune_dead_windows` (0 DWM window bounds scans on LBUTTONDOWN).
+    assert!(!should_prune_before_bus_event(
+        &BusEvent::ExternalPointerDown { pt_phys: (120, 80) },
+        false
+    ));
+    assert!(!should_prune_before_bus_event(
+        &BusEvent::WinMoveSizeStart(0x1234),
+        false
+    ));
+    assert!(should_prune_before_bus_event(
+        &BusEvent::WinShow(0x1234),
+        false
+    ));
+}
+
+#[test]
+fn post_drag_wgc_skips_recapture_on_pure_move_and_debounces_1200ms_on_resize() {
+    use super::drag_freeze::{STAGE_RESIZE_WGC_DEBOUNCE_MS, classify_post_drag_wgc_plan};
+
+    const { assert!(STAGE_RESIZE_WGC_DEBOUNCE_MS >= 1200); }
+    assert_eq!(classify_post_drag_wgc_plan((1000, 700), (1000, 700)), None);
+    assert_eq!(
+        classify_post_drag_wgc_plan((1000, 700), (1180, 700)),
+        Some(std::time::Duration::from_millis(STAGE_RESIZE_WGC_DEBOUNCE_MS))
+    );
+    assert_eq!(
+        classify_post_drag_wgc_plan((1000, 700), (1000, 820)),
+        Some(std::time::Duration::from_millis(STAGE_RESIZE_WGC_DEBOUNCE_MS))
+    );
+}

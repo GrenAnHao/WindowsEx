@@ -22,6 +22,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, 
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, CHILDID_SELF, CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART,
     GA_ROOT, GetAncestor, GetMessageW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HOOKPROC,
@@ -35,7 +36,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(test)]
 use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS};
 
-use crate::explorer_guard::find_explorer_primary_tray_hwnd;
 pub use crate::genie_guards::{
     MinAnimateGuard, MinAnimateOps, MinAnimateState, MinAnimateSuppressor, Win32MinAnimateOps,
 };
@@ -265,9 +265,6 @@ fn is_eligible_root_window(root: HWND, self_pid: u32) -> bool {
     if root.0.is_null() || !unsafe { IsWindow(Some(root)) }.as_bool() {
         return false;
     }
-    if find_explorer_primary_tray_hwnd() == Some(root) {
-        return false;
-    }
     let class = root_window_class_name(root);
     if is_shell_desktop_or_taskbar_class(&class) {
         return false;
@@ -277,6 +274,35 @@ fn is_eligible_root_window(root: HWND, self_pid: u32) -> bool {
         let _ = GetWindowThreadProcessId(root, Some(&mut pid));
     }
     pid != 0 && pid != self_pid
+}
+
+/// Fast-path geometric pre-filter restricting cross-process `WM_NCHITTEST` IPC strictly to
+/// the top `56px * dpi` band inside the right `220px * dpi` or left `120px * dpi` caption-button
+/// corners so grabs in the middle of a titlebar issue 0 `SendMessageTimeoutW` calls.
+#[inline]
+pub(crate) fn is_point_in_min_button_hotzone_for_dpi(
+    x: i32,
+    y: i32,
+    rc_left: i32,
+    rc_top: i32,
+    rc_right: i32,
+    rc_bottom: i32,
+    dpi_scale: f32,
+) -> bool {
+    if rc_right <= rc_left || rc_bottom <= rc_top {
+        return false;
+    }
+    let scale = dpi_scale.max(0.5);
+    let top_band_px = (56.0 * scale).round() as i32;
+    let right_edge_px = (220.0 * scale).round() as i32;
+    let left_edge_px = (120.0 * scale).round() as i32;
+    let caption_band_max_y = rc_top.saturating_add(top_band_px).min(rc_bottom);
+    if x < rc_left || x >= rc_right || y < rc_top.saturating_sub(8) || y > caption_band_max_y {
+        return false;
+    }
+    let in_right_cluster = x >= rc_right.saturating_sub(right_edge_px);
+    let in_left_cluster = x < rc_left.saturating_add(left_edge_px);
+    in_right_cluster || in_left_cluster
 }
 
 fn is_eligible_min_button_target(x: i32, y: i32, self_pid: u32) -> Option<HWND> {
@@ -290,9 +316,15 @@ fn is_eligible_min_button_target(x: i32, y: i32, self_pid: u32) -> Option<HWND> 
     }
     let mut rc = RECT::default();
     if unsafe { GetWindowRect(root, &mut rc) }.is_ok() {
-        let height = (rc.bottom - rc.top).max(0);
-        let caption_band_max_y = rc.top.saturating_add((height / 3).max(96));
-        if x < rc.left || x >= rc.right || y < rc.top.saturating_sub(8) || y > caption_band_max_y {
+        let win_dpi = unsafe { GetDpiForWindow(root) };
+        let scale = if win_dpi == 0 {
+            1.0
+        } else {
+            win_dpi as f32 / 96.0
+        };
+        if !is_point_in_min_button_hotzone_for_dpi(
+            x, y, rc.left, rc.top, rc.right, rc.bottom, scale,
+        ) {
             return None;
         }
     }

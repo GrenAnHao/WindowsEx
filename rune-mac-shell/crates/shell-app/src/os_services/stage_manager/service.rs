@@ -9,12 +9,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
+use shell_compositor::is_left_mouse_button_down;
 use shell_ui::{
     STAGE_SIDEBAR_MAX_VISIBLE_GROUPS, STAGE_SIDEBAR_WINDOW_WIDTH_DIP, SidebarEdge, Spring1D,
     StageManagerConfig, StageManagerEngine, compute_physical_swapchain_size,
 };
 use shell_win32::dpi::ThreadDpiAwarenessGuard;
-use shell_win32::query_system_reduce_motion;
+use shell_win32::{is_effective_drag_active, query_system_reduce_motion};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -204,6 +205,7 @@ impl StageManagerHandle {
 
     pub fn set_shell_overlay_anchors(&self, anchors: Vec<isize>, popover_hwnd: isize) {
         self.popover_hwnd.store(popover_hwnd, Ordering::Release);
+        super::winevent_pump::set_popover_open_hint(popover_hwnd != 0);
         let mut dedup = Vec::with_capacity(anchors.len());
         for h in anchors {
             if h != 0 && !dedup.contains(&h) {
@@ -478,6 +480,25 @@ fn run_t4_orchestrator(
     st.wgc.close_all();
 }
 
+#[inline]
+pub(super) fn should_prune_before_bus_event(ev: &BusEvent, in_move_size: bool) -> bool {
+    !in_move_size
+        && !matches!(
+            ev,
+            BusEvent::Shutdown
+                | BusEvent::ExternalPointerDown { .. }
+                | BusEvent::ExternalPointerClick { .. }
+                | BusEvent::OverlayHoverMove { .. }
+                | BusEvent::OverlayHoverMovePx { .. }
+                | BusEvent::OverlayHoverLeave { .. }
+                | BusEvent::WinMoveSizeStart(_)
+                | BusEvent::WinMoveSizeEnd(_)
+                | BusEvent::ActiveWindowGeometryChanged(_)
+                | BusEvent::ThemeOrMotionChanged
+                | BusEvent::OverlayYieldChanged { .. }
+        )
+}
+
 fn run_t4_event_loop(st: &mut OrchestratorState) {
     let mut last_tick = Instant::now();
     loop {
@@ -505,7 +526,7 @@ fn run_t4_event_loop(st: &mut OrchestratorState) {
                 let wgc_ms = resume_dl
                     .saturating_duration_since(now_wait)
                     .as_millis()
-                    .clamp(8, 250) as u32;
+                    .clamp(8, 1200) as u32;
                 next_ms = Some(next_ms.map_or(wgc_ms, |w| w.min(wgc_ms)));
             }
             if st.engine.config.enabled && !st.engine.windows.is_empty() {
@@ -535,15 +556,18 @@ fn run_t4_event_loop(st: &mut OrchestratorState) {
         let mut should_break = false;
         let mut pruned_this_batch = false;
         while let Some(ev) = st.handle.bus.try_pop_event() {
-            if !pruned_this_batch {
-                if st.drag_visuals.external.is_none() {
-                    prune_dead_windows(st);
-                }
-                pruned_this_batch = true;
-            }
             if matches!(ev, BusEvent::Shutdown) {
                 should_break = true;
                 break;
+            }
+            if matches!(ev, BusEvent::ExternalPointerDown { .. }) && st.handle.popover_hwnd() == 0 {
+                continue;
+            }
+            if !pruned_this_batch
+                && should_prune_before_bus_event(&ev, st.drag_visuals.external.is_some())
+            {
+                prune_dead_windows(st);
+                pruned_this_batch = true;
             }
             handle_bus_event(st, ev);
         }
@@ -581,10 +605,23 @@ fn run_t4_event_loop(st: &mut OrchestratorState) {
         if !in_move_size_now {
             super::service_sidebar_input::reconcile_stale_sidebar_hover(st);
         }
-        if !in_move_size_now && st.wgc_resume_after.is_some_and(|dl| now >= dl) {
-            st.wgc_resume_after = None;
-            let refresh_hwnd = st.pending_post_drag_wgc_hwnd.take();
-            st.wgc.resume_after_drag(refresh_hwnd);
+        if !in_move_size_now && st.wgc_resume_after.is_some() {
+            let cancelled = is_effective_drag_active()
+                || is_left_mouse_button_down()
+                || super::drag_freeze::was_resize_wgc_cancelled_by_pointer();
+            if cancelled {
+                super::drag_freeze::disarm_resize_wgc_debounce();
+                st.wgc_resume_after = None;
+                st.pending_post_drag_wgc_hwnd = None;
+                if !is_effective_drag_active() {
+                    st.wgc.resume_after_drag(None);
+                }
+            } else if st.wgc_resume_after.is_some_and(|dl| now >= dl) {
+                super::drag_freeze::disarm_resize_wgc_debounce();
+                st.wgc_resume_after = None;
+                let refresh_hwnd = st.pending_post_drag_wgc_hwnd.take();
+                st.wgc.resume_after_drag(refresh_hwnd);
+            }
         }
         if st.engine.config.enabled && !in_move_size_now && st.wgc_resume_after.is_none() {
             sync_wgc_tiers(st, now);
