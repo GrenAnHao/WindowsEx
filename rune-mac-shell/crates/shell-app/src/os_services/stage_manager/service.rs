@@ -499,6 +499,46 @@ pub(super) fn should_prune_before_bus_event(ev: &BusEvent, in_move_size: bool) -
         )
 }
 
+/// Computes the next wake timeout in milliseconds for the T4 orchestrator wait loop.
+fn compute_t4_wait_timeout_ms(
+    st: &OrchestratorState,
+    now_wait: Instant,
+    in_move_size: bool,
+    titlebar_drag: bool,
+) -> u32 {
+    if titlebar_drag {
+        return 32;
+    }
+    if in_move_size {
+        return INFINITE;
+    }
+    let animating = st.flights.is_animating()
+        || any_spring_active(st)
+        || !st.pending_cloak_after_frame0.is_empty();
+    if animating {
+        return 8;
+    }
+    let mut next_ms: Option<u32> = st.wake_collapse_deadline.values().min().map(|&dl| {
+        dl.saturating_duration_since(now_wait).as_millis().clamp(8, 260) as u32
+    });
+    if let Some(resume_dl) = st.wgc_resume_after {
+        let wgc_ms = resume_dl
+            .saturating_duration_since(now_wait)
+            .as_millis()
+            .clamp(8, 1200) as u32;
+        next_ms = Some(next_ms.map_or(wgc_ms, |w| w.min(wgc_ms)));
+    }
+    if st.engine.config.enabled && !st.engine.windows.is_empty() {
+        let sweep_due = st.last_liveness_sweep_at + Duration::from_millis(1000);
+        let sweep_ms = sweep_due
+            .saturating_duration_since(now_wait)
+            .as_millis()
+            .clamp(8, 1000) as u32;
+        next_ms = Some(next_ms.map_or(sweep_ms, |w| w.min(sweep_ms)));
+    }
+    next_ms.unwrap_or(INFINITE)
+}
+
 fn run_t4_event_loop(st: &mut OrchestratorState) {
     let mut last_tick = Instant::now();
     loop {
@@ -509,36 +549,7 @@ fn run_t4_event_loop(st: &mut OrchestratorState) {
             .external
             .as_ref()
             .is_some_and(|e| e.intent == super::drag_overlay::DragIntent::TitlebarMove);
-        let animating = st.flights.is_animating()
-            || any_spring_active(st)
-            || !st.pending_cloak_after_frame0.is_empty();
-        let timeout_ms = if titlebar_drag {
-            32
-        } else if in_move_size {
-            INFINITE
-        } else if animating {
-            8
-        } else {
-            let mut next_ms: Option<u32> = st.wake_collapse_deadline.values().min().map(|&dl| {
-                dl.saturating_duration_since(now_wait).as_millis().clamp(8, 260) as u32
-            });
-            if let Some(resume_dl) = st.wgc_resume_after {
-                let wgc_ms = resume_dl
-                    .saturating_duration_since(now_wait)
-                    .as_millis()
-                    .clamp(8, 1200) as u32;
-                next_ms = Some(next_ms.map_or(wgc_ms, |w| w.min(wgc_ms)));
-            }
-            if st.engine.config.enabled && !st.engine.windows.is_empty() {
-                let sweep_due = st.last_liveness_sweep_at + Duration::from_millis(1000);
-                let sweep_ms = sweep_due
-                    .saturating_duration_since(now_wait)
-                    .as_millis()
-                    .clamp(8, 1000) as u32;
-                next_ms = Some(next_ms.map_or(sweep_ms, |w| w.min(sweep_ms)));
-            }
-            next_ms.unwrap_or(INFINITE)
-        };
+        let timeout_ms = compute_t4_wait_timeout_ms(st, now_wait, in_move_size, titlebar_drag);
         let wake_handles = [st.handle.bus.wake_handle()];
         unsafe {
             let _ = MsgWaitForMultipleObjectsEx(

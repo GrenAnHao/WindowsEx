@@ -26,8 +26,8 @@ use super::motion::{
 use super::types::{
     DockAttentionState, DockClickGuardState, DockDragRuntimeState, DockSurfaceMetricsState,
     HomeIndicatorRuntimeState, MonitorTrackingState, MotionRuntimeState, RuntimeCoreCallbacks,
-    RuntimeCoreFlags, RuntimeShellPrefs, ShellRuntime, WidgetRuntimeSummary, WindowFanRuntimeState,
-    WorkareaRuntimeState,
+    RuntimeCoreFlags, RuntimeDiagCounters, RuntimeShellPrefs, ShellRuntime, WidgetRuntimeSummary,
+    WindowFanRuntimeState, WorkareaRuntimeState,
 };
 
 /// Maps a [`UiLocale`] from `shell-ui` to its corresponding [`SystemLocale`] in `shell-win32`.
@@ -421,59 +421,56 @@ impl ShellRuntime {
             desktop_widgets_surface_wake: OnceLock::new(),
             desktop_widgets_handle: OnceLock::new(),
             secondary_desktop_widgets_surfaces: RwLock::new(HashMap::new()),
-            mm_reconcile_runs: AtomicU64::new(0),
-            display_relayout_runs: AtomicU64::new(0),
-            popover_opens: AtomicU64::new(0),
-            popover_blank_recoveries: AtomicU64::new(0),
+            diag_counters: RuntimeDiagCounters::default(),
         }
     }
 
     /// Records one completed multi-monitor reconcile pass and returns the updated counter.
     #[inline]
     pub fn record_mm_reconcile_run(&self) -> u64 {
-        self.mm_reconcile_runs.fetch_add(1, Ordering::Relaxed) + 1
+        self.diag_counters.mm_reconcile_runs.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Returns total completed multi-monitor reconcile passes since startup.
     #[inline]
     pub fn mm_reconcile_run_count(&self) -> u64 {
-        self.mm_reconcile_runs.load(Ordering::Relaxed)
+        self.diag_counters.mm_reconcile_runs.load(Ordering::Relaxed)
     }
 
     /// Records one live display-layout relocation pass and returns the updated counter.
     #[inline]
     pub fn record_display_relayout_run(&self) -> u64 {
-        self.display_relayout_runs.fetch_add(1, Ordering::Relaxed) + 1
+        self.diag_counters.display_relayout_runs.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Returns total live display-layout relocation passes since startup.
     #[inline]
     pub fn display_relayout_run_count(&self) -> u64 {
-        self.display_relayout_runs.load(Ordering::Relaxed)
+        self.diag_counters.display_relayout_runs.load(Ordering::Relaxed)
     }
 
     /// Records one popover open/show transition and returns the updated counter.
     #[inline]
     pub fn record_popover_open(&self) -> u64 {
-        self.popover_opens.fetch_add(1, Ordering::Relaxed) + 1
+        self.diag_counters.popover_opens.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Returns total popover opens recorded since startup.
     #[inline]
     pub fn popover_open_count(&self) -> u64 {
-        self.popover_opens.load(Ordering::Relaxed)
+        self.diag_counters.popover_opens.load(Ordering::Relaxed)
     }
 
     /// Records a blank-popover guard recovery and returns the updated counter.
     #[inline]
     pub fn record_popover_blank_recovery(&self) -> u64 {
-        self.popover_blank_recoveries.fetch_add(1, Ordering::Relaxed) + 1
+        self.diag_counters.popover_blank_recoveries.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Returns total blank-popover guard recoveries recorded since startup.
     #[inline]
     pub fn popover_blank_recovery_count(&self) -> u64 {
-        self.popover_blank_recoveries.load(Ordering::Relaxed)
+        self.diag_counters.popover_blank_recoveries.load(Ordering::Relaxed)
     }
 
     /// Returns the number of live Home Indicator overlay windows across monitors.

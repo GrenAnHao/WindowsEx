@@ -137,59 +137,9 @@ impl ShellRuntime {
         self.apply_dock_layout_preferences_now();
     }
 
-    /// Applies an externally hot-reloaded [`ShellSettings`] v4 snapshot immediately across
-    /// `ShellRuntime`, `ShellWindowLayout`, `UiIconStore`, and `DockState`.
-    pub fn apply_live_dock_settings_from_struct(&self, settings: &ShellSettings) {
-        let norm = settings.clone().normalized();
-        let prev_tiles = self.icon_tiles.swap(norm.icon_tiles, Ordering::AcqRel);
-        let prev_recents = self.show_recents.swap(norm.show_recents, Ordering::AcqRel);
-        let prev_dl = self
-            .downloads_stack
-            .swap(norm.downloads_stack, Ordering::AcqRel);
-        let prev_folder = {
-            let mut guard = self
-                .downloads_folder
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            let prev = guard.clone();
-            *guard = norm.downloads_folder.clone();
-            prev
-        };
-        let prev_size = self
-            .dock_icon_size_dip
-            .swap(norm.dock_icon_size_dip, Ordering::AcqRel);
-        let prev_mag = self
-            .dock_magnify_percent
-            .swap(norm.dock_magnify_percent, Ordering::AcqRel);
-        let prev_apps_pin = self
-            .show_apps_launcher
-            .swap(norm.show_apps_launcher, Ordering::AcqRel);
-        let prev_separate_spaces = self
-            .separate_spaces
-            .swap(norm.separate_spaces, Ordering::AcqRel);
-        let prev_dock_pos = {
-            let mut guard = self
-                .dock_position
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            let prev = *guard;
-            *guard = norm.dock_position;
-            prev
-        };
-        let prev_dock_auto_hide = self
-            .dock_auto_hide_enabled
-            .swap(norm.dock_auto_hide, Ordering::AcqRel);
-        let prev_reserve_top = self
-            .workarea_state
-            .reserve_menubar_workarea
-            .swap(norm.reserve_menubar_workarea, Ordering::AcqRel);
-        let prev_reserve_dock = self
-            .workarea_state
-            .reserve_dock_workarea
-            .swap(norm.reserve_dock_workarea, Ordering::AcqRel);
-        let prev_dodge_maximized = self
-            .dodge_maximized_enabled
-            .swap(norm.dodge_maximized, Ordering::AcqRel);
+    /// Applies Shell preferences, appearance parameters, and menu bar toggles from a normalized
+    /// [`ShellSettings`] snapshot.
+    fn apply_shell_prefs_and_appearance(&self, norm: &ShellSettings) {
         self.genie_enabled
             .store(norm.genie_enabled, Ordering::Release);
         self.shell_prefs
@@ -252,6 +202,62 @@ impl ShellRuntime {
         {
             self.sync_menubar_preferences_to_bars();
         }
+    }
+
+    /// Applies an externally hot-reloaded [`ShellSettings`] v4 snapshot immediately across
+    /// `ShellRuntime`, `ShellWindowLayout`, `UiIconStore`, and `DockState`.
+    pub fn apply_live_dock_settings_from_struct(&self, settings: &ShellSettings) {
+        let norm = settings.clone().normalized();
+        let prev_tiles = self.icon_tiles.swap(norm.icon_tiles, Ordering::AcqRel);
+        let prev_recents = self.show_recents.swap(norm.show_recents, Ordering::AcqRel);
+        let prev_dl = self
+            .downloads_stack
+            .swap(norm.downloads_stack, Ordering::AcqRel);
+        let prev_folder = {
+            let mut guard = self
+                .downloads_folder
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = guard.clone();
+            *guard = norm.downloads_folder.clone();
+            prev
+        };
+        let prev_size = self
+            .dock_icon_size_dip
+            .swap(norm.dock_icon_size_dip, Ordering::AcqRel);
+        let prev_mag = self
+            .dock_magnify_percent
+            .swap(norm.dock_magnify_percent, Ordering::AcqRel);
+        let prev_apps_pin = self
+            .show_apps_launcher
+            .swap(norm.show_apps_launcher, Ordering::AcqRel);
+        let prev_separate_spaces = self
+            .separate_spaces
+            .swap(norm.separate_spaces, Ordering::AcqRel);
+        let prev_dock_pos = {
+            let mut guard = self
+                .dock_position
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = *guard;
+            *guard = norm.dock_position;
+            prev
+        };
+        let prev_dock_auto_hide = self
+            .dock_auto_hide_enabled
+            .swap(norm.dock_auto_hide, Ordering::AcqRel);
+        let prev_reserve_top = self
+            .workarea_state
+            .reserve_menubar_workarea
+            .swap(norm.reserve_menubar_workarea, Ordering::AcqRel);
+        let prev_reserve_dock = self
+            .workarea_state
+            .reserve_dock_workarea
+            .swap(norm.reserve_dock_workarea, Ordering::AcqRel);
+        let prev_dodge_maximized = self
+            .dodge_maximized_enabled
+            .swap(norm.dodge_maximized, Ordering::AcqRel);
+        self.apply_shell_prefs_and_appearance(&norm);
 
         if prev_apps_pin != norm.show_apps_launcher {
             let locale = self.locale();

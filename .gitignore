@@ -21,4 +21,5 @@ desktop.ini
 *.log
 
 # Local Figma reference renders & JSON trees (excluded from public repo for size & IP)
-docs/macos27-audit/
+docs/macos27-audit/*
+!docs/macos27-audit/apple-hig-baseline.md

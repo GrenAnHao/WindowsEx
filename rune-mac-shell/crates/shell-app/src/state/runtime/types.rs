@@ -497,6 +497,12 @@ pub struct ShellRuntime {
         OnceLock<AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>>,
     pub(crate) secondary_desktop_widgets_surfaces:
         RwLock<HashMap<isize, SecondaryDesktopWidgetsSurfaceEntry>>,
+    pub(crate) diag_counters: RuntimeDiagCounters,
+}
+
+/// Atomic diagnostic counters tracking runtime reconciliation and popover lifecycle events.
+#[derive(Default)]
+pub(crate) struct RuntimeDiagCounters {
     pub(crate) mm_reconcile_runs: AtomicU64,
     pub(crate) display_relayout_runs: AtomicU64,
     pub(crate) popover_opens: AtomicU64,
