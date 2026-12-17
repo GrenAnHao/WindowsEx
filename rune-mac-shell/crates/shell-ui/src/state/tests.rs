@@ -120,6 +120,9 @@ fn menubar_collapsing_tray_overflow_clears_unpromoted_screen_rects() {
 
 #[test]
 fn menubar_wallpaper_polarity_transitions_smoothly_and_snaps_under_reduce_motion() {
+    let _guard = crate::menubar::TRIGGER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let static_light = MenuBarState {
         light_wallpaper_top: true,
         ..Default::default()
@@ -1204,6 +1207,9 @@ fn dock_poll_tracks_real_1x_elapsed_time_and_resets_when_settled() {
 
 #[test]
 fn menubar_poll_resets_clock_when_idle() {
+    let _guard = crate::menubar::TRIGGER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let st = MenuBarState::default();
     let mut rt = rune::Runtime::new(
         st,
@@ -1234,6 +1240,9 @@ fn menubar_poll_resets_clock_when_idle() {
 
 #[test]
 fn menubar_inactive_monitor_dims_smoothly_to_055_and_snaps_under_reduce_motion() {
+    let _guard = crate::menubar::TRIGGER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut active = MenuBarState::default();
     assert!((active.effective_foreground_opacity() - 1.0).abs() < 1e-6);
 

@@ -238,7 +238,7 @@ fn ui_audit_detects_font_cut_hit_emoji_and_contrast_issues() {
             widget_id: "audit.test".to_string(),
             display_name: "Audit".to_string(),
             enabled: true,
-            tree: Some(tree.clone()),
+            tree: Some(std::sync::Arc::new(tree.clone())),
             health: WidgetHealthState::Ok { render_us: 100 },
             ui_issues: Vec::new(),
         }],
@@ -433,5 +433,218 @@ fn cross_monitor_drag_hides_source_face_and_backdrop_while_preserving_target_pre
         dst_state.compute_backdrop_regions().len(),
         1,
         "empty secondary monitor must emit glass backdrop region for incoming external drag preview"
+    );
+}
+
+fn build_desk_hub_medium_tree(title: &str, artist: &str, app_name: &str) -> WidgetTree {
+    use shell_widget_ir::TEXT_MAX_LINES_MARQUEE;
+    WidgetTree {
+        manifest_id: "desk_hub".to_string(),
+        size: WidgetSize::Medium,
+        background: WidgetBackground::Gradient {
+            from_rgb: [46, 38, 48],
+            to_rgb: [24, 22, 28],
+            angle_deg: 155.0,
+        },
+        root: KeyedWidgetNode::new(
+            "med",
+            WidgetNode::Column {
+                gap_dip: 6.0,
+                padding_dip: 14.0,
+                align: CrossAlign::Stretch,
+                children: vec![
+                    KeyedWidgetNode::new(
+                        "top",
+                        WidgetNode::Row {
+                            gap_dip: 10.0,
+                            padding_dip: 0.0,
+                            align: CrossAlign::Center,
+                            children: vec![
+                                KeyedWidgetNode::new(
+                                    "art_pl",
+                                    WidgetNode::Image {
+                                        source: String::new(),
+                                        width_dip: 56.0,
+                                        height_dip: 56.0,
+                                        radius_dip: 12.0,
+                                        fallback_icon: Some(SfSymbol::MusicNote),
+                                    },
+                                ),
+                                KeyedWidgetNode::new(
+                                    "meta",
+                                    WidgetNode::Column {
+                                        gap_dip: 2.0,
+                                        padding_dip: 0.0,
+                                        align: CrossAlign::Stretch,
+                                        children: vec![
+                                            KeyedWidgetNode::new(
+                                                "src",
+                                                WidgetNode::Text {
+                                                    value: app_name.to_string(),
+                                                    font: FontRole::Micro,
+                                                    size_dip: 11.0,
+                                                    bold: true,
+                                                    tabular_nums: false,
+                                                    max_lines: 1,
+                                                    role: SemanticRole::OnColor,
+                                                },
+                                            ),
+                                            KeyedWidgetNode::new(
+                                                "ttl",
+                                                WidgetNode::Text {
+                                                    value: title.to_string(),
+                                                    font: FontRole::Headline,
+                                                    size_dip: 15.0,
+                                                    bold: true,
+                                                    tabular_nums: false,
+                                                    max_lines: TEXT_MAX_LINES_MARQUEE,
+                                                    role: SemanticRole::OnColor,
+                                                },
+                                            ),
+                                            KeyedWidgetNode::new(
+                                                "art",
+                                                WidgetNode::Text {
+                                                    value: artist.to_string(),
+                                                    font: FontRole::Caption,
+                                                    size_dip: 12.0,
+                                                    bold: false,
+                                                    tabular_nums: false,
+                                                    max_lines: 1,
+                                                    role: SemanticRole::OnColor,
+                                                },
+                                            ),
+                                        ],
+                                    },
+                                ),
+                                KeyedWidgetNode::new(
+                                    "b_mute",
+                                    WidgetNode::Button {
+                                        label: String::new(),
+                                        icon: Some(SfSymbol::SpeakerWave),
+                                        token: CallbackToken::new(1, 1, "mute"),
+                                        min_width_dip: 28.0,
+                                        min_height_dip: 28.0,
+                                        role: SemanticRole::OnColor,
+                                        pill: true,
+                                    },
+                                ),
+                            ],
+                        },
+                    ),
+                    KeyedWidgetNode::new(
+                        "prog",
+                        WidgetNode::LinearGauge {
+                            value_01: 0.16,
+                            height_dip: 4.5,
+                            role: SemanticRole::OnColor,
+                        },
+                    ),
+                ],
+            },
+        ),
+        next_refresh_secs: 2,
+        smart_relevance_score: 0.94,
+        skeleton_loading: false,
+    }
+}
+
+#[test]
+fn desk_hub_long_song_title_scrolls_marquee_without_pushing_volume_button() {
+    let card_x = 24.0_f32;
+    let card_y = 44.0_f32;
+    let card_w = 344.0_f32;
+    let card_h = 164.0_f32;
+
+    // 1. Long song title from user report: volume button stays pinned at 14 DIP right inset & marquee scrolls.
+    let long_tree = build_desk_hub_medium_tree(
+        "十指相扣的时候 生命线就会交错",
+        "Morninag",
+        "汽水音乐 · 正在播放",
+    );
+    let mut state = DesktopWidgetsState::new([0.0, 0.0, 800.0, 400.0], true, false);
+    state.cards.push(DesktopWidgetCardView {
+        card_id: 1,
+        x_dip: card_x,
+        y_dip: card_y,
+        size: WidgetSize::Medium,
+        mode_override: Some(WidgetRenderMode::FullColor),
+        smart_rotate_enabled: false,
+        active_index: 0,
+        entries: vec![DesktopWidgetItemView {
+            instance_id: 1,
+            widget_id: "desk_hub".to_string(),
+            display_name: "桌面媒体与中枢".to_string(),
+            enabled: true,
+            tree: Some(std::sync::Arc::new(long_tree.clone())),
+            health: WidgetHealthState::Ok { render_us: 12 },
+            ui_issues: Vec::new(),
+        }],
+    });
+
+    let mut rt = Runtime::new(state, desktop_widgets_view, (800.0, 400.0), Env::new(true, 1.5));
+    assert!(!rt.frame(0.0), "leading marquee dwell shelf must sleep at 0 Hz instead of spinning VSync");
+    let dwell_wake = rt.wake_deadline().expect("marquee dwell timer armed");
+    assert!(dwell_wake > 1.0, "expected ~2s leading readability dwell, got {dwell_wake:.3}s");
+
+    let mute_rect = rt.presented("w1-b_mute").expect("mute button mounted").0;
+    assert!((mute_rect[2] - 28.0).abs() < 0.5 && (mute_rect[3] - 28.0).abs() < 0.5, "mute_rect={mute_rect:?}");
+    let right_inset = (card_x + card_w) - (mute_rect[0] + mute_rect[2]);
+    assert!(
+        (right_inset - 14.0).abs() < 1.0,
+        "volume button must stay pinned at 14 DIP concentric right inset, got {right_inset:.2} ({mute_rect:?})"
+    );
+
+    let ttl_vp = rt.presented("w1-ttl").expect("marquee viewport mounted").0;
+    assert!((ttl_vp[2] - 212.0).abs() < 1.5, "expected 212 DIP metadata slot, got {}", ttl_vp[2]);
+    let strip_rect = rt.presented("w1-ttl-chrome-strip").expect("marquee strip mounted").0;
+    let m0_rect0 = rt.presented("w1-ttl-chrome-m0").expect("marquee copy 0 mounted").0;
+    assert!(
+        (strip_rect[2] - 2.0 * (m0_rect0[2] + 36.0)).abs() < 1.0,
+        "strip width {} must equal 2 * (copy {} + 36) for seamless -0.5 loop wrap",
+        strip_rect[2],
+        m0_rect0[2]
+    );
+
+    let issues = audit_widget_elements([card_x, card_y, card_w, card_h], WidgetSize::Medium, [32, 28, 36], &long_tree, &rt.elements());
+    assert!(issues.is_empty(), "expected 0 HIG issues on long marquee title, got {issues:?}");
+
+    // Advance past leading dwell: marquee copy 0 translates smoothly leftward with 0 view rebuilds.
+    rt.frame(dwell_wake + 0.05);
+    let rebuilds_before = rt.stats.rebuilds;
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let m0_rect1 = rt.presented("w1-ttl-chrome-m0").expect("marquee copy 0 after scroll").0;
+    assert!(
+        m0_rect1[0] < m0_rect0[0] - 8.0,
+        "expected marquee to translate leftward: x0={} -> x1={}",
+        m0_rect0[0],
+        m0_rect1[0]
+    );
+    assert_eq!(rt.stats.rebuilds, rebuilds_before, "marquee scroll must produce 0 view rebuilds");
+
+    // 2. Occluding surface pauses marquee immediately to 0 Hz.
+    rt.update(|s, _| {
+        s.set_surface_occluded(true);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("w1-ttl-chrome-strip").is_none(), "occluded card must disable marquee strip");
+    assert_eq!(rt.wake_deadline(), None, "occluded card must rest at 0 Hz");
+
+    // 3. Short song title stays stationary at 0 Hz with no marquee strip.
+    let short_tree = build_desk_hub_medium_tree("晴天", "周杰伦", "汽水音乐 · 正在播放");
+    rt.update(|s, _| {
+        s.set_surface_occluded(false);
+        s.cards[0].entries[0].tree = Some(std::sync::Arc::new(short_tree));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("w1-ttl-chrome-strip").is_none(), "short title must stay stationary");
+    assert_eq!(rt.wake_deadline(), None, "short title must rest at 0 Hz");
+    let mute_short = rt.presented("w1-b_mute").expect("mute button on short title").0;
+    assert!(
+        (mute_short[0] - mute_rect[0]).abs() < 0.5,
+        "volume button X must be identical for short ({}) and long ({}) titles",
+        mute_short[0],
+        mute_rect[0]
     );
 }

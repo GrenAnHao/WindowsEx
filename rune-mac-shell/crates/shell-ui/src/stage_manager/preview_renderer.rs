@@ -2,7 +2,6 @@
 //! soft shadows, Left/Right edge mirroring, and `Texture2DArray` `LOD 2.5` badge shadows.
 
 use bytemuck::{Pod, Zeroable};
-use rune::render::Gpu;
 
 use super::fan_layout::{
     StageFanCardInput, StageFanGroupParams, solve_stage_fan_group,
@@ -195,7 +194,7 @@ fn render_preview_target(
 }
 
 fn init_preview_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = Gpu::instance();
+    let instance = crate::shared_wgpu_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,

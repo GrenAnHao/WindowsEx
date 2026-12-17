@@ -48,11 +48,14 @@ mod tray;
 #[path = "menubar_sections/trigger_rects.rs"]
 mod trigger_rects;
 
+#[cfg(test)]
+pub(crate) use trigger_rects::TRIGGER_TEST_LOCK;
 pub use trigger_rects::{
     MenuBarTriggerLayoutRects, clear_menubar_toggle_consumed,
     clear_menubar_trigger_rects_for_monitor, hit_test_menubar_trigger_dip,
     hit_test_menubar_trigger_dip_for_monitor, is_clock_hit_dip, is_menubar_toggle_consumed,
     menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor,
+    set_primary_menubar_monitor_id,
 };
 
 #[cfg(test)]

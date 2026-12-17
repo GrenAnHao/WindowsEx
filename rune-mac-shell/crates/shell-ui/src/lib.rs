@@ -83,6 +83,7 @@ pub use menubar::{
     clear_menubar_trigger_rects_for_monitor, hit_test_menubar_trigger_dip,
     hit_test_menubar_trigger_dip_for_monitor, is_clock_hit_dip, is_menubar_toggle_consumed,
     menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor, menubar_view,
+    set_primary_menubar_monitor_id,
 };
 pub use motion::{
     AnalyticSpring1D, CC_CIRCLE_PRESS_SCALE, FULLSCREEN_SLIDE_SETTLE_MS, GLASS_PRESS_CARD_SCALE,
@@ -331,3 +332,19 @@ pub use tray_strip::{
     compute_tray_drag_target, compute_tray_drag_target_with_gap, compute_tray_strip_geometry,
     should_activate_tray_drag,
 };
+
+/// Shared offscreen `wgpu::Instance` for standalone WGSL readback pipelines decoupled from `rune-gpu`.
+pub(crate) fn shared_wgpu_instance() -> &'static wgpu::Instance {
+    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+    INSTANCE.get_or_init(|| {
+        let backends = if cfg!(target_os = "windows") {
+            wgpu::Backends::DX12
+        } else {
+            wgpu::Backends::PRIMARY
+        };
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        })
+    })
+}

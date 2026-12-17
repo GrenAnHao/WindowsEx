@@ -43,6 +43,7 @@ where
                 | "--tree"
                 | "--list-windows"
                 | "--list-tray"
+                | "--dump-diag"
                 | "--restore"
                 | "--widget-audit"
                 | "--list-scenes"
@@ -104,6 +105,9 @@ pub struct ShellCliArgs {
     /// ratio, registry `IsPromoted`, final `Kept(Pinned|Collapsible)` / `Filtered(reason)`) and exit
     /// without hiding the taskbar, registering AppBars, or touching the work area.
     pub list_tray: bool,
+    /// Print the live multi-monitor/window-ecology/flight-recorder diagnostic bundle and save
+    /// `%TEMP%\rune-mac-shell-diag.txt`, exiting cleanly without altering taskbar or work area.
+    pub dump_diag: bool,
     /// Standalone desktop recovery (`--restore`): shows all hidden Explorer primary & secondary
     /// taskbars, clears any orphaned top MenuBar work-area inset across all displays, refreshes
     /// maximized windows, and exits cleanly without touching `explorer.exe`.
@@ -143,6 +147,7 @@ impl ShellCliArgs {
         let mut show_help = false;
         let mut show_version = false;
         let mut list_tray = false;
+        let mut dump_diag = false;
         let mut restore_desktop = false;
         let mut widget_dev = false;
         let mut widget_audit_args: Option<Vec<String>> = None;
@@ -204,6 +209,7 @@ impl ShellCliArgs {
                 "-h" | "--help" => show_help = true,
                 "-V" | "--version" => show_version = true,
                 "--list-tray" => list_tray = true,
+                "--dump-diag" => dump_diag = true,
                 "--restore" => restore_desktop = true,
                 "--widget-dev" => widget_dev = true,
                 "--widget-audit" => {
@@ -229,6 +235,7 @@ impl ShellCliArgs {
             show_help,
             show_version,
             list_tray,
+            dump_diag,
             restore_desktop,
             widget_dev,
             widget_audit_args,
@@ -260,6 +267,7 @@ impl ShellCliArgs {
     /// AppBar, or install global hotkeys.
     pub fn is_headless(&self) -> bool {
         self.list_tray
+            || self.dump_diag
             || self.restore_desktop
             || self.widget_audit_args.is_some()
             || self.rune_args.iter().any(|arg| {
@@ -318,6 +326,7 @@ impl ShellCliArgs {
         !self.is_headless()
             && !self.no_tray_tap
             && !self.list_tray
+            && !self.dump_diag
             && !self.restore_desktop
             && !self.show_help
             && !self.show_version
@@ -415,6 +424,8 @@ READ-ONLY DIAGNOSTICS (never hides the taskbar, registers AppBars, or alters the
     --list-tray                 Dump every raw ToolbarWindow32 tray button (container, hwnd, pid,
                                 exe/class, uid, fsState, dwState, hIcon, decoded pixel ratio, registry
                                 IsPromoted) with its final Kept(Pinned|Collapsible) / Filtered(reason)
+    --dump-diag                 Dump live monitors, work area, window ecology, settings, and recent
+                                flight-recorder events and save %TEMP%\\rune-mac-shell-diag.txt
 
 RUNE HEADLESS TOOLING FLAGS (forwarded automatically, never touches Explorer):
     --list-windows

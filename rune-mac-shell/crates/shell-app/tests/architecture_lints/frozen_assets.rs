@@ -112,7 +112,7 @@ fn redline_frozen_tray_core_sha256_unchanged() {
     );
 }
 
-/// Gate 12: Vendored `vendor/rune/crates/rune/src/shaders/shader.wgsl` must never diverge
+/// Gate 12: Vendored `vendor/rune/crates/rune-render/src/shaders/shader.wgsl` must never diverge
 /// from upstream (preserves upstream precompiled DXBC/Metal hashes without blocking upstream updates).
 #[test]
 fn redline_vendor_rune_uber_shader_wgsl_unchanged() {
@@ -121,7 +121,7 @@ fn redline_vendor_rune_uber_shader_wgsl_unchanged() {
         .expect("cargo workspace root")
         .join("vendor")
         .join("rune");
-    let rel_shader = "crates/rune/src/shaders/shader.wgsl";
+    let rel_shader = "crates/rune-render/src/shaders/shader.wgsl";
     assert!(
         vendor_rune.join(rel_shader).is_file(),
         "expected vendor/rune uber shader at {}",

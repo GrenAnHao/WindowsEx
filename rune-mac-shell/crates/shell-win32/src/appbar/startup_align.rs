@@ -19,10 +19,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use crate::explorer_guard::{
-    are_shell_taskbars_hidden, cloak_tray_hwnd_transparent, find_all_tray_hwnds,
+    are_shell_taskbars_hidden, cloak_tray_hwnd_transparent, effective_zoomed_visible_rect,
+    find_all_tray_hwnds, is_explorer_exe_hwnd, is_tracked_tray_hwnd,
     notify_tray_guard_display_change, query_monitor_info, read_window_raw_and_ext_rects,
     record_tracked_tray_hwnd, rect_tuple, register_hidden_hwnd,
-    send_workarea_setting_change_and_placement,
+    send_workarea_setting_change_and_placement_with, shell_owner_pid,
 };
 use crate::monitor_topology::MonitorTopology;
 use crate::window_tracker::{
@@ -136,9 +137,13 @@ pub(super) fn claim_and_align_preexisting_for_active_epoch_with<F: FnOnce(isize)
 
 pub(super) fn hide_all_native_taskbars_exhaustively() -> usize {
     let mut hidden_count = 0usize;
+    let mut newly_tracked_or_hid = false;
     for raw in find_all_tray_hwnds() {
         if raw == 0 {
             continue;
+        }
+        if !is_tracked_tray_hwnd(raw) {
+            newly_tracked_or_hid = true;
         }
         record_tracked_tray_hwnd(raw);
         register_hidden_hwnd(raw);
@@ -146,19 +151,24 @@ pub(super) fn hide_all_native_taskbars_exhaustively() -> usize {
         let _ = cloak_tray_hwnd_transparent(hwnd);
         unsafe {
             if IsWindow(Some(hwnd)).as_bool() {
-                let _ = ShowWindowAsync(hwnd, SW_HIDE);
-                let _ = SetWindowPos(
-                    hwnd, None, 0, 0, 0, 0,
-                    SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                );
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
                 hidden_count += 1;
+                if IsWindowVisible(hwnd).as_bool() {
+                    newly_tracked_or_hid = true;
+                    let _ = ShowWindowAsync(hwnd, SW_HIDE);
+                    let _ = SetWindowPos(
+                        hwnd, None, 0, 0, 0, 0,
+                        SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    );
+                    if IsWindowVisible(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                }
             }
         }
     }
-    notify_tray_guard_display_change();
+    if newly_tracked_or_hid {
+        notify_tray_guard_display_change();
+    }
     hidden_count
 }
 
@@ -237,12 +247,17 @@ fn is_d3d_exclusive_fullscreen() -> bool {
 
 pub(super) fn snapshot_preexisting_startup_windows(
     menubar_px_by_hmon: &HashMap<isize, i32>,
+    eligible_align_hmons: &HashSet<isize>,
 ) -> PreExistingStartupSnapshot {
+    if eligible_align_hmons.is_empty() {
+        return PreExistingStartupSnapshot::default();
+    }
     struct ScanCtx<'a> {
         current_pid: u32,
         fg_raw: isize,
         d3d_fs_active: bool,
         menubar_px_by_hmon: &'a HashMap<isize, i32>,
+        eligible_align_hmons: &'a HashSet<isize>,
         out: PreExistingStartupSnapshot,
     }
 
@@ -262,7 +277,11 @@ pub(super) fn snapshot_preexisting_startup_windows(
             return BOOL(1);
         }
         let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-        let Some(mi) = query_monitor_info(if hmon.is_invalid() { 0 } else { hmon.0 as isize }) else {
+        let hmon_id = if hmon.is_invalid() { 0 } else { hmon.0 as isize };
+        if !ctx.eligible_align_hmons.contains(&hmon_id) {
+            return BOOL(1);
+        }
+        let Some(mi) = query_monitor_info(hmon_id) else {
             return BOOL(1);
         };
         let Some((raw_rc, ext_rc)) = read_window_raw_and_ext_rects(hwnd) else {
@@ -270,7 +289,6 @@ pub(super) fn snapshot_preexisting_startup_windows(
         };
         let is_zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        let hmon_id = hmon.0 as isize;
         let mb_px = ctx.menubar_px_by_hmon.get(&hmon_id).copied().unwrap_or(28);
         let d3d_hit = ctx.d3d_fs_active && raw == ctx.fg_raw;
         let required_top = mi.rcMonitor.top.saturating_add(mb_px.max(1));
@@ -302,16 +320,25 @@ pub(super) fn snapshot_preexisting_startup_windows(
         fg_raw: unsafe { GetForegroundWindow() }.0 as isize,
         d3d_fs_active: is_d3d_exclusive_fullscreen(),
         menubar_px_by_hmon,
+        eligible_align_hmons,
         out: PreExistingStartupSnapshot::default(),
     };
     unsafe { let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut ScanCtx<'_> as isize)); }
     ctx.out
 }
 
-fn realign_preexisting_maximized_hwnd_once(h: HWND, target_raw_rect: RECT, required_ext_top: i32) -> bool {
-    let (mut any_ok, wp_opt) = send_workarea_setting_change_and_placement(h);
+fn realign_preexisting_maximized_hwnd_once(
+    h: HWND,
+    target_raw_rect: RECT,
+    required_ext_top: i32,
+    send_setting_change: bool,
+) -> bool {
+    let (mut any_ok, wp_opt) =
+        send_workarea_setting_change_and_placement_with(h, send_setting_change);
     let still_overlapping = |hwnd: HWND| {
-        read_window_raw_and_ext_rects(hwnd).is_some_and(|(_, ext)| ext.top < required_ext_top.saturating_sub(2))
+        read_window_raw_and_ext_rects(hwnd).is_some_and(|(raw, ext)| {
+            effective_zoomed_visible_rect(raw, ext).top < required_ext_top.saturating_sub(2)
+        })
     };
     if !still_overlapping(h) {
         return any_ok;
@@ -361,9 +388,9 @@ fn align_single_startup_candidate(
 ) {
     let raw_hwnd = item.hwnd;
     let hwnd = HWND(raw_hwnd as *mut c_void);
-    if query_visible_external_pid(hwnd, runtime.current_pid).is_none() {
+    let Some(pid) = query_visible_external_pid(hwnd, runtime.current_pid) else {
         return;
-    }
+    };
     let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     let hmon_id = if hmon.is_invalid() { 0 } else { hmon.0 as isize };
     if hmon_id == 0
@@ -394,9 +421,10 @@ fn align_single_startup_candidate(
     ) {
         PreExistingStartupAlignAction::Skip => {}
         PreExistingStartupAlignAction::RealignMaximized { target_raw_rect, required_ext_top } => {
+            let is_explorer_win = shell_owner_pid().is_some_and(|sp| sp == pid) || is_explorer_exe_hwnd(hwnd);
             if claim_and_align_preexisting_for_active_epoch_with(
                 raw_hwnd, topology_epoch, policy.hide_native_taskbars, stop_flag,
-                |t| realign_preexisting_maximized_hwnd_once(HWND(t as *mut c_void), target_raw_rect, required_ext_top),
+                |t| realign_preexisting_maximized_hwnd_once(HWND(t as *mut c_void), target_raw_rect, required_ext_top, !is_explorer_win),
             ) {
                 report.realigned_zoomed_windows += 1;
             }

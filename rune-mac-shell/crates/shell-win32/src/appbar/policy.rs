@@ -1,7 +1,7 @@
 //! Pure MenuBar WorkArea reservation policies, DPI geometry, atomic establishment state,
 //! fullscreen monitor fence, and one-shot startup alignment decisions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -259,12 +259,205 @@ pub fn evaluate_workarea_drift_pure(
     WorkAreaDriftStatus::Aligned
 }
 
+/// Duration (ms) over which repeated identical drift repairs count as Explorer contestation.
+pub const WORKAREA_CONTEST_WINDOW_MS: u64 = 20_000;
+/// Maximum silent `SPI_SETWORKAREA` drift repairs allowed per monitor inside [`WORKAREA_CONTEST_WINDOW_MS`].
+pub const WORKAREA_MAX_REPAIRS_PER_WINDOW: u32 = 4;
+/// Initial backoff cooldown (ms) after the drift circuit breaker trips on a contested monitor.
+pub const WORKAREA_CONTEST_BACKOFF_MS: u64 = 8_000;
+/// Maximum exponential backoff cap (ms) under sustained Explorer <-> WorkArea contention.
+pub const WORKAREA_CONTEST_MAX_BACKOFF_MS: u64 = 300_000;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DriftCircuitEntry {
+    window_start_ms: u64,
+    repairs_in_window: u32,
+    backoff_until_ms: u64,
+    last_desired: RECT,
+    logged_backoff: bool,
+    consecutive_trips: u32,
+}
+
+/// Per-monitor WorkArea contestation circuit breaker stopping Explorer <-> `SPI_SETWORKAREA`
+/// height ping-pong loops on contested displays (such as Win11 Left-Right Snap Groups).
+#[derive(Debug, Default, Clone)]
+pub struct WorkAreaDriftCircuitBreaker {
+    entries: HashMap<isize, DriftCircuitEntry>,
+}
+
+impl WorkAreaDriftCircuitBreaker {
+    fn compute_and_arm_backoff(entry: &mut DriftCircuitEntry, now_ms: u64) -> Option<u64> {
+        let shift = entry.consecutive_trips.min(6);
+        let backoff_ms = WORKAREA_CONTEST_BACKOFF_MS
+            .saturating_mul(1u64 << shift)
+            .min(WORKAREA_CONTEST_MAX_BACKOFF_MS);
+        entry.consecutive_trips = entry.consecutive_trips.saturating_add(1);
+        entry.backoff_until_ms = now_ms.saturating_add(backoff_ms);
+        let log_once = !entry.logged_backoff;
+        entry.logged_backoff = true;
+        log_once.then_some(backoff_ms)
+    }
+
+    /// Returns `(allowed, entered_backoff_first_time)` for repairing `(hmonitor, desired)` at `now_ms`.
+    pub(super) fn allow_drift_repair_with_transition(
+        &mut self,
+        hmonitor: isize,
+        desired: RECT,
+        now_ms: u64,
+    ) -> (bool, bool) {
+        let (allowed, trip_backoff_ms) =
+            self.allow_drift_repair_with_backoff(hmonitor, desired, now_ms);
+        (allowed, trip_backoff_ms.is_some())
+    }
+
+    /// Evaluates drift repair permission with exponential backoff (`8s -> 16s -> ... -> 300s`),
+    /// returning `(allowed, Some(backoff_ms))` on first entry into backoff for the current trip.
+    pub(super) fn allow_drift_repair_with_backoff(
+        &mut self,
+        hmonitor: isize,
+        desired: RECT,
+        now_ms: u64,
+    ) -> (bool, Option<u64>) {
+        let Some(entry) = self.entries.get_mut(&hmonitor) else {
+            self.entries.insert(
+                hmonitor,
+                DriftCircuitEntry {
+                    window_start_ms: now_ms,
+                    repairs_in_window: 1,
+                    backoff_until_ms: 0,
+                    last_desired: desired,
+                    logged_backoff: false,
+                    consecutive_trips: 0,
+                },
+            );
+            return (true, None);
+        };
+        if entry.last_desired != desired {
+            *entry = DriftCircuitEntry {
+                window_start_ms: now_ms,
+                repairs_in_window: 1,
+                backoff_until_ms: 0,
+                last_desired: desired,
+                logged_backoff: false,
+                consecutive_trips: 0,
+            };
+            return (true, None);
+        }
+        if now_ms < entry.backoff_until_ms {
+            entry.logged_backoff = true;
+            return (false, None);
+        }
+        if entry.backoff_until_ms != 0
+            || entry.window_start_ms == 0
+            || now_ms.saturating_sub(entry.window_start_ms) > WORKAREA_CONTEST_WINDOW_MS
+        {
+            entry.window_start_ms = now_ms;
+            entry.repairs_in_window = 1;
+            entry.backoff_until_ms = 0;
+            entry.logged_backoff = false;
+            return (true, None);
+        }
+        if entry.repairs_in_window < WORKAREA_MAX_REPAIRS_PER_WINDOW {
+            entry.repairs_in_window += 1;
+            return (true, None);
+        }
+        (false, Self::compute_and_arm_backoff(entry, now_ms))
+    }
+
+    /// Immediately trips exponential contestation backoff for `(hmonitor, desired)` when a kernel
+    /// `SPI_SETWORKAREA` write failed to stick upon immediate read-back verification.
+    pub(super) fn trip_immediately(
+        &mut self,
+        hmonitor: isize,
+        desired: RECT,
+        now_ms: u64,
+    ) -> Option<u64> {
+        let entry = self.entries.entry(hmonitor).or_insert(DriftCircuitEntry {
+            window_start_ms: now_ms,
+            repairs_in_window: WORKAREA_MAX_REPAIRS_PER_WINDOW,
+            backoff_until_ms: 0,
+            last_desired: desired,
+            logged_backoff: false,
+            consecutive_trips: 0,
+        });
+        if entry.last_desired != desired {
+            *entry = DriftCircuitEntry {
+                window_start_ms: now_ms,
+                repairs_in_window: WORKAREA_MAX_REPAIRS_PER_WINDOW,
+                backoff_until_ms: 0,
+                last_desired: desired,
+                logged_backoff: false,
+                consecutive_trips: 0,
+            };
+        }
+        entry.repairs_in_window = WORKAREA_MAX_REPAIRS_PER_WINDOW;
+        Self::compute_and_arm_backoff(entry, now_ms)
+    }
+
+    /// Clears contestation backoff history when `hmonitor` is observed cleanly aligned.
+    #[inline]
+    pub fn note_aligned(&mut self, hmonitor: isize) {
+        self.entries.remove(&hmonitor);
+    }
+
+    /// Evaluates whether silent `SPI_SETWORKAREA` drift repair is permitted for `(hmonitor, desired)` at `now_ms`.
+    #[inline]
+    pub fn allow_drift_repair(&mut self, hmonitor: isize, desired: RECT, now_ms: u64) -> bool {
+        self.allow_drift_repair_with_transition(hmonitor, desired, now_ms)
+            .0
+    }
+
+    /// Returns the remaining backoff duration in ms for `hmonitor` at `now_ms` (`0` when active).
+    #[inline]
+    pub fn remaining_backoff_ms(&self, hmonitor: isize, now_ms: u64) -> u64 {
+        self.entries
+            .get(&hmonitor)
+            .map_or(0, |entry| entry.backoff_until_ms.saturating_sub(now_ms))
+    }
+
+    /// Clears backoff state for a single monitor (e.g. upon exiting fullscreen).
+    #[inline]
+    pub fn reset_monitor(&mut self, hmonitor: isize) {
+        self.entries.remove(&hmonitor);
+    }
+
+    /// Clears backoff state for all monitors (e.g. upon policy change or emergency restore).
+    #[inline]
+    pub fn reset_all(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Retains circuit-breaker entries strictly for currently connected monitor handles.
+    #[inline]
+    pub fn retain_monitors(&mut self, live: &HashSet<isize>) {
+        self.entries.retain(|hmon, _| live.contains(hmon));
+    }
+}
+
+/// Pure per-monitor startup-alignment fence predicate: returns `true` only for monitors without
+/// an established `(mon_rect, required_top)` record, when `mon_rect` changed, or when `required_top`
+/// increased so subsequent policy epochs never re-squeeze existing snapped or floating windows.
+#[inline]
+pub fn should_run_startup_align_for_monitor(
+    prev_established: Option<(RECT, i32)>,
+    mon_rect: RECT,
+    required_top: i32,
+) -> bool {
+    match prev_established {
+        Some((prev_rect, prev_top)) => prev_rect != mon_rect || required_top > prev_top,
+        None => true,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct WorkAreaEngineState {
     pub(super) topology_epoch: u64,
     pub(super) active_setup_epoch: u64,
+    pub(super) primary_menubar_hwnd: isize,
     pub(super) fullscreen_monitors: HashSet<isize>,
     pub(super) zoomed_once: ZoomedPlacementOnceGuard,
+    pub(super) aligned_monitors: HashMap<isize, (RECT, i32)>,
+    pub(super) drift_breaker: WorkAreaDriftCircuitBreaker,
     pub(super) active_workarea_policy: Option<WorkAreaReservationPolicy>,
 }
 
@@ -298,11 +491,16 @@ pub fn set_appbar_fullscreen_monitors(monitors: &[isize]) {
     let mut state = workarea_engine_state()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    state.fullscreen_monitors.clear();
-    for &hmon in monitors {
-        if hmon != 0 {
-            state.fullscreen_monitors.insert(hmon);
-        }
+    let next: HashSet<isize> = monitors.iter().copied().filter(|&m| m != 0).collect();
+    let exited: Vec<isize> = state
+        .fullscreen_monitors
+        .iter()
+        .copied()
+        .filter(|m| !next.contains(m))
+        .collect();
+    state.fullscreen_monitors = next;
+    for hmon in exited {
+        state.drift_breaker.reset_monitor(hmon);
     }
 }
 
@@ -322,6 +520,12 @@ pub(crate) fn set_active_workarea_policy(policy: Option<WorkAreaReservationPolic
     let mut state = workarea_engine_state()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    if state.active_workarea_policy != policy {
+        state.drift_breaker.reset_all();
+    }
+    if policy.is_some_and(|p| !p.reserve_top_menubar) {
+        state.aligned_monitors.clear();
+    }
     state.active_workarea_policy = policy;
 }
 
@@ -336,12 +540,18 @@ pub(crate) fn active_workarea_policy() -> Option<WorkAreaReservationPolicy> {
 /// `active_setup_epoch` so any in-flight startup worker aborts immediately with 0 mutations.
 pub(crate) fn emergency_clear_menubar_workareas() {
     set_menubar_workarea_established(false);
-    let mut state = workarea_engine_state()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    state.active_setup_epoch = 0;
-    state.fullscreen_monitors.clear();
-    state.active_workarea_policy = None;
+    {
+        let mut state = workarea_engine_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.active_setup_epoch = 0;
+        state.primary_menubar_hwnd = 0;
+        state.fullscreen_monitors.clear();
+        state.aligned_monitors.clear();
+        state.drift_breaker.reset_all();
+        state.active_workarea_policy = None;
+    }
+    super::primary_abm::clear_primary_abm_state_for_emergency();
 }
 
 /// Mathematical zero-loop guard recording `(hwnd, topology_epoch)` so pre-existing maximized
@@ -466,13 +676,11 @@ pub fn compute_preexisting_startup_align_action(
         .max(required_top.saturating_add(1))
         .min(mon_rect.bottom);
 
-    let pad_left = ext_rect.left.saturating_sub(raw_rect.left).clamp(0, 32);
-    let pad_top = ext_rect.top.saturating_sub(raw_rect.top).clamp(0, 32);
-    let pad_right = raw_rect.right.saturating_sub(ext_rect.right).clamp(0, 32);
-    let pad_bottom = raw_rect.bottom.saturating_sub(ext_rect.bottom).clamp(0, 32);
-
     if is_zoomed {
-        return if ext_rect.top >= required_top.saturating_sub(2) {
+        let (pad_left, pad_top, pad_right, pad_bottom) =
+            crate::explorer_guard::compute_zoomed_frame_insets(raw_rect, Some(ext_rect));
+        let eff_ext = crate::explorer_guard::effective_zoomed_visible_rect(raw_rect, ext_rect);
+        return if eff_ext.top >= required_top.saturating_sub(2) {
             PreExistingStartupAlignAction::Skip
         } else {
             PreExistingStartupAlignAction::RealignMaximized {
@@ -486,6 +694,8 @@ pub fn compute_preexisting_startup_align_action(
             }
         };
     }
+
+    let pad_bottom = raw_rect.bottom.saturating_sub(ext_rect.bottom).clamp(0, 32);
 
     if !is_preexisting_floating_overlap_candidate(
         false, false, style, ex_style, ext_rect, mon_rect, eff_menubar,

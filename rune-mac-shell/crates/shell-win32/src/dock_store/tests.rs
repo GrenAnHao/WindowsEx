@@ -1061,7 +1061,7 @@ fn shell_settings_v5_to_v6_migration_clamping_and_reset() {
         MIN_MENUBAR_TRAY_SPACING_DIP
     );
     store.set_menubar_tray_spacing_dip(10).unwrap();
-    store.set_menubar_tray_hover_bg(true).unwrap();
+    store.set_menubar_tray_hover_bg(false).unwrap();
     store.set_menubar_frosted_bar(true).unwrap();
     store.set_reserve_menubar_workarea(false).unwrap();
     store.set_reserve_dock_workarea(true).unwrap();
@@ -1077,7 +1077,7 @@ fn shell_settings_v5_to_v6_migration_clamping_and_reset() {
     assert_eq!(reloaded.settings().launchpad_columns, MAX_LAUNCHPAD_COLUMNS);
     assert_eq!(reloaded.settings().launchpad_rows, MIN_LAUNCHPAD_ROWS);
     assert_eq!(reloaded.settings().menubar_tray_spacing_dip, 10);
-    assert!(reloaded.settings().menubar_tray_hover_bg);
+    assert!(!reloaded.settings().menubar_tray_hover_bg);
     assert!(reloaded.settings().menubar_frosted_bar);
     assert!(!reloaded.settings().reserve_menubar_workarea);
     assert!(reloaded.settings().reserve_dock_workarea);
@@ -1091,7 +1091,7 @@ fn shell_settings_v5_to_v6_migration_clamping_and_reset() {
         store.settings().menubar_tray_spacing_dip,
         DEFAULT_MENUBAR_TRAY_SPACING_DIP
     );
-    assert!(!store.settings().menubar_tray_hover_bg);
+    assert!(store.settings().menubar_tray_hover_bg);
     assert!(store.settings().reserve_menubar_workarea);
     assert!(!store.settings().reserve_dock_workarea);
 
@@ -1132,6 +1132,43 @@ fn shell_settings_v6_to_v7_game_mode_migration_roundtrip_and_reset() {
         .expect("reset preserves language");
     assert_eq!(store.settings().language, "en-US");
     assert!(!store.settings().game_mode);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn shell_settings_v7_to_v8_tray_hover_focus_default_migration_and_override() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rune-mac-shell-settings-v8-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create v8 test dir");
+
+    let v7_path = tmp_dir.join("v7_settings.json");
+    std::fs::write(
+        &v7_path,
+        "{\n  \"schema_version\": 7,\n  \"language\": \"zh-CN\",\n  \"menubar_tray_hover_bg\": false\n}\n",
+    )
+    .expect("write v7 settings");
+
+    let mut store = ShellSettingsStore::load_or_default_at(v7_path.clone());
+    assert_eq!(store.settings().schema_version, SHELL_SETTINGS_SCHEMA_VERSION);
+    assert_eq!(store.settings().language, "zh-CN");
+    assert!(store.settings().menubar_tray_hover_bg);
+
+    store
+        .set_menubar_tray_hover_bg(false)
+        .expect("disable menubar_tray_hover_bg");
+    assert!(!store.settings().menubar_tray_hover_bg);
+    let reloaded = ShellSettingsStore::load_or_default_at(v7_path);
+    assert!(!reloaded.settings().menubar_tray_hover_bg);
+
+    store
+        .reset_to_defaults_preserving_language()
+        .expect("reset preserves language");
+    assert_eq!(store.settings().language, "zh-CN");
+    assert!(store.settings().menubar_tray_hover_bg);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

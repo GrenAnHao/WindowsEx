@@ -54,7 +54,7 @@ where
         guard.replace(cur_sig.clone())
     };
     let epoch = rt.workarea_state.workarea_topology_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-    let rep = runner(epoch, &mb_hwnds, rt.current_workarea_policy(), Some(eff_stop.as_ref()));
+    let rep = runner(epoch, &mb_hwnds, cur_sig.policy, Some(eff_stop.as_ref()));
     if rep.aborted {
         let mut guard = lock_or_recover(&rt.workarea_state.last_applied_workarea_sig);
         if guard.as_ref() == Some(&cur_sig) {
@@ -63,10 +63,21 @@ where
     } else {
         rt.mark_window_event_dirty();
     }
-    shell_win32::log_info(format!(
-        "setup_monitor_workareas_once epoch={} aborted={} applied_spi={} zoomed_aligned={} floating_aligned={}",
-        rep.topology_epoch, rep.aborted, rep.applied_spi_monitors, rep.realigned_zoomed_windows, rep.realigned_floating_windows
-    ));
+    shell_win32::log_event(
+        "workarea",
+        format!(
+            "epoch={} aborted={} applied_spi={} reserve_top={} reserve_bottom={} dock_hmon=0x{:x} dock_px={} zoomed_aligned={} floating_aligned={}",
+            rep.topology_epoch,
+            rep.aborted,
+            rep.applied_spi_monitors,
+            cur_sig.policy.reserve_top_menubar,
+            cur_sig.policy.reserve_bottom_dock,
+            cur_sig.policy.dock_monitor_hmon,
+            cur_sig.policy.dock_reserve_px,
+            rep.realigned_zoomed_windows,
+            rep.realigned_floating_windows
+        ),
+    );
     ControlFlow::Continue(())
 }
 
@@ -112,6 +123,7 @@ impl ShellRuntime {
         let prev = field.swap(enabled, Ordering::AcqRel);
         let _ = self.persist_settings_mutation(label, mutate);
         if prev != enabled {
+            shell_win32::log_event("settings", format!("{label}={enabled}"));
             self.request_workarea_setup_if_active();
         }
     }
@@ -139,24 +151,32 @@ impl ShellRuntime {
     }
 
     pub fn set_reserve_dock_workarea(&self, enabled: bool) {
+        let prev = self.reserve_dock_workarea();
         self.update_reserve_setting(&self.workarea_state.reserve_dock_workarea, "reserve_dock_workarea", enabled, |s| {
             s.set_reserve_dock_workarea(enabled)
         });
+        if prev != enabled {
+            self.notify_autohide_poller();
+        }
     }
 
     pub fn current_workarea_policy(&self) -> WorkAreaReservationPolicy {
         let dock_hidden = self.dock_auto_hide_enabled.load(Ordering::Acquire);
         let reserve_bottom_dock = self.reserve_dock_workarea() && !dock_hidden;
-        let dock_reserve_px = if reserve_bottom_dock {
-            dock_resting_reserve_px_for_pill_height(self.current_dock_pill_height_dip(), self.current_dock_layout().scale)
+        let (dock_monitor_hmon, dock_reserve_px) = if reserve_bottom_dock {
+            let dock_layout = self.current_dock_layout();
+            (
+                self.active_dock_monitor.load(Ordering::Acquire),
+                dock_layout.dock_resting_bar_height_px(),
+            )
         } else {
-            0
+            (0, 0)
         };
         WorkAreaReservationPolicy {
             reserve_top_menubar: self.reserve_menubar_workarea(),
             menubar_height_dip: shell_win32::DEFAULT_MENUBAR_HEIGHT_DIP,
             reserve_bottom_dock,
-            dock_monitor_hmon: self.active_dock_monitor.load(Ordering::Acquire),
+            dock_monitor_hmon,
             dock_reserve_px,
             hide_native_taskbars: self.workarea_state.hide_native_taskbars.load(Ordering::Acquire),
         }

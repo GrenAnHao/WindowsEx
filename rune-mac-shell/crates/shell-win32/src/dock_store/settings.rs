@@ -6,9 +6,9 @@ use crate::{Result, ShellWin32Error};
 
 use super::json::{JsonCursor, atomic_write_json_file, json_escape_str};
 
-/// Current persisted schema version (`7`: adds optional Game Mode focused fullscreen
-/// suppression, building seamlessly on v1–v6 with backward-compatible migration).
-pub const SHELL_SETTINGS_SCHEMA_VERSION: u32 = 7;
+/// Current persisted schema version (`8`: enables MenuBar tray hover focus highlight by default
+/// and migrates v1–v7 configs seamlessly).
+pub const SHELL_SETTINGS_SCHEMA_VERSION: u32 = 8;
 
 /// Default backdrop blur strength percentage (`100` = `1.00x`).
 pub const DEFAULT_GLASS_BLUR_STRENGTH: u32 = 100;
@@ -45,8 +45,8 @@ pub const DEFAULT_MENUBAR_TRAY_SPACING_DIP: u32 = 6;
 pub const MIN_MENUBAR_TRAY_SPACING_DIP: u32 = 1;
 /// Maximum MenuBar system tray icon spacing in DIPs (`14 DIP`).
 pub const MAX_MENUBAR_TRAY_SPACING_DIP: u32 = 14;
-/// Default MenuBar system tray icon hover pill background visibility (`false`: clean icon hover).
-pub const DEFAULT_MENUBAR_TRAY_HOVER_BG: bool = false;
+/// Default MenuBar system tray icon hover focus highlight visibility (`true`: enabled by default).
+pub const DEFAULT_MENUBAR_TRAY_HOVER_BG: bool = true;
 /// Default MenuBar backdrop mode (`false`: Tahoe transparent integrating into wallpaper).
 pub const DEFAULT_MENUBAR_FROSTED_BAR: bool = false;
 
@@ -239,7 +239,7 @@ pub struct ShellSettings {
     pub launchpad_rows: u32,
     /// Spacing between top MenuBar tray app icons in DIPs (clamped `1..=14`, default `6`).
     pub menubar_tray_spacing_dip: u32,
-    /// Whether hovering a MenuBar tray app icon renders a circular/pill background (`false` default).
+    /// Whether hovering a MenuBar tray app icon renders a hover focus highlight (`true` default).
     pub menubar_tray_hover_bg: bool,
     /// Whether MenuBar renders a full-width frosted/liquid glass bar (`true`) vs transparent wallpaper blend (`false` default).
     pub menubar_frosted_bar: bool,
@@ -613,11 +613,15 @@ impl ShellSettingsStore {
                 // - v1 -> v4: reset legacy always-hide to false and enable Smart Dodge (`true`).
                 // - v2 -> v4: preserve user's `dock_auto_hide` choice while enabling Smart Dodge (`true`).
                 // - v3 -> v4: preserve all v3 preferences and populate clamped Batch 2 defaults.
+                // - v7 -> v8: enable MenuBar tray hover focus highlight (`true`) by default.
                 if settings.schema_version < 2 {
                     settings.dock_auto_hide = false;
                 }
                 if settings.schema_version < 3 {
                     settings.dodge_maximized = true;
+                }
+                if settings.schema_version < 8 {
+                    settings.menubar_tray_hover_bg = DEFAULT_MENUBAR_TRAY_HOVER_BG;
                 }
                 settings.schema_version = SHELL_SETTINGS_SCHEMA_VERSION;
                 settings = settings.normalized();

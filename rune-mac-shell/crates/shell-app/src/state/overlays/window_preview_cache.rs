@@ -221,6 +221,7 @@ struct BackgroundCaptureState {
     last_captured_ms: HashMap<isize, u64>,
     worker_running: bool,
     epoch: Instant,
+    shared_d3d: Option<ID3D11Device>,
 }
 
 impl Default for BackgroundCaptureState {
@@ -230,6 +231,7 @@ impl Default for BackgroundCaptureState {
             last_captured_ms: HashMap::new(),
             worker_running: false,
             epoch: Instant::now(),
+            shared_d3d: None,
         }
     }
 }
@@ -296,7 +298,18 @@ fn run_background_capture_worker(
         }
     }
     let _reset = ResetWorker(Arc::clone(&state_arc));
-    let shared_d3d = create_shared_wgc_d3d11_device().ok();
+    let mut shared_d3d = {
+        let st = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+        st.shared_d3d.clone()
+    };
+    let device_alive = shared_d3d
+        .as_ref()
+        .is_some_and(|dev| unsafe { dev.GetDeviceRemovedReason() }.is_ok());
+    if !device_alive {
+        shared_d3d = create_shared_wgc_d3d11_device().ok();
+        let mut st = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+        st.shared_d3d = shared_d3d.clone();
+    }
 
     loop {
         let next_hwnd = {

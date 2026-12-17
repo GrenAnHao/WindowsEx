@@ -30,7 +30,8 @@ use super::coalescing::{
 };
 use super::hooks::{
     QueuedWinEvent, WINEVENT_GEOMETRY_PENDING, drain_incremental_win_events,
-    set_pending_moved_with_size_flag, take_drag_start_size_changed,
+    mark_pending_geometry_full_scan, set_pending_moved_with_size_flag,
+    take_drag_start_size_changed,
 };
 use super::state::{
     TrackerWindowState, borrow_tracker_state, emit_foreground_changed_if_new,
@@ -211,6 +212,7 @@ unsafe fn process_incremental_win_event(
                     };
                 set_pending_moved_with_size_flag(ev.hwnd, size_changed);
             }
+            mark_pending_geometry_full_scan();
             unsafe { trigger_geometry_change(tracker_hwnd, state) };
             false
         }
@@ -333,6 +335,7 @@ unsafe fn handle_geometry_message(hwnd: HWND, event: u32, target_raw: isize) {
                 false
             };
             set_pending_moved_with_size_flag(target_raw, size_changed);
+            mark_pending_geometry_full_scan();
         }
         unsafe { trigger_geometry_change(hwnd, &state) };
     }

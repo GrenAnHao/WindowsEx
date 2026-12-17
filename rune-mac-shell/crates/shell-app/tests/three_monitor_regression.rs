@@ -907,6 +907,74 @@ fn preexisting_zoomed_on_stacked_seam_aligns_once_and_fullscreen_blocks_abn_work
 }
 
 #[test]
+fn cross_monitor_topbar_and_stacked_seam_drag_stays_clear_of_aero_snap_false_yield() {
+    use shell_win32::{ScreenshotOverlayProbe, detect_active_screenshot_overlay, is_shell_desktop_or_taskbar_class};
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP};
+
+    let (right_primary, left_secondary, bottom_secondary) = real_three_monitor_descriptors();
+    let rt = build_test_runtime(right_primary);
+    let topo = MonitorTopology::from_descriptors(vec![right_primary, left_secondary, bottom_secondary]);
+    let monitor_rects = [
+        (HMON_LEFT_SECONDARY, (-1920, 0, 0, 1080)),
+        (HMON_RIGHT_PRIMARY, (0, 0, 2560, 1440)),
+        (HMON_BOTTOM_SECONDARY, (0, 1440, 1920, 2520)),
+    ];
+
+    for i in 0..100_i32 {
+        // Alternate Left<->Right horizontal top bar @100%/150% DPI and Right<->Bottom stacked MenuBar seam.
+        let (pt, target_idx) = match i % 4 {
+            0 => ((-40, 14), 0),
+            1 => ((40, 18), 1),
+            2 => ((640, 1438), 1),
+            _ => ((640, 1448), 2),
+        };
+        let mon_idx = topo
+            .monitors()
+            .iter()
+            .position(|m| {
+                let (l, t, r, b) = m.metrics.monitor_rect_px();
+                pt.0 >= l && pt.0 < r && pt.1 >= t && pt.1 < b
+            })
+            .expect("point inside 3-monitor topology");
+        let mon = &topo.monitors()[mon_idx];
+        assert_eq!(mon.metrics.monitor_rect_px(), monitor_rects[target_idx].1);
+
+        let snap_probes = [
+            ScreenshotOverlayProbe {
+                hwnd: 0x5100 + i as isize,
+                is_visible: true,
+                is_iconic: false,
+                is_own_process: false,
+                cloaked: 0,
+                class_name: if i % 2 == 0 { "PhantomWindow" } else { "XamlExplorerHostIslandWindow" },
+                exe_name: if i % 2 == 0 { "explorer.exe" } else { "ShellExperienceHost.exe" },
+                style: WS_POPUP.0,
+                ex_style: WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0,
+                window_rect: mon.metrics.monitor_rect_px(),
+                is_behind_desktop_or_wallpaper: false,
+            },
+            ScreenshotOverlayProbe {
+                hwnd: 0x5200 + i as isize,
+                is_visible: true,
+                is_iconic: false,
+                is_own_process: false,
+                cloaked: 0,
+                class_name: "ForegroundStaging",
+                exe_name: "dwm.exe",
+                style: WS_POPUP.0,
+                ex_style: WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0,
+                window_rect: mon.metrics.monitor_rect_px(),
+                is_behind_desktop_or_wallpaper: false,
+            },
+        ];
+        assert!(is_shell_desktop_or_taskbar_class("PhantomWindow"));
+        assert!(!detect_active_screenshot_overlay(&snap_probes, &monitor_rects, &[]).active);
+        assert!(!rt.is_screenshot_yield_active());
+        assert!(!rt.is_dock_drag_active());
+    }
+}
+
+#[test]
 fn foreground_location_tracker_detects_cross_monitor_jump_without_idle_enum_windows() {
     let mut tracker = ForegroundLocationTracker::new();
     tracker.seed_focus_monitor(HMON_RIGHT_PRIMARY);
@@ -1187,4 +1255,184 @@ fn home_indicator_cross_monitor_recall_from_left_to_right_primary_zero_bleed() {
     assert!(matches!(d0, HomeIndicatorWakeDecision::PendingRecheck { .. }));
     let d1 = fling_machine.evaluate_recheck(2016, Some((1280, 1455)), 1440, false, false);
     assert_eq!(d1, HomeIndicatorWakeDecision::CancelledPassThrough);
+}
+
+#[test]
+fn three_monitor_mixed_dpi_dock_migration_and_animation_keep_workarea_topology_stable() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    // Mixed 3-monitor topology: 4K@150% primary, 1080p@100% left (hosting 2 left-right split windows),
+    // 2K@125% bottom.
+    let mon_4k = DisplayDescriptor {
+        hmonitor: 0x3100_0001,
+        is_primary: true,
+        metrics: MonitorMetrics::from_raw(0, 0, 3840, 2160, 144),
+    };
+    let mon_1080p = DisplayDescriptor {
+        hmonitor: 0x3100_0002,
+        is_primary: false,
+        metrics: MonitorMetrics::from_raw(-1920, 0, 0, 1080, 96),
+    };
+    let mon_2k = DisplayDescriptor {
+        hmonitor: 0x3100_0003,
+        is_primary: false,
+        metrics: MonitorMetrics::from_raw(0, 2160, 2560, 3600, 120),
+    };
+
+    let rt = build_test_runtime(mon_4k);
+    let _ = rt.refresh_monitor_topology(vec![mon_4k, mon_1080p, mon_2k]);
+    rt.set_menubar_hwnd(0xB001);
+    let sec_l = App::new(AppSpec::new("SecL3", (1920.0, 28.0), MenuBarState::default, menubar_view));
+    let sec_b = App::new(AppSpec::new("SecB3", (2048.0, 28.0), MenuBarState::default, menubar_view));
+    rt.register_secondary_menubar_handle(mon_1080p.hmonitor, sec_l.handle(), Arc::new(|| {}), 0xB002);
+    rt.register_secondary_menubar_handle(mon_2k.hmonitor, sec_b.handle(), Arc::new(|| {}), 0xB003);
+    rt.set_enforce_menubar_workarea(true);
+    rt.mark_post_frame0_handoff_done();
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let runs_c = Arc::clone(&runs);
+    let runner = move |epoch: u64,
+                       mb_hwnds: &[(isize, isize)],
+                       _policy: WorkAreaReservationPolicy,
+                       _stop: Option<&AtomicBool>| {
+        runs_c.fetch_add(1, Ordering::SeqCst);
+        shell_win32::SetupMonitorWorkAreasReport {
+            topology_epoch: epoch,
+            applied_spi_monitors: mb_hwnds.len(),
+            ..Default::default()
+        }
+    };
+
+    // 1. Default (`!reserve_dock_workarea`): migrating Dock across 4K -> 1080p -> 2K normalizes
+    //    `dock_monitor_hmon == 0, dock_reserve_px == 0` so `WorkAreaTopologySig` stays identical (`1` run).
+    rt.set_reserve_dock_workarea(false);
+    rt.request_workarea_setup_with_policy_runner(None, true, runner.clone());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && (runs.load(Ordering::SeqCst) < 1 || rt.workarea_setup_in_flight.load(Ordering::SeqCst)) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let baseline_sig = rt.complete_workarea_topology_snapshot().expect("sig").0;
+    for target in [mon_1080p, mon_2k, mon_4k] {
+        let lay = compute_monitor_shell_layout(target.metrics, 8, DockLayoutConfig::default());
+        rt.update_active_dock_layout(target.hmonitor, lay);
+        let p = rt.current_workarea_policy();
+        assert_eq!(p.dock_monitor_hmon, 0);
+        assert_eq!(p.dock_reserve_px, 0);
+        assert_eq!(rt.complete_workarea_topology_snapshot().expect("sig").0, baseline_sig);
+        rt.request_workarea_setup_with_policy_runner(None, true, runner.clone());
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "cross-monitor migration without bottom reserve must trigger 0 extra workarea epochs");
+
+    // 2. When `reserve_dock_workarea == true`, animated pill height changes NEVER mutate `dock_reserve_px`
+    //    because policy reads resting `dock_layout.dock_resting_bar_height_px()`.
+    rt.set_dock_auto_hide(false);
+    rt.set_reserve_dock_workarea(true);
+    let lay_1080p = compute_monitor_shell_layout(mon_1080p.metrics, 8, DockLayoutConfig::default());
+    rt.update_active_dock_layout(mon_1080p.hmonitor, lay_1080p);
+    let expected_reserve = lay_1080p.dock_resting_bar_height_px();
+    let expected_sig = rt.complete_workarea_topology_snapshot().expect("sig").0;
+    assert_eq!(rt.current_workarea_policy().dock_monitor_hmon, mon_1080p.hmonitor);
+    assert_eq!(rt.current_workarea_policy().dock_reserve_px, expected_reserve);
+
+    for anim_h in [12.0_f32, 31.5, 58.0, 92.0] {
+        rt.publish_dock_pill_height_dip(anim_h);
+        assert_eq!(rt.current_workarea_policy().dock_reserve_px, expected_reserve);
+        assert_eq!(rt.complete_workarea_topology_snapshot().expect("sig").0, expected_sig);
+    }
+}
+
+#[test]
+fn maximized_window_survives_runtime_rcwork_reset_without_fake_fullscreen_or_menubar_retreat() {
+    use shell_win32::{
+        MonitorWindowProbe, classify_window_ecology, is_appbar_monitor_fullscreen,
+        should_skip_drift_reconcile_for_fullscreen,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_MAXIMIZE, WS_THICKFRAME};
+
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            set_menubar_workarea_established(false);
+            set_appbar_fullscreen_monitors(&[]);
+        }
+    }
+    let _reset = ResetGuard;
+
+    let (right_primary, left_secondary, _) = real_three_monitor_descriptors();
+    let rt = build_test_runtime(right_primary);
+    let _ = rt.refresh_monitor_topology(vec![right_primary, left_secondary]);
+    set_menubar_workarea_established(true);
+
+    let pri_mon = (0, 0, 2560, 1440);
+    let sec_mon = (-1920, 0, 0, 1080);
+    let max_style = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZE.0;
+
+    // Simulate Windows Explorer resetting `rcWork.top = 0` at runtime and expanding maximized windows
+    // with 8px DWM resize-border overhang up into the MenuBar band.
+    let pri_max = MonitorWindowProbe {
+        hwnd: 0xE101,
+        monitor_id: HMON_RIGHT_PRIMARY,
+        owner_root_hwnd: 0,
+        is_visible: true,
+        is_iconic: false,
+        is_zoomed: true,
+        is_foreground: true,
+        is_topmost: false,
+        is_own_process: false,
+        cloaked: 0,
+        class_name: "Chrome_WidgetWin_1",
+        exe_name: "chrome.exe",
+        style: max_style,
+        ex_style: 0,
+        raw_window_rect: Some((-8, -8, 2568, 1448)),
+        frame_rect: pri_mon,
+        monitor_rect: pri_mon,
+        work_rect: pri_mon,
+        is_behind_desktop_or_wallpaper: false,
+    };
+    let sec_max = MonitorWindowProbe {
+        hwnd: 0xE102,
+        monitor_id: HMON_LEFT_SECONDARY,
+        owner_root_hwnd: 0,
+        is_visible: true,
+        is_iconic: false,
+        is_zoomed: true,
+        is_foreground: false,
+        is_topmost: false,
+        is_own_process: false,
+        cloaked: 0,
+        class_name: "CabinetWClass",
+        exe_name: "explorer.exe",
+        style: max_style,
+        ex_style: 0,
+        raw_window_rect: Some((-1928, -8, 8, 1088)),
+        frame_rect: sec_mon,
+        monitor_rect: sec_mon,
+        work_rect: sec_mon,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    let ecology = classify_window_ecology(&[pri_max, sec_max], false, None, &[]);
+    assert_eq!(
+        ecology.modes.get(&HMON_RIGHT_PRIMARY),
+        Some(&MonitorWindowMode::Win11MaximizedOrBottomSnap)
+    );
+    assert_eq!(
+        ecology.modes.get(&HMON_LEFT_SECONDARY),
+        Some(&MonitorWindowMode::Win11MaximizedOrBottomSnap)
+    );
+    assert_eq!(ecology.focused_fullscreen_monitor, None);
+
+    let fs_mons: Vec<isize> = ecology
+        .modes
+        .iter()
+        .filter_map(|(&h, m)| m.is_fullscreen().then_some(h))
+        .collect();
+    rt.set_fullscreen_monitors(fs_mons);
+    assert!(!is_appbar_monitor_fullscreen(HMON_RIGHT_PRIMARY));
+    assert!(!is_appbar_monitor_fullscreen(HMON_LEFT_SECONDARY));
+    assert!(!should_skip_drift_reconcile_for_fullscreen(false, false, false));
 }

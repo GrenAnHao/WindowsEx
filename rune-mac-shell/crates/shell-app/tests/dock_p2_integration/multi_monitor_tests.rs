@@ -565,3 +565,44 @@ fn multi_monitor_vertical_stack_guards_hot_unplug_and_settings() {
     assert!(fx.runtime.take_due_multi_monitor_reconcile(100));
 }
 
+#[test]
+fn hotplug_unplug_replug_cycle_drives_secondary_menubar_reconciliation_and_topology_drift() {
+    use crate::multi_monitor::{
+        plan_secondary_menubar_reconciliation, topology_needs_reconcile,
+    };
+
+    let p1 = make_monitor_desc(0x1005c, true, (0, 0), (2560, 1440), 96);
+    let p1_rotated = make_monitor_desc(0x1cc10b13, true, (0, 0), (2560, 1440), 96);
+    let sec_a = make_monitor_desc(0x20001, false, (2560, 0), (2442, 1290), 144);
+    let sec_replugged = make_monitor_desc(0x30009, false, (2560, 0), (2442, 1290), 144);
+
+    let t_single = MonitorTopology::from_descriptors(vec![p1]);
+    let t_dual = MonitorTopology::from_descriptors(vec![p1_rotated, sec_a]);
+    let t_unplugged = MonitorTopology::from_descriptors(vec![p1_rotated]);
+    let t_replugged = MonitorTopology::from_descriptors(vec![p1_rotated, sec_replugged]);
+
+    // Attach secondary at runtime: drift fires & plan adds `sec_a`.
+    assert!(topology_needs_reconcile(&t_single, &t_dual, 0));
+    let plan_add = plan_secondary_menubar_reconciliation(&[p1_rotated, sec_a], &HashMap::new());
+    assert_eq!(plan_add.add, vec![sec_a]);
+    assert!(plan_add.remove.is_empty());
+
+    // Steady state with 1 mounted secondary MenuBar.
+    assert!(!topology_needs_reconcile(&t_dual, &t_dual, 1));
+
+    // Unplug secondary: drift fires & plan removes `sec_a`.
+    let mounted = HashMap::from([(sec_a.hmonitor, sec_a.metrics)]);
+    assert!(topology_needs_reconcile(&t_dual, &t_unplugged, 1));
+    let plan_remove = plan_secondary_menubar_reconciliation(&[p1_rotated], &mounted);
+    assert!(plan_remove.add.is_empty());
+    assert_eq!(plan_remove.remove, vec![sec_a.hmonitor]);
+
+    // Immediate replug with new HMONITOR: drift fires & plan spawns new secondary MenuBar.
+    assert!(topology_needs_reconcile(&t_unplugged, &t_replugged, 0));
+    let plan_replug =
+        plan_secondary_menubar_reconciliation(&[p1_rotated, sec_replugged], &HashMap::new());
+    assert_eq!(plan_replug.add, vec![sec_replugged]);
+    assert!(plan_replug.update.is_empty());
+    assert!(plan_replug.remove.is_empty());
+}
+

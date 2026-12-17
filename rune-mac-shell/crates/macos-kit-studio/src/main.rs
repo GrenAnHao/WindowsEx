@@ -75,6 +75,9 @@ fn main() {
     spec.families = (MACOS_KIT_FONT_SANS, MACOS_KIT_FONT_MONO);
     spec.poll = Some(on_poll_state);
 
+    #[cfg(target_os = "windows")]
+    rune::set_app_icon_resource(1);
+
     if let Err(err) = App::new(spec)
         .compositor(macos_optical::OpticalCompositor::new())
         .init(move || {

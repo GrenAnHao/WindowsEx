@@ -421,7 +421,76 @@ impl ShellRuntime {
             desktop_widgets_surface_wake: OnceLock::new(),
             desktop_widgets_handle: OnceLock::new(),
             secondary_desktop_widgets_surfaces: RwLock::new(HashMap::new()),
+            mm_reconcile_runs: AtomicU64::new(0),
+            display_relayout_runs: AtomicU64::new(0),
+            popover_opens: AtomicU64::new(0),
+            popover_blank_recoveries: AtomicU64::new(0),
         }
+    }
+
+    /// Records one completed multi-monitor reconcile pass and returns the updated counter.
+    #[inline]
+    pub fn record_mm_reconcile_run(&self) -> u64 {
+        self.mm_reconcile_runs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Returns total completed multi-monitor reconcile passes since startup.
+    #[inline]
+    pub fn mm_reconcile_run_count(&self) -> u64 {
+        self.mm_reconcile_runs.load(Ordering::Relaxed)
+    }
+
+    /// Records one live display-layout relocation pass and returns the updated counter.
+    #[inline]
+    pub fn record_display_relayout_run(&self) -> u64 {
+        self.display_relayout_runs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Returns total live display-layout relocation passes since startup.
+    #[inline]
+    pub fn display_relayout_run_count(&self) -> u64 {
+        self.display_relayout_runs.load(Ordering::Relaxed)
+    }
+
+    /// Records one popover open/show transition and returns the updated counter.
+    #[inline]
+    pub fn record_popover_open(&self) -> u64 {
+        self.popover_opens.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Returns total popover opens recorded since startup.
+    #[inline]
+    pub fn popover_open_count(&self) -> u64 {
+        self.popover_opens.load(Ordering::Relaxed)
+    }
+
+    /// Records a blank-popover guard recovery and returns the updated counter.
+    #[inline]
+    pub fn record_popover_blank_recovery(&self) -> u64 {
+        self.popover_blank_recoveries.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Returns total blank-popover guard recoveries recorded since startup.
+    #[inline]
+    pub fn popover_blank_recovery_count(&self) -> u64 {
+        self.popover_blank_recoveries.load(Ordering::Relaxed)
+    }
+
+    /// Returns the number of live Home Indicator overlay windows across monitors.
+    pub fn home_indicator_surface_count(&self) -> usize {
+        self.home_indicator
+            .home_indicator_hwnds
+            .read()
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }
+
+    /// Returns the number of live secondary-monitor desktop-widgets SwapChain surfaces.
+    pub fn secondary_desktop_widgets_surface_count(&self) -> usize {
+        self.secondary_desktop_widgets_surfaces
+            .read()
+            .map(|m| m.len())
+            .unwrap_or(0)
     }
 
     /// Returns the configured [`TrayProxyMode`] (honoring `RUNE_SHELL_TRAY_PROXY_MODE=ondemand`).
@@ -711,7 +780,9 @@ impl ShellRuntime {
             });
         }
         if prev != next {
+            shell_win32::log_event("settings", format!("dock_auto_hide={next}"));
             self.request_workarea_setup_if_active();
+            self.notify_autohide_poller();
         }
         next
     }

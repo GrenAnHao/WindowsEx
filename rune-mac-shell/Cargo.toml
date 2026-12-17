@@ -44,18 +44,6 @@ windows-registry = "0.6.1"
 windows-threading = "0.2.1"
 windows-version = "0.1.7"
 
-# Required by Rune (`vendor/rune/Cargo.toml`): Cargo does not inherit `[patch.crates-io]` from path dependencies.
-[patch.crates-io]
-wgpu-hal = { path = "vendor/rune/vendor/wgpu-hal" }
-naga = { path = "vendor/rune/vendor/naga" }
-winit = { path = "vendor/rune/vendor/winit" }
-sctk-adwaita = { path = "vendor/rune/vendor/sctk-adwaita" }
-parley_engine = { path = "vendor/rune/vendor/parley_engine" }
-accesskit_windows = { path = "vendor/rune/vendor/accesskit_windows" }
-accesskit_atspi_common = { path = "vendor/rune/vendor/accesskit_atspi_common" }
-accesskit_unix = { path = "vendor/rune/vendor/accesskit_unix" }
-accesskit_macos = { path = "vendor/rune/vendor/accesskit_macos" }
-
 # Keep dev builds fast and low-RAM (matching `vendor/rune/Cargo.toml`).
 [profile.dev]
 debug = "line-tables-only"

@@ -18,8 +18,8 @@ use shell_widget_ir::{
     WidgetNode, WidgetRenderMode, WidgetSize, WidgetTree,
 };
 
-fn sample_tree(widget_id: &str, size: WidgetSize, bg: WidgetBackground, label: &str) -> WidgetTree {
-    WidgetTree {
+fn sample_tree(widget_id: &str, size: WidgetSize, bg: WidgetBackground, label: &str) -> Arc<WidgetTree> {
+    Arc::new(WidgetTree {
         manifest_id: widget_id.to_string(),
         size,
         background: bg,
@@ -38,7 +38,7 @@ fn sample_tree(widget_id: &str, size: WidgetSize, bg: WidgetBackground, label: &
                 role: SemanticRole::Primary,
             },
         ),
-    }
+    })
 }
 
 fn sample_entry(instance_id: u64, widget_id: &str, bg: WidgetBackground) -> DesktopWidgetItemView {
@@ -359,10 +359,9 @@ fn widget_gallery_virtualized_browse_grid_and_filters() {
     rt.frame(0.016);
     assert!(rt.presented("gal-row-0").is_some());
     assert!(rt.presented("gal-row-1").is_some());
-    assert!(rt.presented("gal-row-ph-5").is_some());
     assert!(rt.presented("gal-row-5").is_none());
 
-    // Wheel-scroll downward -> top row virtualizes back to placeholder & row 5 materializes live.
+    // Wheel-scroll downward -> top row virtualizes out & row 5 materializes live via El::virtual_rows.
     let (gx, gy) = rt.find("gal-browse-scroll").expect("gallery scroll viewport");
     rt.pointer_move(gx, gy);
     for _ in 0..32 {
@@ -370,7 +369,7 @@ fn widget_gallery_virtualized_browse_grid_and_filters() {
         rt.frame(1.0 / 60.0);
     }
     rt.frame(0.016);
-    assert!(rt.presented("gal-row-ph-0").is_some());
+    assert!(rt.presented("gal-row-0").is_none());
     assert!(rt.presented("gal-row-5").is_some());
 
     // Clicking "Compact / NC" size filter requests Accessory previews cleanly.
@@ -426,7 +425,7 @@ fn calendar_grid_and_widget_settings_respect_locale() {
             widget_id: "clock_calendar".to_string(),
             display_name: "Calendar".to_string(),
             enabled: true,
-            tree: Some(cal_tree),
+            tree: Some(Arc::new(cal_tree)),
             health: WidgetHealthState::Ok { render_us: 100 },
             ui_issues: Vec::new(),
         }],
@@ -698,7 +697,7 @@ fn make_clock_or_gauge_card(
             widget_id: "test_widget".to_string(),
             display_name: "Test".to_string(),
             enabled: true,
-            tree: Some(tree),
+            tree: Some(Arc::new(tree)),
             health: WidgetHealthState::Ok { render_us: 20 },
             ui_issues: Vec::new(),
         }],
@@ -730,8 +729,8 @@ fn tiered_clock_sweep_paces_focused_15hz_unfocused_1hz_and_occluded_0hz() {
 
     let focused_delta = rt.wake_deadline().expect("focused sweep wake") - rt.clock;
     assert!(
-        (0.016..=0.08).contains(&focused_delta),
-        "focused sweep must wake around 15 Hz, got delta={focused_delta}"
+        focused_delta <= 0.025,
+        "focused sweep must wake at native VSync, got delta={focused_delta}"
     );
 
     rt.update(|s, _| s.desktop_focused = false);
@@ -742,14 +741,14 @@ fn tiered_clock_sweep_paces_focused_15hz_unfocused_1hz_and_occluded_0hz() {
         "unfocused sweep falls back to 1 Hz, got delta={unfocused_delta}"
     );
 
-    // Hovering unfocused clock card immediately wakes once and then maintains 15 Hz sweep.
+    // Hovering unfocused clock card immediately wakes once and maintains native VSync sweep.
     rt.pointer_move(100.0, 120.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     let hover_delta = rt.wake_deadline().expect("hovered sweep wake") - rt.clock;
     assert!(
-        (0.016..=0.08).contains(&hover_delta),
-        "hovered sweep must resume 15 Hz, got delta={hover_delta}"
+        hover_delta <= 0.025,
+        "hovered sweep must resume native VSync, got delta={hover_delta}"
     );
 
     rt.update(|s, _| {
@@ -808,15 +807,19 @@ fn value_springs_deadband_snap_unfocused_occluded_and_20hz_focused() {
             WidgetSize::Small,
         )]);
     });
-    rt.frame(0.05);
-    let step_delta = rt.wake_deadline().expect("20 Hz value transition wake") - rt.clock;
+    rt.frame(1.0 / 60.0);
+    let step_delta = rt.wake_deadline().expect("native VSync value transition wake") - rt.clock;
     assert!(
-        (0.04..=0.06).contains(&step_delta),
-        "value spring should pace at 20 Hz (50ms), got {step_delta}"
+        step_delta <= 0.025,
+        "value spring should pace at native VSync, got {step_delta}"
     );
-    for _ in 0..25 {
-        rt.frame(0.05);
+    let (rebuilds0, commits0) = (rt.stats.rebuilds, rt.stats.commits);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
     }
+    assert_eq!(rt.stats.rebuilds, rebuilds0, "live value spring frames must rebuild 0 views");
+    assert_eq!(rt.stats.commits, commits0, "live value spring frames must trigger 0 commits");
+    assert!(rt.live_only_warnings().is_empty(), "live-only warnings: {:?}", rt.live_only_warnings());
     assert_eq!(rt.wake_deadline(), None, "settled value spring returns to 0 Hz");
     assert!(
         (rt.state.value_springs.get("w10-ring").unwrap().pos - 0.85).abs() < 0.01,
@@ -950,4 +953,90 @@ fn split_clock_dial_and_progress_ring_render_with_zero_audit_issues() {
         &rt.elements(),
     );
     assert!(issues.is_empty(), "unexpected audit issues: {issues:?}");
+}
+
+#[test]
+fn perf_benchmark_six_animated_cards_live_zero_rebuild() {
+    let mk = |card_id, inst_id, x, y, size, node: KeyedWidgetNode| DesktopWidgetCardView {
+        card_id, x_dip: x, y_dip: y, size, mode_override: None, smart_rotate_enabled: false, active_index: 0,
+        entries: vec![DesktopWidgetItemView {
+            instance_id: inst_id, widget_id: "bench".into(), display_name: "Bench".into(), enabled: true,
+            tree: Some(Arc::new(WidgetTree {
+                manifest_id: "bench".into(), size, background: WidgetBackground::SystemGlass,
+                next_refresh_secs: 60, smart_relevance_score: 0.85, skeleton_loading: false, root: node,
+            })),
+            health: WidgetHealthState::Ok { render_us: 10 }, ui_issues: Vec::new(),
+        }],
+    };
+    let txt = |k: &str, v: &str| KeyedWidgetNode::new(k, WidgetNode::Text {
+        value: v.into(), font: FontRole::Body, size_dip: 14.0, bold: true, tabular_nums: false, max_lines: 1, role: SemanticRole::Primary,
+    });
+    let ring = |v: f32| KeyedWidgetNode::new("ring", WidgetNode::ProgressRing {
+        value_01: v, diameter_dip: 72.0, stroke_dip: 6.0, role: SemanticRole::Accent, center_label: Some("50%".into()), center_icon: None,
+    });
+    let gauge = |v: f32| KeyedWidgetNode::new("gauge", WidgetNode::LinearGauge { value_01: v, height_dip: 8.0, role: SemanticRole::Positive });
+    let clock = KeyedWidgetNode::new("clk", WidgetNode::AnalogClock {
+        hour: 10, minute: 30, second: 15, diameter_dip: 112.0, show_seconds: true, dial_style: "auto".into(), sweep_seconds: true, live: true,
+    });
+
+    let c1 = sample_stack_card(0); // card_id=1 at (40, 48), Small
+    let c2 = mk(2, 201, 224.0, 48.0, WidgetSize::Medium, txt("drag_t", "Medium Drag Card"));
+    let c3 = mk(3, 301, 588.0, 48.0, WidgetSize::Small, clock);
+    let c4 = mk(4, 401, 40.0, 232.0, WidgetSize::Small, ring(0.25));
+    let c5 = mk(5, 501, 224.0, 232.0, WidgetSize::Small, gauge(0.30));
+    let c6 = mk(6, 601, 408.0, 232.0, WidgetSize::Small, txt("static_t", "Static Summary"));
+
+    let mut st = DesktopWidgetsState::new([0.0, 0.0, 1440.0, 900.0], true, false);
+    st.desktop_focused = true;
+    st.clock_live_enabled = true;
+    st.sync_cards_preserving_motion(vec![c1.clone(), c2.clone(), c3.clone(), c4, c5, c6.clone()]);
+    let mut rt = Runtime::new(st, desktop_widgets_view, (1440.0, 900.0), Env::new(true, 1.0));
+    rt.poll = Some(desktop_widgets_poll);
+    rt.frame(0.0);
+
+    // 1. Trigger Smart Stack relay + ProgressRing/LinearGauge springs -> 0 rebuilds during mid-flight frames.
+    rt.wheel_event(WheelEvent::new(0.0, -120.0).at(100.0, 120.0));
+    rt.update(|s, _| {
+        s.sync_cards_preserving_motion(vec![
+            sample_stack_card(s.cards[0].active_index), c2.clone(), c3.clone(),
+            mk(4, 401, 40.0, 232.0, WidgetSize::Small, ring(0.85)),
+            mk(5, 501, 224.0, 232.0, WidgetSize::Small, gauge(0.90)),
+            c6.clone(),
+        ]);
+    });
+    rt.frame(1.0 / 120.0);
+    rt.frame(1.0 / 120.0);
+    let (mid_rebuilds0, mid_commits0) = (rt.stats.rebuilds, rt.stats.commits);
+    for _ in 0..12 { rt.frame(1.0 / 120.0); }
+    assert_eq!(rt.stats.rebuilds, mid_rebuilds0, "mid-flight relay/value springs must trigger 0 rebuilds");
+    assert_eq!(rt.stats.commits, mid_commits0, "mid-flight relay/value springs must trigger 0 commits");
+    for _ in 0..80 { rt.frame(1.0 / 120.0); }
+
+    // 2. Interactive drag moves on card 2 (unique Medium size -> no merge target changes) use live_only.
+    rt.pointer_move(300.0, 110.0);
+    rt.frame(1.0 / 120.0);
+    rt.pointer_down(300.0, 110.0);
+    for step in 1..=16 {
+        rt.pointer_move(300.0 + step as f32 * 5.0, 110.0 + step as f32 * 2.0);
+        rt.frame(1.0 / 120.0);
+    }
+    assert!(rt.live_only_events() > 0, "expected live_only events during interactive card drag");
+    assert!(rt.live_only_warnings().is_empty(), "live_only warnings during drag: {:?}", rt.live_only_warnings());
+    rt.pointer_up(380.0, 142.0);
+    rt.pointer_move(900.0, 700.0);
+    for _ in 0..260 { rt.frame(1.0 / 120.0); }
+
+    // 3. Steady 1,000 poll ticks across 6 cards (with live AnalogClock sweeping): 0 rebuilds/commits & < 18 us/frame in Release.
+    let (steady_rebuilds0, steady_commits0) = (rt.stats.rebuilds, rt.stats.commits);
+    let t0 = std::time::Instant::now();
+    for _ in 0..1_000 {
+        rt.frame(1.0 / 120.0);
+    }
+    let elapsed = t0.elapsed();
+    assert_eq!(rt.stats.rebuilds, steady_rebuilds0, "steady poll ticks must trigger 0 rebuilds");
+    assert_eq!(rt.stats.commits, steady_commits0, "steady poll ticks must trigger 0 commits");
+    let avg_us = elapsed.as_secs_f64() * 1_000_000.0 / 1_000.0;
+    println!("six_card_live_avg_us={avg_us:.3}");
+    #[cfg(not(debug_assertions))]
+    assert!(avg_us < 18.0, "Release 6-card steady frame avg {avg_us:.3} us exceeded 18.0 us target");
 }

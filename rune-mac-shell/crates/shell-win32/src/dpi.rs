@@ -302,6 +302,27 @@ pub fn with_per_monitor_dpi_awareness_v2<R>(f: impl FnOnce() -> R) -> R {
 /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` guard so physical coordinates are never
 /// DPI-virtualized on helper threads.
 ///
+/// Queries the live effective Per-Monitor V2 DPI for `hmonitor`, returning `None` if `hmonitor`
+/// is zero or the OS query fails.
+pub(crate) fn query_live_monitor_dpi(hmonitor: isize) -> Option<u32> {
+    if hmonitor == 0 {
+        return None;
+    }
+    let _dpi_guard = ThreadDpiAwarenessGuard::enter_per_monitor_v2();
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    let ok = unsafe {
+        GetDpiForMonitor(
+            HMONITOR(hmonitor as *mut c_void),
+            MDT_EFFECTIVE_DPI,
+            &mut dpi_x,
+            &mut dpi_y,
+        )
+    }
+    .is_ok();
+    (ok && dpi_x > 0).then_some(dpi_x)
+}
+
 /// The returned list is deterministically sorted with the primary monitor first, followed by
 /// secondary displays ordered spatially (`origin_phys.0`, `origin_phys.1`, `hmonitor`).
 pub fn enumerate_all_monitor_metrics() -> Vec<DisplayDescriptor> {

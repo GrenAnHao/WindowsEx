@@ -1,0 +1,275 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <!-- Outer macOS 27 continuous squircle clip -->
+    <clipPath id="squircle-clip">
+      <path d="M 312,80 L 712,80 C 854,80 944,170 944,312 L 944,712 C 944,854 854,944 712,944 L 312,944 C 170,944 80,854 80,712 L 80,312 C 80,170 170,80 312,80 Z"/>
+    </clipPath>
+
+    <!-- Asymmetric concentric squircle clip-paths for the 4 optical prism panes -->
+    <!-- Outer corner radius ~64, inner cross-channel corners ~26 -->
+    <clipPath id="pane-tl-clip">
+      <path d="M 319,255 L 465,255 C 481,255 491,265 491,281 L 491,465 C 491,481 481,491 465,491 L 281,491 C 265,491 255,481 255,465 L 255,319 C 255,277 277,255 319,255 Z"/>
+    </clipPath>
+    <clipPath id="pane-tr-clip">
+      <path d="M 559,255 L 705,255 C 747,255 769,277 769,319 L 769,465 C 769,481 759,491 743,491 L 559,491 C 543,491 533,481 533,465 L 533,281 C 533,265 543,255 559,255 Z"/>
+    </clipPath>
+    <clipPath id="pane-bl-clip">
+      <path d="M 281,533 L 465,533 C 481,533 491,543 491,559 L 491,743 C 491,759 481,769 465,769 L 319,769 C 277,769 255,747 255,705 L 255,559 C 255,543 265,533 281,533 Z"/>
+    </clipPath>
+    <clipPath id="pane-br-clip">
+      <path d="M 559,533 L 743,533 C 759,533 769,543 769,559 L 769,705 C 769,747 747,769 705,769 L 559,769 C 543,769 533,759 533,743 L 533,559 C 533,543 543,533 559,533 Z"/>
+    </clipPath>
+
+    <!-- Filters with generous bounds so glows/shadows never clip -->
+    <filter id="outer-shadow" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#020612" flood-opacity="0.48"/>
+    </filter>
+    <filter id="blur-aurora-lg" x="-45%" y="-45%" width="190%" height="190%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="56"/>
+    </filter>
+    <filter id="blur-aurora-md" x="-45%" y="-45%" width="190%" height="190%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="30"/>
+    </filter>
+    <filter id="blur-refract" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="17"/>
+    </filter>
+    <filter id="pane-shadow" x="-35%" y="-35%" width="170%" height="170%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#040A20" flood-opacity="0.56"/>
+    </filter>
+
+    <!-- Outer Obsidian-Sapphire Backdrop Gradient -->
+    <linearGradient id="bg-obsidian" x1="120" y1="90" x2="900" y2="940" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E1D3F"/>
+      <stop offset="52%" stop-color="#081126"/>
+      <stop offset="100%" stop-color="#130E2B"/>
+    </linearGradient>
+
+    <radialGradient id="bg-radial-glow" cx="520" cy="480" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#312E81" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#081126" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Smooth Organic Aurora Sweeps (eliminates rectangular polygon crease) -->
+    <linearGradient id="aurora-ribbon-main" x1="120" y1="780" x2="900" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.68"/>
+      <stop offset="38%" stop-color="#38BDF8" stop-opacity="0.88"/>
+      <stop offset="72%" stop-color="#6366F1" stop-opacity="0.84"/>
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0.56"/>
+    </linearGradient>
+    <linearGradient id="aurora-ribbon-core" x1="160" y1="690" x2="860" y2="330" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.78"/>
+      <stop offset="52%" stop-color="#BAE6FD" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.68"/>
+    </linearGradient>
+    <linearGradient id="aurora-rose-accent" x1="250" y1="860" x2="780" y2="590" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EC4899" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#8B5CF6" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Outer -135 deg Specular Bevel Stroke -->
+    <linearGradient id="outer-rim-stroke" x1="120" y1="100" x2="904" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.68"/>
+      <stop offset="22%" stop-color="#BAE6FD" stop-opacity="0.38"/>
+      <stop offset="55%" stop-color="#93C5FD" stop-opacity="0.14"/>
+      <stop offset="82%" stop-color="#818CF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.44"/>
+    </linearGradient>
+    <!-- Soft radial dome highlight instead of hard ellipse edge -->
+    <radialGradient id="outer-dome-sheen" cx="512" cy="110" r="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="55%" stop-color="#BAE6FD" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Glass Pane Volume Fills -->
+    <linearGradient id="glass-pane-fill-tl" x1="255" y1="255" x2="491" y2="491" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="45%" stop-color="#E0F2FE" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.24"/>
+    </linearGradient>
+    <linearGradient id="glass-pane-fill-tr" x1="533" y1="255" x2="769" y2="491" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="48%" stop-color="#DBEAFE" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.24"/>
+    </linearGradient>
+    <linearGradient id="glass-pane-fill-bl" x1="255" y1="533" x2="491" y2="769" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="48%" stop-color="#E0E7FF" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.26"/>
+    </linearGradient>
+    <linearGradient id="glass-pane-fill-br" x1="533" y1="533" x2="769" y2="769" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.54"/>
+      <stop offset="42%" stop-color="#F0F9FF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#7DD3FC" stop-opacity="0.30"/>
+    </linearGradient>
+
+    <!-- Per-Pane Optical Fresnel Specular Rims -->
+    <linearGradient id="pane-rim-tl" x1="255" y1="255" x2="491" y2="491" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="30%" stop-color="#E0F2FE" stop-opacity="0.55"/>
+      <stop offset="65%" stop-color="#38BDF8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.64"/>
+    </linearGradient>
+    <linearGradient id="pane-rim-tr" x1="533" y1="255" x2="769" y2="491" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="30%" stop-color="#DBEAFE" stop-opacity="0.52"/>
+      <stop offset="65%" stop-color="#60A5FA" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.64"/>
+    </linearGradient>
+    <linearGradient id="pane-rim-bl" x1="255" y1="533" x2="491" y2="769" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.90"/>
+      <stop offset="32%" stop-color="#E0E7FF" stop-opacity="0.48"/>
+      <stop offset="68%" stop-color="#A855F7" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#DDD6FE" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="pane-rim-br" x1="533" y1="533" x2="769" y2="769" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1.0"/>
+      <stop offset="30%" stop-color="#CCFBF1" stop-opacity="0.65"/>
+      <stop offset="65%" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#F5D0FE" stop-opacity="0.72"/>
+    </linearGradient>
+
+    <!-- Curved Liquid Specular Sheen inside panes (soft feather, zero triangle seam) -->
+    <radialGradient id="pane-corner-sheen-tl" cx="275" cy="275" r="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pane-corner-sheen-tr" cx="553" cy="275" r="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pane-corner-sheen-bl" cx="275" cy="553" r="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pane-corner-sheen-br" cx="553" cy="553" r="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="46%" stop-color="#E0F2FE" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Crosshair ambient caustic glow behind the prism -->
+    <radialGradient id="prism-halo" cx="512" cy="512" r="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.36"/>
+      <stop offset="55%" stop-color="#3B82F6" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#081126" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Outer Ambient Drop Shadow -->
+  <path d="M 312,80 L 712,80 C 854,80 944,170 944,312 L 944,712 C 944,854 854,944 712,944 L 312,944 C 170,944 80,854 80,712 L 80,312 C 80,170 170,80 312,80 Z"
+        fill="#050B18" filter="url(#outer-shadow)"/>
+
+  <!-- Main Clipped Squircle Surface -->
+  <g clip-path="url(#squircle-clip)">
+    <!-- Deep obsidian-sapphire base -->
+    <rect x="80" y="80" width="864" height="864" fill="url(#bg-obsidian)"/>
+    <rect x="80" y="80" width="864" height="864" fill="url(#bg-radial-glow)"/>
+
+    <!-- Smooth Diagonal Aurora Ribbons -->
+    <g filter="url(#blur-aurora-lg)">
+      <ellipse cx="480" cy="590" rx="520" ry="135" transform="rotate(-28 480 590)"
+               fill="url(#aurora-ribbon-main)"/>
+      <ellipse cx="640" cy="700" rx="340" ry="175" transform="rotate(-18 640 700)"
+               fill="url(#aurora-rose-accent)"/>
+    </g>
+    <g filter="url(#blur-aurora-md)">
+      <ellipse cx="515" cy="555" rx="460" ry="72" transform="rotate(-27 515 555)"
+               fill="url(#aurora-ribbon-core)" opacity="0.78"/>
+    </g>
+
+    <!-- Subtle backlit prism halo -->
+    <circle cx="512" cy="512" r="300" fill="url(#prism-halo)"/>
+
+    <!-- Smooth radial top liquid dome sheen (zero visible arc seam) -->
+    <rect x="80" y="80" width="864" height="520" fill="url(#outer-dome-sheen)"/>
+  </g>
+
+  <!-- Outer Squircle -135 deg Hairline Specular Bevel -->
+  <path d="M 312,81.5 L 712,81.5 C 853,81.5 942.5,171 942.5,312 L 942.5,712 C 942.5,853 853,942.5 712,942.5 L 312,942.5 C 171,942.5 81.5,853 81.5,712 L 81.5,312 C 81.5,171 171,81.5 312,81.5 Z"
+        stroke="url(#outer-rim-stroke)" stroke-width="3"/>
+
+  <!-- ================= CENTERPIECE: 4-PANE LIQUID GLASS PRISM ================= -->
+
+  <!-- 1. Top-Left Pane (Ice-Cyan Refracted Lens) -->
+  <g filter="url(#pane-shadow)">
+    <path d="M 319,255 L 465,255 C 481,255 491,265 491,281 L 491,465 C 491,481 481,491 465,491 L 281,491 C 265,491 255,481 255,465 L 255,319 C 255,277 277,255 319,255 Z"
+          fill="#0B1936" fill-opacity="0.45"/>
+  </g>
+  <g clip-path="url(#pane-tl-clip)">
+    <g filter="url(#blur-refract)">
+      <ellipse cx="425" cy="435" rx="145" ry="95" transform="rotate(-32 425 435)" fill="#38BDF8" fill-opacity="0.90"/>
+      <ellipse cx="325" cy="310" rx="115" ry="70" transform="rotate(-24 325 310)" fill="#A5F3FC" fill-opacity="0.66"/>
+    </g>
+    <rect x="255" y="255" width="236" height="236" fill="url(#glass-pane-fill-tl)"/>
+    <rect x="255" y="255" width="236" height="236" fill="url(#pane-corner-sheen-tl)"/>
+    <path d="M 319,258.5 L 465,258.5 C 479,258.5 487.5,267 487.5,281 L 487.5,465 C 487.5,479 479,487.5 465,487.5 L 281,487.5 C 267,487.5 258.5,479 258.5,465 L 258.5,319 C 258.5,279 279,258.5 319,258.5 Z"
+          stroke="url(#pane-rim-tl)" stroke-width="5"/>
+  </g>
+
+  <!-- 2. Top-Right Pane (Sapphire-Azure Refracted Lens) -->
+  <g filter="url(#pane-shadow)">
+    <path d="M 559,255 L 705,255 C 747,255 769,277 769,319 L 769,465 C 769,481 759,491 743,491 L 559,491 C 543,491 533,481 533,465 L 533,281 C 533,265 543,255 559,255 Z"
+          fill="#0B1936" fill-opacity="0.45"/>
+  </g>
+  <g clip-path="url(#pane-tr-clip)">
+    <g filter="url(#blur-refract)">
+      <ellipse cx="625" cy="405" rx="155" ry="92" transform="rotate(-26 625 405)" fill="#0EA5E9" fill-opacity="0.90"/>
+      <ellipse cx="715" cy="300" rx="120" ry="75" transform="rotate(-18 715 300)" fill="#818CF8" fill-opacity="0.72"/>
+      <ellipse cx="595" cy="340" rx="85" ry="50" transform="rotate(-30 595 340)" fill="#E0F2FE" fill-opacity="0.58"/>
+    </g>
+    <rect x="533" y="255" width="236" height="236" fill="url(#glass-pane-fill-tr)"/>
+    <rect x="533" y="255" width="236" height="236" fill="url(#pane-corner-sheen-tr)"/>
+    <path d="M 559,258.5 L 705,258.5 C 745,258.5 765.5,279 765.5,319 L 765.5,465 C 765.5,479 757,487.5 743,487.5 L 559,487.5 C 545,487.5 536.5,479 536.5,465 L 536.5,281 C 536.5,267 545,258.5 559,258.5 Z"
+          stroke="url(#pane-rim-tr)" stroke-width="5"/>
+  </g>
+
+  <!-- 3. Bottom-Left Pane (Indigo-Violet Refracted Lens) -->
+  <g filter="url(#pane-shadow)">
+    <path d="M 281,533 L 465,533 C 481,533 491,543 491,559 L 491,743 C 491,759 481,769 465,769 L 319,769 C 277,769 255,747 255,705 L 255,559 C 255,543 265,533 281,533 Z"
+          fill="#0B1936" fill-opacity="0.45"/>
+  </g>
+  <g clip-path="url(#pane-bl-clip)">
+    <g filter="url(#blur-refract)">
+      <ellipse cx="385" cy="595" rx="150" ry="88" transform="rotate(-28 385 595)" fill="#3B82F6" fill-opacity="0.88"/>
+      <ellipse cx="340" cy="705" rx="135" ry="75" transform="rotate(-15 340 705)" fill="#A855F7" fill-opacity="0.72"/>
+      <ellipse cx="450" cy="575" rx="75" ry="45" fill="#7DD3FC" fill-opacity="0.54"/>
+    </g>
+    <rect x="255" y="533" width="236" height="236" fill="url(#glass-pane-fill-bl)"/>
+    <rect x="255" y="533" width="236" height="236" fill="url(#pane-corner-sheen-bl)"/>
+    <path d="M 281,536.5 L 465,536.5 C 479,536.5 487.5,545 487.5,559 L 487.5,743 C 487.5,757 479,765.5 465,765.5 L 319,765.5 C 279,765.5 258.5,745 258.5,705 L 258.5,559 C 258.5,545 267,536.5 281,536.5 Z"
+          stroke="url(#pane-rim-bl)" stroke-width="5"/>
+  </g>
+
+  <!-- 4. Bottom-Right Pane ("Ex" Luminous Crystal Prism Lens with chromatic dispersion edge) -->
+  <g filter="url(#pane-shadow)">
+    <path d="M 559,533 L 743,533 C 759,533 769,543 769,559 L 769,705 C 769,747 747,769 705,769 L 559,769 C 543,769 533,759 533,743 L 533,559 C 533,543 543,533 559,533 Z"
+          fill="#0E2247" fill-opacity="0.45"/>
+  </g>
+  <g clip-path="url(#pane-br-clip)">
+    <g filter="url(#blur-refract)">
+      <ellipse cx="635" cy="615" rx="150" ry="96" transform="rotate(-32 635 615)" fill="#67E8F9" fill-opacity="0.88"/>
+      <ellipse cx="705" cy="705" rx="125" ry="80" transform="rotate(-20 705 705)" fill="#818CF8" fill-opacity="0.72"/>
+      <ellipse cx="595" cy="585" rx="88" ry="54" transform="rotate(-24 595 585)" fill="#FFFFFF" fill-opacity="0.64"/>
+    </g>
+    <rect x="533" y="533" width="236" height="236" fill="url(#glass-pane-fill-br)"/>
+    <rect x="533" y="533" width="236" height="236" fill="url(#pane-corner-sheen-br)"/>
+    <path d="M 559,536.5 L 743,536.5 C 757,536.5 765.5,545 765.5,559 L 765.5,705 C 765.5,745 745,765.5 705,765.5 L 559,765.5 C 545,765.5 536.5,757 536.5,743 L 536.5,559 C 536.5,545 545,536.5 559,536.5 Z"
+          stroke="url(#pane-rim-br)" stroke-width="5.5"/>
+  </g>
+
+  <!-- Crisp outer hairline stroke on each pane for micro-scale edge clarity (16px/32px) -->
+  <path d="M 319,255 L 465,255 C 481,255 491,265 491,281 L 491,465 C 491,481 481,491 465,491 L 281,491 C 265,491 255,481 255,465 L 255,319 C 255,277 277,255 319,255 Z"
+        stroke="url(#pane-rim-tl)" stroke-width="2.2"/>
+  <path d="M 559,255 L 705,255 C 747,255 769,277 769,319 L 769,465 C 769,481 759,491 743,491 L 559,491 C 543,491 533,481 533,465 L 533,281 C 533,265 543,255 559,255 Z"
+        stroke="url(#pane-rim-tr)" stroke-width="2.2"/>
+  <path d="M 281,533 L 465,533 C 481,533 491,543 491,559 L 491,743 C 491,759 481,769 465,769 L 319,769 C 277,769 255,747 255,705 L 255,559 C 255,543 265,533 281,533 Z"
+        stroke="url(#pane-rim-bl)" stroke-width="2.2"/>
+  <path d="M 559,533 L 743,533 C 759,533 769,543 769,559 L 769,705 C 769,747 747,769 705,769 L 559,769 C 543,769 533,759 533,743 L 533,559 C 533,543 543,533 559,533 Z"
+        stroke="url(#pane-rim-br)" stroke-width="2.5"/>
+</svg>

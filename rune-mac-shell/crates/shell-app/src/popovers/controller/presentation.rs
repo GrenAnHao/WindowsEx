@@ -108,13 +108,15 @@ fn sync_menubar_active_trigger(
     monitor_ctx: Option<PopoverMonitorContext>,
     menubar_trigger: Option<MenuBarTriggerKind>,
 ) {
+    let primary_id = runtime.primary_monitor_id();
     let active_mon_id = monitor_ctx
         .map(|c| c.monitor_id)
-        .unwrap_or_else(|| runtime.primary_monitor_id());
+        .unwrap_or(primary_id);
     runtime.broadcast_to_all_menubars_if(move |state| {
-        let desired = if state.monitor_id == active_mon_id
+        let is_target_monitor = state.monitor_id == active_mon_id
             || (active_mon_id == 0 && state.monitor_id == 0)
-        {
+            || (state.monitor_id == 0 && primary_id != 0 && active_mon_id == primary_id);
+        let desired = if is_target_monitor {
             menubar_trigger
         } else {
             None
@@ -583,11 +585,22 @@ impl PopoverController {
                 POPOVER_SHADOW_MARGIN_DIP,
                 pre_scale,
             );
+            let outer_frame_dip = [
+                outer_rect_px.left as f32 / pre_scale,
+                outer_rect_px.top as f32 / pre_scale,
+                (size_dip.0 + 2.0 * POPOVER_SHADOW_MARGIN_DIP).max(1.0),
+                (size_dip.1 + 2.0 * POPOVER_SHADOW_MARGIN_DIP).max(1.0),
+            ];
             self.pending_show = Some(pending);
+            runtime.popover_handle.update(move |_, tx| {
+                tx.instant();
+                tx.set_window_frame(outer_frame_dip);
+            });
             runtime
                 .popover_handle
                 .set_position((outer_rect_px.left, outer_rect_px.top));
             runtime.popover_handle.show();
+            runtime.popover_handle.wake();
             return;
         }
 
@@ -713,6 +726,36 @@ impl PopoverController {
             self.close_inner(runtime, false, true);
             return;
         }
+        runtime.popover_handle.wake();
+        let open_seq = runtime.record_popover_open();
+        let src_tag = match &pending.source {
+            ActivePopoverSource::MenuBar(k) => format!("MenuBar({k:?})"),
+            ActivePopoverSource::DockApp(_) => "DockApp".to_string(),
+            ActivePopoverSource::DockWindowFan(_) => "DockWindowFan".to_string(),
+            ActivePopoverSource::DockAppsLauncherMenu => "DockAppsLauncherMenu".to_string(),
+            ActivePopoverSource::DockDownloadsStack => "DockDownloadsStack".to_string(),
+            ActivePopoverSource::DockDownloadsStackMenu => "DockDownloadsStackMenu".to_string(),
+            ActivePopoverSource::DockRecycleBin => "DockRecycleBin".to_string(),
+            ActivePopoverSource::DockSettings => "DockSettings".to_string(),
+            ActivePopoverSource::AboutPc => "AboutPc".to_string(),
+            ActivePopoverSource::TrayTooltip(_) => "TrayTooltip".to_string(),
+            ActivePopoverSource::WidgetGallery => "WidgetGallery".to_string(),
+            ActivePopoverSource::WidgetStackEditor(_) => "WidgetStackEditor".to_string(),
+            ActivePopoverSource::WidgetInspector(_) => "WidgetInspector".to_string(),
+            ActivePopoverSource::WidgetSettings(_) => "WidgetSettings".to_string(),
+            ActivePopoverSource::WidgetCardMenu(_) => "WidgetCardMenu".to_string(),
+        };
+        shell_win32::log_event(
+            "popover_open",
+            format!(
+                "seq={open_seq} hwnd=0x{:x} src={src_tag} size=({:.0},{:.0}) dpi_scale={:.2} margin={}",
+                self.hwnd,
+                pending.size_dip.0,
+                pending.size_dip.1,
+                self.dpi_scale,
+                POPOVER_SHADOW_MARGIN_DIP
+            ),
+        );
 
         if wants_keyboard_focus {
             self.set_keyboard_focusable(true);

@@ -41,7 +41,7 @@ fn make_solid_tray_icon(w: u32, h: u32, rgba: [u8; 4]) -> IconRgba {
     }
 }
 
-fn make_test_headless_runtime(
+pub(crate) fn make_test_headless_runtime(
     tag: &str,
 ) -> (
     ShellRuntime,

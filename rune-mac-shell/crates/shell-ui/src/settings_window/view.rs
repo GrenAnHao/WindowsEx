@@ -10,8 +10,10 @@ use crate::colors::{
     FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow,
     apply_popover_dual_hairline_bezel_with_accessibility, apply_unified_glass_surface,
     settings_close_dot_border, settings_close_dot_fill, settings_close_dot_hover_fill,
-    settings_reset_button_fill, settings_reset_button_hover_fill, settings_sidebar_active_fill,
-    settings_sidebar_bg, settings_sidebar_divider, settings_sidebar_hover_fill,
+    settings_diag_status_color, settings_primary_action_border, settings_primary_action_fill,
+    settings_primary_action_hover_fill, settings_reset_button_fill,
+    settings_reset_button_hover_fill, settings_sidebar_active_fill, settings_sidebar_bg,
+    settings_sidebar_divider, settings_sidebar_hover_fill,
 };
 use crate::tokens::{
     SETTINGS_SIDEBAR_WIDTH_DIP, SETTINGS_TITLEBAR_HEIGHT_DIP, SETTINGS_WINDOW_CORNER_RADIUS_DIP,
@@ -54,6 +56,12 @@ static TAB_WINDOWS_ICON: Icon = Icon {
     body: r#"<rect x="2.2" y="3.2" width="8.0" height="7.0" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><rect x="5.8" y="5.8" width="8.0" height="7.0" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/>"#,
 };
 
+static SIDEBAR_ISSUE_LOG_ICON: Icon = Icon {
+    name: "settings-sidebar-issue-log",
+    view: 16.0,
+    body: r#"<path d="M4.2 2.2h5.2l3 3v8.6a1 1 0 0 1-1 1H4.2a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.4 2.2v3h3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M5.4 8.2h5.2M5.4 11h3.6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+
 fn tab_icon(tab: SettingsTab) -> &'static Icon {
     match tab {
         SettingsTab::Appearance => &TAB_APPEARANCE_ICON,
@@ -62,6 +70,77 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
         SettingsTab::Launchpad => &TAB_LAUNCHPAD_ICON,
         SettingsTab::Windows => &TAB_WINDOWS_ICON,
     }
+}
+
+fn build_sidebar_footer(s: &SettingsWindowState, theme: SettingsTheme) -> El {
+    let strings = s.locale.strings();
+    let export_log_btn = row()
+        .key("settings-export-issue-log-btn")
+        .role("button")
+        .label(strings.settings_sidebar_export_log)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(6.0)
+        .center()
+        .radius(8.0)
+        .continuous_corners()
+        .fill(settings_primary_action_fill(theme.dark))
+        .hover(settings_primary_action_hover_fill(theme.dark))
+        .border(1.0, settings_primary_action_border(theme.dark))
+        .hit()
+        .on_press(|st: &mut SettingsWindowState| {
+            if let Some(cb) = &st.callbacks.on_export_diagnostics {
+                cb();
+            }
+        })
+        .child(icon(&SIDEBAR_ISSUE_LOG_ICON, 14.0).color(settings_diag_status_color(theme.dark)))
+        .child(
+            text(strings.settings_sidebar_export_log)
+                .font(TextStyle::new(12.2, 580.0))
+                .color(theme.primary)
+                .truncate(),
+        );
+
+    let reset_btn = row()
+        .key("settings-reset-defaults-btn")
+        .role("button")
+        .label(strings.settings_reset_defaults)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .center()
+        .radius(8.0)
+        .continuous_corners()
+        .fill(settings_reset_button_fill(theme.dark))
+        .hover(settings_reset_button_hover_fill(theme.dark))
+        .hit()
+        .on_press(|st: &mut SettingsWindowState| {
+            if let Some(cb) = &st.callbacks.on_reset_defaults {
+                cb();
+            }
+        })
+        .child(
+            text(strings.settings_reset_defaults)
+                .font(TextStyle::new(12.2, 540.0))
+                .color(theme.secondary)
+                .truncate(),
+        );
+
+    let mut footer = col().w_full().padding(12.0).gap(8.0);
+    if let Some(msg) = s.diag_status_text.as_deref()
+        && !msg.trim().is_empty()
+    {
+        footer = footer.child(
+            row().key("settings-diag-status").w_full().px(2.0).child(
+                text(msg)
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(settings_diag_status_color(theme.dark))
+                    .wrap(),
+            ),
+        );
+    }
+    footer.child(export_log_btn).child(reset_btn)
 }
 
 fn build_sidebar(s: &SettingsWindowState, theme: SettingsTheme) -> El {
@@ -155,31 +234,6 @@ fn build_sidebar(s: &SettingsWindowState, theme: SettingsTheme) -> El {
         nav_list = nav_list.child(item);
     }
 
-    let reset_btn = row()
-        .key("settings-reset-defaults-btn")
-        .role("button")
-        .label(strings.settings_reset_defaults)
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .center()
-        .radius(8.0)
-        .continuous_corners()
-        .fill(settings_reset_button_fill(theme.dark))
-        .hover(settings_reset_button_hover_fill(theme.dark))
-        .hit()
-        .on_press(|st: &mut SettingsWindowState| {
-            if let Some(cb) = &st.callbacks.on_reset_defaults {
-                cb();
-            }
-        })
-        .child(
-            text(strings.settings_reset_defaults)
-                .font(TextStyle::new(12.2, 540.0))
-                .color(theme.secondary)
-                .truncate(),
-        );
-
     col()
         .key("settings-sidebar")
         .w(SETTINGS_SIDEBAR_WIDTH_DIP)
@@ -188,7 +242,7 @@ fn build_sidebar(s: &SettingsWindowState, theme: SettingsTheme) -> El {
         .child(top_bar)
         .child(nav_list)
         .child(spacer())
-        .child(col().w_full().padding(12.0).child(reset_btn))
+        .child(build_sidebar_footer(s, theme))
 }
 
 fn build_detail_pane(s: &SettingsWindowState, theme: SettingsTheme) -> El {

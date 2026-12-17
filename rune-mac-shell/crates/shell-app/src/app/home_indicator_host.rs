@@ -27,7 +27,7 @@ use shell_win32::interaction::compute_cursor_velocity_dip_per_sec;
 use shell_win32::{
     DisplayDescriptor, GameModeLockState, HomeIndicatorMonitorGeometry, HomeIndicatorMoveInput,
     HomeIndicatorWakeDecision, HomeIndicatorWakeMachine, compute_home_indicator_geometry,
-    enumerate_all_monitor_metrics, log_info,
+    log_info,
 };
 
 use crate::state::ShellRuntime;
@@ -354,12 +354,14 @@ impl HomeIndicatorHost {
     }
 
     /// Reconciles mounted Home Indicator windows against live [`MonitorTopology`] on Rune's UI thread.
-    pub(crate) fn reconcile_on_ui_thread(&mut self, runtime: &Arc<ShellRuntime>) {
-        let displays: Vec<DisplayDescriptor> = enumerate_all_monitor_metrics();
+    pub(crate) fn reconcile_with_displays_on_ui_thread(
+        &mut self,
+        displays: &[DisplayDescriptor],
+        runtime: &Arc<ShellRuntime>,
+    ) {
         if displays.is_empty() {
             return;
         }
-        runtime.refresh_monitor_topology(displays.clone());
         let topology = runtime.current_monitor_topology();
 
         let live_monitors: HashSet<isize> = displays.iter().map(|d| d.hmonitor).collect();

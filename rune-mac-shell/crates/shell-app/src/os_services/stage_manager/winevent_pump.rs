@@ -61,6 +61,11 @@ pub(super) const fn should_post_external_pointer_down(
     stage_enabled && popover_open && (btn_flags & down_mask) != 0
 }
 
+#[inline]
+pub const fn should_forward_stage_winevent(stage_enabled: bool) -> bool {
+    stage_enabled
+}
+
 /// Exact 5 narrow `SetWinEventHook` intervals subscribed by Stage Manager:
 /// excludes `0x8004..=0x8016` (`REORDER`, `FOCUS`, `LOCATIONCHANGE`, `NAMECHANGE`) completely.
 pub const STAGE_WINEVENT_HOOK_RANGES: [(u32, u32); 5] = [
@@ -254,6 +259,7 @@ unsafe extern "system" fn shell_hook_wnd_proc(
         let target_hwnd = lparam.0;
         if target_hwnd != 0
             && let Some(bus) = GLOBAL_PUMP_BUS.load().as_ref()
+            && should_forward_stage_winevent(bus.is_stage_enabled())
         {
             bus.post(BusEvent::ShellWindowDestroyed(target_hwnd));
         }
@@ -309,7 +315,9 @@ unsafe extern "system" fn stage_win_event_proc(
         return;
     };
     let bus_guard = GLOBAL_PUMP_BUS.load();
-    if let Some(bus) = bus_guard.as_ref() {
+    if let Some(bus) = bus_guard.as_ref()
+        && should_forward_stage_winevent(bus.is_stage_enabled())
+    {
         bus.post(ev);
     }
 }

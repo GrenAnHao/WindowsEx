@@ -319,32 +319,65 @@ fn settings_scene_rt(state: &mut SettingsWindowState) {
 
 fn settings_dock_scene_dark(state: &mut SettingsWindowState) {
     seed_settings_scene(state, true, false, SettingsTab::Dock);
+    state.dock_auto_hide = false;
+    state.reserve_dock_workarea = false;
+    state.dodge_maximized = true;
     state.dock_magnify_percent = 148;
 }
 
 fn settings_dock_scene_light(state: &mut SettingsWindowState) {
     seed_settings_scene(state, false, false, SettingsTab::Dock);
+    state.dock_auto_hide = false;
+    state.reserve_dock_workarea = false;
+    state.dodge_maximized = false;
     state.dock_magnify_percent = 148;
 }
 
 fn settings_dock_scene_rt(state: &mut SettingsWindowState) {
     seed_settings_scene(state, true, true, SettingsTab::Dock);
+    state.dock_auto_hide = false;
+    state.reserve_dock_workarea = true;
+    state.dodge_maximized = true;
     state.dock_magnify_percent = 100;
 }
 
 fn settings_windows_scene_dark(state: &mut SettingsWindowState) {
     seed_settings_scene(state, true, false, SettingsTab::Windows);
     state.game_mode = true;
+    state.diag_status_text = Some(
+        UiLocale::ZhCn
+            .strings()
+            .settings_diag_exported_status
+            .to_string(),
+    );
 }
 
 fn settings_windows_scene_light(state: &mut SettingsWindowState) {
     seed_settings_scene(state, false, false, SettingsTab::Windows);
     state.game_mode = true;
+    state.diag_status_text = Some(
+        UiLocale::ZhCn
+            .strings()
+            .settings_diag_copied_status
+            .to_string(),
+    );
 }
 
 fn settings_windows_scene_rt(state: &mut SettingsWindowState) {
     seed_settings_scene(state, true, true, SettingsTab::Windows);
     state.game_mode = false;
+}
+
+fn settings_menubar_scene_dark(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, false, SettingsTab::MenuBar);
+}
+
+fn settings_menubar_scene_light(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, false, false, SettingsTab::MenuBar);
+}
+
+fn settings_menubar_scene_rt(state: &mut SettingsWindowState) {
+    seed_settings_scene(state, true, true, SettingsTab::MenuBar);
 }
 
 fn seed_settings_menu_scene(
@@ -402,6 +435,9 @@ fn build_settings_window_app(
             ("settings-windows-dark", settings_windows_scene_dark),
             ("settings-windows-light", settings_windows_scene_light),
             ("settings-windows-rt", settings_windows_scene_rt),
+            ("settings-menubar-dark", settings_menubar_scene_dark),
+            ("settings-menubar-light", settings_menubar_scene_light),
+            ("settings-menubar-rt", settings_menubar_scene_rt),
         ],
         ..AppSpec::new(
             "Rune Settings",

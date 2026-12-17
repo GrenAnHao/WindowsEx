@@ -344,6 +344,8 @@ fn dispatch_settings_menu_action(
         }
         "settings_menu:desktop_icons" => toggle_desktop_icons_async(runtime),
         "settings_menu:game_mode" => runtime.set_game_mode(!runtime.game_mode_enabled()),
+        "settings_menu:export_issue_log" => runtime.trigger_issue_log_export(),
+        "settings_menu:copy_issue_summary" => runtime.trigger_issue_summary_copy(),
         _ => {
             if let Some(raw_lang) = action_id.strip_prefix("settings_menu:lang:")
                 && let Some(target_locale) = UiLocale::from_code(raw_lang)
@@ -421,6 +423,8 @@ fn dispatch_apple_power_and_workspace_action(
             let next = runtime.locale().toggle();
             apply_locale_everywhere(next, runtime, popovers, spotlight);
         }
+        "apple:export_issue_log" => runtime.trigger_issue_log_export(),
+        "apple:copy_issue_summary" => runtime.trigger_issue_summary_copy(),
         "apple:quit" => {
             runtime.quit_shell();
         }

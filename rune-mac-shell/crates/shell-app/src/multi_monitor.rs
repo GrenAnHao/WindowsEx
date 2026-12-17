@@ -10,7 +10,7 @@ use rune::{AppHandle, WindowHandle};
 use shell_ui::{DockLayoutConfig, MenuBarBackdropMode, MenuBarState};
 use shell_win32::{
     DisplayDescriptor, FullscreenOverlayPeek, FullscreenTransitionMachine, MonitorMetrics,
-    MonitorWindowMode,
+    MonitorTopology, MonitorWindowMode,
 };
 
 use crate::layout::{ShellWindowLayout, compute_shell_layout_from_metrics};
@@ -78,6 +78,39 @@ pub fn plan_secondary_menubar_reconciliation(
         update,
         remove,
     }
+}
+
+/// Counts distinct non-zero non-primary displays that should host an independent secondary `MenuBar`.
+pub fn expected_secondary_menubar_count(topology: &MonitorTopology) -> usize {
+    let mut seen = HashSet::new();
+    for desc in topology.monitors() {
+        if !desc.is_primary && desc.hmonitor != 0 {
+            seen.insert(desc.hmonitor);
+        }
+    }
+    seen.len()
+}
+
+/// Returns `true` when the number of mounted secondary `MenuBar` windows disagrees with `topology`.
+#[inline]
+pub fn secondary_menubar_count_mismatch(
+    topology: &MonitorTopology,
+    mounted_secondary_menubars: usize,
+) -> bool {
+    expected_secondary_menubar_count(topology) != mounted_secondary_menubars
+}
+
+/// Returns `true` when either the cached monitor topology drifted from `live` (monitor added,
+/// removed, re-ordered, handle rotated, geometry/DPI changed) OR the mounted secondary `MenuBar`
+/// count disagrees with `live`.
+#[inline]
+pub fn topology_needs_reconcile(
+    cached: &MonitorTopology,
+    live: &MonitorTopology,
+    mounted_secondary_menubars: usize,
+) -> bool {
+    cached.monitors() != live.monitors()
+        || secondary_menubar_count_mismatch(live, mounted_secondary_menubars)
 }
 
 /// Generates a collision-free Rune window key `menubar_secondary_<hmonitor_hex>_<generation>`.
@@ -509,5 +542,23 @@ mod tests {
             bottom_layout.menubar_interactive_client_rect_px(),
             RectPx::new(0, 0, 1920, 28)
         );
+    }
+
+    #[test]
+    fn topology_needs_reconcile_detects_hotplug_unplug_handle_rotation_and_mount_mismatch() {
+        let p1 = desc(0x1005c, true, (0, 0), (2560, 1440), 96);
+        let p1_rotated = desc(0x1cc10b13, true, (0, 0), (2560, 1440), 96);
+        let s1 = desc(0x20001, false, (2560, 0), (2442, 1290), 144);
+
+        let single = MonitorTopology::from_descriptors(vec![p1]);
+        let dual = MonitorTopology::from_descriptors(vec![p1, s1]);
+        let single_rotated = MonitorTopology::from_descriptors(vec![p1_rotated]);
+
+        assert!(!topology_needs_reconcile(&single, &single, 0));
+        assert!(topology_needs_reconcile(&single, &dual, 0));
+        assert!(topology_needs_reconcile(&dual, &single, 1));
+        assert!(topology_needs_reconcile(&single, &single_rotated, 0));
+        assert!(topology_needs_reconcile(&dual, &dual, 0));
+        assert!(!topology_needs_reconcile(&dual, &dual, 1));
     }
 }

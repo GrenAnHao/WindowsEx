@@ -73,6 +73,7 @@ pub struct PopoverState {
     pub(crate) widget_settings_edit: TextEdit,
     pub(crate) widget_settings_edit_alt: TextEdit,
     pub(crate) gallery_search_edit: TextEdit,
+    #[allow(dead_code)]
     pub(crate) gallery_scroll_bits: Arc<(AtomicU32, AtomicU32)>,
     pub(crate) stack_editor_scroll: AnalyticSpring1D,
     pub(crate) stack_wheel_cooldown_until: f64,
@@ -89,6 +90,9 @@ pub struct PopoverState {
     pub(crate) enter_scale: Live<f32>,
     pub(crate) enter_opacity: Live<f32>,
     pub(crate) content_opacity: Live<f32>,
+    pub(crate) content_opacity_scalar: f32,
+    pub(crate) open_reveal_started_at: Option<f64>,
+    pub(crate) open_reveal_pending: bool,
     pub(crate) on_downloads_stack_action: Option<PopoverMenuActionCallback>,
     pub(crate) on_window_fan_select: Option<WindowFanSelectCallback>,
     pub(crate) on_submenu_changed: Option<PopoverSubmenuChangedCallback>,
@@ -200,6 +204,9 @@ impl PopoverState {
             enter_scale: Live::new(1.0),
             enter_opacity: Live::new(1.0),
             content_opacity: Live::new(1.0),
+            content_opacity_scalar: 1.0,
+            open_reveal_started_at: None,
+            open_reveal_pending: false,
             on_downloads_stack_action: None,
             on_window_fan_select: None,
             on_submenu_changed: None,
@@ -539,7 +546,7 @@ impl PopoverState {
         self.reduce_motion = reduce_motion;
         if reduce_motion {
             self.enter_scale.snap(1.0);
-            self.content_opacity.snap(1.0);
+            self.snap_content_opacity(1.0);
             self.window_fan_open.snap_to(1.0);
             for (i, spring) in self.window_fan_lifts.iter_mut().enumerate() {
                 spring.snap_to(if self.window_fan_hovered == Some(i) { 1.0 } else { 0.0 });
@@ -576,7 +583,7 @@ impl PopoverState {
     /// (`SPRING_PANEL_POP` `0.96 -> 1.0` for Control Center / About PC, `TRANSITION_MENU_OPEN`
     /// `0.08s` for dropdown menus, or pure opacity fade without spatial scale when `reduce_motion` is true).
     pub fn open(&mut self, content: PopoverContent) {
-        self.flush_confirm_flash_action();
+        self.flush_confirm_flash_action_for_transition();
         match &content {
             PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
             PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
@@ -649,14 +656,15 @@ impl PopoverState {
         };
         self.enter_scale.snap(init_scale);
         self.enter_opacity.snap(0.0);
-        self.content_opacity
-            .snap(if self.reduce_motion { 1.0 } else { 0.0 });
+        self.snap_content_opacity(if self.reduce_motion { 1.0 } else { 0.0 });
+        self.open_reveal_started_at = None;
+        self.open_reveal_pending = !self.reduce_motion;
     }
 
     /// Seamlessly replaces the popover's content in-place while already open (e.g. macOS MenuBar
     /// Hover-to-Switch or moving between tray tooltips) with `0.00s` instant cut.
     pub fn switch_content(&mut self, content: PopoverContent) {
-        self.flush_confirm_flash_action();
+        self.flush_confirm_flash_action_for_transition();
         match &content {
             PopoverContent::ControlCenter(cc) => self.locale = cc.locale,
             PopoverContent::NetworkMenu(net) => self.locale = net.cc.locale,
@@ -710,7 +718,9 @@ impl PopoverState {
         self.is_open = true;
         self.enter_scale.snap(1.0);
         self.enter_opacity.snap(1.0);
-        self.content_opacity.snap(1.0);
+        self.snap_content_opacity(1.0);
+        self.open_reveal_started_at = None;
+        self.open_reveal_pending = false;
         self.window_fan_open.snap_to(1.0);
         self.window_fan_last_step_now = 0.0;
     }
@@ -722,6 +732,8 @@ impl PopoverState {
         self.cc_media_artwork = None;
         self.cc_media_artwork_hash = 0;
         self.is_open = false;
+        self.open_reveal_started_at = None;
+        self.open_reveal_pending = false;
         self.drag_out_dimmed = false;
         self.hover_switch_instant = false;
         self.confirm_flash = None;
@@ -740,9 +752,9 @@ impl PopoverState {
         set_live_with_motion(&self.enter_scale, target_scale, self.reduce_motion);
         self.enter_opacity.set(0.0);
         if self.reduce_motion {
-            self.content_opacity.snap(1.0);
+            self.snap_content_opacity(1.0);
         } else {
-            self.content_opacity.set(0.0);
+            self.set_content_opacity(0.0);
         }
     }
 
@@ -767,7 +779,9 @@ impl PopoverState {
         self.reset_cc_sheet_state(true);
         self.enter_scale.snap(1.0);
         self.enter_opacity.snap(0.0);
-        self.content_opacity.snap(0.0);
+        self.snap_content_opacity(0.0);
+        self.open_reveal_started_at = None;
+        self.open_reveal_pending = false;
     }
 
     /// Read-only accessor returning the current `enter_opacity` scalar (`0.0..=1.0`).
@@ -793,7 +807,9 @@ impl PopoverState {
         self.active_slider_target = None;
         self.enter_scale.snap(1.0);
         self.enter_opacity.snap(1.0);
-        self.content_opacity.snap(1.0);
+        self.snap_content_opacity(1.0);
+        self.open_reveal_started_at = None;
+        self.open_reveal_pending = false;
         self.window_fan_open.snap_to(1.0);
         self.window_fan_last_step_now = 0.0;
     }

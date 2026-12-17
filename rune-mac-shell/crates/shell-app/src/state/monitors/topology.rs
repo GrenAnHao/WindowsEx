@@ -66,20 +66,14 @@ impl ShellRuntime {
         self.active_focus_monitor.load(Ordering::Acquire)
     }
 
-    /// Refreshes cached multi-monitor topology and promotes `0` sentinel handles to `primary_hmon`.
+    /// Refreshes cached multi-monitor topology, keeps primary trigger rects & `MenuBarState::monitor_id`
+    /// synchronized across Windows `HMONITOR` reassignments, and heals stale focus handles.
     pub fn refresh_monitor_topology(&self, displays: Vec<DisplayDescriptor>) -> MonitorTopology {
         let topo = MonitorTopology::from_descriptors(displays);
         let primary_hmon = topo.primary().map(|m| m.hmonitor).unwrap_or(0);
-        self.primary_monitor_id
-            .store(primary_hmon, Ordering::Release);
+        let prev_primary = self.primary_monitor_id.swap(primary_hmon, Ordering::AcqRel);
         if primary_hmon != 0 {
             let _ = self.active_dock_monitor.compare_exchange(
-                0,
-                primary_hmon,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            let _ = self.active_focus_monitor.compare_exchange(
                 0,
                 primary_hmon,
                 Ordering::AcqRel,
@@ -91,6 +85,30 @@ impl ShellRuntime {
             .monitor_topology
             .write()
             .unwrap_or_else(|e| e.into_inner()) = topo.clone();
+        if primary_hmon != 0 {
+            shell_ui::set_primary_menubar_monitor_id(primary_hmon);
+            if !self.is_headless
+                && prev_primary != 0
+                && prev_primary != primary_hmon
+                && topo.find_by_hmonitor(prev_primary).is_none()
+            {
+                shell_ui::clear_menubar_trigger_rects_for_monitor(prev_primary);
+            }
+            let cur_focus = self.active_focus_monitor.load(Ordering::Acquire);
+            if cur_focus == 0 || topo.find_by_hmonitor(cur_focus).is_none() {
+                self.set_active_focus_monitor(primary_hmon);
+            } else if prev_primary != primary_hmon {
+                self.menubar_handle.update_if(move |state, _| {
+                    if state.monitor_id != primary_hmon {
+                        state.monitor_id = primary_hmon;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                self.wake_menubar_surface();
+            }
+        }
         topo
     }
 
@@ -350,8 +368,9 @@ impl ShellRuntime {
         target_hmonitor: isize,
         next_layout: ShellWindowLayout,
     ) {
-        self.active_dock_monitor
-            .store(target_hmonitor, Ordering::Release);
+        let prev_hmon = self
+            .active_dock_monitor
+            .swap(target_hmonitor, Ordering::AcqRel);
         self.publish_dock_pill_height_dip(next_layout.current_dock_pill_height_dip());
         self.publish_dock_window_pos(next_layout.dock_pos_px);
         *self
@@ -361,6 +380,20 @@ impl ShellRuntime {
         let primary_id = self.primary_monitor_id.load(Ordering::Acquire);
         if target_hmonitor == 0 || target_hmonitor == primary_id {
             *self.layout.write().unwrap_or_else(|e| e.into_inner()) = next_layout;
+        }
+        if prev_hmon != 0
+            && target_hmonitor != 0
+            && prev_hmon != target_hmonitor
+            && self.reserve_dock_workarea()
+            && !self.dock_auto_hide_enabled.load(Ordering::Acquire)
+        {
+            shell_win32::log_event(
+                "dock_migrate",
+                format!(
+                    "dock_monitor_layout prev=0x{prev_hmon:x} next=0x{target_hmonitor:x} reserve_dock=true"
+                ),
+            );
+            self.request_workarea_setup_if_active();
         }
     }
 
@@ -407,10 +440,13 @@ impl ShellRuntime {
     /// Toggles macOS "Displays have separate Spaces" cross-monitor bottom-edge Dock migration,
     /// persists to `settings.json`, and schedules multi-monitor reconciliation.
     pub fn set_separate_spaces_enabled(&self, enabled: bool) {
-        self.separate_spaces.store(enabled, Ordering::Release);
+        let prev = self.separate_spaces.swap(enabled, Ordering::AcqRel);
         let _ = self.persist_settings_mutation("separate_spaces", |store| {
             store.set_separate_spaces(enabled)
         });
+        if prev != enabled {
+            shell_win32::log_event("settings", format!("separate_spaces={enabled}"));
+        }
         self.mark_display_dirty();
         self.schedule_multi_monitor_reconcile_immediate();
     }
@@ -449,19 +485,46 @@ impl ShellRuntime {
             .saturating_add(crate::multi_monitor::MULTI_MONITOR_RECONCILE_DEBOUNCE_MS)
             .max(1);
         self.monitor_tracking
+            .multi_monitor_reconcile_gen
+            .fetch_add(1, Ordering::AcqRel);
+        self.monitor_tracking
             .multi_monitor_reconcile_due_ms
             .store(due, Ordering::Release);
-        self.dock_handle.wake();
-        self.wake_dock_surface();
+        self.notify_autohide_poller();
+        if !self.dock_currently_hidden.load(Ordering::Acquire) {
+            self.dock_handle.wake();
+            self.wake_dock_surface();
+        }
     }
 
     /// Schedules an immediate multi-monitor reconciliation on the STA UI thread.
     pub fn schedule_multi_monitor_reconcile_immediate(&self) {
         self.monitor_tracking
+            .multi_monitor_reconcile_gen
+            .fetch_add(1, Ordering::AcqRel);
+        self.monitor_tracking
             .multi_monitor_reconcile_due_ms
             .store(1, Ordering::Release);
-        self.dock_handle.wake();
-        self.wake_dock_surface();
+        self.notify_autohide_poller();
+        if !self.dock_currently_hidden.load(Ordering::Acquire) {
+            self.dock_handle.wake();
+            self.wake_dock_surface();
+        }
+    }
+
+    /// Returns a strictly monotonically increasing non-zero generation stamp (`>= 1`) once a
+    /// scheduled multi-monitor reconcile is due at `now_ms`.
+    pub fn due_multi_monitor_reconcile_stamp(&self, now_ms: u64) -> Option<u64> {
+        let due = self
+            .monitor_tracking
+            .multi_monitor_reconcile_due_ms
+            .load(Ordering::Acquire);
+        (due != 0 && (due == 1 || now_ms >= due)).then(|| {
+            self.monitor_tracking
+                .multi_monitor_reconcile_gen
+                .load(Ordering::Acquire)
+                .max(1)
+        })
     }
 
     /// Returns `true` when multi-monitor reconciliation is pending or due.
@@ -493,7 +556,7 @@ impl ShellRuntime {
             .monitor_tracking
             .multi_monitor_reconcile_due_ms
             .load(Ordering::Acquire);
-        if due == 0 || now_ms < due {
+        if due == 0 || (due != 1 && now_ms < due) {
             return false;
         }
         self.monitor_tracking

@@ -607,7 +607,7 @@ fn make_worker_update(
         generation: 1,
         size: tree.size,
         manifest: None,
-        tree: Some(tree),
+        tree: Some(Arc::new(tree)),
         health: shell_widget_ir::WidgetHealthState::Ok { render_us },
         actions: Vec::new(),
         dev_snapshot: None,

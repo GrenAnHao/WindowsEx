@@ -55,6 +55,34 @@ impl ShellRuntime {
         self.use_dark_running_dots.load(Ordering::Acquire)
     }
 
+    #[inline]
+    pub fn dodge_maximized_enabled(&self) -> bool {
+        self.dodge_maximized_enabled.load(Ordering::Acquire)
+    }
+
+    /// Updates Smart Dodge for maximized windows, persists to `settings.json`, and wakes the
+    /// autohide poller immediately so an open maximized window reflects the change right away.
+    pub fn set_dodge_maximized(&self, enabled: bool) {
+        let prev = self.dodge_maximized_enabled.swap(enabled, Ordering::AcqRel);
+        let _ = self.persist_settings_mutation("dodge_maximized", |store| {
+            store.set_dodge_maximized(enabled)
+        });
+        if prev != enabled {
+            shell_win32::log_event("settings", format!("dodge_maximized={enabled}"));
+            self.notify_autohide_poller();
+        }
+    }
+
+    /// Single source of truth for whether maximized / bottom-snapped windows on the Dock monitor
+    /// should trigger Smart Dodge. Automatically disabled when the Dock already reserves a
+    /// dedicated bottom work area so maximized windows never overlap the Dock.
+    #[inline]
+    pub fn effective_dock_smart_dodge(&self, policy: shell_ui::MaximizedDockPolicy) -> bool {
+        self.dodge_maximized_enabled()
+            && !self.reserve_dock_workarea()
+            && policy == shell_ui::MaximizedDockPolicy::SmartDodge
+    }
+
     /// Toggles Recent Apps display, persists to `settings.json`, and updates the Dock immediately.
     pub fn set_show_recents(&self, enabled: bool) {
         self.show_recents.store(enabled, Ordering::Release);
@@ -159,8 +187,9 @@ impl ShellRuntime {
             .workarea_state
             .reserve_dock_workarea
             .swap(norm.reserve_dock_workarea, Ordering::AcqRel);
-        self.dodge_maximized_enabled
-            .store(norm.dodge_maximized, Ordering::Release);
+        let prev_dodge_maximized = self
+            .dodge_maximized_enabled
+            .swap(norm.dodge_maximized, Ordering::AcqRel);
         self.genie_enabled
             .store(norm.genie_enabled, Ordering::Release);
         self.shell_prefs
@@ -261,6 +290,12 @@ impl ShellRuntime {
         {
             self.request_workarea_setup_if_active();
         }
+        if prev_dock_auto_hide != norm.dock_auto_hide
+            || prev_reserve_dock != norm.reserve_dock_workarea
+            || prev_dodge_maximized != norm.dodge_maximized
+        {
+            self.notify_autohide_poller();
+        }
         self.sync_settings_window_state();
     }
 
@@ -318,7 +353,10 @@ impl ShellRuntime {
         if let Some(cb) = ui_reconfigure_cb {
             cb(next_layout);
         }
-        if window_changed && self.reserve_dock_workarea() {
+        if next_layout.dock_resting_bar_height_px() != cur_layout.dock_resting_bar_height_px()
+            && self.reserve_dock_workarea()
+            && !self.dock_auto_hide_enabled.load(Ordering::Acquire)
+        {
             self.request_workarea_setup_if_active();
         }
         self.wake_dock_surface();

@@ -1,180 +1,60 @@
 pub fn manifest() {
     #{
-        id: "photos_memories",
-        name: "精选回忆",
+        id: "photos_memories", name: "精选回忆", category: "photos", icon: "photo", accent_rgb: [191, 90, 242],
         description: "沉浸光影影集，支持指定本地照片目录轮播或精选渐变主题",
-        category: "photos",
-        icon: "photo",
-        accent_rgb: [191, 90, 242],
-        sizes: ["small", "medium", "large"],
-        permissions: ["storage.kv", "photos.folder", "time"],
-        allow_domains: [],
-        default_refresh_secs: 180,
+        sizes: ["small", "medium", "large"], permissions: ["storage.kv", "photos.folder", "time"], allow_domains: [], default_refresh_secs: 180,
     }
 }
 
-fn read_idx() {
-    match ::host::storage::get_str("mem_idx") {
-        Some(v) => {
-            let started = false;
-            let acc = 0;
-            for ch in v.chars() {
-                if ch >= '0' && ch <= '9' {
-                    started = true;
-                    let d = match ch {
-                        '0' => 0, '1' => 1, '2' => 2, '3' => 3, '4' => 4,
-                        '5' => 5, '6' => 6, '7' => 7, '8' => 8, _ => 9,
-                    };
-                    acc = acc * 10 + d;
-                } else if started {
-                    break;
-                }
-            }
-            if started { acc % 10000 } else { 0 }
-        }
-        None => 0,
-    }
-}
-
-fn base_idx_for_theme(theme) {
-    if theme == "alpine" {
-        1
-    } else if theme == "forest" {
-        2
-    } else if theme == "midnight" {
-        3
-    } else {
-        0
-    }
-}
+fn mod_pos(a, n) { if n <= 0 { 0 } else { ((a % n) + n) % n } }
+fn theme_idx(t) { match t { "alpine" => 1, "forest" => 2, "midnight" => 3, _ => 0 } }
 
 pub fn on_action(_ctx, slot_id) {
-    if slot_id == "next_memory" {
-        let next = (read_idx() + 1) % 10000;
-        ::host::storage::set_str("mem_idx", `${next}`);
-    } else if slot_id == "prev_memory" {
-        let prev = (read_idx() + 9999) % 10000;
-        ::host::storage::set_str("mem_idx", `${prev}`);
-    }
+    let idx = ::host::storage::get_int("mem_idx", 0);
+    if slot_id == "next_memory" { ::host::storage::set_int("mem_idx", idx + 1); }
+    else if slot_id == "prev_memory" { ::host::storage::set_int("mem_idx", idx - 1); }
 }
 
 pub fn render(ctx) {
-    let cfg_theme = ::host::config::get("theme", "sunset");
-    let cfg_caption = ::host::config::get("caption", "");
-    let show_caption = ::host::config::get_bool("show_caption", true);
-    let interval_secs = ::host::config::get_int("interval_secs", 180);
-    let offset = read_idx();
+    let (cfg_theme, cfg_caption, show_caption) = (::host::config::get("theme", "sunset"), ::host::config::get("caption", ""), ::host::config::get_bool("show_caption", true));
+    let interval = ::host::config::get_int("interval_secs", 180);
+    let refresh = if interval < 10 { 10 } else { interval };
     let photos = ::host::photos::list();
-
-    let is_small = ctx.size == "small";
-    let is_large = ctx.size == "large";
+    let is_sm = ctx.size == "small";
     let pad = 14.0;
-    let header_tag = if is_small {
-        ::host::i18n::tr("影集", "相簿", "Photos")
-    } else {
-        ::host::i18n::tr("本地影集", "本機相簿", "Local Photos")
-    };
-    let next_lbl = if is_small { "" } else { ::host::i18n::tr("下一张", "下一張", "Next") };
+    let manual = ::host::storage::get_int("mem_idx", 0);
+    let tick = if interval > 0 { mod_pos(::host::time::now().unix_secs / interval, 1000000) } else { 0 };
+    let next_lbl = if is_sm { "" } else { ::host::i18n::tr("下一张", "下一張", "Next") };
 
     if photos.len() > 0 {
-        let total = photos.len();
-        let auto_slot = if interval_secs > 0 {
-            let now = ::host::time::now();
-            (now.unix_secs / interval_secs) % total
-        } else {
-            0
-        };
-        let pick = (auto_slot + offset) % total;
+        let pick = mod_pos(manual + tick, photos.len());
         let item = photos[pick];
-        let bg = ui::local_photo_bg(item.path, cfg_theme, 0.48);
-        let refresh = if interval_secs > 0 {
-            if interval_secs < 15 { 15 } else { interval_secs }
-        } else {
-            300
-        };
-        let ttl = if cfg_caption.len() > 0 && offset == 0 {
-            cfg_caption
-        } else {
-            item.title
-        };
-        let sub = `${item.date} · ${pick + 1}/${total}`;
-
+        let hdr_lbl = if is_sm { ::host::i18n::tr("影集", "相簿", "Photos") } else { ::host::i18n::tr("本地影集", "本機相簿", "Local Photos") };
         let rows = [
-            ui::row("top", 6.0, 0.0, "center", [
-                ui::icon("ico", "photo", 15.0, "on_color"),
-                ui::text("tag", header_tag, "caption", 12.0, #{ role: "on_color", bold: true }),
-                ui::spacer("sp", 4.0),
-                ui::button("nxt", next_lbl, "next_memory", "on_color", "arrow.clockwise"),
-            ]),
-            ui::spacer("mid", 0.0),
+            ui::row("hdr", 6.0, 0.0, "center", [ui::icon("ico", "photo", 15.0, "on_color"), ui::text("tag", hdr_lbl, "caption", 11.5, "on_color|b"), ui::spacer("sp0", 4.0), ui::button("nxt", next_lbl, "next_memory", "on_color", "arrow.clockwise")]),
+            ui::spacer("push", 12.0),
         ];
         if show_caption {
-            rows.push(ui::text("ttl", ttl, "title", if is_large { 20.0 } else { 16.0 }, #{ role: "on_color", bold: true, max_lines: 1 }));
-            rows.push(ui::text("sub", sub, "caption", 11.5, #{ role: "on_color", max_lines: 1 }));
+            rows.push(ui::text("cap", if cfg_caption != "" { cfg_caption } else { item.title }, if ctx.size == "large" { "title" } else { "headline" }, if ctx.size == "large" { 20.0 } else { 15.0 }, "on_color|b2"));
+            rows.push(ui::text("sub", `${item.date} · ${pick + 1}/${photos.len()}`, "caption", 11.5, "on_color"));
         }
-        return ui::tree(bg, refresh, 0.78, ui::col("root", 4.0, pad, "start", rows));
+        return ui::tree(ui::local_photo_bg(item.path, cfg_theme, 0.48), refresh, 0.78, ui::col("root", 4.0, pad, "start", rows));
     }
 
-    let reduce_transparency = ctx.get("reduce_transparency") == Some(true);
-    let idx = (base_idx_for_theme(cfg_theme) + offset) % 4;
-    let bg = if reduce_transparency {
-        ui::glass_bg()
-    } else if idx == 0 {
-        ui::gradient([46, 40, 58], [24, 22, 34], 155.0)
-    } else if idx == 1 {
-        ui::gradient([34, 48, 62], [18, 26, 38], 155.0)
-    } else if idx == 2 {
-        ui::gradient([32, 50, 44], [18, 28, 24], 155.0)
-    } else {
-        ui::gradient([28, 34, 58], [15, 19, 34], 155.0)
-    };
-
-    let text_role = if reduce_transparency { "primary" } else { "on_color" };
-    let sub_role = if reduce_transparency { "secondary" } else { "on_color" };
-
-    let default_title = if is_small {
-        ::host::i18n::tr("未选择相册", "未選擇相簿", "No Photo Folder")
-    } else {
-        ::host::i18n::tr("尚未选择本地相册", "尚未選擇本機相簿", "No Local Photo Folder")
-    };
-    let title = if cfg_caption.len() > 0 {
-        cfg_caption
-    } else {
-        default_title
-    };
-
-    let sub_text = if is_small {
-        ::host::i18n::tr(
-            "右键设置选择文件夹",
-            "右鍵設定選擇資料夾",
-            "Right-click Settings",
-        )
-    } else {
-        ::host::i18n::tr(
-            "右键设置选择相册文件夹",
-            "右鍵設定選擇相簿資料夾",
-            "Right-click Settings to choose photo folder",
-        )
-    };
-
-    let fb_header_tag = if is_small {
-        ::host::i18n::tr("影集", "相簿", "Photos")
-    } else {
-        ::host::i18n::tr("精选影集", "精選相簿", "Photos")
-    };
-
-    let fb_rows = [
-        ui::row("top", 6.0, 0.0, "center", [
-            ui::icon("ico", "photo", 15.0, text_role),
-            ui::text("tag", fb_header_tag, "caption", 12.0, #{ role: text_role, bold: true }),
-            ui::spacer("sp", 4.0),
-        ]),
-        ui::spacer("mid", 0.0),
+    let rtr = ctx.get("reduce_transparency") == Some(true);
+    let idx = mod_pos(theme_idx(cfg_theme) + manual, 4);
+    let bg = if rtr { ui::glass_bg() } else { ui::photo_bg(["sunset", "alpine", "forest", "midnight"][idx], 0.36) };
+    let (tr, sr) = (if rtr { "primary" } else { "on_color" }, if rtr { "secondary" } else { "on_color" });
+    let def_t = if is_sm { ::host::i18n::tr("未选择相册", "未選擇相簿", "No Photo Folder") } else { ::host::i18n::tr("尚未选择本地相册", "尚未選擇本機相簿", "No Local Photo Folder") };
+    let sub_l = if is_sm { ::host::i18n::tr("右键设置选择目录", "右鍵設定選擇資料夾", "Set folder in Settings") } else { ::host::i18n::tr("请右键打开设置并选择照片目录", "請右鍵開啟設定並選擇照片資料夾", "Right-click Settings to choose photo folder") };
+    let hdr_t = if is_sm { ::host::i18n::tr("影集", "相簿", "Photos") } else { ::host::i18n::tr("精选影集", "精選相簿", "Photos") };
+    let rows = [
+        ui::row("hdr", 6.0, 0.0, "center", [ui::icon("ico", "photo", 15.0, tr), ui::text("tag", hdr_t, "caption", 11.5, `${tr}|b`), ui::spacer("sp0", 4.0), ui::button("nxt", next_lbl, "next_memory", tr, "arrow.clockwise")]),
+        ui::spacer("push", 12.0),
     ];
     if show_caption {
-        fb_rows.push(ui::text("ttl", title, "title", if is_large { 19.0 } else { 15.5 }, #{ role: text_role, bold: true, max_lines: 2 }));
-        fb_rows.push(ui::text("sub", sub_text, "caption", 11.5, #{ role: sub_role, max_lines: 2 }));
+        rows.push(ui::text("cap", if cfg_caption != "" { cfg_caption } else { def_t }, if is_sm { "headline" } else { "title" }, if is_sm { 14.0 } else { 18.0 }, `${tr}|b2`));
+        rows.push(ui::text("sub", sub_l, "caption", 11.5, `${sr}|2`));
     }
-
-    ui::tree(bg, 180, 0.58, ui::col("root", 5.0, pad, "start", fb_rows))
+    ui::tree(bg, 180, 0.58, ui::col("root", 5.0, pad, "start", rows))
 }

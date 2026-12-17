@@ -10,7 +10,6 @@ use shell_ui::{
 };
 use shell_win32::{
     DisplayDescriptor, MonitorMetrics, MonitorWindowMode, SystemStatus, TrayIconEntry,
-    enumerate_all_monitor_metrics,
 };
 
 use crate::layout::ShellWindowLayout;
@@ -270,7 +269,15 @@ fn build_secondary_window_spec(
             let on_display_change: Arc<dyn Fn(DisplayChangeKind) + Send + Sync> =
                 Arc::new(move |kind: DisplayChangeKind| {
                     if kind == DisplayChangeKind::SettingChangeWorkArea {
-                        shell_win32::schedule_debounced_workarea_drift_check();
+                        if let Some(rt_ui) = rt_disp.upgrade()
+                            && rt_ui.is_post_frame0_handoff_done()
+                            && rt_ui.should_enforce_menubar_workarea()
+                            && !shell_win32::is_workarea_update_in_progress()
+                            && !shell_win32::is_screenshot_overlay_active_hint()
+                            && !shell_win32::is_effective_drag_active()
+                        {
+                            shell_win32::schedule_debounced_workarea_drift_check();
+                        }
                         return;
                     }
                     let Some(rt_ui) = rt_disp.upgrade() else {
@@ -296,6 +303,29 @@ fn build_secondary_window_spec(
                     &hud_created,
                 );
             }
+            let scale_mismatch = handle
+                .scale()
+                .is_some_and(|s| (s - sec_layout.scale).abs() > 1e-3);
+            let rect_drifted =
+                crate::app::event_loop::hwnd_rect_drifted(hwnd, sec_layout.menubar_rect_px());
+            if (scale_mismatch || rect_drifted)
+                && let Ok(mut comp) = sec_comp_created.lock()
+            {
+                comp.enqueue_reconfigure_layout(sec_layout);
+            } else if let Ok(comp) = sec_comp_created.lock() {
+                let _ = comp.post_state_updated();
+            }
+            handle_created.wake();
+            shell_win32::log_event(
+                "secondary_menubar",
+                format!(
+                    "created hmon=0x{hmon:x} hwnd=0x{hwnd:x} pos={:?} size_px={:?} scale={:.2} resync={}",
+                    sec_layout.menubar_pos_px,
+                    sec_layout.menubar_size_px,
+                    sec_layout.scale,
+                    scale_mismatch || rect_drifted
+                ),
+            );
             rt_created.request_workarea_setup_for_topology_if_changed(None);
         })
 }
@@ -524,25 +554,26 @@ impl SecondaryMenuBarHost {
     }
 
     /// Reconciles independent non-primary `MenuBar` windows strictly on Rune's STA UI thread
-    /// against `enumerate_all_monitor_metrics()`. Always refreshes `ShellRuntime`'s `MonitorTopology`.
-    pub(crate) fn reconcile_on_ui_thread(
+    /// using an already-enumerated `displays` slice (no redundant `EnumDisplayMonitors`).
+    pub(crate) fn reconcile_with_displays_on_ui_thread(
         &mut self,
+        displays: &[DisplayDescriptor],
         shell_rt: &Arc<ShellRuntime>,
         popovers: &Arc<Mutex<PopoverController>>,
         spotlight: &Arc<Mutex<SpotlightController>>,
         volume_hud: &Arc<Mutex<VolumeHudController>>,
         hover_session: &Arc<Mutex<TrayHoverSessionState>>,
     ) {
-        let displays: Vec<DisplayDescriptor> = enumerate_all_monitor_metrics();
-        shell_rt.refresh_monitor_topology(displays.clone());
-
         let existing: HashMap<isize, MonitorMetrics> = self
             .instances
             .iter()
             .map(|(&hmon, inst)| (hmon, inst.runtime.current_descriptor().metrics))
             .collect();
-        let plan = plan_secondary_menubar_reconciliation(&displays, &existing);
+        let plan = plan_secondary_menubar_reconciliation(displays, &existing);
 
+        let add_count = plan.add.len();
+        let update_count = plan.update.len();
+        let remove_count = plan.remove.len();
         let topology_mutated =
             !plan.remove.is_empty() || !plan.update.is_empty() || !plan.add.is_empty();
 
@@ -566,6 +597,13 @@ impl SecondaryMenuBarHost {
             }
         }
         if topology_mutated {
+            shell_win32::log_event(
+                "secondary_menubar",
+                format!(
+                    "reconcile add={add_count} update={update_count} remove={remove_count} live={}",
+                    self.instances.len()
+                ),
+            );
             shell_rt.request_workarea_setup_for_topology_if_changed(None);
         }
     }

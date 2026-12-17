@@ -1,5 +1,4 @@
 use rune::Pixels;
-use rune::render::Gpu;
 
 use super::super::spec::LiquidGlassUniforms;
 use super::{LAB_LOUPE_PX, LAB_SHADER_WGSL};
@@ -415,7 +414,7 @@ pub(super) struct OpticalGpuContext {
 
 impl OpticalGpuContext {
     pub(super) fn create() -> Result<Self, String> {
-        let instance = Gpu::instance();
+        let instance = crate::shared_wgpu_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,

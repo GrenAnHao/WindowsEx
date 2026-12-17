@@ -1,233 +1,153 @@
 use super::WeatherCityCandidate;
 use super::i18n::WidgetLocale;
 
-struct CitySeed {
-    name: &'static str,
-    tw: &'static str,
-    en: &'static str,
-    admin: &'static str,
-    country: &'static str,
-    alias: &'static str,
-    lat: f64,
-    lon: f64,
-}
+struct CitySeed(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, f64, f64);
 
 const BUILTIN_CITIES: &[CitySeed] = &[
-    CitySeed { name: "北京", tw: "北京", en: "Beijing", admin: "北京市", country: "中国", alias: "beijing", lat: 39.9042, lon: 116.4074 },
-    CitySeed { name: "上海", tw: "上海", en: "Shanghai", admin: "上海市", country: "中国", alias: "shanghai", lat: 31.2304, lon: 121.4737 },
-    CitySeed { name: "广州", tw: "廣州", en: "Guangzhou", admin: "广东省", country: "中国", alias: "guangzhou", lat: 23.1291, lon: 113.2644 },
-    CitySeed { name: "深圳", tw: "深圳", en: "Shenzhen", admin: "广东省", country: "中国", alias: "shenzhen", lat: 22.5431, lon: 114.0579 },
-    CitySeed { name: "杭州", tw: "杭州", en: "Hangzhou", admin: "浙江省", country: "中国", alias: "hangzhou", lat: 30.2741, lon: 120.1551 },
-    CitySeed { name: "成都", tw: "成都", en: "Chengdu", admin: "四川省", country: "中国", alias: "chengdu", lat: 30.5728, lon: 104.0668 },
-    CitySeed { name: "重庆", tw: "重慶", en: "Chongqing", admin: "重庆市", country: "中国", alias: "chongqing", lat: 29.5630, lon: 106.5516 },
-    CitySeed { name: "武汉", tw: "武漢", en: "Wuhan", admin: "湖北省", country: "中国", alias: "wuhan", lat: 30.5928, lon: 114.3055 },
-    CitySeed { name: "西安", tw: "西安", en: "Xi'an", admin: "陕西省", country: "中国", alias: "xian", lat: 34.3416, lon: 108.9398 },
-    CitySeed { name: "南京", tw: "南京", en: "Nanjing", admin: "江苏省", country: "中国", alias: "nanjing", lat: 32.0603, lon: 118.7969 },
-    CitySeed { name: "苏州", tw: "蘇州", en: "Suzhou", admin: "江苏省", country: "中国", alias: "suzhou", lat: 31.2989, lon: 120.5853 },
-    CitySeed { name: "天津", tw: "天津", en: "Tianjin", admin: "天津市", country: "中国", alias: "tianjin", lat: 39.0842, lon: 117.2009 },
-    CitySeed { name: "长沙", tw: "長沙", en: "Changsha", admin: "湖南省", country: "中国", alias: "changsha", lat: 28.2282, lon: 112.9388 },
-    CitySeed { name: "郑州", tw: "鄭州", en: "Zhengzhou", admin: "河南省", country: "中国", alias: "zhengzhou", lat: 34.7466, lon: 113.6253 },
-    CitySeed { name: "合肥", tw: "合肥", en: "Hefei", admin: "安徽省", country: "中国", alias: "hefei", lat: 31.8206, lon: 117.2272 },
-    CitySeed { name: "福州", tw: "福州", en: "Fuzhou", admin: "福建省", country: "中国", alias: "fuzhou", lat: 26.0745, lon: 119.2965 },
-    CitySeed { name: "厦门", tw: "廈門", en: "Xiamen", admin: "福建省", country: "中国", alias: "xiamen", lat: 24.4798, lon: 118.0894 },
-    CitySeed { name: "青岛", tw: "青島", en: "Qingdao", admin: "山东省", country: "中国", alias: "qingdao", lat: 36.0671, lon: 120.3826 },
-    CitySeed { name: "济南", tw: "濟南", en: "Jinan", admin: "山东省", country: "中国", alias: "jinan", lat: 36.6512, lon: 117.1201 },
-    CitySeed { name: "大连", tw: "大連", en: "Dalian", admin: "辽宁省", country: "中国", alias: "dalian", lat: 38.9140, lon: 121.6147 },
-    CitySeed { name: "沈阳", tw: "瀋陽", en: "Shenyang", admin: "辽宁省", country: "中国", alias: "shenyang", lat: 41.8057, lon: 123.4315 },
-    CitySeed { name: "哈尔滨", tw: "哈爾濱", en: "Harbin", admin: "黑龙江省", country: "中国", alias: "harbin", lat: 45.8038, lon: 126.5349 },
-    CitySeed { name: "长春", tw: "長春", en: "Changchun", admin: "吉林省", country: "中国", alias: "changchun", lat: 43.8171, lon: 125.3235 },
-    CitySeed { name: "昆明", tw: "昆明", en: "Kunming", admin: "云南省", country: "中国", alias: "kunming", lat: 24.8801, lon: 102.8329 },
-    CitySeed { name: "贵阳", tw: "貴陽", en: "Guiyang", admin: "贵州省", country: "中国", alias: "guiyang", lat: 26.6470, lon: 106.6302 },
-    CitySeed { name: "南宁", tw: "南寧", en: "Nanning", admin: "广西", country: "中国", alias: "nanning", lat: 22.8170, lon: 108.3665 },
-    CitySeed { name: "海口", tw: "海口", en: "Haikou", admin: "海南省", country: "中国", alias: "haikou", lat: 20.0440, lon: 110.1983 },
-    CitySeed { name: "三亚", tw: "三亞", en: "Sanya", admin: "海南省", country: "中国", alias: "sanya", lat: 18.2528, lon: 109.5119 },
-    CitySeed { name: "南昌", tw: "南昌", en: "Nanchang", admin: "江西省", country: "中国", alias: "nanchang", lat: 28.6829, lon: 115.8582 },
-    CitySeed { name: "太原", tw: "太原", en: "Taiyuan", admin: "山西省", country: "中国", alias: "taiyuan", lat: 37.8706, lon: 112.5489 },
-    CitySeed { name: "石家庄", tw: "石家莊", en: "Shijiazhuang", admin: "河北省", country: "中国", alias: "shijiazhuang", lat: 38.0428, lon: 114.5149 },
-    CitySeed { name: "呼和浩特", tw: "呼和浩特", en: "Hohhot", admin: "内蒙古", country: "中国", alias: "hohhot", lat: 40.8424, lon: 111.7492 },
-    CitySeed { name: "兰州", tw: "蘭州", en: "Lanzhou", admin: "甘肃省", country: "中国", alias: "lanzhou", lat: 36.0611, lon: 103.8343 },
-    CitySeed { name: "西宁", tw: "西寧", en: "Xining", admin: "青海省", country: "中国", alias: "xining", lat: 36.6171, lon: 101.7782 },
-    CitySeed { name: "银川", tw: "銀川", en: "Yinchuan", admin: "宁夏", country: "中国", alias: "yinchuan", lat: 38.4872, lon: 106.2309 },
-    CitySeed { name: "乌鲁木齐", tw: "烏魯木齊", en: "Urumqi", admin: "新疆", country: "中国", alias: "urumqi", lat: 43.8256, lon: 87.6168 },
-    CitySeed { name: "拉萨", tw: "拉薩", en: "Lhasa", admin: "西藏", country: "中国", alias: "lhasa", lat: 29.6500, lon: 91.1000 },
-    CitySeed { name: "宁波", tw: "寧波", en: "Ningbo", admin: "浙江省", country: "中国", alias: "ningbo", lat: 29.8683, lon: 121.5440 },
-    CitySeed { name: "无锡", tw: "無錫", en: "Wuxi", admin: "江苏省", country: "中国", alias: "wuxi", lat: 31.4912, lon: 120.3119 },
-    CitySeed { name: "温州", tw: "溫州", en: "Wenzhou", admin: "浙江省", country: "中国", alias: "wenzhou", lat: 27.9938, lon: 120.6994 },
-    CitySeed { name: "东莞", tw: "東莞", en: "Dongguan", admin: "广东省", country: "中国", alias: "dongguan", lat: 23.0207, lon: 113.7518 },
-    CitySeed { name: "佛山", tw: "佛山", en: "Foshan", admin: "广东省", country: "中国", alias: "foshan", lat: 23.0215, lon: 113.1214 },
-    CitySeed { name: "珠海", tw: "珠海", en: "Zhuhai", admin: "广东省", country: "中国", alias: "zhuhai", lat: 22.2707, lon: 113.5767 },
-    CitySeed { name: "常州", tw: "常州", en: "Changzhou", admin: "江苏省", country: "中国", alias: "changzhou", lat: 31.8112, lon: 119.9741 },
-    CitySeed { name: "泉州", tw: "泉州", en: "Quanzhou", admin: "福建省", country: "中国", alias: "quanzhou", lat: 24.8741, lon: 118.6757 },
-    CitySeed { name: "南通", tw: "南通", en: "Nantong", admin: "江苏省", country: "中国", alias: "nantong", lat: 31.9802, lon: 120.8943 },
-    CitySeed { name: "徐州", tw: "徐州", en: "Xuzhou", admin: "江苏省", country: "中国", alias: "xuzhou", lat: 34.2058, lon: 117.2841 },
-    CitySeed { name: "株洲", tw: "株洲", en: "Zhuzhou", admin: "湖南省", country: "中国", alias: "zhuzhou", lat: 27.8274, lon: 113.1339 },
-    CitySeed { name: "湘潭", tw: "湘潭", en: "Xiangtan", admin: "湖南省", country: "中国", alias: "xiangtan", lat: 27.8297, lon: 112.9441 },
-    CitySeed { name: "岳阳", tw: "岳陽", en: "Yueyang", admin: "湖南省", country: "中国", alias: "yueyang", lat: 29.3571, lon: 113.1289 },
-    CitySeed { name: "衡阳", tw: "衡陽", en: "Hengyang", admin: "湖南省", country: "中国", alias: "hengyang", lat: 26.8938, lon: 112.5719 },
-    CitySeed { name: "宜昌", tw: "宜昌", en: "Yichang", admin: "湖北省", country: "中国", alias: "yichang", lat: 30.6919, lon: 111.2865 },
-    CitySeed { name: "洛阳", tw: "洛陽", en: "Luoyang", admin: "河南省", country: "中国", alias: "luoyang", lat: 34.6197, lon: 112.4540 },
-    CitySeed { name: "烟台", tw: "煙台", en: "Yantai", admin: "山东省", country: "中国", alias: "yantai", lat: 37.4638, lon: 121.4479 },
-    CitySeed { name: "香港", tw: "香港", en: "Hong Kong", admin: "香港特别行政区", country: "中国", alias: "hong kong", lat: 22.3193, lon: 114.1694 },
-    CitySeed { name: "澳门", tw: "澳門", en: "Macau", admin: "澳门特别行政区", country: "中国", alias: "macau", lat: 22.1987, lon: 113.5439 },
-    CitySeed { name: "台北", tw: "台北", en: "Taipei", admin: "台湾", country: "中国", alias: "taipei", lat: 25.0330, lon: 121.5654 },
-    CitySeed { name: "高雄", tw: "高雄", en: "Kaohsiung", admin: "台湾", country: "中国", alias: "kaohsiung", lat: 22.6273, lon: 120.3014 },
-    CitySeed { name: "京都", tw: "京都", en: "Kyoto", admin: "京都府", country: "日本", alias: "kyoto", lat: 35.0116, lon: 135.7681 },
-    CitySeed { name: "东京", tw: "東京", en: "Tokyo", admin: "东京都", country: "日本", alias: "tokyo", lat: 35.6762, lon: 139.6503 },
-    CitySeed { name: "大阪", tw: "大阪", en: "Osaka", admin: "大阪府", country: "日本", alias: "osaka", lat: 34.6937, lon: 135.5023 },
-    CitySeed { name: "首尔", tw: "首爾", en: "Seoul", admin: "首尔特别市", country: "韩国", alias: "seoul", lat: 37.5665, lon: 126.9780 },
-    CitySeed { name: "新加坡", tw: "新加坡", en: "Singapore", admin: "新加坡", country: "新加坡", alias: "singapore", lat: 1.3521, lon: 103.8198 },
-    CitySeed { name: "伦敦", tw: "倫敦", en: "London", admin: "英格兰", country: "英国", alias: "london", lat: 51.5074, lon: -0.1278 },
-    CitySeed { name: "巴黎", tw: "巴黎", en: "Paris", admin: "法兰西岛", country: "法国", alias: "paris", lat: 48.8566, lon: 2.3522 },
-    CitySeed { name: "纽约", tw: "紐約", en: "New York", admin: "纽约州", country: "美国", alias: "new york", lat: 40.7128, lon: -74.0060 },
-    CitySeed { name: "洛杉矶", tw: "洛杉磯", en: "Los Angeles", admin: "加利福尼亚", country: "美国", alias: "los angeles", lat: 34.0522, lon: -118.2437 },
-    CitySeed { name: "旧金山", tw: "舊金山", en: "San Francisco", admin: "加利福尼亚", country: "美国", alias: "san francisco", lat: 37.7749, lon: -122.4194 },
-    CitySeed { name: "西雅图", tw: "西雅圖", en: "Seattle", admin: "华盛顿州", country: "美国", alias: "seattle", lat: 47.6062, lon: -122.3321 },
-    CitySeed { name: "悉尼", tw: "雪梨", en: "Sydney", admin: "新南威尔士", country: "澳大利亚", alias: "sydney", lat: -33.8688, lon: 151.2093 },
-    CitySeed { name: "多伦多", tw: "多倫多", en: "Toronto", admin: "安大略", country: "加拿大", alias: "toronto", lat: 43.6532, lon: -79.3832 },
-    CitySeed { name: "柏林", tw: "柏林", en: "Berlin", admin: "柏林", country: "德国", alias: "berlin", lat: 52.5200, lon: 13.4050 },
-    CitySeed { name: "库比蒂诺", tw: "庫比蒂諾", en: "Cupertino", admin: "加利福尼亚", country: "美国", alias: "cupertino", lat: 37.3230, lon: -122.0322 },
+    CitySeed("北京", "北京", "Beijing", "北京市", "中国", "beijing", 39.9042, 116.4074),
+    CitySeed("上海", "上海", "Shanghai", "上海市", "中国", "shanghai", 31.2304, 121.4737),
+    CitySeed("广州", "廣州", "Guangzhou", "广东省", "中国", "guangzhou", 23.1291, 113.2644),
+    CitySeed("深圳", "深圳", "Shenzhen", "广东省", "中国", "shenzhen", 22.5431, 114.0579),
+    CitySeed("杭州", "杭州", "Hangzhou", "浙江省", "中国", "hangzhou", 30.2741, 120.1551),
+    CitySeed("成都", "成都", "Chengdu", "四川省", "中国", "chengdu", 30.5728, 104.0668),
+    CitySeed("重庆", "重慶", "Chongqing", "重庆市", "中国", "chongqing", 29.5630, 106.5516),
+    CitySeed("武汉", "武漢", "Wuhan", "湖北省", "中国", "wuhan", 30.5928, 114.3055),
+    CitySeed("西安", "西安", "Xi'an", "陕西省", "中国", "xian", 34.3416, 108.9398),
+    CitySeed("南京", "南京", "Nanjing", "江苏省", "中国", "nanjing", 32.0603, 118.7969),
+    CitySeed("苏州", "蘇州", "Suzhou", "江苏省", "中国", "suzhou", 31.2989, 120.5853),
+    CitySeed("天津", "天津", "Tianjin", "天津市", "中国", "tianjin", 39.0842, 117.2009),
+    CitySeed("长沙", "長沙", "Changsha", "湖南省", "中国", "changsha", 28.2282, 112.9388),
+    CitySeed("郑州", "鄭州", "Zhengzhou", "河南省", "中国", "zhengzhou", 34.7466, 113.6253),
+    CitySeed("合肥", "合肥", "Hefei", "安徽省", "中国", "hefei", 31.8206, 117.2272),
+    CitySeed("福州", "福州", "Fuzhou", "福建省", "中国", "fuzhou", 26.0745, 119.2965),
+    CitySeed("厦门", "廈門", "Xiamen", "福建省", "中国", "xiamen", 24.4798, 118.0894),
+    CitySeed("青岛", "青島", "Qingdao", "山东省", "中国", "qingdao", 36.0671, 120.3826),
+    CitySeed("济南", "濟南", "Jinan", "山东省", "中国", "jinan", 36.6512, 117.1201),
+    CitySeed("大连", "大連", "Dalian", "辽宁省", "中国", "dalian", 38.9140, 121.6147),
+    CitySeed("沈阳", "瀋陽", "Shenyang", "辽宁省", "中国", "shenyang", 41.8057, 123.4315),
+    CitySeed("哈尔滨", "哈爾濱", "Harbin", "黑龙江省", "中国", "harbin", 45.8038, 126.5349),
+    CitySeed("长春", "長春", "Changchun", "吉林省", "中国", "changchun", 43.8171, 125.3235),
+    CitySeed("昆明", "昆明", "Kunming", "云南省", "中国", "kunming", 24.8801, 102.8329),
+    CitySeed("贵阳", "貴陽", "Guiyang", "贵州省", "中国", "guiyang", 26.6470, 106.6302),
+    CitySeed("南宁", "南寧", "Nanning", "广西", "中国", "nanning", 22.8170, 108.3665),
+    CitySeed("海口", "海口", "Haikou", "海南省", "中国", "haikou", 20.0440, 110.1983),
+    CitySeed("三亚", "三亞", "Sanya", "海南省", "中国", "sanya", 18.2528, 109.5119),
+    CitySeed("南昌", "南昌", "Nanchang", "江西省", "中国", "nanchang", 28.6829, 115.8582),
+    CitySeed("太原", "太原", "Taiyuan", "山西省", "中国", "taiyuan", 37.8706, 112.5489),
+    CitySeed("石家庄", "石家莊", "Shijiazhuang", "河北省", "中国", "shijiazhuang", 38.0428, 114.5149),
+    CitySeed("呼和浩特", "呼和浩特", "Hohhot", "内蒙古", "中国", "hohhot", 40.8424, 111.7492),
+    CitySeed("兰州", "蘭州", "Lanzhou", "甘肃省", "中国", "lanzhou", 36.0611, 103.8343),
+    CitySeed("西宁", "西寧", "Xining", "青海省", "中国", "xining", 36.6171, 101.7782),
+    CitySeed("银川", "銀川", "Yinchuan", "宁夏", "中国", "yinchuan", 38.4872, 106.2309),
+    CitySeed("乌鲁木齐", "烏魯木齊", "Urumqi", "新疆", "中国", "urumqi", 43.8256, 87.6168),
+    CitySeed("拉萨", "拉薩", "Lhasa", "西藏", "中国", "lhasa", 29.6500, 91.1000),
+    CitySeed("宁波", "寧波", "Ningbo", "浙江省", "中国", "ningbo", 29.8683, 121.5440),
+    CitySeed("无锡", "無錫", "Wuxi", "江苏省", "中国", "wuxi", 31.4912, 120.3119),
+    CitySeed("温州", "溫州", "Wenzhou", "浙江省", "中国", "wenzhou", 27.9938, 120.6994),
+    CitySeed("东莞", "東莞", "Dongguan", "广东省", "中国", "dongguan", 23.0207, 113.7518),
+    CitySeed("佛山", "佛山", "Foshan", "广东省", "中国", "foshan", 23.0215, 113.1214),
+    CitySeed("珠海", "珠海", "Zhuhai", "广东省", "中国", "zhuhai", 22.2707, 113.5767),
+    CitySeed("常州", "常州", "Changzhou", "江苏省", "中国", "changzhou", 31.8112, 119.9741),
+    CitySeed("泉州", "泉州", "Quanzhou", "福建省", "中国", "quanzhou", 24.8741, 118.6757),
+    CitySeed("南通", "南通", "Nantong", "江苏省", "中国", "nantong", 31.9802, 120.8943),
+    CitySeed("徐州", "徐州", "Xuzhou", "江苏省", "中国", "xuzhou", 34.2058, 117.2841),
+    CitySeed("株洲", "株洲", "Zhuzhou", "湖南省", "中国", "zhuzhou", 27.8274, 113.1339),
+    CitySeed("湘潭", "湘潭", "Xiangtan", "湖南省", "中国", "xiangtan", 27.8297, 112.9441),
+    CitySeed("岳阳", "岳陽", "Yueyang", "湖南省", "中国", "yueyang", 29.3571, 113.1289),
+    CitySeed("衡阳", "衡陽", "Hengyang", "湖南省", "中国", "hengyang", 26.8938, 112.5719),
+    CitySeed("宜昌", "宜昌", "Yichang", "湖北省", "中国", "yichang", 30.6919, 111.2865),
+    CitySeed("洛阳", "洛陽", "Luoyang", "河南省", "中国", "luoyang", 34.6197, 112.4540),
+    CitySeed("烟台", "煙台", "Yantai", "山东省", "中国", "yantai", 37.4638, 121.4479),
+    CitySeed("香港", "香港", "Hong Kong", "香港特别行政区", "中国", "hong kong", 22.3193, 114.1694),
+    CitySeed("澳门", "澳門", "Macau", "澳门特别行政区", "中国", "macau", 22.1987, 113.5439),
+    CitySeed("台北", "台北", "Taipei", "台湾", "中国", "taipei", 25.0330, 121.5654),
+    CitySeed("高雄", "高雄", "Kaohsiung", "台湾", "中国", "kaohsiung", 22.6273, 120.3014),
+    CitySeed("京都", "京都", "Kyoto", "京都府", "日本", "kyoto", 35.0116, 135.7681),
+    CitySeed("东京", "東京", "Tokyo", "东京都", "日本", "tokyo", 35.6762, 139.6503),
+    CitySeed("大阪", "大阪", "Osaka", "大阪府", "日本", "osaka", 34.6937, 135.5023),
+    CitySeed("首尔", "首爾", "Seoul", "首尔特别市", "韩国", "seoul", 37.5665, 126.9780),
+    CitySeed("新加坡", "新加坡", "Singapore", "新加坡", "新加坡", "singapore", 1.3521, 103.8198),
+    CitySeed("伦敦", "倫敦", "London", "英格兰", "英国", "london", 51.5074, -0.1278),
+    CitySeed("巴黎", "巴黎", "Paris", "法兰西岛", "法国", "paris", 48.8566, 2.3522),
+    CitySeed("纽约", "紐約", "New York", "纽约州", "美国", "new york", 40.7128, -74.0060),
+    CitySeed("洛杉矶", "洛杉磯", "Los Angeles", "加利福尼亚", "美国", "los angeles", 34.0522, -118.2437),
+    CitySeed("旧金山", "舊金山", "San Francisco", "加利福尼亚", "美国", "san francisco", 37.7749, -122.4194),
+    CitySeed("西雅图", "西雅圖", "Seattle", "华盛顿州", "美国", "seattle", 47.6062, -122.3321),
+    CitySeed("悉尼", "雪梨", "Sydney", "新南威尔士", "澳大利亚", "sydney", -33.8688, 151.2093),
+    CitySeed("多伦多", "多倫多", "Toronto", "安大略", "加拿大", "toronto", 43.6532, -79.3832),
+    CitySeed("柏林", "柏林", "Berlin", "柏林", "德国", "berlin", 52.5200, 13.4050),
+    CitySeed("库比蒂诺", "庫比蒂諾", "Cupertino", "加利福尼亚", "美国", "cupertino", 37.3230, -122.0322),
 ];
 
-/// Translates known built-in city names into `loc` (`zh-CN` / `zh-TW` / `zh-HK` / `en-US`).
 pub fn localize_city_name(raw: &str, loc: WidgetLocale) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
+    if trimmed.is_empty() { return String::new(); }
     let norm = normalize_region_label(trimmed);
-    for seed in BUILTIN_CITIES {
-        if normalize_region_label(seed.name) == norm
-            || normalize_region_label(seed.tw) == norm
-            || seed.alias == norm
-            || seed.en.eq_ignore_ascii_case(trimmed)
-        {
-            return match loc {
-                WidgetLocale::ZhCn => seed.name.to_string(),
-                WidgetLocale::ZhTw | WidgetLocale::ZhHk => seed.tw.to_string(),
-                WidgetLocale::EnUs => seed.en.to_string(),
-            };
+    for s in BUILTIN_CITIES {
+        if normalize_region_label(s.0) == norm || normalize_region_label(s.1) == norm || s.5 == norm || s.2.eq_ignore_ascii_case(trimmed) {
+            return match loc { WidgetLocale::ZhCn => s.0, WidgetLocale::ZhTw | WidgetLocale::ZhHk => s.1, WidgetLocale::EnUs => s.2 }.into();
         }
     }
-    trimmed.to_string()
+    trimmed.into()
 }
 
-fn to_candidate(s: &CitySeed, loc: WidgetLocale) -> WeatherCityCandidate {
-    let name = match loc {
-        WidgetLocale::ZhCn => s.name,
-        WidgetLocale::ZhTw | WidgetLocale::ZhHk => s.tw,
-        WidgetLocale::EnUs => s.en,
-    };
-    WeatherCityCandidate {
-        name: name.to_string(),
-        admin: s.admin.to_string(),
-        country: s.country.to_string(),
-        lat: s.lat,
-        lon: s.lon,
-    }
+fn to_cand(s: &CitySeed, loc: WidgetLocale) -> WeatherCityCandidate {
+    let name = match loc { WidgetLocale::ZhCn => s.0, WidgetLocale::ZhTw | WidgetLocale::ZhHk => s.1, WidgetLocale::EnUs => s.2 };
+    WeatherCityCandidate { name: name.into(), admin: s.3.into(), country: s.4.into(), lat: s.6, lon: s.7 }
 }
 
 pub(crate) fn normalize_region_label(raw: &str) -> String {
-    let mut s = raw.trim().to_string();
+    let (mut s, chars) = (raw.trim().to_string(), raw.trim().chars().count());
     for suffix in ["特别行政区", "特別行政區", "自治区", "自治區", "省", "市"] {
-        if s.ends_with(suffix) && s.chars().count() > suffix.chars().count() {
-            s.truncate(s.len() - suffix.len());
-            break;
-        }
+        let sl = suffix.chars().count();
+        if chars >= if sl == 1 { 3 } else { sl + 1 } && s.ends_with(suffix) { s.truncate(s.len() - suffix.len()); break; }
     }
     s.to_ascii_lowercase()
 }
 
-pub(crate) fn lookup_builtin_city(name: &str, admin_hint: Option<&str>) -> Option<WeatherCityCandidate> {
-    lookup_builtin_city_for_locale(name, admin_hint, WidgetLocale::ZhCn)
-}
+pub(crate) fn lookup_builtin_city(name: &str, admin_hint: Option<&str>) -> Option<WeatherCityCandidate> { lookup_builtin_city_for_locale(name, admin_hint, WidgetLocale::ZhCn) }
 
-pub(crate) fn lookup_builtin_city_for_locale(
-    name: &str,
-    admin_hint: Option<&str>,
-    loc: WidgetLocale,
-) -> Option<WeatherCityCandidate> {
+pub(crate) fn lookup_builtin_city_for_locale(name: &str, admin_hint: Option<&str>, loc: WidgetLocale) -> Option<WeatherCityCandidate> {
     let q = normalize_region_label(name);
-    if q.is_empty() {
-        return None;
-    }
-    let admin_q = admin_hint
-        .map(normalize_region_label)
-        .filter(|s| !s.is_empty());
-
-    let mut fallback_match: Option<&CitySeed> = None;
+    if q.is_empty() { return None; }
+    let admin_q = admin_hint.map(normalize_region_label).filter(|s| !s.is_empty());
+    let mut fallback = None;
     for seed in BUILTIN_CITIES {
-        let name_norm = normalize_region_label(seed.name);
-        let tw_norm = normalize_region_label(seed.tw);
-        if name_norm == q || tw_norm == q || seed.alias == q {
+        if normalize_region_label(seed.0) == q || normalize_region_label(seed.1) == q || seed.5 == q {
             if let Some(ah) = &admin_q {
-                let seed_admin = normalize_region_label(seed.admin);
-                if seed_admin == *ah || seed_admin.contains(ah) || ah.contains(&seed_admin) {
-                    return Some(to_candidate(seed, loc));
-                }
+                let sa = normalize_region_label(seed.3);
+                if sa == *ah || sa.contains(ah) || ah.contains(&sa) { return Some(to_cand(seed, loc)); }
             }
-            if fallback_match.is_none() {
-                fallback_match = Some(seed);
-            }
+            if fallback.is_none() { fallback = Some(seed); }
         }
     }
-    fallback_match.map(|s| to_candidate(s, loc))
+    fallback.map(|s| to_cand(s, loc))
 }
 
-pub(crate) fn search_builtin_cities_for_locale(
-    query: &str,
-    loc: WidgetLocale,
-) -> Vec<WeatherCityCandidate> {
+pub(crate) fn search_builtin_cities_for_locale(query: &str, loc: WidgetLocale) -> Vec<WeatherCityCandidate> {
     let q = normalize_region_label(query);
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let mut scored: Vec<(u8, WeatherCityCandidate)> = Vec::new();
-    for seed in BUILTIN_CITIES {
-        let name_norm = normalize_region_label(seed.name);
-        let tw_norm = normalize_region_label(seed.tw);
-        let admin_norm = normalize_region_label(seed.admin);
-        let score = if name_norm == q || tw_norm == q || seed.alias == q {
-            3
-        } else if name_norm.starts_with(&q) || tw_norm.starts_with(&q) || seed.alias.starts_with(&q) {
-            2
-        } else if name_norm.contains(&q)
-            || tw_norm.contains(&q)
-            || seed.alias.contains(&q)
-            || admin_norm.contains(&q)
-        {
-            1
-        } else {
-            0
-        };
-        if score > 0 {
-            scored.push((score, to_candidate(seed, loc)));
-        }
-    }
+    if q.is_empty() { return Vec::new(); }
+    let mut scored: Vec<_> = BUILTIN_CITIES.iter().filter_map(|s| {
+        let (n, tw, ad) = (normalize_region_label(s.0), normalize_region_label(s.1), normalize_region_label(s.3));
+        let sc = if n == q || tw == q || s.5 == q { 3 }
+            else if n.starts_with(&q) || tw.starts_with(&q) || s.5.starts_with(&q) { 2 }
+            else if n.contains(&q) || tw.contains(&q) || s.5.contains(&q) || ad.contains(&q) { 1 } else { 0 };
+        (sc > 0).then(|| (sc, to_cand(s, loc)))
+    }).collect();
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored.into_iter().take(6).map(|(_, c)| c).collect()
 }
 
 #[allow(dead_code)]
-pub(crate) fn search_builtin_cities(query: &str) -> Vec<WeatherCityCandidate> {
-    search_builtin_cities_for_locale(query, WidgetLocale::ZhCn)
-}
+pub(crate) fn search_builtin_cities(query: &str) -> Vec<WeatherCityCandidate> { search_builtin_cities_for_locale(query, WidgetLocale::ZhCn) }
 
-/// Parses `https://myip.ipip.net/json` payload returning `(city, province)` for CN IP geolocation.
 pub(crate) fn parse_ipip_location_json(body: &str) -> Option<(String, String)> {
     let val: serde_json::Value = serde_json::from_str(body).ok()?;
-    if val.get("ret").and_then(serde_json::Value::as_str) != Some("ok") {
-        return None;
-    }
+    if val.get("ret").and_then(serde_json::Value::as_str) != Some("ok") { return None; }
     let loc = val.get("data")?.get("location")?.as_array()?;
-    let country = loc.first().and_then(serde_json::Value::as_str).unwrap_or("").trim();
-    if country != "中国" {
-        return None;
-    }
+    if loc.first().and_then(serde_json::Value::as_str).unwrap_or("").trim() != "中国" { return None; }
     let prov = loc.get(1).and_then(serde_json::Value::as_str).unwrap_or("").trim();
     let city_raw = loc.get(2).and_then(serde_json::Value::as_str).unwrap_or("").trim();
     let city = if city_raw.is_empty() { prov } else { city_raw };
-    if city.is_empty() {
-        return None;
-    }
-    Some((city.to_string(), prov.to_string()))
+    (!city.is_empty()).then(|| (city.into(), prov.into()))
 }

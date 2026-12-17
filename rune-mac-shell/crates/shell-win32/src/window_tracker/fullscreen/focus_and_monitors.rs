@@ -13,12 +13,12 @@ use windows::core::{PCWSTR, w};
 use super::super::enumerate::{is_shell_desktop_or_taskbar_class, read_window_class};
 use super::super::events::current_process_id_cached;
 use super::monitor_modes::{
-    MonitorWindowMode, query_visible_external_pid, query_window_frame_and_raw_rects,
-    query_window_monitor_rects, read_process_exe_name,
+    MonitorWindowMode, is_capture_overlay_excluded_from_ecology, query_visible_external_pid,
+    query_window_frame_and_raw_rects, query_window_monitor_rects, read_process_exe_name,
 };
 use super::predicates::{
     is_bottom_aero_snap_rect, is_excluded_tool_or_transparent, is_menubar_workarea_established,
-    is_screenshot_or_overlay_exe, is_true_fullscreen_window_on_monitor_with_policy,
+    is_screenshot_or_overlay_exe, is_true_fullscreen_window_on_monitor_for_class,
     is_wallpaper_engine_or_lively_exe,
 };
 
@@ -42,11 +42,17 @@ pub fn probe_foreground_window_mode(ignore_hwnds: &[isize]) -> Option<(isize, is
     let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     let fg = unsafe { GetForegroundWindow() };
     let fg_raw = fg.0 as isize;
-    if fg.is_invalid() || fg_raw == 0 || ignore_hwnds.contains(&fg_raw) || !unsafe { IsWindow(Some(fg)) }.as_bool() {
+    if fg.is_invalid()
+        || fg_raw == 0
+        || fg_raw == super::super::events::active_screenshot_overlay_hwnd_hint()
+        || ignore_hwnds.contains(&fg_raw)
+        || !unsafe { IsWindow(Some(fg)) }.as_bool()
+    {
         return None;
     }
     let pid = query_visible_external_pid(fg, current_process_id_cached())?;
-    if is_shell_desktop_or_taskbar_class(&read_window_class(fg)) { return None; }
+    let class_name = read_window_class(fg);
+    if is_shell_desktop_or_taskbar_class(&class_name) { return None; }
     let (style, ex_style) = (unsafe { GetWindowLongPtrW(fg, GWL_STYLE) } as u32, unsafe { GetWindowLongPtrW(fg, GWL_EXSTYLE) } as u32);
     if is_excluded_tool_or_transparent(ex_style) { return None; }
     let exe_name = read_process_exe_name(pid);
@@ -56,8 +62,19 @@ pub fn probe_foreground_window_mode(ignore_hwnds: &[isize]) -> Option<(isize, is
     let is_zoomed = unsafe { IsZoomed(fg) }.as_bool();
     let exclusive_d3d = unsafe { SHQueryUserNotificationState() }.is_ok_and(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN);
     let ext_tuple = (vis_rc.left, vis_rc.top, vis_rc.right, vis_rc.bottom);
-    let mode = if is_true_fullscreen_window_on_monitor_with_policy(
-        exclusive_d3d, ext_tuple, raw_opt, mon_tuple, work_tuple,
+    if is_capture_overlay_excluded_from_ecology(
+        &class_name,
+        &exe_name,
+        style,
+        ex_style,
+        (ext_tuple, raw_opt, mon_tuple),
+        exclusive_d3d,
+    ) {
+        return None;
+    }
+    crate::appbar::notify_observed_monitor_workarea(hmon_id, mon_tuple.1, work_tuple.1);
+    let mode = if is_true_fullscreen_window_on_monitor_for_class(
+        exclusive_d3d, &class_name, ext_tuple, raw_opt, mon_tuple, work_tuple,
         (work_tuple.1 - mon_tuple.1).max(28), is_zoomed, style, is_menubar_workarea_established(),
     ) {
         if exclusive_d3d { MonitorWindowMode::ExclusiveD3DFullscreen } else { MonitorWindowMode::BorderlessFullscreen }
@@ -100,6 +117,49 @@ pub fn query_active_focus_monitor(own_hwnds: &[isize], cursor_px: Option<(i32, i
     }
     let hm = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
     if hm.is_invalid() { 0 } else { hm.0 as isize }
+}
+
+/// Privacy-safe foreground window summary (never reads window title or clipboard).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForegroundWindowDiag {
+    pub hwnd: isize,
+    pub hmonitor: isize,
+    pub class_name: String,
+    pub exe_name: String,
+    pub is_zoomed: bool,
+    pub frame_rect: (i32, i32, i32, i32),
+}
+
+/// Read-only privacy-safe foreground window snapshot for diagnostic dumps (`0` title queries).
+pub fn query_foreground_window_diag() -> Option<ForegroundWindowDiag> {
+    let _dpi_guard = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
+    let fg = unsafe { GetForegroundWindow() };
+    let hwnd = fg.0 as isize;
+    if fg.is_invalid() || hwnd == 0 || !unsafe { IsWindow(Some(fg)) }.as_bool() {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(fg, Some(&mut pid));
+    }
+    let class_name = read_window_class(fg);
+    let exe_name = if pid != 0 {
+        read_process_exe_name(pid)
+    } else {
+        String::new()
+    };
+    let hmonitor = query_window_monitor_rects(fg).map_or(0, |(h, _, _)| h);
+    let frame_rect = query_window_frame_and_raw_rects(fg)
+        .map_or((0, 0, 0, 0), |(rc, _)| (rc.left, rc.top, rc.right, rc.bottom));
+    let is_zoomed = unsafe { IsZoomed(fg) }.as_bool();
+    Some(ForegroundWindowDiag {
+        hwnd,
+        hmonitor,
+        class_name,
+        exe_name,
+        is_zoomed,
+        frame_rect,
+    })
 }
 
 /// Returns `true` when the active foreground window is maximized on the primary monitor.

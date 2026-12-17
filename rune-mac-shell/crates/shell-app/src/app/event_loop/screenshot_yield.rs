@@ -9,7 +9,8 @@ use shell_compositor::{
 };
 use shell_win32::{
     ScreenshotOverlayState, is_screenshot_overlay_hwnd_still_active, query_active_screenshot_overlay,
-    set_screenshot_overlay_active_hint, take_screenshot_overlay_dirty,
+    set_active_screenshot_overlay_hwnd_hint, set_screenshot_overlay_active_hint,
+    take_screenshot_overlay_dirty,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
@@ -73,7 +74,17 @@ impl ScreenshotYieldController {
                         || self.non_topmost_target != next_target;
                     self.active_hwnd = next_state.primary_hwnd;
                     self.non_topmost_target = next_target;
+                    set_active_screenshot_overlay_hwnd_hint(self.active_hwnd);
                     if target_changed || fs_rects != self.last_pushed_fs_rects || !still_active {
+                        if target_changed {
+                            shell_win32::log_event(
+                                "capture_yield",
+                                format!(
+                                    "retarget hwnd=0x{:x} is_topmost={} non_topmost_target={:?}",
+                                    self.active_hwnd, next_state.is_topmost, self.non_topmost_target
+                                ),
+                            );
+                        }
                         demote_visible_shell_overlays(runtime, self.non_topmost_target);
                         push_stage_overlay_yield(runtime, true, self.non_topmost_target, &fs_rects);
                         self.last_pushed_fs_rects = fs_rects;
@@ -90,6 +101,7 @@ impl ScreenshotYieldController {
 
         // Pure event-driven gate: idle cursor moves and drag frames never run `EnumWindows`.
         let probe_due = if effective_drag_active {
+            let _ = take_screenshot_overlay_dirty();
             false
         } else {
             should_probe_inactive_screenshot_overlay(false, take_screenshot_overlay_dirty())
@@ -122,8 +134,16 @@ impl ScreenshotYieldController {
         self.non_topmost_target = non_topmost_target_for_state(state);
 
         set_shell_overlay_screenshot_yielded(true);
+        set_active_screenshot_overlay_hwnd_hint(self.active_hwnd);
         set_screenshot_overlay_active_hint(true);
         runtime.set_screenshot_yield_active(true);
+        shell_win32::log_event(
+            "capture_yield",
+            format!(
+                "enter hwnd=0x{:x} is_topmost={} non_topmost_target={:?} covered={:?}",
+                self.active_hwnd, state.is_topmost, self.non_topmost_target, state.covered_monitors
+            ),
+        );
 
         if let Ok(pop) = popovers.try_lock() {
             pop.sync_dismiss_guard_paused(runtime);
@@ -145,8 +165,10 @@ impl ScreenshotYieldController {
         self.non_topmost_target = None;
 
         set_shell_overlay_screenshot_yielded(false);
+        set_active_screenshot_overlay_hwnd_hint(0);
         set_screenshot_overlay_active_hint(false);
         runtime.set_screenshot_yield_active(false);
+        shell_win32::log_event("capture_yield", "exit");
 
         if let Ok(pop) = popovers.try_lock() {
             pop.sync_dismiss_guard_paused(runtime);
@@ -211,6 +233,7 @@ fn demote_visible_shell_overlays(runtime: &ShellRuntime, non_topmost_target: Opt
         runtime.popover_hwnd(),
         runtime.volume_hud_hwnd(),
         runtime.spotlight_hwnd(),
+        runtime.settings_hwnd(),
         runtime.toast_banner_hwnd(),
         runtime.apps_launcher_hwnd(),
     ] {
@@ -230,6 +253,7 @@ fn restore_visible_shell_overlays_topmost(runtime: &ShellRuntime) {
     for hwnd in [
         runtime.volume_hud_hwnd(),
         runtime.spotlight_hwnd(),
+        runtime.settings_hwnd(),
         runtime.toast_banner_hwnd(),
         runtime.apps_launcher_hwnd(),
     ] {
@@ -266,5 +290,10 @@ mod tests {
         assert!(!should_probe_inactive_screenshot_overlay(true, false));
         assert!(!should_probe_inactive_screenshot_overlay(true, true));
         assert!(should_probe_inactive_screenshot_overlay(false, true));
+
+        shell_win32::set_screenshot_overlay_wake_callback(None);
+        assert!(!shell_win32::is_screenshot_overlay_dirty());
+        let ctrl = super::ScreenshotYieldController::new();
+        assert!(!ctrl.active);
     }
 }

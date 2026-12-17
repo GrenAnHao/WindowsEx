@@ -417,6 +417,9 @@ pub(super) fn handle_move_size_end(st: &mut OrchestratorState, hwnd: isize) {
         st.pending_post_drag_wgc_hwnd = None;
         st.wgc.resume_after_drag(None);
     }
+    if !st.engine.config.enabled {
+        return;
+    }
     if let Some(ref mut ext) = ext_opt {
         let _ = ext.finish_drag_and_recompute_occlusion();
         if ext.in_snap_band {

@@ -57,6 +57,13 @@ pub(super) struct StepperRowSpec<'a> {
     pub can_inc: bool,
 }
 
+pub(super) struct ActionRowSpec<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub hint: Option<&'a str>,
+    pub button_label: &'a str,
+}
+
 /// Renders a rounded macOS grouped section with header title and divider-separated rows.
 pub(super) fn settings_section_card(
     key: &str,
@@ -322,4 +329,61 @@ pub(super) fn settings_note_row(key: &str, note: &str, theme: SettingsTheme) -> 
             .color(theme.muted)
             .wrap(),
     )
+}
+
+pub(super) fn settings_action_row(
+    spec: ActionRowSpec<'_>,
+    theme: SettingsTheme,
+    on_press: fn(&mut SettingsWindowState),
+) -> El {
+    let mut label_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            text(spec.label)
+                .font(TextStyle::new(13.0, 520.0))
+                .color(theme.primary)
+                .truncate(),
+        );
+    if let Some(hint) = spec.hint {
+        label_col = label_col.child(
+            text(hint)
+                .font(TextStyle::new(11.0, 440.0))
+                .color(theme.muted)
+                .wrap(),
+        );
+    }
+
+    let btn_key = format!("{}-btn", spec.key);
+    let btn = row()
+        .key(btn_key)
+        .role("button")
+        .label(spec.button_label)
+        .h(28.0)
+        .px(12.0)
+        .center()
+        .radius(7.0)
+        .continuous_corners()
+        .fill(settings_stepper_btn_fill(theme.dark, true))
+        .hover(settings_stepper_btn_hover_fill(theme.dark))
+        .border(1.0, settings_card_border(theme.dark))
+        .hit()
+        .on_press(on_press)
+        .child(
+            text(spec.button_label)
+                .font(TextStyle::new(12.2, 580.0))
+                .color(theme.primary),
+        );
+
+    row()
+        .key(spec.key)
+        .w_full()
+        .min_h(if spec.hint.is_some() { 52.0 } else { 42.0 })
+        .px(14.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .child(label_col)
+        .child(btn)
 }

@@ -4,12 +4,14 @@ mod registry;
 mod restore;
 
 pub use enforce::{
-    broadcast_setting_change_async, compute_zoomed_window_pos_rect,
-    is_spi_action_allowed_for_hwnd_broadcast, refresh_maximized_windows,
+    broadcast_setting_change_async, compute_zoomed_window_pos_rect, effective_zoomed_visible_rect,
+    is_spi_action_allowed_for_hwnd_broadcast, is_zoomed_window_intruding_reserved_workarea,
+    is_zoomed_window_intruding_reserved_workarea_with_raw,
+    realign_intruding_maximized_windows_on_monitor, refresh_maximized_windows,
     refresh_maximized_windows_on_monitor, trim_process_working_set,
 };
 pub(crate) use enforce::{
-    send_workarea_setting_change_and_placement,
+    compute_zoomed_frame_insets, send_workarea_setting_change_and_placement_with,
 };
 #[cfg(test)]
 pub(super) use enforce::SETTING_CHANGE_BROADCAST_TIMEOUT_MS;

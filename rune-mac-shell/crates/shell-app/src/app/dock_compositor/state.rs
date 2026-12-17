@@ -221,7 +221,6 @@ impl DockCompositorState {
             .and_then(Weak::upgrade)
             .map(|rt| {
                 rt.publish_dock_anim_x_span(bounds.x, bounds.x + bounds.width);
-                rt.publish_dock_pill_height_dip(bounds.height);
                 rt.is_dock_popover_open()
             })
             .unwrap_or(false);
@@ -331,14 +330,14 @@ impl DockCompositorState {
         }
     }
 
-    /// Lightweight `on_bounds_changed` metadata mirror: publishes live animated X span and pill
-    /// height into `ShellRuntime` without forcing a pre-`Present` DirectComposition commit while
-    /// active VSync frames synchronize `HostBackdrop` post-`Present` in `sync_presented_frame`.
+    /// Lightweight `on_bounds_changed` metadata mirror: publishes live animated X span into
+    /// `ShellRuntime` without forcing a pre-`Present` DirectComposition commit (or mutating resting
+    /// Dock pill height) while active VSync frames synchronize `HostBackdrop` post-`Present` in
+    /// `sync_presented_frame`.
     pub(crate) fn record_bounds_from_callback(&mut self, bounds: DockBoundsDip) {
         self.latest_bounds = Some(bounds);
         if let Some(rt) = self.runtime.as_ref().and_then(Weak::upgrade) {
             rt.publish_dock_anim_x_span(bounds.x, bounds.x + bounds.width);
-            rt.publish_dock_pill_height_dip(bounds.height);
             self.reduce_transparency = rt.effective_reduce_transparency();
             DOCK_VSYNC_POPOVER_OPEN.store(rt.is_dock_popover_open(), Ordering::Release);
         }

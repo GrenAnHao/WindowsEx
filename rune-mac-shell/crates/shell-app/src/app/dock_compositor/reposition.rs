@@ -99,6 +99,23 @@ pub(crate) static PENDING_DOCK_REPOSITION: OnceLock<Mutex<Option<PendingDockRepo
 pub(crate) static PENDING_DOCK_DPI_SYNC: OnceLock<Mutex<Option<PendingDockDpiSync>>> =
     OnceLock::new();
 
+#[inline]
+pub(crate) fn has_pending_dock_reposition_or_dpi_sync() -> bool {
+    let has_repo = PENDING_DOCK_REPOSITION
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if has_repo {
+        return true;
+    }
+    PENDING_DOCK_DPI_SYNC
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+}
+
 /// Executes a SINGLE atomic `SetWindowPos` applying both `(x, y)` and `(width, height)` together
 /// under `shell_compositor::RepositionGuard` (`SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSENDCHANGING`),
 /// optionally re-asserting `HWND_TOPMOST` afterward when `!preserve_zorder`.

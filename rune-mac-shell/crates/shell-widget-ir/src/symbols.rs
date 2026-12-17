@@ -1,246 +1,63 @@
 use serde::{Deserialize, Serialize};
 
-/// Strongly typed vector SF Symbol catalog rendered as GPU SVG paths (strictly zero Emoji/PUA).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-pub enum SfSymbol {
-    SunMax,
-    CloudSun,
-    CloudRain,
-    CloudBolt,
-    Cloud,
-    Snow,
-    Wind,
-    Thermometer,
-    Humidity,
-    MapPin,
-    Gear,
-    Battery100,
-    BatteryBolt,
-    Laptop,
-    Iphone,
-    Airpods,
-    Watch,
-    Mouse,
-    Keyboard,
-    Trackpad,
-    Gamepad,
-    Calendar,
-    Clock,
-    CheckCircle,
-    Circle,
-    ListBullet,
-    Flame,
-    Cpu,
-    Memorychip,
-    Network,
-    MusicNote,
-    Play,
-    Pause,
-    Forward,
-    Backward,
-    SpeakerWave,
-    VolumeMute,
-    ChartLineUp,
-    ChartLineDown,
-    Photo,
-    Bolt,
-    Clipboard,
-    Folder,
-    NoteText,
-    Terminal,
-    Lock,
-    Moon,
-    Timer,
-    #[default]
-    Sparkles,
-    Layers,
-    Plus,
-    Minus,
-    Bars3,
-    Sliders,
-    ExclamationTriangle,
-    Bug,
-    Refresh,
-    Wrench,
-    ExternalLink,
-    ChevronUp,
-    ChevronDown,
-    Eye,
-    Trash,
-    Search,
-    Checkmark,
-    Pin,
-    Home,
-    Globe,
+macro_rules! define_sf_symbols {
+    ($($(#[$meta:meta])* $var:ident => $canon:literal $(| $alias:literal)*),* $(,)?) => {
+        /// Strongly typed vector SF Symbol catalog rendered as GPU SVG paths (strictly zero Emoji/PUA).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+        pub enum SfSymbol { $($(#[$meta])* $var,)* }
+
+        impl SfSymbol {
+            /// Returns the canonical SF Symbol string identifier.
+            pub const fn as_name(self) -> &'static str { match self { $(Self::$var => $canon,)* } }
+            /// Parses canonical SF Symbol aliases used across `.rn` scripts and the prototype catalog.
+            pub fn from_name(raw: &str) -> Option<Self> {
+                let s = raw.trim();
+                $(if s.eq_ignore_ascii_case($canon) $(|| s.eq_ignore_ascii_case($alias))* { return Some(Self::$var); })*
+                None
+            }
+        }
+    };
 }
 
-impl SfSymbol {
-    /// Returns the canonical SF Symbol string identifier.
-    pub const fn as_name(self) -> &'static str {
-        match self {
-            Self::SunMax => "sun.max",
-            Self::CloudSun => "cloud.sun",
-            Self::CloudRain => "cloud.rain",
-            Self::CloudBolt => "cloud.bolt",
-            Self::Cloud => "cloud",
-            Self::Snow => "snow",
-            Self::Wind => "wind",
-            Self::Thermometer => "thermometer",
-            Self::Humidity => "humidity",
-            Self::MapPin => "mappin",
-            Self::Gear => "gearshape",
-            Self::Battery100 => "battery.100",
-            Self::BatteryBolt => "battery.bolt",
-            Self::Laptop => "laptopcomputer",
-            Self::Iphone => "iphone",
-            Self::Airpods => "airpods",
-            Self::Watch => "applewatch",
-            Self::Mouse => "computermouse",
-            Self::Keyboard => "keyboard",
-            Self::Trackpad => "trackpad",
-            Self::Gamepad => "gamecontroller",
-            Self::Calendar => "calendar",
-            Self::Clock => "clock",
-            Self::CheckCircle => "checkmark.circle.fill",
-            Self::Circle => "circle",
-            Self::ListBullet => "list.bullet",
-            Self::Flame => "flame",
-            Self::Cpu => "cpu",
-            Self::Memorychip => "memorychip",
-            Self::Network => "network",
-            Self::MusicNote => "music.note",
-            Self::Play => "play.fill",
-            Self::Pause => "pause.fill",
-            Self::Forward => "forward.fill",
-            Self::Backward => "backward.fill",
-            Self::SpeakerWave => "speaker.wave.2",
-            Self::VolumeMute => "speaker.slash",
-            Self::ChartLineUp => "chart.line.uptrend",
-            Self::ChartLineDown => "chart.line.downtrend",
-            Self::Photo => "photo",
-            Self::Bolt => "bolt.fill",
-            Self::Clipboard => "doc.on.clipboard",
-            Self::Folder => "folder",
-            Self::NoteText => "note.text",
-            Self::Terminal => "terminal",
-            Self::Lock => "lock",
-            Self::Moon => "moon.stars",
-            Self::Timer => "timer",
-            Self::Sparkles => "sparkles",
-            Self::Layers => "square.stack.3d.up",
-            Self::Plus => "plus",
-            Self::Minus => "minus",
-            Self::Bars3 => "line.3.horizontal",
-            Self::Sliders => "slider.horizontal.3",
-            Self::ExclamationTriangle => "exclamationmark.triangle",
-            Self::Bug => "ladybug",
-            Self::Refresh => "arrow.clockwise",
-            Self::Wrench => "wrench.and.screwdriver",
-            Self::ExternalLink => "arrow.up.right.square",
-            Self::ChevronUp => "chevron.up",
-            Self::ChevronDown => "chevron.down",
-            Self::Eye => "eye",
-            Self::Trash => "trash",
-            Self::Search => "magnifyingglass",
-            Self::Checkmark => "checkmark",
-            Self::Pin => "pin",
-            Self::Home => "house",
-            Self::Globe => "globe",
-        }
-    }
+define_sf_symbols!(
+    SunMax => "sun.max" | "sun" | "sun_max", CloudSun => "cloud.sun" | "cloud_sun",
+    CloudRain => "cloud.rain" | "cloud_rain", CloudBolt => "cloud.bolt" | "cloud_bolt" | "thunderstorm",
+    Cloud => "cloud", Snow => "snow" | "snowflake", Wind => "wind", Thermometer => "thermometer",
+    Humidity => "humidity" | "drop", MapPin => "mappin" | "map.pin" | "location",
+    Gear => "gearshape" | "gear" | "settings", Battery100 => "battery.100" | "battery" | "battery_100",
+    BatteryBolt => "battery.bolt" | "battery_bolt", Laptop => "laptopcomputer" | "laptop" | "macbook",
+    Iphone => "iphone" | "phone", Airpods => "airpods" | "headphones", Watch => "applewatch" | "watch",
+    Mouse => "computermouse" | "mouse" | "magicmouse", Keyboard => "keyboard" | "magickeyboard",
+    Trackpad => "trackpad" | "touchpad" | "magictrackpad", Gamepad => "gamecontroller" | "gamepad" | "controller",
+    Calendar => "calendar", Clock => "clock", CheckCircle => "checkmark.circle.fill" | "check_circle",
+    Circle => "circle", ListBullet => "list.bullet" | "list" | "list_bullet", Flame => "flame",
+    Cpu => "cpu", Memorychip => "memorychip" | "ram", Network => "network" | "wifi",
+    MusicNote => "music.note" | "music" | "music_note", Play => "play.fill" | "play",
+    Pause => "pause.fill" | "pause", Forward => "forward.fill" | "forward" | "next",
+    Backward => "backward.fill" | "backward" | "prev", SpeakerWave => "speaker.wave.2" | "speaker" | "volume",
+    VolumeMute => "speaker.slash" | "mute" | "volume_mute", ChartLineUp => "chart.line.uptrend" | "chart_up",
+    ChartLineDown => "chart.line.downtrend" | "chart_down", Photo => "photo" | "photos",
+    Bolt => "bolt.fill" | "bolt" | "shortcuts", Clipboard => "doc.on.clipboard" | "clipboard",
+    Folder => "folder", NoteText => "note.text" | "note" | "notes" | "note_text" | "doc.text",
+    Terminal => "terminal", Lock => "lock", Moon => "moon.stars" | "moon", Timer => "timer" | "pomodoro",
+    #[default] Sparkles => "sparkles", Layers => "square.stack.3d.up" | "layers" | "stack",
+    Plus => "plus", Minus => "minus", Bars3 => "line.3.horizontal" | "bars3",
+    Sliders => "slider.horizontal.3" | "sliders", ExclamationTriangle => "exclamationmark.triangle" | "warning",
+    Bug => "ladybug" | "bug", Refresh => "arrow.clockwise" | "refresh",
+    Wrench => "wrench.and.screwdriver" | "wrench", ExternalLink => "arrow.up.right.square" | "external_link",
+    ChevronUp => "chevron.up", ChevronDown => "chevron.down", Eye => "eye", Trash => "trash",
+    Search => "magnifyingglass" | "search", Checkmark => "checkmark", Pin => "pin", Home => "house" | "home",
+    Globe => "globe",
+);
 
-    /// Parses canonical SF Symbol aliases used across `.rn` scripts and the prototype catalog.
-    pub fn from_name(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "sun" | "sun.max" | "sun_max" => Some(Self::SunMax),
-            "cloud.sun" | "cloud_sun" => Some(Self::CloudSun),
-            "cloud.rain" | "cloud_rain" => Some(Self::CloudRain),
-            "cloud.bolt" | "cloud_bolt" | "thunderstorm" => Some(Self::CloudBolt),
-            "cloud" => Some(Self::Cloud),
-            "snow" | "snowflake" => Some(Self::Snow),
-            "wind" => Some(Self::Wind),
-            "thermometer" => Some(Self::Thermometer),
-            "humidity" | "drop" => Some(Self::Humidity),
-            "mappin" | "map.pin" | "location" => Some(Self::MapPin),
-            "gear" | "gearshape" | "settings" => Some(Self::Gear),
-            "battery" | "battery.100" | "battery_100" => Some(Self::Battery100),
-            "battery.bolt" | "battery_bolt" => Some(Self::BatteryBolt),
-            "laptop" | "laptopcomputer" | "macbook" => Some(Self::Laptop),
-            "iphone" | "phone" => Some(Self::Iphone),
-            "airpods" | "headphones" => Some(Self::Airpods),
-            "watch" | "applewatch" => Some(Self::Watch),
-            "mouse" | "computermouse" | "magicmouse" => Some(Self::Mouse),
-            "keyboard" | "magickeyboard" => Some(Self::Keyboard),
-            "trackpad" | "touchpad" | "magictrackpad" => Some(Self::Trackpad),
-            "gamepad" | "gamecontroller" | "controller" => Some(Self::Gamepad),
-            "calendar" => Some(Self::Calendar),
-            "clock" => Some(Self::Clock),
-            "check_circle" | "checkmark.circle.fill" => Some(Self::CheckCircle),
-            "circle" => Some(Self::Circle),
-            "list" | "list.bullet" | "list_bullet" => Some(Self::ListBullet),
-            "flame" => Some(Self::Flame),
-            "cpu" => Some(Self::Cpu),
-            "memorychip" | "ram" => Some(Self::Memorychip),
-            "network" | "wifi" => Some(Self::Network),
-            "music" | "music.note" | "music_note" => Some(Self::MusicNote),
-            "play" | "play.fill" => Some(Self::Play),
-            "pause" | "pause.fill" => Some(Self::Pause),
-            "forward" | "forward.fill" | "next" => Some(Self::Forward),
-            "backward" | "backward.fill" | "prev" => Some(Self::Backward),
-            "speaker" | "speaker.wave.2" | "volume" => Some(Self::SpeakerWave),
-            "speaker.slash" | "mute" | "volume_mute" => Some(Self::VolumeMute),
-            "chart.line.uptrend" | "chart_up" => Some(Self::ChartLineUp),
-            "chart.line.downtrend" | "chart_down" => Some(Self::ChartLineDown),
-            "photo" | "photos" => Some(Self::Photo),
-            "bolt" | "bolt.fill" | "shortcuts" => Some(Self::Bolt),
-            "clipboard" | "doc.on.clipboard" => Some(Self::Clipboard),
-            "folder" => Some(Self::Folder),
-            "note" | "notes" | "note.text" | "note_text" | "doc.text" => Some(Self::NoteText),
-            "terminal" => Some(Self::Terminal),
-            "lock" => Some(Self::Lock),
-            "moon" | "moon.stars" => Some(Self::Moon),
-            "timer" | "pomodoro" => Some(Self::Timer),
-            "sparkles" => Some(Self::Sparkles),
-            "layers" | "stack" | "square.stack.3d.up" => Some(Self::Layers),
-            "plus" => Some(Self::Plus),
-            "minus" => Some(Self::Minus),
-            "bars3" | "line.3.horizontal" => Some(Self::Bars3),
-            "sliders" | "slider.horizontal.3" => Some(Self::Sliders),
-            "warning" | "exclamationmark.triangle" => Some(Self::ExclamationTriangle),
-            "bug" | "ladybug" => Some(Self::Bug),
-            "refresh" | "arrow.clockwise" => Some(Self::Refresh),
-            "wrench" | "wrench.and.screwdriver" => Some(Self::Wrench),
-            "external_link" | "arrow.up.right.square" => Some(Self::ExternalLink),
-            "chevron.up" => Some(Self::ChevronUp),
-            "chevron.down" => Some(Self::ChevronDown),
-            "eye" => Some(Self::Eye),
-            "trash" => Some(Self::Trash),
-            "search" | "magnifyingglass" => Some(Self::Search),
-            "checkmark" => Some(Self::Checkmark),
-            "pin" => Some(Self::Pin),
-            "home" | "house" => Some(Self::Home),
-            "globe" => Some(Self::Globe),
-            _ => None,
-        }
-    }
-}
-
-/// Detects forbidden Unicode Emoji, Dingbats, Variation Selectors (`U+FE0F`), or Private Use
-/// Area glyphs in widget strings so only vector [`SfSymbol`] icons appear.
+/// Detects forbidden Unicode Emoji, Dingbats, Keycaps, Tags, Variation Selectors (`U+FE0F`), or
+/// Private Use Area glyphs in widget strings so only vector [`SfSymbol`] icons appear.
 pub fn contains_forbidden_emoji(text: &str) -> bool {
-    text.chars().any(|ch| {
-        let code = ch as u32;
-        matches!(
-            code,
-            0x200D
-                | 0x231A..=0x231B
-                | 0x23E9..=0x23FA
-                | 0x2600..=0x27BF
-                | 0x2B50..=0x2B55
-                | 0xE000..=0xF8FF
-                | 0xFE00..=0xFE0F
-                | 0x1F000..=0x1FAFF
-                | 0xF0000..=0xFFFFD
-        )
-    })
+    if text.is_ascii() { return false; }
+    text.chars().any(|ch| matches!(
+        ch as u32,
+        0x200D | 0x20E3 | 0x231A..=0x231B | 0x23E9..=0x23FA | 0x2600..=0x27BF | 0x2B50..=0x2B55
+        | 0xE000..=0xF8FF | 0xFE00..=0xFE0F | 0x1F000..=0x1FAFF | 0xE0020..=0xE007F
+        | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
+    ))
 }

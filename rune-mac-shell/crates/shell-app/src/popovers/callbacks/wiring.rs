@@ -57,6 +57,53 @@ fn wire_menu_and_dismiss_callbacks(
         );
     }));
 
+    let rt_flush = Arc::clone(runtime);
+    let pop_flush = Arc::clone(popovers);
+    let sp_flush = Arc::clone(spotlight);
+    callbacks.on_flushed_menu_action = Some(Arc::new(move |action_id: &str| {
+        if action_id == "apple:about" {
+            return;
+        }
+        let (trigger_monitor, trigger_monitor_id) = pop_flush
+            .try_lock()
+            .ok()
+            .map(|ctrl| (ctrl.active_monitor_metrics(), ctrl.active_monitor_id()))
+            .unwrap_or_else(|| {
+                let topo = rt_flush.current_monitor_topology();
+                let primary = topo.monitors().iter().find(|d| d.is_primary).copied();
+                (primary.map(|d| d.metrics), primary.map(|d| d.hmonitor))
+            });
+        // Never call `ctrl.close()` when flushing from `open()`/`switch_content()`: doing so
+        // would immediately hide or blank the newly opening popover. Defer via UI queue if `popovers`
+        // is already held on this thread to avoid a same-thread mutex deadlock.
+        if pop_flush.try_lock().is_err() {
+            let aid = action_id.to_string();
+            let rt_d = Arc::clone(&rt_flush);
+            let pop_d = Arc::clone(&pop_flush);
+            let sp_d = Arc::clone(&sp_flush);
+            rt_flush.dock_handle.update(move |_, _| {
+                dispatch_menu_action(
+                    &aid,
+                    trigger_monitor,
+                    trigger_monitor_id,
+                    &rt_d,
+                    &pop_d,
+                    &sp_d,
+                );
+            });
+            rt_flush.dock_handle.wake();
+            return;
+        }
+        dispatch_menu_action(
+            action_id,
+            trigger_monitor,
+            trigger_monitor_id,
+            &rt_flush,
+            &pop_flush,
+            &sp_flush,
+        );
+    }));
+
     // Dismiss callback (Escape / Done inside Rune view)
     let rt_dismiss = Arc::clone(runtime);
     let pop_dismiss = Arc::clone(popovers);

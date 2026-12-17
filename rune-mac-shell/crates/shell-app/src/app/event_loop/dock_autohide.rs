@@ -510,6 +510,17 @@ fn tick_dock_normal_autohide(
             .dock_currently_hidden
             .store(decision.should_hide, Ordering::Release);
         let next_hidden = decision.should_hide;
+        shell_win32::log_event(
+            "dock_hide",
+            format!(
+                "hidden={} user_auto_hide={} should_dodge={} peek={} dock_hmon=0x{:x}",
+                next_hidden,
+                ctx.user_auto_hide,
+                ctx.cached_should_dodge,
+                decision.dock_peek_active,
+                ctx.runtime.active_dock_monitor()
+            ),
+        );
         if next_hidden {
             ctx.runtime.set_dock_drag_active(false);
             ctx.runtime.set_dock_drag_click_suppressed(false);

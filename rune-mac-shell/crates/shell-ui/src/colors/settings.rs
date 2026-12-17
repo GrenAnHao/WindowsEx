@@ -151,6 +151,42 @@ pub fn settings_reset_button_hover_fill(dark: bool) -> Color {
 }
 
 #[inline]
+pub fn settings_primary_action_fill(dark: bool) -> Color {
+    if dark {
+        srgb_rgba(10, 132, 255, 0.16)
+    } else {
+        srgb_rgba(0, 122, 255, 0.12)
+    }
+}
+
+#[inline]
+pub fn settings_primary_action_hover_fill(dark: bool) -> Color {
+    if dark {
+        srgb_rgba(10, 132, 255, 0.25)
+    } else {
+        srgb_rgba(0, 122, 255, 0.19)
+    }
+}
+
+#[inline]
+pub fn settings_primary_action_border(dark: bool) -> Color {
+    if dark {
+        srgb_rgba(64, 156, 255, 0.30)
+    } else {
+        srgb_rgba(0, 122, 255, 0.24)
+    }
+}
+
+#[inline]
+pub fn settings_diag_status_color(dark: bool) -> Color {
+    if dark {
+        srgb_rgba(155, 215, 255, 1.0)
+    } else {
+        srgb_rgba(0, 88, 195, 1.0)
+    }
+}
+
+#[inline]
 pub fn settings_stepper_btn_fill(dark: bool, enabled: bool) -> Color {
     if !enabled {
         return if dark {

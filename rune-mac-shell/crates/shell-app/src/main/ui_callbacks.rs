@@ -257,6 +257,21 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
         rt_live.wake_menubar_surface();
     }));
 
+    let rt_diag_export = Arc::downgrade(runtime);
+    let rt_diag_copy = Arc::downgrade(runtime);
+    runtime.set_issue_diagnostics_callbacks(
+        Arc::new(move || {
+            if let Some(rt_live) = rt_diag_export.upgrade() {
+                crate::diag_report::trigger_issue_log_export_async(&rt_live);
+            }
+        }),
+        Arc::new(move || {
+            if let Some(rt_live) = rt_diag_copy.upgrade() {
+                crate::diag_report::trigger_issue_summary_copy_async(&rt_live);
+            }
+        }),
+    );
+
     // 2d. Desktop Widgets callbacks
     let widgets_cbs = crate::widgets::build_desktop_widgets_callbacks(
         Arc::clone(runtime),
@@ -479,25 +494,71 @@ fn register_dock_slots_and_apply_callbacks(
         let hi_rec = Arc::clone(&hosts.home_indicator_host);
         let sec_dw_rec = Arc::clone(&hosts.secondary_desktop_widgets_host);
         let dw_ctrl_rec = Arc::clone(&surface.desktop_widgets_controller);
+        static MM_RECONCILE_IN_FLIGHT: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        struct ReconcileFlightGuard(&'static std::sync::atomic::AtomicBool);
+        impl Drop for ReconcileFlightGuard {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
         *MULTI_MONITOR_RECONCILE_SLOT
             .get_or_init(|| Mutex::new(None))
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || {
+            if MM_RECONCILE_IN_FLIGHT
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_err()
+            {
+                return;
+            }
+            let _flight_guard = ReconcileFlightGuard(&MM_RECONCILE_IN_FLIGHT);
             if rt_rec.take_due_multi_monitor_reconcile(monotonic_now_ms()) {
+                let t0 = std::time::Instant::now();
+                let displays = shell_win32::enumerate_all_monitor_metrics();
+                if displays.is_empty() {
+                    return;
+                }
+                rt_rec.refresh_monitor_topology(displays.clone());
                 if let Ok(mut host) = sec_rec.lock() {
-                    host.reconcile_on_ui_thread(&rt_rec, &pop_rec, &sp_rec, &hud_rec, &hover_rec);
+                    host.reconcile_with_displays_on_ui_thread(
+                        &displays,
+                        &rt_rec,
+                        &pop_rec,
+                        &sp_rec,
+                        &hud_rec,
+                        &hover_rec,
+                    );
                 }
                 if let Ok(mut host) = hi_rec.lock() {
-                    host.reconcile_on_ui_thread(&rt_rec);
+                    host.reconcile_with_displays_on_ui_thread(&displays, &rt_rec);
                 }
                 if let Ok(mut host) = sec_dw_rec.lock() {
-                    host.reconcile_on_ui_thread(
+                    host.reconcile_with_displays_on_ui_thread(
+                        &displays,
                         &rt_rec,
                         &dw_ctrl_rec,
                         &pop_rec,
                         crate::app::bootstrap::extract_win32_hwnd,
                     );
                 }
+                let seq = rt_rec.record_mm_reconcile_run();
+                shell_win32::log_event(
+                    "mm_reconcile",
+                    format!(
+                        "seq={seq} displays={} sec_mb={} hi={} sec_dw={} elapsed_ms={}",
+                        displays.len(),
+                        rt_rec.secondary_menubar_count(),
+                        rt_rec.home_indicator_surface_count(),
+                        rt_rec.secondary_desktop_widgets_surface_count(),
+                        t0.elapsed().as_millis()
+                    ),
+                );
             }
         }));
     }

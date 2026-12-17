@@ -197,6 +197,10 @@ fn centralized_bcp47_negotiation_and_formatters() {
         UiLocale::EnUs.strings().settings_window_title,
         "Desktop Settings"
     );
+    assert_eq!(
+        UiLocale::ZhCn.strings().settings_menubar_tray_hover_bg,
+        "悬停焦点显示"
+    );
 
     for &loc in UiLocale::ALL {
         let s = loc.strings();
@@ -205,9 +209,19 @@ fn centralized_bcp47_negotiation_and_formatters() {
         assert!(!s.menu_shell_settings.is_empty());
         assert!(!s.cc_open_settings.is_empty());
         assert!(!s.settings_window_title.is_empty());
+        assert!(!s.settings_menubar_tray_hover_bg.is_empty());
         assert!(!s.menu_game_mode.is_empty());
         assert!(!s.settings_game_mode.is_empty());
         assert!(!s.settings_game_mode_hint.is_empty());
+        assert!(!s.menu_export_issue_log.is_empty());
+        assert!(!s.menu_copy_issue_summary.is_empty());
+        assert!(!s.settings_sidebar_export_log.is_empty());
+        assert!(!s.settings_copy_issue_summary.is_empty());
+        assert!(!s.settings_copy_issue_summary_hint.is_empty());
+        assert!(!s.settings_copy_issue_summary_btn.is_empty());
+        assert!(!s.settings_diag_exported_status.is_empty());
+        assert!(!s.settings_diag_copied_status.is_empty());
+        assert!(!s.settings_diag_failed_status.is_empty());
         let apple = build_apple_menu_items_with_search_hotkey(loc, false, "Alt+Space");
         assert!(
             !apple
@@ -239,6 +253,16 @@ fn centralized_bcp47_negotiation_and_formatters() {
                     if id == "settings_menu:game_mode"
             )
         }));
+        assert!(
+            quick
+                .iter()
+                .any(|it| it.effective_id(false) == Some("settings_menu:export_issue_log"))
+        );
+        assert!(
+            quick
+                .iter()
+                .any(|it| it.effective_id(false) == Some("settings_menu:copy_issue_summary"))
+        );
         assert!(
             quick
                 .iter()

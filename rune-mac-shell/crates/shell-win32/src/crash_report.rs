@@ -38,6 +38,7 @@ pub fn write_crash_report(kind: &str, detail: &str) {
     let path = crash_log_path();
     let _ = write_crash_report_to(&path, kind, detail);
     crate::logger::log_error(format!("[crash:{kind}] {detail}"));
+    crate::logger::flush_shell_logger();
 }
 
 /// Appends a formatted crash entry to `path`.
@@ -63,6 +64,17 @@ pub fn write_crash_report_to(path: &Path, kind: &str, detail: &str) -> std::io::
     let log_path = crate::logger::log_file_path().display().to_string();
     let version = env!("CARGO_PKG_VERSION");
 
+    let mut recent_section = String::new();
+    let recent_events = crate::logger::recent_flight_recorder_lines_nonblocking(32);
+    if !recent_events.is_empty() {
+        recent_section.push_str("recent_flight_recorder:\n");
+        for line in &recent_events {
+            recent_section.push_str("  ");
+            recent_section.push_str(line);
+            recent_section.push('\n');
+        }
+    }
+
     let entry = format!(
         "=== rune-mac-shell crash report ===\n\
          unix_secs: {ts_secs}\n\
@@ -73,7 +85,8 @@ pub fn write_crash_report_to(path: &Path, kind: &str, detail: &str) -> std::io::
          kind: {kind}\n\
          exe: {exe_path}\n\
          session_log: {log_path}\n\
-         detail: {detail}\n\n"
+         detail: {detail}\n\
+         {recent_section}\n"
     );
 
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;

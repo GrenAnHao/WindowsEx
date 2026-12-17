@@ -1,12 +1,12 @@
 //! Monthly calendar grid and Apple Weather gradient temperature range bar primitives.
 
-use rune::{Color, El, LineCap, Shape, TextStyle, canvas, col, row, text};
+use rune::{Color, El, TextStyle, col, el, row, text};
 use shell_widget_ir::WidgetRenderMode;
 
-use crate::colors::{widget_calendar_colors, widget_temp_bar_colors};
+use crate::colors::{widget_calendar_colors, widget_card_rim_color, widget_temp_bar_colors};
 use crate::i18n::UiLocale;
 
-use super::mode_color::ResolvedWidgetPalette;
+use super::mode_color::{ResolvedWidgetPalette, ensure_min_contrast_color};
 
 pub(super) struct CalendarGridSpec {
     pub year: u16,
@@ -34,11 +34,22 @@ pub(super) fn render_calendar_grid(
     );
     let (today_circle, today_text, weekend_fg, sun_hdr_fg, day_fg) =
         widget_calendar_colors(dark, palette.dark_text_polarity, is_monochrome);
-    let weekday_headers = if locale.is_chinese() {
-        WEEKDAY_HEADERS_ZH
-    } else {
-        WEEKDAY_HEADERS_EN
+    let aod_scale = |c: Color| {
+        if palette.aod_dim_alpha < 0.999 {
+            c.alpha((c.a * palette.aod_dim_alpha).clamp(0.0, 1.0))
+        } else {
+            c
+        }
     };
+    let fix = |c: Color| aod_scale(ensure_min_contrast_color(c, palette.effective_bg_rgb, dark));
+    let (today_circle, today_text, weekend_fg, sun_hdr_fg, day_fg) = (
+        aod_scale(today_circle),
+        aod_scale(today_text),
+        fix(weekend_fg),
+        fix(sun_hdr_fg),
+        fix(day_fg),
+    );
+    let weekday_headers = if locale.is_chinese() { WEEKDAY_HEADERS_ZH } else { WEEKDAY_HEADERS_EN };
 
     let first_wd = usize::from(spec.first_weekday_sun0 % 7);
     let dim = usize::from(spec.days_in_month.clamp(28, 31));
@@ -78,11 +89,7 @@ pub(super) fn render_calendar_grid(
         .label(format!("{:04}-{:02}", spec.year, spec.month))
         .gap(row_gap)
         .child(hdr);
-    grid = if in_row {
-        grid.grow(1.0).min_w(0.0)
-    } else {
-        grid.w_full()
-    };
+    grid = if in_row { grid.grow(1.0).min_w(0.0) } else { grid.w_full() };
 
     for wk in 0..weeks {
         let mut r = row().key(format!("{key}-wk-{wk}")).w_full().h(cell_h).gap(2.0);
@@ -91,22 +98,17 @@ pub(super) fn render_calendar_grid(
             let cell = if slot >= first_wd && (slot - first_wd) < dim {
                 let day_num = (slot - first_wd + 1) as u8;
                 let is_today = day_num == spec.today;
-                let is_weekend = dow == 0 || dow == 6;
                 let num_col = if is_today {
                     today_text
-                } else if is_weekend {
+                } else if dow == 0 || dow == 6 {
                     weekend_fg
                 } else {
                     day_fg
                 };
                 let label_el = text(day_num.to_string())
                     .key(format!("{key}-chrome-d-{day_num}"))
-                    .font(
-                        TextStyle::new(font_sz, if is_today { 700.0 } else { 500.0 })
-                            .features("'tnum' 1"),
-                    )
+                    .font(TextStyle::new(font_sz, if is_today { 700.0 } else { 500.0 }).features("'tnum' 1"))
                     .color(num_col);
-
                 let inner = if is_today {
                     col()
                         .size(dot_sz, dot_sz)
@@ -115,7 +117,7 @@ pub(super) fn render_calendar_grid(
                         .center()
                         .child(label_el)
                 } else {
-                    label_el
+                    col().grow(1.0).h(cell_h).center().child(label_el)
                 };
                 col().grow(1.0).h(cell_h).center().child(inner)
             } else {
@@ -141,75 +143,61 @@ pub(super) fn render_temp_range_bar(
         WidgetRenderMode::Vibrant | WidgetRenderMode::Clear
     );
     let (track_bg, cool, mid, warm, dot_col) = widget_temp_bar_colors(is_monochrome, dark);
-    let safe_low = if low_01.is_finite() { low_01 } else { 0.25 };
-    let lo = safe_low.clamp(0.0, 0.96);
-    let hi_floor = (lo + 0.04).min(1.0);
-    let safe_high = if high_01.is_finite() {
-        high_01
-    } else {
-        0.75_f32.max(hi_floor)
+    let lo = if low_01.is_finite() { low_01.clamp(0.0, 0.92) } else { 0.15 };
+    let hi = if high_01.is_finite() { high_01.clamp(lo + 0.08, 1.0) } else { (lo + 0.4).min(1.0) };
+    let color_at = |t: f32| {
+        if t < 0.5 { lerp_temp_color(cool, mid, t * 2.0) } else { lerp_temp_color(mid, warm, (t - 0.5) * 2.0) }
     };
-    let hi = safe_high.clamp(hi_floor, 1.0);
+    let (c0, cm, c1) = (color_at(lo), color_at((lo + hi) * 0.5), color_at(hi));
 
-    let vb_w = 100.0_f32;
-    let vb_h = 8.0_f32;
-    let y = 4.0_f32;
-    let x_pad = 3.0_f32;
-    let span_w = vb_w - x_pad * 2.0;
-
-    let mut shape = Shape::new().view_box(vb_w, vb_h).line(
-        [x_pad, y],
-        [vb_w - x_pad, y],
-        4.5,
-        LineCap::Round,
-        track_bg,
+    let mut track = row().w_full().h(5.0).mt(1.5).radius(2.5).fill(track_bg).pixel_snap(false);
+    if lo > 0.001 {
+        track = track.child(el().h(5.0).grow(lo));
+    }
+    track = track.child(
+        el()
+            .h(5.0)
+            .grow(hi - lo)
+            .min_w(5.0)
+            .radius(2.5)
+            .fill(cm)
+            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, c0), (0.5, cm), (1.0, c1)]),
     );
-
-    let segs = 6usize;
-    let x0 = x_pad + lo * span_w;
-    let x1 = x_pad + hi * span_w;
-    for s in 0..segs {
-        let t0 = s as f32 / segs as f32;
-        let t1 = (s + 1) as f32 / segs as f32;
-        let sx0 = x0 + (x1 - x0) * t0;
-        let sx1 = x0 + (x1 - x0) * t1;
-        let tm = (lo + (hi - lo) * ((t0 + t1) * 0.5)).clamp(0.0, 1.0);
-        let seg_col = if tm < 0.5 {
-            lerp_temp_color(cool, mid, tm * 2.0)
-        } else {
-            lerp_temp_color(mid, warm, (tm - 0.5) * 2.0)
-        };
-        shape = shape.line([sx0, y], [sx1, y], 4.5, LineCap::Round, seg_col);
+    if 1.0 - hi > 0.001 {
+        track = track.child(el().h(5.0).grow(1.0 - hi));
     }
 
+    let mut root = el().key(key).grow(1.0).min_w(72.0).h(8.0).a11y_hidden().child(track);
     if let Some(cur) = current_01.filter(|v| v.is_finite()) {
-        let cx = x_pad + cur.clamp(lo, hi) * span_w;
-        let pts = dot_circle_pts(cx, y, 2.8, 12);
-        shape = shape.fill(pts, dot_col);
+        let c = cur.clamp(lo, hi).clamp(0.0, 1.0);
+        let mut overlay = row().absolute(0.0, 0.0).w_full().h(8.0).items_center().pixel_snap(false);
+        if c > 0.001 {
+            overlay = overlay.child(el().h(8.0).grow(c));
+        }
+        let ring_bg = widget_card_rim_color(false, false, true).alpha(0.28);
+        overlay = overlay.child(
+            el()
+                .size(7.0, 7.0)
+                .shrink_by(0.0)
+                .radius(3.5)
+                .fill(ring_bg)
+                .center()
+                .child(el().size(5.0, 5.0).radius(2.5).fill(dot_col)),
+        );
+        if 1.0 - c > 0.001 {
+            overlay = overlay.child(el().h(8.0).grow(1.0 - c));
+        }
+        root = root.child(overlay);
     }
-
-    canvas(shape).key(key).grow(1.0).min_w(72.0).h(8.0).a11y_hidden()
+    root
 }
 
 fn lerp_temp_color(a: Color, b: Color, t: f32) -> Color {
-    let f = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let f = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
     Color {
         r: a.r + (b.r - a.r) * f,
         g: a.g + (b.g - a.g) * f,
         b: a.b + (b.b - a.b) * f,
         a: a.a + (b.a - a.a) * f,
     }
-}
-
-fn dot_circle_pts(cx: f32, cy: f32, r: f32, steps: usize) -> Vec<[f32; 2]> {
-    (0..steps)
-        .map(|i| {
-            let ang = (i as f32 / steps as f32) * std::f32::consts::TAU;
-            [cx + r * ang.cos(), cy + r * ang.sin()]
-        })
-        .collect()
 }

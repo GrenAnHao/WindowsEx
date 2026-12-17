@@ -104,12 +104,15 @@ pub fn popover_poll(s: &mut PopoverState, now: f64, tx: &mut rune::Tx) -> bool {
     let (fan_rebuilt, fan_active) = s.step_window_fan_springs(now, dt);
     let (se_rebuilt, se_active) = s.step_stack_editor_spring(dt);
     needs_rebuild |= fan_rebuilt || se_rebuilt;
+    let open_reveal_active = s.advance_open_reveal(now, tx);
 
     if flash_active || sheet_active || fan_active || se_active {
         tx.wake_after(std::time::Duration::ZERO);
         if !needs_rebuild {
             tx.live_only();
         }
+    } else if open_reveal_active && !needs_rebuild {
+        tx.live_only();
     }
     needs_rebuild
 }
@@ -139,7 +142,9 @@ fn build_popover_card_chrome(
     if needs_card_clip {
         clip_body = clip_body.clip_rounded(radius);
     }
-    let clip_body = clip_body.child(body);
+    let clip_body = clip_body
+        .child(body)
+        .on_mount(|state: &mut PopoverState, _tx: &mut Tx| state.ensure_content_visible_on_mount());
     let clip_body = if s.confirm_flash.is_some() {
         clip_body.live_opacity(&s.content_opacity)
     } else {
@@ -175,7 +180,7 @@ fn build_popover_card_chrome(
         if state.is_open && state.confirm_flash.is_none() {
             state.enter_scale.set(1.0);
             state.enter_opacity.set(1.0);
-            state.content_opacity.set(1.0);
+            state.set_content_opacity(1.0);
         }
     })
     .child(clip_body);

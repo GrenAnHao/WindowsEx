@@ -70,6 +70,15 @@ const PROTECTED_TOOL_KEYWORDS: &[&str] = &[
     "licecap",
     "camtasia",
     "ocam",
+    "screenrec",
+    "screencap",
+    "screenshot",
+    "screenclip",
+    "apowerrec",
+    "kkcapture",
+    "luping",
+    "gamebar",
+    "psr",
 ];
 
 /// Snapshot attributes fed into the pure 7-layer classifier [`classify_window_eligibility`].
@@ -132,6 +141,9 @@ pub fn classify_window_eligibility(input: &WindowFilterInput) -> WindowEligibili
     if input.is_fullscreen_transparent_mask && !input.is_stage_cloaked {
         return WindowEligibility::Excluded("fullscreen_transparent_mask");
     }
+    if (input.ex_style & WS_EX_TRANSPARENT.0) != 0 && !input.is_stage_cloaked {
+        return WindowEligibility::Excluded("click_through_transparent");
+    }
     if input.is_iconic && !input.is_stage_cloaked {
         return WindowEligibility::Excluded("minimized_in_dock");
     }
@@ -170,6 +182,7 @@ pub fn classify_window_eligibility(input: &WindowFilterInput) -> WindowEligibili
         shell_win32::is_screenshot_or_overlay_exe(exe_candidate.as_ref())
     };
     if is_overlay_exe
+        || shell_win32::is_screenshot_overlay_class(&input.class_name)
         || PROTECTED_TOOL_KEYWORDS
             .iter()
             .any(|kw| input.process_name_lower.contains(kw) || class_lower.contains(kw))
@@ -179,7 +192,12 @@ pub fn classify_window_eligibility(input: &WindowFilterInput) -> WindowEligibili
     const WS_CAPTION_BIT: u32 = 0x00C0_0000;
     let is_topmost = (input.ex_style & WS_EX_TOPMOST.0) != 0;
     let is_borderless = (input.style & WS_CAPTION_BIT) == 0;
-    if is_topmost && !has_appwindow && (input.owner_hwnd.is_some() || is_borderless) {
+    let is_layered = (input.ex_style & WS_EX_LAYERED.0) != 0;
+    if is_topmost
+        && !input.is_stage_cloaked
+        && ((is_borderless && is_layered)
+            || (!has_appwindow && (input.owner_hwnd.is_some() || is_borderless)))
+    {
         return WindowEligibility::Excluded("topmost_transient");
     }
 
@@ -259,7 +277,10 @@ pub(super) fn probe_single_window(
     stage_cloaked: &HashSet<isize>,
 ) -> SingleProbe {
     let raw = hwnd.0 as isize;
-    if raw == 0 || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+    if raw == 0
+        || raw == shell_win32::active_screenshot_overlay_hwnd_hint()
+        || !unsafe { IsWindow(Some(hwnd)).as_bool() }
+    {
         return SingleProbe::Skip;
     }
     let is_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
@@ -305,9 +326,46 @@ pub(super) fn probe_single_window(
     let is_root_window = unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd;
     let has_tasklist_deleted_prop =
         unsafe { !GetPropW(hwnd, w!("ITaskList_Deleted")).is_invalid() };
-    let is_fullscreen_transparent_mask = (ex_style & WS_EX_TRANSPARENT.0) != 0
+    let is_fullscreen_transparent_mask = ((ex_style & WS_EX_TRANSPARENT.0) != 0
         && (ex_style & WS_EX_LAYERED.0) != 0
-        && (ex_style & WS_EX_APPWINDOW.0) == 0;
+        && (ex_style & WS_EX_APPWINDOW.0) == 0)
+        || (!stage_cloaked_this && !is_iconic && {
+            let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            !hmon.is_invalid()
+                && unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool()
+                && {
+                    let mon_rc = (
+                        mi.rcMonitor.left,
+                        mi.rcMonitor.top,
+                        mi.rcMonitor.right,
+                        mi.rcMonitor.bottom,
+                    );
+                    let covers_mon =
+                        shell_win32::rect_covers_monitor_with_tolerance((l, t, r, b), mon_rc, 2);
+                    let mon_w = mon_rc.2 - mon_rc.0;
+                    let mon_h = mon_rc.3 - mon_rc.1;
+                    let multi_mon = covers_mon
+                        && ((r - l) > mon_w.saturating_add(64)
+                            || (b - t) > mon_h.saturating_add(64));
+                    let exe_file = exe_path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("");
+                    shell_win32::is_fullscreen_capture_overlay_candidate(
+                        &cls,
+                        exe_file,
+                        style,
+                        ex_style,
+                        covers_mon,
+                        multi_mon,
+                    )
+                }
+        });
     let filter_in = WindowFilterInput {
         hwnd: raw,
         is_valid_window: true,

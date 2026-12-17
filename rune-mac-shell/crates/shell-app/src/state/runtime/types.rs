@@ -85,6 +85,8 @@ pub(in crate::state) struct RuntimeCoreCallbacks {
     pub(in crate::state) dismiss_popovers_cb: Mutex<Option<SurfaceWakeFn>>,
     pub(in crate::state) apps_launcher_close_cb: Mutex<Option<SurfaceWakeFn>>,
     pub(in crate::state) overlay_backdrop_sync_cb: Mutex<Option<OverlayBackdropSyncFn>>,
+    pub(in crate::state) issue_log_export_cb: Mutex<Option<SurfaceWakeFn>>,
+    pub(in crate::state) issue_summary_copy_cb: Mutex<Option<SurfaceWakeFn>>,
 }
 
 pub(in crate::state) struct RuntimeCoreFlags {
@@ -270,6 +272,7 @@ pub(in crate::state) struct MonitorTrackingState {
     pub(in crate::state) monitor_window_modes: RwLock<HashMap<isize, MonitorWindowMode>>,
     pub(in crate::state) occluded_monitors: RwLock<HashSet<isize>>,
     pub(in crate::state) multi_monitor_reconcile_due_ms: AtomicU64,
+    pub(in crate::state) multi_monitor_reconcile_gen: AtomicU64,
     pub(in crate::state) raw_mouse_dy_handle: Mutex<Option<Arc<AtomicI32>>>,
     pub(in crate::state) raw_mouse_abs_handle: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -283,6 +286,7 @@ impl MonitorTrackingState {
             monitor_window_modes: RwLock::new(HashMap::new()),
             occluded_monitors: RwLock::new(HashSet::new()),
             multi_monitor_reconcile_due_ms: AtomicU64::new(0),
+            multi_monitor_reconcile_gen: AtomicU64::new(0),
             raw_mouse_dy_handle: Mutex::new(None),
             raw_mouse_abs_handle: Mutex::new(None),
         }
@@ -493,4 +497,8 @@ pub struct ShellRuntime {
         OnceLock<AppHandle<shell_ui::widget_renderer::DesktopWidgetsState>>,
     pub(crate) secondary_desktop_widgets_surfaces:
         RwLock<HashMap<isize, SecondaryDesktopWidgetsSurfaceEntry>>,
+    pub(crate) mm_reconcile_runs: AtomicU64,
+    pub(crate) display_relayout_runs: AtomicU64,
+    pub(crate) popover_opens: AtomicU64,
+    pub(crate) popover_blank_recoveries: AtomicU64,
 }

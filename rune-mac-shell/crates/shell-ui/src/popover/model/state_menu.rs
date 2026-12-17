@@ -138,7 +138,7 @@ impl PopoverState {
             phase: initial_phase,
         });
         self.enter_opacity.snap(1.0);
-        self.content_opacity.snap(1.0);
+        self.snap_content_opacity(1.0);
     }
 
     /// Returns the active confirmation flash `(action_id, phase)` if currently running.
@@ -156,8 +156,26 @@ impl PopoverState {
             return false;
         };
         self.enter_opacity.snap(0.0);
-        self.content_opacity.snap(0.0);
+        self.snap_content_opacity(0.0);
         if let Some(cb) = &self.callbacks.on_menu_action {
+            cb(&flash.action_id);
+        }
+        true
+    }
+
+    /// Transition-safe variant invoked from `open()` / `switch_content()`: runs the deferred
+    /// confirmation action via `on_flushed_menu_action` when available so it does not close the
+    /// newly opening popover, falling back to `on_menu_action` if unset.
+    pub(crate) fn flush_confirm_flash_action_for_transition(&mut self) -> bool {
+        let Some(flash) = self.confirm_flash.take() else {
+            return false;
+        };
+        if let Some(cb) = self
+            .callbacks
+            .on_flushed_menu_action
+            .as_ref()
+            .or(self.callbacks.on_menu_action.as_ref())
+        {
             cb(&flash.action_id);
         }
         true
@@ -255,13 +273,16 @@ impl PopoverState {
                 flash.phase = MenuConfirmFlashPhase::FadeOut;
                 let alpha = (1.0 - elapsed_ms as f32 / fade_ms as f32).clamp(0.0, 1.0);
                 self.enter_opacity.set(alpha);
-                self.content_opacity.snap(1.0);
+                self.snap_content_opacity(1.0);
                 return true;
             }
             let action_id = flash.action_id.clone();
             self.confirm_flash = None;
+            self.is_open = false;
+            self.open_reveal_pending = false;
+            self.open_reveal_started_at = None;
             self.enter_opacity.snap(0.0);
-            self.content_opacity.snap(0.0);
+            self.snap_content_opacity(0.0);
             if let Some(cb) = &self.callbacks.on_menu_action {
                 cb(&action_id);
             }
@@ -283,7 +304,7 @@ impl PopoverState {
                 MenuConfirmFlashPhase::On
             };
             self.enter_opacity.set(1.0);
-            self.content_opacity.set(1.0);
+            self.set_content_opacity(1.0);
             true
         } else if elapsed_ms < total_ms && fadeout_ms > 0 {
             flash.phase = MenuConfirmFlashPhase::FadeOut;
@@ -293,17 +314,94 @@ impl PopoverState {
             let content_alpha =
                 (1.0 - fade_progress / POPOVER_DISMISS_CONTENT_LEAD_RATIO).clamp(0.0, 1.0);
             self.enter_opacity.set(shell_alpha);
-            self.content_opacity.set(content_alpha);
+            self.set_content_opacity(content_alpha);
             true
         } else {
             let action_id = flash.action_id.clone();
             self.confirm_flash = None;
+            self.is_open = false;
+            self.open_reveal_pending = false;
+            self.open_reveal_started_at = None;
             self.enter_opacity.snap(0.0);
-            self.content_opacity.snap(0.0);
+            self.snap_content_opacity(0.0);
             if let Some(cb) = &self.callbacks.on_menu_action {
                 cb(&action_id);
             }
             false
         }
+    }
+
+    #[inline]
+    pub(crate) fn set_content_opacity(&mut self, value: f32) {
+        self.content_opacity_scalar = value;
+        self.content_opacity.set(value);
+    }
+
+    #[inline]
+    pub(crate) fn snap_content_opacity(&mut self, value: f32) {
+        self.content_opacity_scalar = value;
+        self.content_opacity.snap(value);
+    }
+
+    /// Read-only accessor returning the current `content_opacity` scalar (`0.0..=1.0`).
+    #[inline]
+    pub fn content_opacity_value(&self) -> f32 {
+        self.content_opacity_scalar
+    }
+
+    /// Returns `true` when open without an active confirmation flash and content opacity < `0.99`.
+    #[inline]
+    pub fn is_open_reveal_stuck(&self) -> bool {
+        self.is_open && self.confirm_flash.is_none() && self.content_opacity_scalar < 0.99
+    }
+
+    /// Returns `true` when post-mount reveal guard should snap `content_opacity` visible.
+    #[inline]
+    pub fn should_trigger_blank_guard(&self) -> bool {
+        self.is_open_reveal_stuck()
+            && (!self.open_reveal_pending || self.enter_opacity.get() >= 0.99)
+    }
+
+    #[inline]
+    pub(crate) fn ensure_content_visible_on_mount(&mut self) {
+        if self.is_open && self.confirm_flash.is_none() && self.content_opacity_scalar < 0.99 {
+            self.set_content_opacity(1.0);
+        }
+    }
+
+    /// Advances bounded post-open reveal recovery (`<= 0.22s`), guaranteeing 0 Hz idle afterward.
+    pub(crate) fn advance_open_reveal(&mut self, now: f64, tx: &mut rune::Tx) -> bool {
+        if !self.open_reveal_pending {
+            return false;
+        }
+        if !self.is_open || self.reduce_motion || self.confirm_flash.is_some() {
+            self.open_reveal_started_at = None;
+            self.open_reveal_pending = false;
+            return false;
+        }
+        let started = *self.open_reveal_started_at.get_or_insert(now);
+        let elapsed = (now - started).max(0.0);
+        if elapsed >= 0.22 {
+            if self.content_opacity_scalar < 0.99 || self.enter_opacity.get() < 0.99 {
+                self.snap_content_opacity(1.0);
+                self.enter_opacity.snap(1.0);
+                self.enter_scale.snap(1.0);
+            }
+            self.open_reveal_started_at = None;
+            self.open_reveal_pending = false;
+            return false;
+        }
+        if elapsed >= 0.16 && (self.content_opacity_scalar < 0.99 || self.enter_opacity.get() < 0.99)
+        {
+            self.snap_content_opacity(1.0);
+            self.enter_opacity.snap(1.0);
+            self.enter_scale.snap(1.0);
+        } else if self.content_opacity_scalar < 0.99 {
+            self.set_content_opacity(1.0);
+            self.enter_opacity.set(1.0);
+            self.enter_scale.set(1.0);
+        }
+        tx.wake_after(std::time::Duration::from_millis(32));
+        true
     }
 }

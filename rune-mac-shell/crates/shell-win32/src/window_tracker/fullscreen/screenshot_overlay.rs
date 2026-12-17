@@ -5,7 +5,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, IsWindow,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
 
@@ -14,12 +15,42 @@ use super::monitor_modes::{
     has_shelldll_defview_child, is_window_behind_desktop_or_wallpaper, query_visible_external_pid, read_process_exe_name,
 };
 use super::predicates::{
-    is_known_screenshot_tool_exe, is_wallpaper_engine_or_lively_exe, rect_covers_monitor_with_tolerance,
+    exe_filename_lower, is_capture_tool_exe, is_wallpaper_engine_or_lively_exe,
+    rect_covers_monitor_with_tolerance,
 };
 
-const SCREENSHOT_CLASS_PATTERNS: [&str; 8] = [
-    "snapshotwnd", "screenshotwnd", "screencapture", "snipping", "wxscreenshot", "qqscreenshot", "pixpin", "snipaste",
+const SCREENSHOT_CLASS_PATTERNS: [&str; 15] = [
+    "snapshotwnd", "screenshotwnd", "screencapture", "snipping", "wxscreenshot", "qqscreenshot",
+    "pixpin", "snipaste", "screenrecord", "regioncapture", "captureoverlay", "capturewnd",
+    "recordingoverlay", "evcapture", "bandicam",
 ];
+
+const NON_SCREENSHOT_SYSTEM_SHELL_EXES: [&str; 10] = [
+    "explorer.exe",
+    "dwm.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "textinputhost.exe",
+    "lockapp.exe",
+    "widgets.exe",
+    "applicationframehost.exe",
+];
+
+/// Returns `true` when `exe_name` is a built-in Windows shell/compositor host that renders
+/// Aero Snap glass previews, Task View, or XAML chrome rather than a user screenshot tool.
+#[inline]
+pub fn is_non_screenshot_system_shell_exe(exe_name: &str) -> bool {
+    NON_SCREENSHOT_SYSTEM_SHELL_EXES.contains(&exe_filename_lower(exe_name).as_str())
+}
+
+#[inline]
+fn is_excluded_shell_or_non_screenshot_exe(class_name: &str, exe_name: &str) -> bool {
+    is_shell_desktop_or_taskbar_class(class_name)
+        || (is_non_screenshot_system_shell_exe(exe_name) && !is_screenshot_overlay_class(class_name))
+        || is_wallpaper_engine_or_lively_exe(exe_name)
+}
 
 /// Top-to-bottom Z-order candidate inspected by [`detect_active_screenshot_overlay`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,9 +73,37 @@ pub fn is_screenshot_overlay_class(class_name: &str) -> bool {
     !lower.is_empty() && SCREENSHOT_CLASS_PATTERNS.iter().any(|pat| lower.contains(pat))
 }
 
-fn classify_screenshot_candidate(w: &ScreenshotOverlayProbe<'_>) -> bool {
-    is_known_screenshot_tool_exe(w.exe_name) || is_screenshot_overlay_class(w.class_name)
-        || ((w.ex_style & WS_EX_TOPMOST.0) != 0 && ((w.ex_style & WS_EX_TOOLWINDOW.0) != 0 || ((w.style & WS_CAPTION.0) == 0 && (w.ex_style & WS_EX_APPWINDOW.0) == 0)))
+/// Unified predicate deciding whether an external window covering one or more displays is a
+/// screenshot / screen-recording selection or capture overlay (never a normal fullscreen app).
+#[inline]
+pub fn is_fullscreen_capture_overlay_candidate(
+    class_name: &str,
+    exe_name: &str,
+    style: u32,
+    ex_style: u32,
+    covers_monitor: bool,
+    covers_multiple_monitors: bool,
+) -> bool {
+    if !covers_monitor
+        || (ex_style & WS_EX_TRANSPARENT.0) != 0
+        || is_excluded_shell_or_non_screenshot_exe(class_name, exe_name)
+    {
+        return false;
+    }
+    if is_capture_tool_exe(exe_name) || is_screenshot_overlay_class(class_name) {
+        return true;
+    }
+    let borderless = (style & WS_CAPTION.0) == 0;
+    if covers_multiple_monitors && borderless {
+        return true;
+    }
+    if (ex_style & WS_EX_TOPMOST.0) != 0 {
+        let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+        let has_appwindow = (ex_style & WS_EX_APPWINDOW.0) != 0;
+        let is_layered = (ex_style & WS_EX_LAYERED.0) != 0;
+        return is_tool || (borderless && (!has_appwindow || is_layered));
+    }
+    false
 }
 
 pub type MonitorRectEntry = (isize, (i32, i32, i32, i32));
@@ -58,16 +117,23 @@ pub fn detect_active_screenshot_overlay(
     let (mut state, mut seen_monitors) = (ScreenshotOverlayState::default(), HashSet::new());
     for w in windows {
         if !w.is_visible || w.is_iconic || w.cloaked != 0 || w.is_own_process || ignore_hwnds.contains(&w.hwnd)
-            || w.is_behind_desktop_or_wallpaper || (w.ex_style & WS_EX_TRANSPARENT.0) != 0
-            || is_shell_desktop_or_taskbar_class(w.class_name) || is_wallpaper_engine_or_lively_exe(w.exe_name)
-            || !classify_screenshot_candidate(w)
+            || w.is_behind_desktop_or_wallpaper
         {
             continue;
         }
         let matching_mons: Vec<isize> = monitor_rects.iter()
             .filter_map(|&(hmon, mon_rc)| rect_covers_monitor_with_tolerance(w.window_rect, mon_rc, 2).then_some(hmon))
             .collect();
-        if matching_mons.is_empty() { continue; }
+        if !is_fullscreen_capture_overlay_candidate(
+            w.class_name,
+            w.exe_name,
+            w.style,
+            w.ex_style,
+            !matching_mons.is_empty(),
+            matching_mons.len() >= 2,
+        ) {
+            continue;
+        }
         let topmost = (w.ex_style & WS_EX_TOPMOST.0) != 0;
         if !state.active || (state.is_topmost && !topmost) {
             state.active = true;
@@ -109,9 +175,11 @@ unsafe extern "system" fn enum_screenshot_proc(hwnd: HWND, lparam: LPARAM) -> BO
         scan.seen_desktop_host = true;
     }
     if is_shell_desktop_or_taskbar_class(&class_name) { return BOOL(1); }
+    let exe_name = read_process_exe_name(pid);
+    if is_excluded_shell_or_non_screenshot_exe(&class_name, &exe_name) { return BOOL(1); }
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     let behind = is_window_behind_desktop_or_wallpaper(hwnd, scan.seen_desktop_host);
-    scan.candidates.push((raw, style, ex_style, win_rc, class_name, read_process_exe_name(pid), behind));
+    scan.candidates.push((raw, style, ex_style, win_rc, class_name, exe_name, behind));
     BOOL(1)
 }
 

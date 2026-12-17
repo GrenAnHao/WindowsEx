@@ -19,7 +19,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR, w};
 
 use super::guard::find_all_tray_hwnds;
-use super::tray_guard::is_own_process_hwnd;
 use super::workarea::{HID_SHELL_WINDOWS, registry};
 
 /// Depth of an active "native tray borrow": while `> 0` the keep-hidden guard must NOT re-hide
@@ -61,6 +60,7 @@ pub(crate) fn hide_native_trays_now() {
     if !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
         return;
     }
+    let mut hid_any = false;
     for raw in find_all_tray_hwnds() {
         if raw == 0 {
             continue;
@@ -70,6 +70,7 @@ pub(crate) fn hide_native_trays_now() {
         unsafe {
             if IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_HIDE);
+                hid_any = true;
             }
         }
         let _ = cloak_tray_hwnd_transparent(hwnd);
@@ -80,10 +81,13 @@ pub(crate) fn hide_native_trays_now() {
             && IsWindowVisible(overflow).as_bool()
         {
             let _ = ShowWindow(overflow, SW_HIDE);
+            hid_any = true;
         }
     }
-    crate::tray::promote_active_tray_proxy_zorder();
-    crate::appbar::schedule_debounced_workarea_drift_check();
+    if hid_any {
+        crate::tray::promote_active_tray_proxy_zorder();
+        crate::appbar::schedule_debounced_workarea_drift_check();
+    }
 }
 
 /// Saved `GetLayeredWindowAttributes` state for a taskbar window that already had `WS_EX_LAYERED`
@@ -186,11 +190,28 @@ fn set_dwm_transitions_disabled(hwnd: HWND, disabled: bool) {
     };
 }
 
+/// Returns `true` when an Explorer taskbar already holds its recorded baseline and currently
+/// exhibits `WS_EX_LAYERED | WS_EX_TRANSPARENT` with `LWA_ALPHA` (`alpha == 0`).
+#[inline]
+pub(in crate::explorer_guard) const fn is_tray_cloak_already_active(
+    already_recorded: bool,
+    cur_ex_style: isize,
+    queried_layered: Option<SavedTrayLayeredAttrs>,
+) -> bool {
+    let required_bits = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+    already_recorded
+        && (cur_ex_style & required_bits) == required_bits
+        && matches!(
+            queried_layered,
+            Some(attrs) if (attrs.flags & LWA_ALPHA.0) != 0 && attrs.alpha == 0
+        )
+}
+
 /// Applies a persistent `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `LWA_ALPHA = 0` DWM transparency
 /// shield (plus `DWMWA_TRANSITIONS_FORCEDISABLED`) to a native taskbar `HWND` (`Shell_TrayWnd` or
 /// `Shell_SecondaryTrayWnd`) after capturing its pre-cloak baseline.
 ///
-/// Idempotent and safe to re-assert whenever Explorer recreates or resets taskbar styles.
+/// Idempotent and zero-write when the cloak is already active so routine sweeps never wake Explorer.
 pub(crate) fn cloak_tray_hwnd_transparent(hwnd: HWND) -> bool {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
@@ -201,31 +222,33 @@ pub(crate) fn cloak_tray_hwnd_transparent(hwnd: HWND) -> bool {
         reg.cloaked_tray_baselines.contains_key(&raw)
     };
 
-    let mut newly_recorded_prev_ex: Option<isize> = None;
-    if !already_recorded {
-        let Some(raw_ex) = read_ex_style_safe(hwnd) else {
-            return false;
-        };
-        let queried_layered = if (raw_ex & (WS_EX_LAYERED.0 as isize)) != 0 {
-            // If `WS_EX_LAYERED` is already set and `GetLayeredWindowAttributes` fails, do not
-            // risk corrupting an `UpdateLayeredWindow`-driven surface.
-            let Some(attrs) = read_layered_attributes_safe(hwnd) else {
-                return false;
-            };
-            Some(attrs)
-        } else {
-            None
-        };
-        let baseline = sanitize_tray_cloak_baseline(raw_ex, queried_layered);
-        let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-        reg.cloaked_tray_baselines.entry(raw).or_insert(baseline);
-        newly_recorded_prev_ex = Some(raw_ex);
-    }
-
-    set_dwm_transitions_disabled(hwnd, true);
     let Some(cur_ex) = read_ex_style_safe(hwnd) else {
         return false;
     };
+    let queried_layered = if (cur_ex & (WS_EX_LAYERED.0 as isize)) != 0 {
+        let Some(attrs) = read_layered_attributes_safe(hwnd) else {
+            // If `WS_EX_LAYERED` is already set and `GetLayeredWindowAttributes` fails, do not
+            // risk corrupting an `UpdateLayeredWindow`-driven surface.
+            return false;
+        };
+        Some(attrs)
+    } else {
+        None
+    };
+
+    if is_tray_cloak_already_active(already_recorded, cur_ex, queried_layered) {
+        return true;
+    }
+
+    let mut newly_recorded_prev_ex: Option<isize> = None;
+    if !already_recorded {
+        let baseline = sanitize_tray_cloak_baseline(cur_ex, queried_layered);
+        let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+        reg.cloaked_tray_baselines.entry(raw).or_insert(baseline);
+        newly_recorded_prev_ex = Some(cur_ex);
+    }
+
+    set_dwm_transitions_disabled(hwnd, true);
     let desired_ex = cur_ex | (WS_EX_LAYERED.0 as isize) | (WS_EX_TRANSPARENT.0 as isize);
     if cur_ex != desired_ex && !write_ex_style_safe(hwnd, desired_ex) {
         return false;
@@ -272,19 +295,10 @@ pub(in crate::explorer_guard) fn hide_tray_window_nonblocking(hwnd: HWND) {
 /// Hides an Explorer taskbar (`Shell_TrayWnd` or any `Shell_SecondaryTrayWnd`) while keeping its
 /// transparent cloak active and preserving its shell Z-order band (`SWP_NOZORDER`).
 ///
-/// Runs [`hide_tray_window_nonblocking`] and, for cross-process Explorer trays that remain visible
-/// immediately after, issues `ShowWindow(hwnd, SW_HIDE)` so Win11 secondary XAML taskbars clear
-/// `WS_VISIBLE` reliably.
+/// Always stays strictly non-blocking (`hide_tray_window_nonblocking`) so WinEvent hooks and stacked
+/// monitor seam wakeups never stall on cross-process synchronous `ShowWindow(SW_HIDE)`.
 pub(in crate::explorer_guard) fn hide_tray_window_async(hwnd: HWND) {
-    if hwnd.0.is_null() {
-        return;
-    }
     hide_tray_window_nonblocking(hwnd);
-    unsafe {
-        if !is_own_process_hwnd(hwnd) && IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-    }
 }
 
 /// Restores a single taskbar's pre-cloak `GWL_EXSTYLE`, layered attributes (`alpha = 255` before
@@ -367,4 +381,41 @@ pub(in crate::explorer_guard) fn repair_orphaned_tray_cloak(hwnd: HWND) -> bool 
 
     set_dwm_transitions_disabled(hwnd, false);
     repaired
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_cloak_active_predicate_requires_recorded_layered_transparent_zero_alpha() {
+        let recorded = true;
+        let full_style = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+        let zero_alpha = Some(SavedTrayLayeredAttrs {
+            color_key: 0,
+            alpha: 0,
+            flags: LWA_ALPHA.0,
+        });
+        assert!(is_tray_cloak_already_active(recorded, full_style, zero_alpha));
+        assert!(!is_tray_cloak_already_active(false, full_style, zero_alpha));
+        assert!(!is_tray_cloak_already_active(
+            recorded,
+            WS_EX_LAYERED.0 as isize,
+            zero_alpha
+        ));
+        assert!(!is_tray_cloak_already_active(
+            recorded,
+            WS_EX_TRANSPARENT.0 as isize,
+            None
+        ));
+        assert!(!is_tray_cloak_already_active(
+            recorded,
+            full_style,
+            Some(SavedTrayLayeredAttrs {
+                color_key: 0,
+                alpha: 255,
+                flags: LWA_ALPHA.0,
+            })
+        ));
+    }
 }

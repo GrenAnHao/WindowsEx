@@ -6,7 +6,7 @@ use rune::AppHandle;
 use shell_ui::SettingsWindowState;
 use shell_win32::MonitorMetrics;
 
-use crate::state::runtime::{AppsLauncherToggleFn, ShellRuntime};
+use crate::state::runtime::{AppsLauncherToggleFn, ShellRuntime, SurfaceWakeFn};
 
 impl ShellRuntime {
     /// Binds the dedicated `"settings"` Rune `AppHandle<SettingsWindowState>` once constructed.
@@ -40,6 +40,52 @@ impl ShellRuntime {
         }
     }
 
+    /// Registers MenuBar/Popover callbacks that export the full diagnostic bundle or copy the
+    /// redacted GitHub Issue Markdown summary.
+    #[allow(dead_code)]
+    pub fn set_issue_diagnostics_callbacks(
+        &self,
+        export_cb: SurfaceWakeFn,
+        copy_cb: SurfaceWakeFn,
+    ) {
+        *self
+            .core_callbacks
+            .issue_log_export_cb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(export_cb);
+        *self
+            .core_callbacks
+            .issue_summary_copy_cb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(copy_cb);
+    }
+
+    /// Triggers the registered asynchronous diagnostic bundle export and Explorer reveal action.
+    pub fn trigger_issue_log_export(&self) {
+        let cb = self
+            .core_callbacks
+            .issue_log_export_cb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    /// Triggers the registered asynchronous redacted GitHub Issue summary clipboard copy action.
+    pub fn trigger_issue_summary_copy(&self) {
+        let cb = self
+            .core_callbacks
+            .issue_summary_copy_cb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
     /// Registers the active Settings HWND in `own_hwnds` so Stage Manager skips our own dialog.
     #[inline]
     pub fn set_settings_hwnd(&self, hwnd: isize) {
@@ -51,6 +97,12 @@ impl ShellRuntime {
             self.unregister_own_hwnd(prev);
         }
         self.register_own_hwnd(hwnd);
+    }
+
+    /// Returns the live Win32 `HWND` of the Settings window (`0` when released/unopened).
+    #[inline]
+    pub fn settings_hwnd(&self) -> isize {
+        self.core_flags.settings_hwnd.load(Ordering::Acquire)
     }
 
     /// Queues a state update onto the `"settings"` Rune window handle if bound.
@@ -66,6 +118,11 @@ impl ShellRuntime {
         if let Some(h) = handle {
             h.update(move |state, _| f(state));
         }
+    }
+
+    /// Updates the transient diagnostics action status banner displayed in the Settings sidebar footer.
+    pub fn set_settings_diag_status(&self, msg: Option<String>) {
+        self.update_settings_window(move |st| st.diag_status_text = msg);
     }
 
     #[allow(dead_code)]
@@ -116,6 +173,7 @@ impl ShellRuntime {
         let refraction_strength = self.glass_refraction_strength();
         let window_anim = crate::state::win32_to_ui_anim_style(self.window_animation_style());
         let dock_auto_hide = self.dock_auto_hide_enabled.load(Ordering::Acquire);
+        let dodge_maximized = self.dodge_maximized_enabled();
         let dock_icon_size = self.dock_icon_size_dip();
         let dock_magnify = self.dock_magnify_percent();
         let show_recents = self.show_recents_enabled();
@@ -152,6 +210,7 @@ impl ShellRuntime {
             st.glass_refraction_strength = refraction_strength;
             st.window_animation_style = window_anim;
             st.dock_auto_hide = dock_auto_hide;
+            st.dodge_maximized = dodge_maximized;
             st.dock_icon_size_dip = dock_icon_size;
             st.dock_magnify_percent = dock_magnify;
             st.show_recents = show_recents;

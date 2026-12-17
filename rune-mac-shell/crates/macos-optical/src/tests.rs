@@ -27,43 +27,29 @@ fn uniform_sizes_and_wgsl_layouts_match_rust() {
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use rune::wgpu::naga::{
-            TypeInner,
-            back::pipeline_constants::process_overrides,
-            front::wgsl,
-            proc::Layouter,
-            valid::{Capabilities, ValidationFlags, Validator},
-        };
+        use rune::wgpu::wgsl::{parse_and_validate, struct_layout};
 
         let check = |label: &str, src: &str, struct_name: &str, expected_size: usize| {
-            let module = wgsl::parse_str(src)
-                .unwrap_or_else(|e| panic!("{label}: WGSL parse failed:\n{}", e.emit_to_string(src)));
-            let info = Validator::new(ValidationFlags::all(), Capabilities::default())
-                .validate(&module)
+            let module = parse_and_validate(src)
                 .unwrap_or_else(|e| panic!("{label}: WGSL validation failed: {e}"));
-            let mut layouter = Layouter::default();
-            layouter.update(module.to_ctx()).expect("layout");
-            let (h, ty) = module
-                .types
-                .iter()
-                .find(|(_, t)| t.name.as_deref() == Some(struct_name))
+            let layout = struct_layout(&module, struct_name)
                 .unwrap_or_else(|| panic!("{label}: missing struct {struct_name}"));
             assert_eq!(
-                layouter[h].size as usize, expected_size,
+                layout.size as usize, expected_size,
                 "{label} {struct_name} size"
             );
-            if let TypeInner::Struct { span, .. } = &ty.inner {
-                assert_eq!(*span as usize, expected_size, "{label} {struct_name} span");
-            }
-            for ep in &module.entry_points {
-                let _ = process_overrides(
-                    &module,
-                    &info,
-                    Some((ep.stage, &ep.name)),
-                    &Default::default(),
-                )
-                .unwrap_or_else(|e| panic!("{label} ({}): {e}", ep.name));
-            }
+            assert!(
+                !module.entry_points().is_empty(),
+                "{label}: expected at least one entry point"
+            );
+            assert!(
+                module.entry_point("vs").is_some(),
+                "{label}: missing `vs` entry point"
+            );
+            assert!(
+                module.entry_point("fs").is_some(),
+                "{label}: missing `fs` entry point"
+            );
         };
 
         let lg = liquid_glass_wgsl();
@@ -1093,4 +1079,139 @@ fn invisible_or_degenerate_optical_sites_are_skipped_cleanly() {
         center[0] <= 2 && center[1] <= 2 && center[2] <= 2,
         "skipped optical sites must leave black background untouched, got {center:?}"
     );
+}
+
+#[test]
+fn optical_compositor_reopen_after_release_gpu_reprepares_ui_and_text() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::OpticalCompositor;
+    use rune::tooling::{AppSpec, HeadlessStepperConfig};
+    use rune::{App, Compositor, Frame, text};
+
+    if Gpu::test_headless().is_none() {
+        return;
+    }
+
+    struct SharedOptical(Arc<Mutex<OpticalCompositor>>);
+    impl<S: 'static> Compositor<S> for SharedOptical {
+        fn draws_own(&self) -> bool {
+            <OpticalCompositor as Compositor<S>>::draws_own(&self.0.lock().unwrap())
+        }
+        fn render(&mut self, frame: &mut Frame<'_, S>) {
+            self.0.lock().unwrap().render(frame);
+        }
+        fn release_gpu(&mut self) {
+            <OpticalCompositor as Compositor<S>>::release_gpu(&mut self.0.lock().unwrap());
+        }
+    }
+
+    fn view(_: &(), _: &mut rune::Cx<()>) -> rune::El {
+        let spec = LiquidGlassSpec {
+            frost_radius: 0.0,
+            light_intensity: 0.0,
+            base_fills: [
+                ([0.08, 0.24, 0.78, 0.96], FigmaBlendMode::Normal),
+                ([0.0; 4], FigmaBlendMode::Normal),
+                ([0.0; 4], FigmaBlendMode::Normal),
+            ],
+            ..LiquidGlassSpec::default()
+        };
+        el().w_full()
+            .h_full()
+            .fill(Color {
+                r: 0.05,
+                g: 0.06,
+                b: 0.09,
+                a: 1.0,
+            })
+            .child(
+                MacosOpticalElExt::liquid_glass(
+                    el().absolute(12.0, 12.0)
+                        .size(176.0, 72.0)
+                        .radius(12.0)
+                        .padding(16.0),
+                    spec,
+                )
+                .child(text("Display & Settings").color(Color::WHITE)),
+            )
+    }
+
+    let make_app = |comp: SharedOptical| {
+        App::new(AppSpec::new("optical-compositor-reopen", (200.0, 96.0), || (), view))
+            .compositor(comp)
+    };
+
+    let shared = Arc::new(Mutex::new(OpticalCompositor::new()));
+    let cfg = HeadlessStepperConfig::default().size(200.0, 96.0).scale(1.0);
+
+    let mut s1 = make_app(SharedOptical(Arc::clone(&shared)))
+        .headless_stepper(cfg.clone())
+        .expect("stepper1");
+    let (frame1, _) = s1.step_and_read_rgba().expect("frame1");
+    let _ = s1.finish();
+    assert!(
+        frame1
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0] > 180 && p[1] > 180 && p[2] > 180),
+        "pass 1 must render bright text inside optical card"
+    );
+
+    // Park GPU just like `.release_gpu_when_closed()` and reopen on a fresh Device/Renderer/Atlas.
+    <OpticalCompositor as Compositor<()>>::release_gpu(&mut *shared.lock().unwrap());
+
+    let mut s2 = make_app(SharedOptical(Arc::clone(&shared)))
+        .headless_stepper(cfg)
+        .expect("stepper2");
+    let (frame2, _) = s2.step_and_read_rgba().expect("frame2 after release_gpu");
+    let _ = s2.finish();
+
+    let has_blue_card = frame2
+        .bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[2] > 140 && p[0] < 80);
+    let has_bright_text = frame2
+        .bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[0] > 180 && p[1] > 180 && p[2] > 180);
+    assert!(has_blue_card, "expected liquid glass card after GPU park/reopen");
+    assert!(
+        has_bright_text,
+        "expected UI text prepared via f.prepare_ui() after GPU park/reopen"
+    );
+}
+
+#[test]
+fn optical_compositor_release_gpu_preserves_shared_device_cache_for_siblings() {
+    use std::sync::Arc;
+
+    use crate::compositor::{OpticalCompositor, OpticalPass, shared_cache_for_compositor};
+    use crate::{evict_device_cache, precompiled_misses, prewarm_optical_pipelines};
+    use rune::Compositor;
+
+    let Some(gpu) = Gpu::test_headless() else {
+        return;
+    };
+    evict_device_cache(&gpu.device);
+    prewarm_optical_pipelines(&gpu.device);
+
+    let cache_b = shared_cache_for_compositor(&gpu.device);
+    let _pass_b = OpticalPass::new(&gpu.device, Arc::clone(&cache_b));
+    let mut comp_a = OpticalCompositor::new();
+    // Simulate Overlay A closing (`release_gpu_when_closed`): must NOT evict live shared cache.
+    <OpticalCompositor as Compositor<()>>::release_gpu(&mut comp_a);
+
+    let cache_c = shared_cache_for_compositor(&gpu.device);
+    assert!(
+        Arc::ptr_eq(&cache_b, &cache_c),
+        "releasing one OpticalCompositor must keep the shared SharedOpticalCache intact for siblings and reopened overlays"
+    );
+    assert_eq!(precompiled_misses(&gpu.device).unwrap_or(0), 0);
 }

@@ -6,8 +6,9 @@ use crate::appearance::{GlassEffectStyle, WindowAnimationStyle};
 use crate::i18n::{I18nStrings, UiLocale};
 
 use super::controls::{
-    SegmentOption, SettingsTheme, StepperRowSpec, ToggleRowSpec, settings_note_row,
-    settings_section_card, settings_segmented_row, settings_stepper_row, settings_toggle_row,
+    ActionRowSpec, SegmentOption, SettingsTheme, StepperRowSpec, ToggleRowSpec, settings_action_row,
+    settings_note_row, settings_section_card, settings_segmented_row, settings_stepper_row,
+    settings_toggle_row,
 };
 use super::state::SettingsWindowState;
 
@@ -242,6 +243,15 @@ fn build_dock_layout_card(
     strings: &I18nStrings,
     theme: SettingsTheme,
 ) -> El {
+    let dodge_disabled = s.dock_auto_hide || s.reserve_dock_workarea;
+    let dodge_hint = if s.dock_auto_hide {
+        Some(strings.settings_dock_dodge_autohide_hint)
+    } else if s.reserve_dock_workarea {
+        Some(strings.settings_dock_dodge_reserve_hint)
+    } else {
+        None
+    };
+
     settings_section_card(
         "settings-sec-dock-layout",
         strings.settings_sec_dock_layout,
@@ -258,6 +268,22 @@ fn build_dock_layout_card(
                 |st| {
                     st.dock_auto_hide = !st.dock_auto_hide;
                     if let Some(cb) = &st.callbacks.on_toggle_dock_autohide {
+                        cb();
+                    }
+                },
+            ),
+            settings_toggle_row(
+                ToggleRowSpec {
+                    key: "settings-row-dock-dodge-maximized",
+                    label: strings.settings_dock_dodge_maximized,
+                    hint: dodge_hint,
+                    checked: !dodge_disabled && s.dodge_maximized,
+                    disabled: dodge_disabled,
+                },
+                theme,
+                |st| {
+                    st.dodge_maximized = !st.dodge_maximized;
+                    if let Some(cb) = &st.callbacks.on_toggle_dodge_maximized {
                         cb();
                     }
                 },
@@ -634,7 +660,21 @@ pub(super) fn build_windows_tab(
     strings: &I18nStrings,
     theme: SettingsTheme,
 ) -> El {
-    let workarea_card = settings_section_card(
+    col()
+        .key("settings-pane-windows")
+        .w_full()
+        .gap(16.0)
+        .child(build_windows_workarea_card(s, strings, theme))
+        .child(build_windows_desktop_card(s, strings, theme))
+        .child(build_windows_diagnostics_card(strings, theme))
+}
+
+fn build_windows_workarea_card(
+    s: &SettingsWindowState,
+    strings: &I18nStrings,
+    theme: SettingsTheme,
+) -> El {
+    settings_section_card(
         "settings-sec-workarea",
         strings.settings_sec_workarea,
         vec![
@@ -674,9 +714,15 @@ pub(super) fn build_windows_tab(
             ),
         ],
         theme,
-    );
+    )
+}
 
-    let desktop_card = settings_section_card(
+fn build_windows_desktop_card(
+    s: &SettingsWindowState,
+    strings: &I18nStrings,
+    theme: SettingsTheme,
+) -> El {
+    settings_section_card(
         "settings-sec-desktop",
         strings.settings_sec_desktop,
         vec![
@@ -746,12 +792,57 @@ pub(super) fn build_windows_tab(
             ),
         ],
         theme,
-    );
+    )
+}
 
-    col()
-        .key("settings-pane-windows")
-        .w_full()
-        .gap(16.0)
-        .child(workarea_card)
-        .child(desktop_card)
+fn build_windows_diagnostics_card(strings: &I18nStrings, theme: SettingsTheme) -> El {
+    settings_section_card(
+        "settings-sec-diagnostics",
+        strings.settings_sec_diagnostics,
+        vec![
+            settings_action_row(
+                ActionRowSpec {
+                    key: "settings-row-export-diag",
+                    label: strings.settings_export_diag,
+                    hint: Some(strings.settings_export_diag_hint),
+                    button_label: strings.settings_export_diag_btn,
+                },
+                theme,
+                |st| {
+                    if let Some(cb) = &st.callbacks.on_export_diagnostics {
+                        cb();
+                    }
+                },
+            ),
+            settings_action_row(
+                ActionRowSpec {
+                    key: "settings-row-copy-issue-summary",
+                    label: strings.settings_copy_issue_summary,
+                    hint: Some(strings.settings_copy_issue_summary_hint),
+                    button_label: strings.settings_copy_issue_summary_btn,
+                },
+                theme,
+                |st| {
+                    if let Some(cb) = &st.callbacks.on_copy_issue_summary {
+                        cb();
+                    }
+                },
+            ),
+            settings_action_row(
+                ActionRowSpec {
+                    key: "settings-row-open-logs",
+                    label: strings.settings_open_log_folder,
+                    hint: Some(strings.settings_open_log_folder_hint),
+                    button_label: strings.settings_open_log_folder_btn,
+                },
+                theme,
+                |st| {
+                    if let Some(cb) = &st.callbacks.on_open_log_folder {
+                        cb();
+                    }
+                },
+            ),
+        ],
+        theme,
+    )
 }

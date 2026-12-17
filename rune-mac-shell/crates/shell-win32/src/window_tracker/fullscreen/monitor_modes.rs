@@ -17,8 +17,10 @@ use windows::core::{BOOL, PCWSTR, w};
 use super::super::enumerate::{is_shell_desktop_or_taskbar_class, query_process_exe_and_aumid, read_dwm_cloaked, read_window_class};
 use super::predicates::{
     is_bottom_aero_snap_rect, is_excluded_tool_or_transparent, is_menubar_workarea_established,
-    is_screenshot_or_overlay_exe, is_true_fullscreen_window_on_monitor_with_policy, is_wallpaper_engine_or_lively_exe,
+    is_screenshot_or_overlay_exe, is_true_fullscreen_window_on_monitor_for_class,
+    is_wallpaper_engine_or_lively_exe, rect_covers_monitor_with_tolerance,
 };
+use super::screenshot_overlay::is_fullscreen_capture_overlay_candidate;
 
 type RectPx4 = (i32, i32, i32, i32);
 
@@ -66,13 +68,63 @@ fn window_covers_at_least_85_pct(frame: RectPx4, mon: RectPx4) -> bool {
 }
 
 #[inline]
-fn is_probe_eligible(w: &MonitorWindowProbe<'_>, ignore_hwnds: &[isize]) -> bool {
-    w.monitor_id != 0 && w.is_visible && !w.is_iconic && w.cloaked == 0 && !w.is_own_process
-        && !ignore_hwnds.contains(&w.hwnd) && !w.is_behind_desktop_or_wallpaper
+pub(super) fn is_capture_overlay_excluded_from_ecology(
+    class_name: &str,
+    exe_name: &str,
+    style: u32,
+    ex_style: u32,
+    rects: (RectPx4, Option<RectPx4>, RectPx4),
+    is_exclusive_d3d: bool,
+) -> bool {
+    if is_exclusive_d3d {
+        return false;
+    }
+    let (frame_rect, raw_window_rect, monitor_rect) = rects;
+    let eff_rc = raw_window_rect.unwrap_or(frame_rect);
+    let covers_mon = rect_covers_monitor_with_tolerance(eff_rc, monitor_rect, 2)
+        || rect_covers_monitor_with_tolerance(frame_rect, monitor_rect, 2);
+    let mon_w = monitor_rect.2 - monitor_rect.0;
+    let mon_h = monitor_rect.3 - monitor_rect.1;
+    let spans_multi = |rc: RectPx4| {
+        rect_covers_monitor_with_tolerance(rc, monitor_rect, 2)
+            && ((rc.2 - rc.0) > mon_w.saturating_add(64) || (rc.3 - rc.1) > mon_h.saturating_add(64))
+    };
+    let multi_mon = spans_multi(eff_rc) || spans_multi(frame_rect);
+    is_fullscreen_capture_overlay_candidate(
+        class_name,
+        exe_name,
+        style,
+        ex_style,
+        covers_mon,
+        multi_mon,
+    )
+}
+
+#[inline]
+fn is_probe_eligible(
+    w: &MonitorWindowProbe<'_>,
+    ignore_hwnds: &[isize],
+    exclusive_d3d_active: bool,
+) -> bool {
+    w.monitor_id != 0
+        && w.is_visible
+        && !w.is_iconic
+        && w.cloaked == 0
+        && !w.is_own_process
+        && !ignore_hwnds.contains(&w.hwnd)
+        && !w.is_behind_desktop_or_wallpaper
         && !is_shell_desktop_or_taskbar_class(w.class_name)
         && !is_wallpaper_engine_or_lively_exe(w.exe_name)
         && !is_excluded_tool_or_transparent(w.ex_style)
         && !is_screenshot_or_overlay_exe(w.exe_name)
+        && !is_capture_overlay_excluded_from_ecology(
+            w.class_name,
+            w.exe_name,
+            w.style,
+            w.ex_style,
+            (w.frame_rect, w.raw_window_rect, w.monitor_rect),
+            exclusive_d3d_active && w.is_foreground,
+        )
 }
 
 #[inline]
@@ -94,9 +146,17 @@ fn should_exempt_above_fullscreen(
 #[inline]
 fn probe_is_fullscreen(w: &MonitorWindowProbe<'_>, exclusive_d3d_active: bool) -> (bool, bool) {
     let is_d3d_fg = exclusive_d3d_active && w.is_foreground;
-    let is_fs = is_true_fullscreen_window_on_monitor_with_policy(
-        is_d3d_fg, w.frame_rect, w.raw_window_rect, w.monitor_rect, w.work_rect,
-        (w.work_rect.1 - w.monitor_rect.1).max(28), w.is_zoomed, w.style, is_menubar_workarea_established(),
+    let is_fs = is_true_fullscreen_window_on_monitor_for_class(
+        is_d3d_fg,
+        w.class_name,
+        w.frame_rect,
+        w.raw_window_rect,
+        w.monitor_rect,
+        w.work_rect,
+        (w.work_rect.1 - w.monitor_rect.1).max(28),
+        w.is_zoomed,
+        w.style,
+        is_menubar_workarea_established(),
     );
     (is_fs, is_d3d_fg)
 }
@@ -114,11 +174,11 @@ pub fn classify_window_ecology(
     for (idx, w) in windows.iter().enumerate() {
         if w.monitor_id == 0 { continue; }
         modes.entry(w.monitor_id).or_insert(MonitorWindowMode::NormalFloating);
-        if !is_probe_eligible(w, ignore_hwnds) { continue; }
+        if !is_probe_eligible(w, ignore_hwnds, exclusive_d3d_active) { continue; }
         let (is_fs, is_d3d_fg) = probe_is_fullscreen(w, exclusive_d3d_active);
         if is_fs && seen_first_fs.insert(w.monitor_id) {
             let interrupted = windows[..idx].iter().any(|prev| {
-                prev.monitor_id == w.monitor_id && is_probe_eligible(prev, ignore_hwnds)
+                prev.monitor_id == w.monitor_id && is_probe_eligible(prev, ignore_hwnds, exclusive_d3d_active)
                     && !is_non_blocking_noactivate(prev)
                     && !should_exempt_above_fullscreen(prev, w.hwnd, w.owner_root_hwnd)
             });
@@ -229,7 +289,12 @@ struct ModeScan<'a> {
 unsafe extern "system" fn enum_mode_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let scan = unsafe { &mut *(lparam.0 as *mut ModeScan<'_>) };
     let raw = hwnd.0 as isize;
-    if raw == 0 || scan.ignore_hwnds.contains(&raw) { return BOOL(1); }
+    if raw == 0
+        || raw == super::super::events::active_screenshot_overlay_hwnd_hint()
+        || scan.ignore_hwnds.contains(&raw)
+    {
+        return BOOL(1);
+    }
     let Some(pid) = query_visible_external_pid(hwnd, scan.current_pid) else { return BOOL(1); };
     let class_name = read_window_class(hwnd);
     if matches!(class_name.as_str(), "Progman" | "WorkerW") && !scan.seen_desktop_host && has_shelldll_defview_child(hwnd) {
@@ -278,6 +343,12 @@ pub fn query_window_ecology(ignore_hwnds: &[isize]) -> MonitorEcologySnapshot {
         seen_desktop_host: false, ignore_hwnds, probes: Vec::with_capacity(24),
     };
     unsafe { let _ = EnumWindows(Some(enum_mode_proc), LPARAM(&mut scan as *mut ModeScan<'_> as isize)); }
+    let mut notified_monitors = BTreeSet::new();
+    for p in &scan.probes {
+        if notified_monitors.insert(p.monitor_id) {
+            crate::appbar::notify_observed_monitor_workarea(p.monitor_id, p.rects.1.1, p.rects.2.1);
+        }
+    }
     let borrowed: Vec<MonitorWindowProbe<'_>> = scan.probes.iter().map(|p| MonitorWindowProbe {
         hwnd: p.hwnd, monitor_id: p.monitor_id, owner_root_hwnd: p.owner_root_hwnd, is_visible: true, is_iconic: false,
         is_zoomed: p.flags.0, is_foreground: p.flags.1, is_topmost: p.flags.2, is_own_process: false, cloaked: 0,

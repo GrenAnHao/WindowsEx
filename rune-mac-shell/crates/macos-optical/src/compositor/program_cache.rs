@@ -335,6 +335,7 @@ impl SharedProgramCache {
             cache: self,
             active: true,
         };
+        wgpu::wgsl::register_runtime_hooks();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(self.kind.label()),
             source: wgpu::ShaderSource::Wgsl(self.kind.wgsl().into()),
@@ -356,6 +357,7 @@ impl SharedProgramCache {
     ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
         #[cfg(target_os = "windows")]
         if !dxbc::enabled() {
+            wgpu::wgsl::register_runtime_hooks();
             let bind_layout = self.ensure_bind_layout(device);
             let pipe_layout = self.ensure_pipe_layout(device, &bind_layout);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

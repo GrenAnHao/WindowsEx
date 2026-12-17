@@ -69,6 +69,7 @@ pub struct SettingsWindowCallbacks {
     pub on_set_window_anim_style: Option<SettingsWindowAnimCallback>,
     pub on_toggle_reduce_motion: Option<SettingsSimpleCallback>,
     pub on_toggle_dock_autohide: Option<SettingsSimpleCallback>,
+    pub on_toggle_dodge_maximized: Option<SettingsSimpleCallback>,
     pub on_set_dock_icon_size: Option<SettingsU32Callback>,
     pub on_set_dock_magnify_percent: Option<SettingsU32Callback>,
     pub on_toggle_show_recents: Option<SettingsSimpleCallback>,
@@ -87,6 +88,9 @@ pub struct SettingsWindowCallbacks {
     pub on_toggle_desktop_icons: Option<SettingsSimpleCallback>,
     pub on_toggle_desktop_widgets: Option<SettingsSimpleCallback>,
     pub on_toggle_game_mode: Option<SettingsSimpleCallback>,
+    pub on_export_diagnostics: Option<SettingsSimpleCallback>,
+    pub on_copy_issue_summary: Option<SettingsSimpleCallback>,
+    pub on_open_log_folder: Option<SettingsSimpleCallback>,
 }
 
 /// Declarative state rendered by [`super::settings_window_view`].
@@ -103,6 +107,7 @@ pub struct SettingsWindowState {
     pub glass_refraction_strength: u32,
     pub window_animation_style: WindowAnimationStyle,
     pub dock_auto_hide: bool,
+    pub dodge_maximized: bool,
     pub dock_icon_size_dip: u32,
     pub dock_magnify_percent: u32,
     pub show_recents: bool,
@@ -122,6 +127,7 @@ pub struct SettingsWindowState {
     pub desktop_icons_visible: bool,
     pub desktop_widgets_visible: bool,
     pub game_mode: bool,
+    pub diag_status_text: Option<String>,
     pub callbacks: SettingsWindowCallbacks,
 }
 
@@ -145,6 +151,7 @@ impl SettingsWindowState {
             glass_refraction_strength: 100,
             window_animation_style: WindowAnimationStyle::Genie,
             dock_auto_hide: true,
+            dodge_maximized: true,
             dock_icon_size_dip: 48,
             dock_magnify_percent: 148,
             show_recents: true,
@@ -153,7 +160,7 @@ impl SettingsWindowState {
             icon_tiles: true,
             separate_spaces: true,
             menubar_tray_spacing_dip: 6,
-            menubar_tray_hover_bg: false,
+            menubar_tray_hover_bg: true,
             menubar_frosted_bar: false,
             launchpad_fullscreen: true,
             launchpad_columns: 7,
@@ -164,6 +171,7 @@ impl SettingsWindowState {
             desktop_icons_visible: true,
             desktop_widgets_visible: true,
             game_mode: false,
+            diag_status_text: None,
             callbacks,
         }
     }

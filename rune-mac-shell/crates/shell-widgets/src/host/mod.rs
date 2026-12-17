@@ -19,10 +19,11 @@ pub use actions::{HostAction, install_action_modules, is_allowed_deep_link};
 pub use clipboard::{install_clipboard_module, sanitize_clipboard_summary};
 pub use compute::install_compute_module;
 pub use config::install_config_module;
-pub use context::{HostExecContext, HostExecSlot, current_exec_ctx};
+pub use context::{ExecCtxGuard, HostExecContext, read_bits, with_exec_ctx};
 pub use i18n::{
-    WidgetLocale, format_date_label, format_weekday_label, install_i18n_module,
-    localize_builtin_widget_meta,
+    WidgetLocale, days_in_month_gregorian, format_date_label, format_unix_date_local,
+    format_weekday_label, install_i18n_module, localize_builtin_widget_meta,
+    weekday_sun0_gregorian,
 };
 pub use log::{HostLogBuffer, install_log_and_noop_io_modules};
 pub use net::{SwrNetService, install_net_module, is_ssrf_blocked_ip};

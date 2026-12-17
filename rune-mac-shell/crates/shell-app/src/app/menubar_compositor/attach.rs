@@ -5,8 +5,8 @@ use rune::WindowHandle;
 use shell_compositor::{
     BackdropStyle, DisplayChangeKind, HostBackdropController, InteractiveHitRegions,
     MenuDragTarget, MenuSurfaceEvent, MenuSurfaceEventHook, MenuSurfaceSubclass,
-    SettingChangeEvent, get_hwnd_dpi_scale, hit_test_menubar_and_popover_with_cards_px,
-    is_alt_key_down,
+    SettingChangeEvent, SettingChangeKind, get_hwnd_dpi_scale,
+    hit_test_menubar_and_popover_with_cards_px, is_alt_key_down,
 };
 use shell_ui::{MENUBAR_HEIGHT_DIP, MenuBarPopoverTrigger, MenuBarState, MenuBarTriggerKind};
 use shell_win32::{
@@ -64,6 +64,17 @@ impl MenuBarEventCtx<'_> {
 }
 
 fn handle_menubar_setting_change(ev: SettingChangeEvent, rt_ev: &Arc<ShellRuntime>) {
+    if ev.kind == SettingChangeKind::WorkArea {
+        if rt_ev.is_post_frame0_handoff_done()
+            && rt_ev.should_enforce_menubar_workarea()
+            && !shell_win32::is_workarea_update_in_progress()
+            && !shell_win32::is_screenshot_overlay_active_hint()
+            && !shell_win32::is_effective_drag_active()
+        {
+            shell_win32::schedule_debounced_workarea_drift_check();
+        }
+        return;
+    }
     if ev.affects_window_animations() {
         rt_ev.sync_os_animation_settings(query_system_reduce_motion(), query_system_min_animate());
     }
@@ -258,7 +269,9 @@ fn handle_menubar_drag_move(
     screen_x: i32,
     screen_y: i32,
 ) {
-    if ctx.rt.menu_session_active_drag().is_some() {
+    if ctx.rt.menu_session_active_drag().is_some()
+        || ctx.rt.menu_session_state() == MenuSessionState::Idle
+    {
         return;
     }
     let pop_hwnd = ctx.rt.popover_hwnd();
@@ -310,6 +323,9 @@ fn handle_menubar_mouse_move(
     screen_y: i32,
     left_button_down: bool,
 ) {
+    if shell_win32::is_effective_drag_active() {
+        return;
+    }
     sync_menubar_title_capture_regions_for_monitor(
         ctx.cap_regions,
         ctx.eff_mon_id,

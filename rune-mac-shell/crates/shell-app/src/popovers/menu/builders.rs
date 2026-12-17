@@ -41,13 +41,21 @@ pub(crate) fn build_apple_popover_content(
 ) -> PopoverContent {
     let auto_hide = runtime.dock_auto_hide_enabled.load(Ordering::Acquire);
     let mut items = build_apple_menu_items_with_search_hotkey(locale, auto_hide, search_hotkey);
-    // Insert language submenu right alongside shell preferences.
+    // Insert language submenu and one-click Issue diagnostics right alongside shell preferences.
     let insert_pos = items
         .iter()
         .position(|it| matches!(it, PopoverMenuItem::Action { id, .. } if id == "apple:autohide"))
         .map(|idx| idx + 1)
         .unwrap_or(items.len());
     items.insert(insert_pos, build_language_submenu("apple", locale));
+    items.insert(
+        insert_pos + 1,
+        PopoverMenuItem::action("apple:export_issue_log", locale.strings().menu_export_issue_log)
+            .alt(
+                "apple:copy_issue_summary",
+                locale.strings().menu_copy_issue_summary,
+            ),
+    );
     PopoverContent::Menu { title: None, items }
 }
 

@@ -363,6 +363,9 @@ pub fn build_settings_menu_items(
         PopoverMenuItem::action("settings_menu:game_mode", s.menu_game_mode)
             .checked(state.game_mode),
         PopoverMenuItem::Separator,
+        PopoverMenuItem::action("settings_menu:export_issue_log", s.menu_export_issue_log),
+        PopoverMenuItem::action("settings_menu:copy_issue_summary", s.menu_copy_issue_summary),
+        PopoverMenuItem::Separator,
         PopoverMenuItem::action("settings_menu:open_full", s.menu_open_full_settings),
     ]
 }

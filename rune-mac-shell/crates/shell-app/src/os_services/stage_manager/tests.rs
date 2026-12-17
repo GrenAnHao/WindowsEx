@@ -1133,3 +1133,49 @@ fn post_drag_wgc_skips_recapture_on_pure_move_and_debounces_1200ms_on_resize() {
         Some(std::time::Duration::from_millis(STAGE_RESIZE_WGC_DEBOUNCE_MS))
     );
 }
+
+#[test]
+fn stage_winevent_pump_suppresses_bus_forwarding_when_stage_disabled() {
+    assert!(!super::winevent_pump::should_forward_stage_winevent(false));
+    assert!(super::winevent_pump::should_forward_stage_winevent(true));
+}
+
+#[test]
+fn filter_excludes_screen_recorder_masks_and_transparent_appwindows_while_preserving_stage_cloaked() {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_TOPMOST, WS_POPUP};
+
+    // 1. Click-through recording border with WS_EX_APPWINDOW must be excluded unless Stage-cloaked.
+    let mut transparent_app = base_filter_input();
+    transparent_app.style = WS_POPUP.0;
+    transparent_app.ex_style = WS_EX_TRANSPARENT.0 | WS_EX_APPWINDOW.0 | (WS_EX_LAYERED_BIT as u32);
+    assert_eq!(
+        classify_window_eligibility(&transparent_app),
+        WindowEligibility::Excluded("click_through_transparent")
+    );
+    transparent_app.is_stage_cloaked = true;
+    assert_eq!(
+        classify_window_eligibility(&transparent_app),
+        WindowEligibility::ManagedTopLevel
+    );
+
+    // 2. Third-party topmost borderless layered recorder overlay with WS_EX_APPWINDOW is excluded.
+    let mut layered_topmost = base_filter_input();
+    layered_topmost.style = WS_POPUP.0;
+    layered_topmost.ex_style = WS_EX_TOPMOST.0 | WS_EX_APPWINDOW.0 | (WS_EX_LAYERED_BIT as u32);
+    layered_topmost.class_name = "Qt650QWindowIcon".into();
+    layered_topmost.process_name_lower = "mystudiorecorder".into();
+    assert_eq!(
+        classify_window_eligibility(&layered_topmost),
+        WindowEligibility::Excluded("topmost_transient")
+    );
+
+    // 3. Known screen recorders are unconditionally excluded even with standard window flags.
+    for proc_name in ["evcapture", "apowerrec", "xunjieluping"] {
+        let mut rec = base_filter_input();
+        rec.process_name_lower = proc_name.into();
+        assert_eq!(
+            classify_window_eligibility(&rec),
+            WindowEligibility::Excluded("protected_overlay_utility")
+        );
+    }
+}

@@ -9,8 +9,8 @@ use shell_ui::{
     menubar::{menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor},
 };
 use shell_win32::{
-    MenuSessionEvent, MenuSessionState, MenuSessionTrigger, cancel_previous_tray_menu_owner,
-    get_cursor_pos_px, log_info,
+    MenuSessionEvent, MenuSessionState, MenuSessionTrigger, MonitorTopology,
+    cancel_previous_tray_menu_owner, enumerate_all_monitor_metrics, get_cursor_pos_px, log_info,
 };
 
 use crate::spotlight::SpotlightController;
@@ -146,7 +146,18 @@ pub fn toggle_apple_menu_from_hotkey(
         return;
     }
 
-    let topology = runtime.current_monitor_topology();
+    let mut topology = runtime.current_monitor_topology();
+    if !runtime.is_headless {
+        let live_displays = enumerate_all_monitor_metrics();
+        if !live_displays.is_empty() {
+            let live_topo = MonitorTopology::from_descriptors(live_displays.clone());
+            if live_topo.monitors() != topology.monitors() {
+                topology = runtime.refresh_monitor_topology(live_displays);
+                runtime.mark_display_dirty();
+                runtime.schedule_multi_monitor_reconcile_immediate();
+            }
+        }
+    }
     let cursor_desc =
         get_cursor_pos_px().and_then(|(cx, cy)| topology.monitor_at_point(cx, cy).copied());
     let focus_hmon = runtime.active_focus_monitor();

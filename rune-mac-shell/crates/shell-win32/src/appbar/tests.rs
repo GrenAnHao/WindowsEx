@@ -261,3 +261,183 @@ fn startup_align_action_computes_maximized_and_floating_offsets() {
         WS_CAPTION.0 | WS_THICKFRAME.0,
     ));
 }
+
+#[test]
+fn primary_abm_policy_and_explorer_restart_reregister_predicates_hold() {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ABE_TOP;
+
+    // Primary + reserve_top_menubar + live Explorer PID + no standalone proxy -> register ABM_NEW.
+    assert!(should_use_primary_abm_appbar(true, true, Some(29_192), false));
+    // Secondary monitors NEVER register ABM_NEW (avoids Explorer negative-origin / stacked reset bug).
+    assert!(!should_use_primary_abm_appbar(false, true, Some(29_192), false));
+    // Disabled top reservation, missing Explorer, or standalone proxy -> never register ABM_NEW.
+    assert!(!should_use_primary_abm_appbar(true, false, Some(29_192), false));
+    assert!(!should_use_primary_abm_appbar(true, true, None, false));
+    assert!(!should_use_primary_abm_appbar(true, true, Some(29_192), true));
+
+    // Re-registration checks: same HWND + same Explorer PID is a no-op (ignores synthetic TaskbarCreated).
+    assert!(needs_primary_abm_reregister(false, 0x1234, 0x1234, Some(29_192), Some(29_192)));
+    assert!(!needs_primary_abm_reregister(true, 0x1234, 0x1234, Some(29_192), Some(29_192)));
+    assert!(needs_primary_abm_reregister(true, 0x1234, 0x1234, Some(29_192), Some(41_008)));
+    assert!(needs_primary_abm_reregister(true, 0x1234, 0x5678, Some(29_192), Some(29_192)));
+    assert!(needs_primary_abm_reregister(true, 0x1234, 0x1234, None, Some(29_192)));
+
+    // ABM_QUERYPOS -> clamp abd.rc = bar_rect -> ABM_SETPOS handshake.
+    let bar_rect = RECT { left: 0, top: 0, right: 2560, bottom: 42 };
+    let mut observed_setpos_rc = RECT::default();
+    let final_rc = apply_abm_query_and_setpos_with(
+        HWND(0x509C8 as *mut _),
+        WM_MENUBAR_APPBAR_CALLBACK,
+        bar_rect,
+        |abd| {
+            assert_eq!(abd.uEdge, ABE_TOP);
+            assert_eq!(abd.uCallbackMessage, WM_MENUBAR_APPBAR_CALLBACK);
+            // Simulate Explorer transiently collapsing abd.rc during taskbar animation.
+            abd.rc.bottom = 0;
+        },
+        |abd| {
+            observed_setpos_rc = abd.rc;
+        },
+    );
+    assert_eq!(observed_setpos_rc, bar_rect);
+    assert_eq!(final_rc, bar_rect);
+}
+
+#[test]
+fn workarea_drift_breaker_exponential_backoff_and_note_aligned_reset() {
+    let mut breaker = WorkAreaDriftCircuitBreaker::default();
+    let desired = RECT { left: 0, top: 42, right: 2560, bottom: 1600 };
+    let hmon = 0x10001isize;
+
+    // Trip 1: 4 repairs allowed inside 4000ms window, 5th trips 8000ms backoff.
+    for t in [1_000u64, 1_100, 1_200, 1_300] {
+        assert_eq!(breaker.allow_drift_repair_with_backoff(hmon, desired, t), (true, None));
+    }
+    assert_eq!(
+        breaker.allow_drift_repair_with_backoff(hmon, desired, 1_400),
+        (false, Some(WORKAREA_CONTEST_BACKOFF_MS))
+    );
+    // Repeated check while inside active backoff remains blocked silently.
+    assert_eq!(breaker.allow_drift_repair_with_backoff(hmon, desired, 5_000), (false, None));
+
+    // Trip 2 after 8000ms expires: escalates to 16000ms.
+    for t in [9_500u64, 9_600, 9_700, 9_800] {
+        assert_eq!(breaker.allow_drift_repair_with_backoff(hmon, desired, t), (true, None));
+    }
+    assert_eq!(
+        breaker.allow_drift_repair_with_backoff(hmon, desired, 9_900),
+        (false, Some(WORKAREA_CONTEST_BACKOFF_MS * 2))
+    );
+
+    // Trip 3 after 16000ms expires: escalates to 32000ms.
+    for t in [26_000u64, 26_100, 26_200, 26_300] {
+        assert_eq!(breaker.allow_drift_repair_with_backoff(hmon, desired, t), (true, None));
+    }
+    assert_eq!(
+        breaker.allow_drift_repair_with_backoff(hmon, desired, 26_400),
+        (false, Some(WORKAREA_CONTEST_BACKOFF_MS * 4))
+    );
+
+    // Observing clean alignment resets escalation back to base 8000ms.
+    breaker.note_aligned(hmon);
+    for t in [60_000u64, 60_100, 60_200, 60_300] {
+        assert_eq!(breaker.allow_drift_repair_with_backoff(hmon, desired, t), (true, None));
+    }
+    assert_eq!(
+        breaker.allow_drift_repair_with_backoff(hmon, desired, 60_400),
+        (false, Some(WORKAREA_CONTEST_BACKOFF_MS))
+    );
+
+    // Sustained repeated trips cap at WORKAREA_CONTEST_MAX_BACKOFF_MS (300_000ms).
+    let mut now = 69_000u64;
+    let mut max_seen = 0u64;
+    for _ in 0..8 {
+        for i in 0..WORKAREA_MAX_REPAIRS_PER_WINDOW {
+            assert_eq!(
+                breaker.allow_drift_repair_with_backoff(hmon, desired, now + i as u64 * 10),
+                (true, None)
+            );
+        }
+        let (allowed, backoff) = breaker.allow_drift_repair_with_backoff(hmon, desired, now + 100);
+        assert!(!allowed);
+        let b = backoff.expect("expected trip backoff");
+        max_seen = max_seen.max(b);
+        now = now.saturating_add(100 + b + 10);
+    }
+    assert_eq!(max_seen, policy::WORKAREA_CONTEST_MAX_BACKOFF_MS);
+}
+
+#[test]
+fn startup_align_and_breaker_and_trailing_debounce_prevent_144dpi_bounce() {
+    // 1. 144 DPI aligned CabinetWClass (`DWMWA_EXTENDED_FRAME_BOUNDS.top == raw.top == 31`) skips;
+    //    truly intruding (`-11`) computes compensated target raw rect `(2549, 31, 5013, 1301)`.
+    let mon = RECT { left: 2560, top: 0, right: 5002, bottom: 1290 };
+    let work = RECT { left: 2560, top: 42, right: 5002, bottom: 1290 };
+    let aligned_raw = RECT { left: 2549, top: 31, right: 5013, bottom: 1301 };
+    let aligned_ext = RECT { left: 2560, top: 31, right: 5002, bottom: 1290 };
+    assert_eq!(
+        compute_preexisting_startup_align_action(
+            true,
+            false,
+            WS_CAPTION.0 | WS_THICKFRAME.0,
+            0,
+            aligned_raw,
+            aligned_ext,
+            mon,
+            work,
+            42,
+        ),
+        PreExistingStartupAlignAction::Skip
+    );
+    let intruding_raw = RECT { left: 2549, top: -11, right: 5013, bottom: 1301 };
+    let intruding_ext = RECT { left: 2560, top: -11, right: 5002, bottom: 1290 };
+    assert_eq!(
+        compute_preexisting_startup_align_action(
+            true,
+            false,
+            WS_CAPTION.0 | WS_THICKFRAME.0,
+            0,
+            intruding_raw,
+            intruding_ext,
+            mon,
+            work,
+            42,
+        ),
+        PreExistingStartupAlignAction::RealignMaximized {
+            target_raw_rect: aligned_raw,
+            required_ext_top: 42,
+        }
+    );
+
+    // 2. 5s-spaced drift repairs (5s poller cadence) trip inside the 20s contestation window,
+    //    and `trip_immediately` escalates on immediate read-back non-stick.
+    assert_eq!(WORKAREA_CONTEST_WINDOW_MS, 20_000);
+    let mut breaker = WorkAreaDriftCircuitBreaker::default();
+    let hmon = 0x2_0001isize;
+    for t in [1_000u64, 6_000, 11_000, 16_000] {
+        assert_eq!(breaker.allow_drift_repair_with_backoff(hmon, work, t), (true, None));
+    }
+    assert_eq!(
+        breaker.allow_drift_repair_with_backoff(hmon, work, 21_000),
+        (false, Some(WORKAREA_CONTEST_BACKOFF_MS))
+    );
+
+    let mut imm = WorkAreaDriftCircuitBreaker::default();
+    assert_eq!(imm.allow_drift_repair_with_backoff(hmon, work, 1_000), (true, None));
+    assert_eq!(imm.trip_immediately(hmon, work, 1_000), Some(WORKAREA_CONTEST_BACKOFF_MS));
+    assert_eq!(imm.remaining_backoff_ms(hmon, 5_000), 4_000);
+    assert_eq!(imm.allow_drift_repair_with_backoff(hmon, work, 5_000), (false, None));
+    assert_eq!(imm.allow_drift_repair_with_backoff(hmon, work, 9_000), (true, None));
+    assert_eq!(imm.trip_immediately(hmon, work, 9_000), Some(WORKAREA_CONTEST_BACKOFF_MS * 2));
+
+    // 3. Trailing-edge debounce extends within the 600ms coalesce cap and never pulls later deadlines earlier.
+    let first = 1_000u64;
+    let d1 = compute_trailing_drift_deadline_ms(1_000, first, 0, 160, 600);
+    assert_eq!(d1, 1_160);
+    let d2 = compute_trailing_drift_deadline_ms(1_120, first, d1, 160, 600);
+    assert_eq!(d2, 1_280);
+    let capped = compute_trailing_drift_deadline_ms(1_550, first, d2, 160, 600);
+    assert_eq!(capped, 1_600);
+    assert_eq!(compute_trailing_drift_deadline_ms(1_050, first, 1_500, 160, 600), 1_500);
+}

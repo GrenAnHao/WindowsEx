@@ -357,3 +357,16 @@ fn targeted_scene_parses_both_space_and_equals_forms() {
     assert_eq!(cli_gal.targeted_window(), Some("popover"));
     assert_eq!(cli_gal.targeted_scene(), Some("widget-gallery-dark"));
 }
+
+#[test]
+fn dump_diag_flag_is_headless_read_only_and_attaches_console() {
+    let cli = ShellCliArgs::parse(["--dump-diag"]);
+    assert!(cli.dump_diag);
+    assert!(cli.is_headless());
+    assert!(!cli.should_engage_explorer_guard());
+    assert!(!cli.should_register_appbar());
+    assert!(!cli.should_enable_wpn_takeover());
+    assert!(!cli.should_enable_tray_tap());
+    assert!(should_attach_parent_console(["shell-app.exe", "--dump-diag"]));
+    assert!(cli.rune_args.is_empty());
+}

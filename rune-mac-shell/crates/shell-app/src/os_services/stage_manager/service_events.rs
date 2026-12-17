@@ -42,6 +42,8 @@ use super::topology::{is_minimized_or_sentinel_rect, is_sidebar_occluded};
 
 pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
     let now_ms = now_epoch_ms();
+    let external_drag_busy =
+        st.drag_visuals.external.is_some() || shell_win32::is_effective_drag_active();
     match ev {
         BusEvent::Shutdown => {}
         BusEvent::ConfigUpdated(cfg) => apply_config_change(st, cfg, now_ms),
@@ -89,9 +91,19 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
                 purge_window_completely(st, hwnd);
             }
         }
-        BusEvent::WinShow(hwnd) if !st.screenshot_yielded => handle_win_show(st, hwnd),
+        BusEvent::WinShow(hwnd) => {
+            if !st.screenshot_yielded
+                && !shell_win32::is_screenshot_overlay_active_hint()
+                && (!external_drag_busy || st.engine.is_tracked(hwnd))
+            {
+                handle_win_show(st, hwnd);
+            }
+        }
         BusEvent::WinForeground(hwnd) => {
-            if st.screenshot_yielded {
+            if st.screenshot_yielded
+                || shell_win32::is_screenshot_overlay_active_hint()
+                || external_drag_busy
+            {
                 return;
             }
             if st.engine.config.enabled

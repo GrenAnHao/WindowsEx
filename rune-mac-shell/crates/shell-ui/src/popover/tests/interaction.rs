@@ -528,3 +528,113 @@ fn visual_effects_tile_and_sheet_preserve_reduce_motion_toggle_and_emit_callback
     assert_eq!(settings_hits.load(Ordering::SeqCst), 1);
 }
 
+#[test]
+fn popover_open_reveal_self_heals_without_on_mount_and_clears_to_zero_hz() {
+    fn no_mount_view(_state: &PopoverState, _cx: &mut Cx<PopoverState>) -> rune::El {
+        el().size(200.0, 200.0)
+    }
+
+    let mut st = PopoverState::new(
+        PopoverContent::ControlCenter(ControlCenterState::default()),
+        PopoverCallbacks::default(),
+    );
+    st.open(PopoverContent::ControlCenter(ControlCenterState::default()));
+    assert!(st.is_open);
+    assert!(st.is_open_reveal_stuck());
+    assert!(st.open_reveal_pending);
+
+    let size = st.size_dip();
+    let mut rt = Runtime::new(st, no_mount_view, size, Env::new(true, 1.5));
+    rt.frame(0.0);
+
+    // Drive `popover_poll` across `>= 0.16s` (self-heal snap) and `>= 0.22s` (idle cleanup).
+    for step in 0..16 {
+        let t = (step as f64) * 0.02;
+        rt.update_if(|state, tx| popover_poll(state, t, tx));
+        rt.frame(0.02);
+    }
+
+    assert!(rt.state.is_open);
+    assert!(
+        rt.state.content_opacity_value() >= 0.99,
+        "content_opacity should self-heal to 1.0 even if on_mount never ran, got {}",
+        rt.state.content_opacity_value()
+    );
+    assert!(!rt.state.is_open_reveal_stuck());
+    assert!(!rt.state.should_trigger_blank_guard());
+    assert!(!rt.state.open_reveal_pending);
+}
+
+#[test]
+fn open_while_confirm_flash_active_uses_flushed_callback_without_closing_new_popover() {
+    let normal_closes = Arc::new(AtomicUsize::new(0));
+    let flushed_actions = Arc::new(Mutex::new(Vec::<String>::new()));
+    let n_cb = Arc::clone(&normal_closes);
+    let f_cb = Arc::clone(&flushed_actions);
+
+    let mut st = PopoverState::new(
+        PopoverContent::Menu {
+            title: None,
+            items: vec![PopoverMenuItem::action("settings:open", "Settings")],
+        },
+        PopoverCallbacks {
+            on_menu_action: Some(Arc::new(move |_| {
+                n_cb.fetch_add(1, Ordering::SeqCst);
+            })),
+            on_flushed_menu_action: Some(Arc::new(move |action_id| {
+                f_cb.lock().unwrap().push(action_id.to_string());
+            })),
+            ..Default::default()
+        },
+    );
+    st.snap_open_settled();
+    st.begin_menu_confirm_flash("settings:open");
+    assert!(st.active_confirm_flash().is_some());
+
+    // Immediately opening another menu/popover flushes via `on_flushed_menu_action` without
+    // triggering `on_menu_action` (`ctrl.close()`), leaving the new popover open and unblanked.
+    st.open(PopoverContent::Menu {
+        title: None,
+        items: vec![PopoverMenuItem::action("dock:prefs", "Dock Preferences")],
+    });
+
+    assert_eq!(normal_closes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        flushed_actions.lock().unwrap().as_slice(),
+        &["settings:open"]
+    );
+    assert!(st.is_open);
+    assert!(st.active_confirm_flash().is_none());
+}
+
+#[test]
+fn advance_confirm_flash_completion_clears_is_open_and_avoids_blank_guard() {
+    for reduce_motion in [false, true] {
+        let fired = Arc::new(Mutex::new(Vec::<String>::new()));
+        let fired_cb = Arc::clone(&fired);
+        let mut st = PopoverState::new(
+            PopoverContent::Menu {
+                title: None,
+                items: vec![PopoverMenuItem::action("dock:activate", "Activate")],
+            },
+            PopoverCallbacks {
+                on_menu_action: Some(Arc::new(move |id| {
+                    fired_cb.lock().unwrap().push(id.to_string());
+                })),
+                ..Default::default()
+            },
+        );
+        st.set_reduce_motion(reduce_motion);
+        st.snap_open_settled();
+        st.begin_menu_confirm_flash("dock:activate");
+        assert!(st.advance_confirm_flash(1.0));
+        assert!(!st.advance_confirm_flash(2.0));
+        assert_eq!(fired.lock().unwrap().as_slice(), &["dock:activate"]);
+        assert!(!st.is_open, "reduce_motion={reduce_motion}");
+        assert!(
+            !st.should_trigger_blank_guard(),
+            "confirm-flash completion must not leave blank_guard armed (reduce_motion={reduce_motion})"
+        );
+    }
+}
+

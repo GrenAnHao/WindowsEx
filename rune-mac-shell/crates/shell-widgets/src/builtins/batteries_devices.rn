@@ -1,443 +1,142 @@
 pub fn manifest() {
     #{
-        id: "batteries_devices",
-        name: "电池与外设",
+        id: "batteries_devices", name: "电池与外设", category: "system", icon: "battery.100", accent_rgb: [52, 199, 89],
         description: "醒目绿色电量环、充电状态感知与低电量阈值设置",
-        category: "system",
-        icon: "battery.100",
-        accent_rgb: [52, 199, 89],
-        sizes: ["small", "medium", "large", "acc_circular", "acc_corner", "acc_rect", "acc_inline"],
-        permissions: ["sys.metrics"],
-        allow_domains: [],
-        default_refresh_secs: 15,
+        sizes: ["small", "medium", "large", "acc_circular", "acc_corner", "acc_rect", "acc_inline"], permissions: ["sys.metrics"], allow_domains: [], default_refresh_secs: 15,
     }
 }
 
-fn device_icon(kind) {
-    if kind == "airpods" {
-        "airpods"
-    } else if kind == "iphone" {
-        "iphone"
-    } else if kind == "watch" {
-        "applewatch"
-    } else if kind == "mouse" {
-        "computermouse"
-    } else if kind == "keyboard" {
-        "keyboard"
-    } else if kind == "trackpad" {
-        "trackpad"
-    } else if kind == "speaker" {
-        "speaker.wave.2"
-    } else if kind == "gamepad" {
-        "gamecontroller"
-    } else if kind == "peripheral" {
-        "battery.100"
-    } else {
-        "laptopcomputer"
+fn dev_icon(kind) {
+    match kind {
+        "airpods" => "airpods", "iphone" => "iphone", "watch" => "applewatch", "mouse" => "computermouse",
+        "keyboard" => "keyboard", "trackpad" => "trackpad", "speaker" => "speaker.wave.2", "gamepad" => "gamecontroller",
+        "peripheral" => "battery.100", _ => "laptopcomputer",
     }
 }
 
-fn short_device_label(kind) {
-    if kind == "airpods" {
-        ::host::i18n::tr("耳机", "耳機", "Earbuds")
-    } else if kind == "iphone" {
-        ::host::i18n::tr("手机", "手機", "Phone")
-    } else if kind == "watch" {
-        ::host::i18n::tr("手表", "手錶", "Watch")
-    } else if kind == "mouse" {
-        ::host::i18n::tr("鼠标", "滑鼠", "Mouse")
-    } else if kind == "keyboard" {
-        ::host::i18n::tr("键盘", "鍵盤", "Keyboard")
-    } else if kind == "trackpad" {
-        ::host::i18n::tr("触控板", "觸控板", "Trackpad")
-    } else if kind == "speaker" {
-        ::host::i18n::tr("音箱", "喇叭", "Speaker")
-    } else if kind == "gamepad" {
-        ::host::i18n::tr("手柄", "手把", "Gamepad")
-    } else if kind == "peripheral" {
-        ::host::i18n::tr("外设", "周邊", "Device")
-    } else {
-        ::host::i18n::tr("主机", "主機", "Host")
+fn short_kind(kind) {
+    match kind {
+        "airpods" => ::host::i18n::tr("耳机", "耳機", "Earbuds"), "iphone" => ::host::i18n::tr("手机", "手機", "Phone"),
+        "watch" => ::host::i18n::tr("手表", "手錶", "Watch"), "mouse" => ::host::i18n::tr("鼠标", "滑鼠", "Mouse"),
+        "keyboard" => ::host::i18n::tr("键盘", "鍵盤", "Keyboard"), "trackpad" => ::host::i18n::tr("触控板", "觸控板", "Trackpad"),
+        "speaker" => ::host::i18n::tr("音箱", "喇叭", "Speaker"), "gamepad" => ::host::i18n::tr("手柄", "手把", "Gamepad"),
+        "peripheral" => ::host::i18n::tr("外设", "周邊", "Device"),
+        "bluetooth" => ::host::i18n::tr("外设", "周邊", "Device"),
+        _ => ::host::i18n::tr("主机", "主機", "Host"),
     }
 }
 
-fn ring_role_for(pct, low_thresh) {
-    if pct <= 15 {
-        "critical"
-    } else if pct <= low_thresh {
-        "warning"
-    } else {
-        "positive"
-    }
+fn dev_label(d, show_names) { let nm = d.name.trim(); if show_names && nm != "" { nm } else { short_kind(d.kind) } }
+fn ring_role(pct, low) { if pct <= 15 { "critical" } else if pct <= low { "warning" } else { "positive" } }
+fn bat_sym(chg) { if chg { "battery.bolt" } else { "battery.100" } }
+fn chg_str(chg, pct) {
+    if chg { if pct >= 99 { ::host::i18n::tr("已充满", "已充滿", "Full") } else { ::host::i18n::tr("正在充电", "正在充電", "Charging") } }
+    else { ::host::i18n::tr("电池供电", "電池供電", "Battery") }
 }
 
-fn bat_symbol_for(charging) {
-    if charging { "battery.bolt" } else { "battery.100" }
-}
-
-fn charge_status_for(charging, pct) {
-    if charging {
-        if pct >= 99 {
-            ::host::i18n::tr("已充满 · 外接电源", "已充滿 · 外接電源", "Full · AC")
-        } else {
-            ::host::i18n::tr("正在快速充电", "正在快速充電", "Charging")
-        }
-    } else {
-        ::host::i18n::tr("电池供电中", "電池供電中", "On Battery")
-    }
-}
+fn cl(v, lo, hi) { if v < lo { lo } else if v > hi { hi } else { v } }
 
 pub fn render(ctx) {
-    let raw_devs = ::host::sys::batteries();
-    let low_thresh = ::host::config::get_int("low_threshold", 20);
-    if low_thresh < 5 { low_thresh = 5; }
-    if low_thresh > 50 { low_thresh = 50; }
-    let show_names = ::host::config::get_bool("show_names", true);
-
-    let count = raw_devs.len();
-    let devs = [];
-    let first_name = ::host::i18n::tr("本机电源", "本機電源", "Power");
-    let first_kind = "laptop";
-    let first_pct = 100;
-    let first_chg = true;
+    let (low, show_names, devs) = (cl(::host::config::get_int("low_threshold", 20), 5, 50), ::host::config::get_bool("show_names", true), []);
     let any_low = false;
-    let fi = 0;
-    for d in raw_devs {
-        let nm = `${d.name}`;
-        let kd = `${d.kind}`;
-        let pct = d.percent;
-        let chg = d.charging;
-        if !chg && pct <= low_thresh {
-            any_low = true;
-        }
-        if fi == 0 {
-            first_name = nm;
-            first_kind = kd;
-            first_pct = pct;
-            first_chg = chg;
-        }
-        devs.push(#{
-            name: nm,
-            kind: kd,
-            percent: pct,
-            charging: chg,
-        });
-        fi += 1;
-    }
-
-    let p0 = (first_pct as f64) / 100.0;
-    let role0 = ring_role_for(first_pct, low_thresh);
-    let label0 = if show_names { first_name } else { short_device_label(first_kind) };
-    let rel_desktop = if any_low { 0.95 } else { 0.80 };
+    for d in ::host::sys::batteries() { if d.percent <= 100 { if !d.charging && d.percent <= low { any_low = true; } devs.push(d); } }
+    let empty = devs.len() == 0;
+    let first = if !empty { devs[0] } else { #{ name: ::host::i18n::tr("本机电源", "本機電源", "Power"), kind: "laptop", percent: 100, charging: true } };
+    let (p0, role0, sym0, lbl0) = ((first.percent as f64) / 100.0, ring_role(first.percent, low), bat_sym(first.charging), dev_label(first, show_names));
+    let rel = if any_low { 0.95 } else { 0.80 };
 
     if ctx.size == "acc_circular" || ctx.size == "acc_corner" {
-        return ui::tree(
-            ui::glass_bg(),
-            15,
-            0.76,
-            ui::col("ac", 0.0, 4.0, "center", [
-                ui::spacer("sp_t", 0.0),
-                ui::ring("br", p0, 62.0, `${role0}`, #{ stroke: 5.5, center_label: `${first_pct}%`, center_icon: device_icon(first_kind) }),
-                ui::spacer("sp_b", 0.0),
-            ]),
-        );
+        return ui::tree(ui::glass_bg(), 15, 0.76, ui::col("ac", 0.0, 4.0, "center", [
+            ui::spacer("st", 0.0), ui::ring("br", p0, 62.0, role0, `5.5|${dev_icon(first.kind)}|${first.percent}%`), ui::spacer("sb", 0.0),
+        ]));
     }
-
     if ctx.size == "acc_inline" {
-        return ui::tree(
-            ui::glass_bg(),
-            15,
-            0.74,
-            ui::row("il", 6.0, 4.0, "center", [
-                ui::spacer("sl", 8.0),
-                ui::icon("ico", bat_symbol_for(first_chg), 14.0, `${role0}`),
-                ui::text("n", `${label0} ${first_pct}%`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
-                ui::spacer("sr", 8.0),
-            ]),
-        );
+        return ui::tree(ui::glass_bg(), 15, 0.74, ui::row("il", 6.0, 4.0, "center", [
+            ui::spacer("sl", 8.0), ui::acc_inline_node("nd", sym0, `${lbl0} ${first.percent}%`, role0), ui::spacer("sr", 8.0),
+        ]));
     }
-
     if ctx.size == "acc_rect" {
-        let short_stat = if first_chg {
-            if first_pct >= 99 {
-                ::host::i18n::tr("已充满", "已充滿", "Full")
-            } else {
-                ::host::i18n::tr("正在充电", "正在充電", "Charging")
-            }
-        } else {
-            ::host::i18n::tr("电池供电", "電池供電", "Battery")
-        };
-        return ui::tree(
-            ui::glass_bg(),
-            15,
-            0.78,
-            ui::col("ar", 3.0, 8.0, "stretch", [
-                ui::spacer("sp_t", 0.0),
-                ui::row("r", 5.0, 0.0, "center", [
-                    ui::icon("ico", bat_symbol_for(first_chg), 12.5, `${role0}`),
-                    ui::text("n", `${label0}`, "caption", 11.5, #{ role: "primary", bold: true }),
-                ]),
-                ui::row("r2", 4.0, 0.0, "center", [
-                    ui::text("st", short_stat, "micro", 11.0, "secondary"),
-                    ui::spacer("sp", 4.0),
-                    ui::text("p", `${first_pct}%`, "caption", 12.0, #{ role: `${role0}`, bold: true, tabular: true }),
-                ]),
-                ui::gauge("g", p0, 5.0, `${role0}`),
-                ui::spacer("sp_b", 0.0),
-            ]),
-        );
+        return ui::tree(ui::glass_bg(), 15, 0.78, ui::col("ar", 3.0, 8.0, "stretch", [
+            ui::spacer("st", 0.0), ui::row("r", 5.0, 0.0, "center", [ui::icon("i", sym0, 12.5, role0), ui::text("n", lbl0, "caption", 11.5, "primary|b")]),
+            ui::row("r2", 4.0, 0.0, "center", [ui::text("s", chg_str(first.charging, first.percent), "micro", 11.0, "secondary"), ui::spacer("sp", 4.0), ui::text("p", `${first.percent}%`, "caption", 12.0, `${role0}|bt`)]),
+            ui::gauge("g", p0, 5.0, role0), ui::spacer("sb", 0.0),
+        ]));
     }
-
     if ctx.size == "small" {
-        if count == 0 {
-            return ui::tree(
-                ui::glass_bg(),
-                30,
-                0.55,
-                ui::col("sm_empty", 6.0, 14.0, "center", [
-                    ui::spacer("sp_t", 0.0),
-                    ui::icon("emp_ico", "battery.100", 28.0, "secondary"),
-                    ui::text("hint", ::host::i18n::tr("暂无已连接电池", "暫無已連接電池", "No battery"), "caption", 12.0, "secondary"),
-                    ui::spacer("sp_b", 0.0),
-                ]),
-            );
+        if empty {
+            return ui::tree(ui::glass_bg(), 30, 0.55, ui::col("sm_empty", 6.0, 14.0, "center", [
+                ui::spacer("st", 0.0), ui::icon("ico", "battery.100", 28.0, "secondary"),
+                ui::text("hint", ::host::i18n::tr("暂无已连接电池", "暫無已連接電池", "No battery"), "caption", 12.0, "secondary"), ui::spacer("sb", 0.0),
+            ]));
         }
-
-        if count == 1 {
-            let chg_txt = if first_chg {
-                if first_pct >= 99 {
-                    ::host::i18n::tr("已充满", "已充滿", "Full")
-                } else {
-                    ::host::i18n::tr("充电中", "充電中", "Charging")
-                }
-            } else {
-                ::host::i18n::tr("电池供电", "電池供電", "Battery")
-            };
-            return ui::tree(
-                ui::glass_bg(),
-                15,
-                rel_desktop,
-                ui::col("sm1", 4.0, 14.0, "center", [
-                    ui::row("hdr", 5.0, 0.0, "center", [
-                        ui::icon("ico", bat_symbol_for(first_chg), 14.0, role0),
-                        ui::text("ttl", label0, "caption", 12.0, #{ role: "primary", bold: true }),
-                    ]),
-                    ui::spacer("sp_t", 0.0),
-                    ui::ring("hero", p0, 82.0, role0, #{ stroke: 7.5, center_label: `${first_pct}%`, center_icon: device_icon(first_kind) }),
-                    ui::spacer("sp_b", 0.0),
-                    ui::text("st", chg_txt, "micro", 11.5, #{ role: role0, bold: true }),
-                ]),
-            );
+        if devs.len() == 1 {
+            return ui::tree(ui::glass_bg(), 15, rel, ui::col("sm1", 4.0, 14.0, "center", [
+                ui::header("hdr", sym0, lbl0, (), role0), ui::spacer("st", 0.0),
+                ui::ring("hero", p0, 82.0, role0, `7.5|${dev_icon(first.kind)}|${first.percent}%`),
+                ui::spacer("sb", 0.0), ui::text("chg", chg_str(first.charging, first.percent), "micro", 11.5, `${role0}|b`),
+            ]));
         }
-
-        if count == 2 {
-            let rings = [];
-            let idx = 0;
+        if devs.len() == 2 {
+            let (rings, i) = ([], 0);
             for d in devs {
-                if idx >= 2 {
-                    break;
-                }
-                let val = (d.percent as f64) / 100.0;
-                let pct = d.percent;
-                let role = ring_role_for(pct, low_thresh);
-                let cell_items = [
-                    ui::ring(`ring_${idx}`, val, 54.0, role, #{ stroke: 5.5, center_icon: device_icon(d.kind) }),
-                    ui::text(`pct_${idx}`, `${pct}%`, "caption", 12.0, #{ role: "primary", bold: true, tabular: true }),
-                ];
-                if show_names {
-                    cell_items.push(ui::text(`lbl_${idx}`, short_device_label(d.kind), "micro", 11.0, "secondary"));
-                }
-                rings.push(ui::col(`dev_${idx}`, 2.0, 0.0, "center", cell_items));
-                idx += 1;
+                if i >= 2 { break; }
+                let (pct, role) = (d.percent, ring_role(d.percent, low));
+                let items = [ui::ring(`ring_${i}`, (pct as f64) / 100.0, 54.0, role, `5.5|${dev_icon(d.kind)}`), ui::text(`pct_${i}`, `${pct}%`, "caption", 12.0, "primary|bt")];
+                if show_names { items.push(ui::text(`lbl_${i}`, short_kind(d.kind), "micro", 11.0, "secondary")); }
+                rings.push(ui::col(`dev_${i}`, 2.0, 0.0, "center", items));
+                i += 1;
             }
-            return ui::tree(
-                ui::glass_bg(),
-                15,
-                rel_desktop,
-                ui::col("sm2", 6.0, 14.0, "center", [
-                    ui::spacer("sp_t", 0.0),
-                    ui::row("r0", 10.0, 0.0, "center", rings),
-                    ui::spacer("sp_b", 0.0),
-                ]),
-            );
+            return ui::tree(ui::glass_bg(), 15, rel, ui::col("sm2", 6.0, 14.0, "center", [ui::spacer("st", 0.0), ui::row("r0", 10.0, 0.0, "center", rings), ui::spacer("sb", 0.0)]));
         }
-
-        let r0 = [];
-        let r1 = [];
-        let idx = 0;
+        let (r0, r1, i) = ([], [], 0);
         for d in devs {
-            if idx >= 4 {
-                break;
-            }
-            let val = (d.percent as f64) / 100.0;
-            let pct = d.percent;
-            let role = ring_role_for(pct, low_thresh);
-            let cell = ui::col(`dev_${idx}`, 2.0, 0.0, "center", [
-                ui::ring(`ring_${idx}`, val, 44.0, role, #{ stroke: 4.5, center_icon: device_icon(d.kind) }),
-                ui::text(`pct_${idx}`, `${pct}%`, "caption", 11.5, #{ role: "primary", bold: true, tabular: true }),
-            ]);
-            if idx < 2 {
-                r0.push(cell);
-            } else {
-                r1.push(cell);
-            }
-            idx += 1;
+            if i >= 4 { break; }
+            let (pct, role) = (d.percent, ring_role(d.percent, low));
+            let cell = ui::col(`dev_${i}`, 2.0, 0.0, "center", [ui::ring(`ring_${i}`, (pct as f64) / 100.0, 44.0, role, `4.5|${dev_icon(d.kind)}`), ui::text(`pct_${i}`, `${pct}%`, "caption", 11.5, "primary|bt")]);
+            if i < 2 { r0.push(cell); } else { r1.push(cell); }
+            i += 1;
         }
-        if r1.len() == 1 {
-            r1.push(ui::col("empty_3", 0.0, 0.0, "center", []));
-        }
-        return ui::tree(
-            ui::glass_bg(),
-            15,
-            rel_desktop,
-            ui::col("sm4", 0.0, 14.0, "stretch", [
-                ui::spacer("sp_t", 0.0),
-                ui::col("grid2x2", 8.0, 0.0, "stretch", [
-                    ui::row("r0", 10.0, 0.0, "start", r0),
-                    ui::row("r1", 10.0, 0.0, "start", r1),
-                ]),
-                ui::spacer("sp_b", 0.0),
-            ]),
-        );
+        if r1.len() == 1 { r1.push(ui::col("empty_3", 0.0, 0.0, "center", [])); }
+        return ui::tree(ui::glass_bg(), 15, rel, ui::col("sm4", 0.0, 14.0, "stretch", [
+            ui::spacer("st", 0.0), ui::col("grid2x2", 8.0, 0.0, "stretch", [ui::row("r0", 10.0, 0.0, "start", r0), ui::row("r1", 10.0, 0.0, "start", r1)]), ui::spacer("sb", 0.0),
+        ]));
     }
-
-    let low_lbl = if ctx.locale == "en-US" {
-        `Low ${low_thresh}%`
-    } else {
-        `${::host::i18n::tr("低电提醒", "低電提醒", "Low")} ${low_thresh}%`
-    };
-
+    let low_lbl = `${::host::i18n::tr("低电提醒", "低電提醒", "Low")} ${low}%`;
     if ctx.size == "large" {
-        let compact_lg = count >= 4;
-        let lring_sz = if compact_lg { 38.0 } else { 44.0 };
-        let sec_pad = if compact_lg { 6.5 } else { 9.0 };
-        let outer_gap = if compact_lg { 6.0 } else { 8.0 };
-        let inner_gap = if compact_lg { 2.0 } else { 3.0 };
-        let foot_pad = if compact_lg { 6.5 } else { 9.0 };
-        let children = [
-            ui::row("hdr", 6.0, 0.0, "center", [
-                ui::icon("ico", "battery.bolt", 16.0, "positive"),
-                ui::text("ttl", ::host::i18n::tr("设备电池概览", "裝置電池概覽", "Batteries"), "headline", 14.0, #{ role: "primary", bold: true }),
-                ui::spacer("sp", 6.0),
-                ui::text("th", low_lbl, "micro", 11.0, #{ role: "secondary", tabular: true }),
-            ]),
-        ];
-        let idx = 0;
-        for d in devs {
-            if idx >= 4 {
-                break;
-            }
-            let pct = d.percent;
-            let val = (pct as f64) / 100.0;
-            let role = ring_role_for(pct, low_thresh);
-            let nm = if show_names { `${d.name}` } else { short_device_label(d.kind) };
-            let st = charge_status_for(d.charging, pct);
-            children.push(ui::section(`lsec_${idx}`, 8.0, sec_pad, "platter",
-                ui::row(`lr_${idx}`, 10.0, 0.0, "center", [
-                    ui::ring(`lring_${idx}`, val, lring_sz, role, #{ stroke: 5.0, center_icon: device_icon(d.kind) }),
-                    ui::col(`lcol_${idx}`, inner_gap, 0.0, "start", [
-                        ui::row(`lh_${idx}`, 6.0, 0.0, "center", [
-                            ui::text(`ln_${idx}`, nm, "body", 12.5, #{ role: "primary", bold: true }),
-                            ui::spacer(`ls_${idx}`, 4.0),
-                            ui::text(`lp_${idx}`, `${pct}%`, "headline", 13.0, #{ role: role, bold: true, tabular: true }),
-                        ]),
-                        ui::text(`lst_${idx}`, st, "micro", 11.0, "secondary"),
-                        ui::gauge(`lg_${idx}`, val, 5.0, role),
+        let cmp = devs.len() >= 4;
+        let (rsz, spad, ogap, igap) = if cmp { (38.0, 6.5, 6.0, 2.0) } else { (44.0, 9.0, 8.0, 3.0) };
+        let list = [ui::header("hdr", "battery.bolt", ::host::i18n::tr("设备电池概览", "裝置電池概覽", "Batteries"), ui::badge("th", low_lbl, None, "secondary"), "positive")];
+        if empty { list.push(ui::text("empty", ::host::i18n::tr("暂无电池设备", "暫無電池裝置", "No battery devices"), "body", 13.0, "secondary")); }
+        else {
+            let i = 0;
+            for d in devs {
+                if i >= 4 { break; }
+                let (pct, role, val) = (d.percent, ring_role(d.percent, low), (d.percent as f64) / 100.0);
+                list.push(ui::section(`lsec_${i}`, 8.0, spad, "platter", ui::row(`lr_${i}`, 10.0, 0.0, "center", [
+                    ui::ring(`lring_${i}`, val, rsz, role, `5.0|${dev_icon(d.kind)}`),
+                    ui::col(`lcol_${i}`, igap, 0.0, "stretch", [
+                        ui::metric_row(`mr_${i}`, dev_label(d, show_names), `${pct}%`, role),
+                        ui::text(`lst_${i}`, chg_str(d.charging, pct), "micro", 11.0, "secondary"),
+                        ui::gauge(`lg_${i}`, val, 5.0, role),
                     ]),
-                ])
-            ));
-            idx += 1;
+                ])));
+                i += 1;
+            }
         }
-        if idx == 0 {
-            children.push(ui::text("empty", ::host::i18n::tr("暂无电池设备", "暫無電池裝置", "No battery devices"), "body", 13.0, "secondary"));
-        }
-        children.push(ui::spacer("sp_foot", 0.0));
-        let summary_txt = if count == 0 {
-            low_lbl
-        } else if ctx.locale == "en-US" {
-            `${idx} devices · ${charge_status_for(first_chg, first_pct)}`
-        } else {
-            let pfx = ::host::i18n::tr("已监测", "已監測", "");
-            let unit = ::host::i18n::tr("台设备", "台裝置", "");
-            `${pfx} ${idx} ${unit} · ${charge_status_for(first_chg, first_pct)}`
-        };
-        children.push(ui::section("foot_sec", 8.0, foot_pad, "platter",
-            ui::row("foot_r", 8.0, 0.0, "center", [
-                ui::icon("fi", bat_symbol_for(first_chg), 13.5, `${role0}`),
-                ui::text("ft", summary_txt, "caption", 11.5, #{ role: "primary", bold: true, tabular: true }),
-            ])
-        ));
-        return ui::tree(
-            ui::glass_bg(),
-            15,
-            rel_desktop,
-            ui::col("lg", outer_gap, 14.0, "stretch", children),
-        );
+        return ui::tree(ui::glass_bg(), 15, rel, ui::col("lg", ogap, 14.0, "stretch", list));
     }
-
-    if count <= 1 {
-        return ui::tree(
-            ui::glass_bg(),
-            15,
-            rel_desktop,
-            ui::col("med1", 8.0, 14.0, "start", [
-                ui::row("hdr", 6.0, 0.0, "center", [
-                    ui::icon("ico", bat_symbol_for(first_chg), 16.0, role0),
-                    ui::text("ttl", label0, "headline", 14.0, #{ role: "primary", bold: true }),
-                    ui::spacer("sp", 4.0),
-                    ui::badge("bg", charge_status_for(first_chg, first_pct), Some(bat_symbol_for(first_chg)), role0),
-                ]),
-                ui::spacer("sp_t", 0.0),
-                ui::section("hero_sec", 8.0, 10.0, "platter",
-                    ui::row("hero_r", 14.0, 0.0, "center", [
-                        ui::ring("mring", p0, 64.0, `${role0}`, #{ stroke: 6.5, center_icon: device_icon(first_kind) }),
-                        ui::col("minfo", 6.0, 0.0, "stretch", [
-                            ui::row("mtop", 6.0, 0.0, "center", [
-                                ui::text("mpct", `${first_pct}%`, "display", 26.0, #{ role: `${role0}`, bold: true, tabular: true }),
-                                ui::spacer("msp", 4.0),
-                                ui::text("th", low_lbl, "micro", 11.0, #{ role: "secondary", tabular: true }),
-                            ]),
-                            ui::gauge("mg", p0, 6.0, `${role0}`),
-                        ]),
-                    ])
-                ),
-                ui::spacer("sp_b", 0.0),
-            ]),
-        );
-    }
-
-    let med_cards = [];
-    let midx = 0;
+    let (med, i) = ([], 0);
+    let (k_r, k_p, k_n, k_d) = (["mring_0", "mring_1", "mring_2", "mring_3"], ["mpct_0", "mpct_1", "mpct_2", "mpct_3"], ["mnm_0", "mnm_1", "mnm_2", "mnm_3"], ["mdev_0", "mdev_1", "mdev_2", "mdev_3"]);
     for d in devs {
-        if midx >= 4 {
-            break;
-        }
-        let pct = d.percent;
-        let val = (pct as f64) / 100.0;
-        let role = ring_role_for(pct, low_thresh);
-        let card_children = [
-            ui::ring(`mring_${midx}`, val, 54.0, role, #{ stroke: 5.5, center_icon: device_icon(d.kind) }),
-            ui::text(`mpct_${midx}`, `${pct}%`, "caption", 12.5, #{ role: "primary", bold: true, tabular: true }),
-        ];
-        if show_names {
-            card_children.push(ui::text(`mnm_${midx}`, short_device_label(d.kind), "micro", 11.0, "secondary"));
-        }
-        med_cards.push(ui::col(`mdev_${midx}`, 3.0, 0.0, "center", card_children));
-        midx += 1;
+        if i >= 4 { break; }
+        let (pct, role) = (d.percent, ring_role(d.percent, low));
+        let cols = [ui::ring(k_r[i], (pct as f64) / 100.0, 54.0, role, `5.5|${dev_icon(d.kind)}`), ui::text(k_p[i], `${pct}%`, "caption", 12.5, "primary|bt")];
+        if show_names { cols.push(ui::text(k_n[i], dev_label(d, show_names), "micro", 11.0, "secondary|2")); }
+        med.push(ui::col(k_d[i], 3.0, 0.0, "center", cols));
+        i += 1;
     }
-
-    ui::tree(
-        ui::glass_bg(),
-        15,
-        rel_desktop,
-        ui::col("med", 8.0, 14.0, "start", [
-            ui::row("hdr", 6.0, 0.0, "center", [
-                ui::icon("ico", "battery.bolt", 16.0, "positive"),
-                ui::text("ttl", ::host::i18n::tr("电池与外设电量", "電池與周邊電量", "Batteries & Devices"), "headline", 14.0, #{ role: "primary", bold: true }),
-            ]),
-            ui::spacer("sp_t", 0.0),
-            ui::row("grid", 12.0, 0.0, "center", med_cards),
-            ui::spacer("sp_b", 0.0),
-        ]),
-    )
+    ui::tree(ui::glass_bg(), 15, rel, ui::col("med", 8.0, 14.0, "start", [
+        ui::header("hdr", "battery.bolt", ::host::i18n::tr("电池与外设电量", "電池與周邊電量", "Batteries & Devices"), (), "positive"),
+        ui::spacer("st", 0.0), ui::row("grid", 12.0, 0.0, "start", med), ui::spacer("sb", 0.0),
+    ]))
 }

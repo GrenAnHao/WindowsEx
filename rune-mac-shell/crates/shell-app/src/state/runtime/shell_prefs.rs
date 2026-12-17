@@ -56,7 +56,7 @@ impl ShellRuntime {
         self.sync_menubar_preferences_to_bars();
     }
 
-    /// Returns whether hovering System Tray icons renders a rounded background pill (`false` by default).
+    /// Returns whether hovering System Tray icons renders a hover focus highlight (`true` by default).
     #[inline]
     pub fn menubar_tray_hover_bg(&self) -> bool {
         self.shell_prefs
@@ -83,13 +83,19 @@ impl ShellRuntime {
 
     /// Persists and applies the MenuBar always-frosted bar preference across all monitors.
     pub fn set_menubar_frosted_bar(&self, frosted: bool) {
-        self.shell_prefs
+        let prev = self
+            .shell_prefs
             .menubar_frosted_bar
-            .store(frosted, Ordering::Release);
+            .swap(frosted, Ordering::AcqRel);
         let _ = self.persist_settings_mutation("menubar_frosted_bar", |store| {
             store.set_menubar_frosted_bar(frosted)
         });
+        if prev != frosted {
+            shell_win32::log_event("settings", format!("menubar_frosted_bar={frosted}"));
+        }
         self.sync_menubar_preferences_to_bars();
+        self.mark_window_event_dirty();
+        self.notify_autohide_poller();
     }
 
     /// Returns whether Launchpad uses the classic fullscreen paged grid (`true`) or compact card (`false`).
@@ -149,8 +155,11 @@ impl ShellRuntime {
     /// Persists and applies the Game Mode preference immediately, waking the autohide/fullscreen
     /// poller to enforce or release surface locks.
     pub fn set_game_mode(&self, enabled: bool) {
-        self.shell_prefs.game_mode.store(enabled, Ordering::Release);
+        let prev = self.shell_prefs.game_mode.swap(enabled, Ordering::AcqRel);
         let _ = self.persist_settings_mutation("game_mode", |store| store.set_game_mode(enabled));
+        if prev != enabled {
+            shell_win32::log_event("settings", format!("game_mode={enabled}"));
+        }
         self.mark_window_event_dirty();
         self.notify_autohide_poller();
         self.sync_settings_window_state();
@@ -165,6 +174,7 @@ impl ShellRuntime {
         }) else {
             return;
         };
+        shell_win32::log_event("settings", "reset_defaults");
         self.apply_live_dock_settings_from_struct(&next_settings);
         self.sync_visual_appearance_to_surfaces();
         self.sync_settings_window_state();

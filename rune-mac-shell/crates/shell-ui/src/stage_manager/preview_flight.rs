@@ -2,7 +2,6 @@
 //! and `1:1` native-resolution `tc = 0.85` near-fullscreen flight sharpness checks.
 
 use bytemuck::{Pod, Zeroable};
-use rune::render::Gpu;
 
 use super::layout::{
     STAGE_BADGE_QUAD_PAD_RATIO, STAGE_CARD_CORNER_RADIUS_SIDE_DIP, STAGE_CARD_SHADOW_MARGIN_DIP,
@@ -256,7 +255,7 @@ pub fn render_stage_manager_flight_sharpness_rgba(tc: f32) -> Option<(u32, u32, 
 }
 
 fn init_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let inst = Gpu::instance();
+    let inst = crate::shared_wgpu_instance();
     let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()

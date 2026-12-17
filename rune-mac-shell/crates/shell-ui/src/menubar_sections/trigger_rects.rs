@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use rune::El;
@@ -41,6 +41,7 @@ pub struct MenuBarTriggerLayoutRects {
 static MENUBAR_TRIGGER_RECTS: OnceLock<RwLock<MenuBarTriggerLayoutRects>> = OnceLock::new();
 static MENUBAR_TRIGGER_RECTS_BY_MONITOR: OnceLock<RwLock<HashMap<isize, MenuBarTriggerLayoutRects>>> =
     OnceLock::new();
+static PRIMARY_MENUBAR_MONITOR_ID: AtomicIsize = AtomicIsize::new(0);
 
 fn trigger_rects_lock() -> &'static RwLock<MenuBarTriggerLayoutRects> {
     MENUBAR_TRIGGER_RECTS.get_or_init(|| RwLock::new(MenuBarTriggerLayoutRects::default()))
@@ -50,10 +51,68 @@ fn trigger_rects_by_monitor_lock() -> &'static RwLock<HashMap<isize, MenuBarTrig
     MENUBAR_TRIGGER_RECTS_BY_MONITOR.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+#[inline]
+fn is_valid_rect(r: [f32; 4]) -> bool {
+    r[2] > 0.5 && r[3] > 0.5 && r[0].is_finite() && r[1].is_finite()
+}
+
+fn merge_missing_rects(
+    primary: MenuBarTriggerLayoutRects,
+    fallback: MenuBarTriggerLayoutRects,
+) -> MenuBarTriggerLayoutRects {
+    #[inline]
+    fn pick(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        if is_valid_rect(a) { a } else { b }
+    }
+    MenuBarTriggerLayoutRects {
+        apple: pick(primary.apple, fallback.apple),
+        window: pick(primary.window, fallback.window),
+        workspace: pick(primary.workspace, fallback.workspace),
+        widgets: pick(primary.widgets, fallback.widgets),
+        settings: pick(primary.settings, fallback.settings),
+        network: pick(primary.network, fallback.network),
+        battery: pick(primary.battery, fallback.battery),
+        control_center: pick(primary.control_center, fallback.control_center),
+        clock: pick(primary.clock, fallback.clock),
+    }
+}
+
+/// Registers the active primary display's `HMONITOR`, migrating cached primary trigger rects
+/// across Windows `HMONITOR` handle reassignments (e.g. monitor hot-plug/unplug) while keeping
+/// slot `0` synchronized so static-position buttons (`AppleMenu`, etc.) remain clickable even
+/// when Rune only re-layouts shifted siblings.
+pub fn set_primary_menubar_monitor_id(new_monitor_id: isize) {
+    if new_monitor_id == 0 {
+        PRIMARY_MENUBAR_MONITOR_ID.store(0, Ordering::Release);
+        return;
+    }
+    // Always acquire `by_monitor` BEFORE `slot0` to maintain a single strict lock order.
+    let mut map = trigger_rects_by_monitor_lock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut slot0 = trigger_rects_lock()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    let prev = PRIMARY_MENUBAR_MONITOR_ID.swap(new_monitor_id, Ordering::AcqRel);
+    let old_rects = if prev != 0 && prev != new_monitor_id {
+        map.get(&prev).copied()
+    } else {
+        None
+    };
+    let cur_new = map.get(&new_monitor_id).copied().unwrap_or_default();
+    let merged = merge_missing_rects(
+        cur_new,
+        merge_missing_rects(old_rects.unwrap_or_default(), *slot0),
+    );
+    map.insert(new_monitor_id, merged);
+    *slot0 = merged;
+}
+
 pub(super) fn record_trigger_rect_for(
     monitor_id: isize,
-    update: impl FnOnce(&mut MenuBarTriggerLayoutRects),
+    update: impl Fn(&mut MenuBarTriggerLayoutRects),
 ) {
+    // Always acquire `by_monitor` BEFORE `slot0` to maintain a single strict lock order.
     if monitor_id == 0 {
         let mut guard = trigger_rects_lock()
             .write()
@@ -63,8 +122,18 @@ pub(super) fn record_trigger_rect_for(
         let mut map = trigger_rects_by_monitor_lock()
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let entry = map.entry(monitor_id).or_default();
-        update(entry);
+        let primary_id = PRIMARY_MENUBAR_MONITOR_ID.load(Ordering::Acquire);
+        if monitor_id == primary_id {
+            let mut slot0 = trigger_rects_lock()
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let entry = map.entry(monitor_id).or_default();
+            update(entry);
+            update(&mut slot0);
+        } else {
+            let entry = map.entry(monitor_id).or_default();
+            update(entry);
+        }
     }
 }
 
@@ -77,7 +146,7 @@ pub(super) fn clear_battery_trigger_rect_for(monitor_id: isize) {
 
 /// Removes cached layout trigger rects when a secondary display is disconnected.
 pub fn clear_menubar_trigger_rects_for_monitor(monitor_id: isize) {
-    if monitor_id != 0 {
+    if monitor_id != 0 && monitor_id != PRIMARY_MENUBAR_MONITOR_ID.load(Ordering::Acquire) {
         let mut map = trigger_rects_by_monitor_lock()
             .write()
             .unwrap_or_else(|e| e.into_inner());
@@ -87,23 +156,28 @@ pub fn clear_menubar_trigger_rects_for_monitor(monitor_id: isize) {
 
 #[inline]
 fn read_trigger_rects_snapshot(monitor_id: isize) -> MenuBarTriggerLayoutRects {
-    if monitor_id != 0
-        && let Some(snap) = trigger_rects_by_monitor_lock()
+    if monitor_id == 0 {
+        return *trigger_rects_lock()
             .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&monitor_id)
-            .copied()
-    {
-        return snap;
+            .unwrap_or_else(|e| e.into_inner());
     }
-    *trigger_rects_lock()
+    let per_mon = trigger_rects_by_monitor_lock()
         .read()
         .unwrap_or_else(|e| e.into_inner())
-}
-
-#[inline]
-fn is_valid_rect(r: [f32; 4]) -> bool {
-    r[2] > 0.5 && r[3] > 0.5 && r[0].is_finite() && r[1].is_finite()
+        .get(&monitor_id)
+        .copied();
+    let primary_id = PRIMARY_MENUBAR_MONITOR_ID.load(Ordering::Acquire);
+    if primary_id == 0 || monitor_id == primary_id {
+        let slot0 = *trigger_rects_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        match per_mon {
+            Some(snap) => merge_missing_rects(snap, slot0),
+            None => slot0,
+        }
+    } else {
+        per_mon.unwrap_or_default()
+    }
 }
 
 /// Returns the Rune-measured local DIP rect(s) (`[x, y, width, height]`) for the active MenuBar
@@ -324,4 +398,73 @@ pub(super) fn bind_headless_menubar_trigger(
             cb(trigger);
         }
     })
+}
+
+#[cfg(test)]
+pub(crate) static TRIGGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_monitor_handle_reassignment_preserves_static_apple_trigger_rect_and_isolates_secondary() {
+        let _guard = TRIGGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let old_primary = 0x1005c_isize;
+        let new_primary = 0x1cc10b13_isize;
+        let secondary = 0x20001_isize;
+
+        set_primary_menubar_monitor_id(0);
+        clear_menubar_trigger_rects_for_monitor(old_primary);
+        clear_menubar_trigger_rects_for_monitor(new_primary);
+        clear_menubar_trigger_rects_for_monitor(secondary);
+        {
+            *trigger_rects_lock().write().unwrap() = MenuBarTriggerLayoutRects::default();
+        }
+
+        set_primary_menubar_monitor_id(old_primary);
+        record_trigger_rect_for(old_primary, |r| r.apple = [6.0, 2.0, 28.0, 24.0]);
+        record_trigger_rect_for(old_primary, |r| r.window = [120.0, 2.0, 48.0, 24.0]);
+        assert!(matches!(
+            hit_test_menubar_trigger_dip_for_monitor(old_primary, 18.0, 14.0),
+            Some(MenuBarPopoverTrigger::AppleMenu { .. })
+        ));
+
+        // Simulate hot-plug rotating primary HMONITOR and only shifted WindowMenu re-firing layout.
+        record_trigger_rect_for(new_primary, |r| r.window = [148.0, 2.0, 48.0, 24.0]);
+        set_primary_menubar_monitor_id(new_primary);
+
+        assert!(matches!(
+            hit_test_menubar_trigger_dip_for_monitor(new_primary, 18.0, 14.0),
+            Some(MenuBarPopoverTrigger::AppleMenu { .. })
+        ));
+        let apple_rects = menubar_trigger_rects_dip_for_monitor(
+            new_primary,
+            MenuBarTriggerKind::AppleMenu,
+            f32::NAN,
+        );
+        assert_eq!(apple_rects, vec![[6.0, 2.0, 28.0, 24.0]]);
+
+        let win_rects = menubar_trigger_rects_dip_for_monitor(
+            new_primary,
+            MenuBarTriggerKind::WindowMenu,
+            f32::NAN,
+        );
+        assert_eq!(win_rects, vec![[148.0, 2.0, 48.0, 24.0]]);
+
+        // Secondary display must never inherit primary slot-0 rects when its own rects are empty.
+        assert!(hit_test_menubar_trigger_dip_for_monitor(secondary, 18.0, 14.0).is_none());
+        record_trigger_rect_for(secondary, |r| r.apple = [10.0, 2.0, 28.0, 24.0]);
+        assert!(matches!(
+            hit_test_menubar_trigger_dip_for_monitor(secondary, 22.0, 14.0),
+            Some(MenuBarPopoverTrigger::AppleMenu { .. })
+        ));
+
+        // Cleanup shared globals so sibling unit tests stay isolated.
+        set_primary_menubar_monitor_id(0);
+        clear_menubar_trigger_rects_for_monitor(old_primary);
+        clear_menubar_trigger_rects_for_monitor(new_primary);
+        clear_menubar_trigger_rects_for_monitor(secondary);
+        *trigger_rects_lock().write().unwrap() = MenuBarTriggerLayoutRects::default();
+    }
 }

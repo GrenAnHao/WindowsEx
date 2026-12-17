@@ -1,15 +1,13 @@
 use rune::compose::{Compositor, DeviceKey, Frame};
 
-use super::device_cache::{evict_device_cache_by_id, shared_cache_for_compositor};
+use super::device_cache::shared_cache_for_compositor;
 use super::pass::OpticalPass;
-use crate::dxbc::DeviceId;
 use crate::spec::is_optical_effect_mark;
 
 /// Compositor rendering macOS 27 optical `El::effect` slots (`LiquidGlass`, `ProgressiveBlur`,
 /// `VibrantBlend`, `ConicWheel`) atop any Rune window or overlay.
 pub struct OpticalCompositor {
     device_key: Option<DeviceKey>,
-    device_id: Option<DeviceId>,
     pass: Option<OpticalPass>,
 }
 
@@ -24,7 +22,6 @@ impl OpticalCompositor {
     pub fn new() -> Self {
         Self {
             device_key: None,
-            device_id: None,
             pass: None,
         }
     }
@@ -56,7 +53,6 @@ impl<S: 'static> Compositor<S> for OpticalCompositor {
         if self.device_key != Some(f.device_key()) || self.pass.is_none() {
             let cache = shared_cache_for_compositor(f.device);
             self.device_key = Some(f.device_key());
-            self.device_id = DeviceId::of(f.device);
             self.pass = Some(OpticalPass::new(f.device, cache));
         }
         let Some(pass) = &mut self.pass else {
@@ -65,14 +61,7 @@ impl<S: 'static> Compositor<S> for OpticalCompositor {
         };
 
         let clear = f.rt.clear_color();
-        f.ui.set_fade_stops(f.rt.fade_stops());
-        f.ui.prepare(
-            f.device,
-            f.queue,
-            &mut f.rt.text.atlas,
-            &f.rt.instances,
-            f.size,
-        );
+        f.prepare_ui();
         let sites = f.ui.effect_sites();
         let icons_changed = pass.prepare_sites(f.device, f.queue, &sites, f.size);
         if !icons_changed {
@@ -86,10 +75,10 @@ impl<S: 'static> Compositor<S> for OpticalCompositor {
     }
 
     fn release_gpu(&mut self) {
+        // Per-window release must not evict `device_cache`, which stores `Weak<SharedOpticalCache>`
+        // shared by sibling live windows (Dock, MenuBar) and future overlays on the same DeviceId.
+        // Actual device teardown/loss calls `evict_device_cache(device)` directly.
         self.pass = None;
         self.device_key = None;
-        if let Some(id) = self.device_id.take() {
-            evict_device_cache_by_id(id);
-        }
     }
 }

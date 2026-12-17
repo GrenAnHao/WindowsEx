@@ -29,10 +29,11 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongW, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsWindow, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_EX_TOPMOST,
+    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_EX_TOPMOST,
 };
 use windows_core::Interface;
 
@@ -341,6 +342,13 @@ pub(super) fn position_stage_window_below_shell_overlays(
     }
     if insert_after.is_some_and(|a| a == hwnd) {
         flags |= SWP_NOZORDER;
+    } else if z_target != HWND_TOPMOST {
+        // `anchors` belong to the main STA UI thread while this runs on `stage-dcomp-t4`;
+        // use `SWP_ASYNCWINDOWPOS` so Z-order updates never block across threads.
+        let target_tid = unsafe { GetWindowThreadProcessId(z_target, None) };
+        if target_tid != 0 && target_tid != unsafe { GetCurrentThreadId() } {
+            flags |= SWP_ASYNCWINDOWPOS;
+        }
     }
     unsafe {
         let _ = SetWindowPos(hwnd, Some(z_target), x, y, w.max(8), h.max(8), flags);

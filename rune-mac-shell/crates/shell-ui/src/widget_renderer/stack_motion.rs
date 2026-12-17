@@ -9,15 +9,14 @@ use crate::colors::{
 };
 
 use super::card::render_entry_or_fault;
-use super::mode_color::{ResolvedWidgetPalette, resolve_widget_palette};
+use super::mode_color::{ResolvedWidgetPalette, resolve_widget_palette_with_luma};
 use super::tokens::STACK_MERGE_DRAG_SCALE;
 use super::{
     DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsState, ExternalWidgetDragPreview,
     StackRelayTransition,
 };
 
-/// Resolves palette for `entry` and renders one rounded card face (`w x h`) ready for resting
-/// display or stacked dual-layer relay sliding.
+/// Resolves palette for `entry` and renders one rounded card face (`w x h`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_card_face_for_entry(
     state: &DesktopWidgetsState,
@@ -34,23 +33,22 @@ pub(super) fn render_card_face_for_entry(
         .as_ref()
         .map(|t| &t.background)
         .unwrap_or(&WidgetBackground::SystemGlass);
-    let palette = resolve_widget_palette(
+    let luma_hint = match bg {
+        WidgetBackground::LocalPhoto { path, .. } => state.photo_luma.get(path).copied(),
+        _ => None,
+    };
+    let palette = resolve_widget_palette_with_luma(
         bg,
         mode,
         state.dark,
         state.reduce_transparency,
         hovered,
         state.aod_mode,
+        luma_hint,
     );
     let body = render_entry_or_fault(state, card, entry, &palette);
-    let rim_w = if mode == WidgetRenderMode::Clear || hovered {
-        1.2
-    } else {
-        1.0
-    };
-    let face = if let WidgetBackground::LocalPhoto {
-        path, scrim_alpha, ..
-    } = bg
+    let rim_w = if mode == WidgetRenderMode::Clear || hovered { 1.2 } else { 1.0 };
+    let face = if let WidgetBackground::LocalPhoto { path, scrim_alpha, .. } = bg
         && mode == WidgetRenderMode::FullColor
         && let Some(px) = state.photo_cache.get(path)
     {
@@ -61,16 +59,8 @@ pub(super) fn render_card_face_for_entry(
             .continuous_corners()
             .clip_rounded(outer_r)
             .border_gradient(rim_w, palette.rim_top, palette.rim_bottom)
-            .child(
-                el().absolute(0.0, 0.0)
-                    .size(w, h)
-                    .pixels_fit(px, SurfaceFit::Fill),
-            )
-            .child(
-                el().absolute(0.0, 0.0)
-                    .size(w, h)
-                    .gradient(scrim_top, scrim_bot),
-            )
+            .child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(px, SurfaceFit::Fill))
+            .child(el().absolute(0.0, 0.0).size(w, h).gradient(scrim_top, scrim_bot))
             .child(el().absolute(0.0, 0.0).size(w, h).child(body))
     } else {
         col()
@@ -86,8 +76,8 @@ pub(super) fn render_card_face_for_entry(
     (palette, face)
 }
 
-/// Renders an Apple Smart Stack vertical relay transition: outer Liquid Glass housing gleams briefly
-/// while outgoing & incoming widget cards glide past each other vertically inside a rounded clip.
+/// Renders an Apple Smart Stack vertical relay transition with fixed face sizes bound to lock-free
+/// `Live<T>` offset/scale/opacity handles for zero per-frame `El` rebuilds.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_stack_relay_body(
     state: &DesktopWidgetsState,
@@ -99,58 +89,62 @@ pub(super) fn render_stack_relay_body(
     h: f32,
     outer_r: f32,
 ) -> El {
-    let t = tr.spring.pos.clamp(0.0, 1.0);
-    let dir = if tr.direction >= 0.0 { 1.0 } else { -1.0 };
-    let inset = 4.0 * (std::f32::consts::PI * t).sin().max(0.0);
+    let inset = 3.0_f32;
     let face_w = (w - inset * 2.0).max(24.0);
     let face_h = (h - inset * 2.0).max(24.0);
-    let inner_r = (outer_r - inset * 0.5).max(8.0);
+    let inner_r = (outer_r - 1.5).max(8.0);
     let (shell_top, shell_bot, rim_top, rim_bot) =
         widget_stack_relay_shell_colors(state.dark, state.reduce_transparency);
 
-    let (_, out_face) = render_card_face_for_entry(
-        state,
-        card,
-        &tr.from_entry,
-        mode,
-        false,
-        face_w,
-        face_h,
-        inner_r,
+    let out_face = rune::memo(
+        format!("w{}-relay-out-memo-{}", card.card_id, tr.from_entry.instance_id),
+        (tr.from_entry.instance_id, mode, state.dark, state.reduce_transparency, card.size),
+        || render_card_face_for_entry(state, card, &tr.from_entry, mode, false, face_w, face_h, inner_r).1,
     );
-    let out_layer = el()
-        .key(format!("w{}-relay-out", card.card_id))
-        .absolute(inset, inset - dir * t * (h * 0.94))
-        .size(face_w, face_h)
-        .scale((1.0 - 0.08 * t).clamp(0.88, 1.0))
-        .opacity((1.0 - t * 1.12).clamp(0.0, 1.0))
-        .child(out_face);
-
-    let in_el = if let Some(next_entry) = active_entry {
-        render_card_face_for_entry(
-            state,
-            card,
-            next_entry,
-            mode,
-            false,
-            face_w,
-            face_h,
-            inner_r,
+    let in_face = if let Some(next_entry) = active_entry {
+        rune::memo(
+            format!("w{}-relay-in-memo-{}", card.card_id, next_entry.instance_id),
+            (next_entry.instance_id, mode, state.dark, state.reduce_transparency, card.size),
+            || render_card_face_for_entry(state, card, next_entry, mode, false, face_w, face_h, inner_r).1,
         )
-        .1
     } else {
         el().size(face_w, face_h)
     };
-    let in_layer = el()
-        .key(format!("w{}-relay-in", card.card_id))
-        .absolute(inset, inset + dir * (1.0 - t) * (h * 0.96))
-        .size(face_w, face_h)
-        .scale((0.92 + 0.08 * t).clamp(0.88, 1.0))
-        .opacity((0.28 + 0.72 * t).clamp(0.0, 1.0))
-        .child(in_el);
 
-    el()
-        .key(format!("w{}-relay-stage", card.card_id))
+    let mut out_layer = el()
+        .key(format!("w{}-relay-out", card.card_id))
+        .absolute(inset, inset)
+        .size(face_w, face_h)
+        .child(out_face);
+    let mut in_layer = el()
+        .key(format!("w{}-relay-in", card.card_id))
+        .absolute(inset, inset)
+        .size(face_w, face_h)
+        .child(in_face);
+
+    if let Some(live) = state.card_live.get(&card.card_id) {
+        out_layer = out_layer
+            .live_offset(&live.relay_out_offset)
+            .live_scale(&live.relay_out_scale)
+            .live_opacity(&live.relay_out_opacity);
+        in_layer = in_layer
+            .live_offset(&live.relay_in_offset)
+            .live_scale(&live.relay_in_scale)
+            .live_opacity(&live.relay_in_opacity);
+    } else {
+        let t = tr.spring.pos.clamp(0.0, 1.0);
+        let dir = if tr.direction >= 0.0 { 1.0 } else { -1.0 };
+        out_layer = out_layer
+            .offset(0.0, -dir * t * (h * 0.94))
+            .scale((1.0 - 0.08 * t).clamp(0.88, 1.0))
+            .opacity((1.0 - t * 1.12).clamp(0.0, 1.0));
+        in_layer = in_layer
+            .offset(0.0, dir * (1.0 - t) * (h * 0.96))
+            .scale((0.92 + 0.08 * t).clamp(0.88, 1.0))
+            .opacity((0.28 + 0.72 * t).clamp(0.0, 1.0));
+    }
+
+    el().key(format!("w{}-relay-stage", card.card_id))
         .w_full()
         .h_full()
         .radius(outer_r)
@@ -162,19 +156,11 @@ pub(super) fn render_stack_relay_body(
         .child(in_layer)
 }
 
-/// Renders the snapped desktop drop-slot ghost and floating live card preview when a widget is
-/// dragged out of Widget Gallery or Edit Stack onto the desktop canvas.
-pub(super) fn render_external_drag_preview(
-    state: &DesktopWidgetsState,
-    preview: &ExternalWidgetDragPreview,
-) -> El {
+/// Renders the snapped desktop drop-slot ghost and floating live card preview for external drags.
+pub(super) fn render_external_drag_preview(state: &DesktopWidgetsState, preview: &ExternalWidgetDragPreview) -> El {
     let (w, h) = preview.size.dimensions_dip();
     let outer_r = preview.size.outer_radius_dip();
-    let mut layer = el()
-        .key("widget-external-drag-overlay")
-        .w_full()
-        .h_full()
-        .a11y_hidden();
+    let mut layer = el().key("widget-external-drag-overlay").w_full().h_full().a11y_hidden();
 
     if preview.merge_target_card_id.is_none() {
         let (slot_fill, slot_border) = widget_drop_slot_colors(state.dark);
@@ -212,31 +198,25 @@ pub(super) fn render_external_drag_preview(
     let float_body = if preview.tree.is_some() {
         render_card_face_for_entry(state, &dummy_card, &dummy_item, mode, true, w, h, outer_r).1
     } else {
-        let bg = widget_semantic_color(8, state.dark, false);
-        let pri = widget_semantic_color(0, state.dark, false);
         col()
             .size(w, h)
             .radius(outer_r)
             .continuous_corners()
-            .fill(bg)
+            .fill(widget_semantic_color(8, state.dark, false))
             .center()
             .child(
                 text(preview.display_name.clone())
                     .font(TextStyle::new(13.0, 650.0))
-                    .color(pri),
+                    .color(widget_semantic_color(0, state.dark, false)),
             )
     };
-    let scale = if preview.merge_target_card_id.is_some() {
-        STACK_MERGE_DRAG_SCALE
-    } else {
-        1.02
-    };
-    let float_card = float_body
-        .key("widget-external-drag-ghost")
-        .absolute(preview.live_x, preview.live_y)
-        .scale(scale)
-        .shadow(16.0, 36.0, widget_card_shadow_color(state.dark, true))
-        .shadow_outside();
-
-    layer.child(float_card)
+    let scale = if preview.merge_target_card_id.is_some() { STACK_MERGE_DRAG_SCALE } else { 1.02 };
+    layer.child(
+        float_body
+            .key("widget-external-drag-ghost")
+            .absolute(preview.live_x, preview.live_y)
+            .scale(scale)
+            .shadow(16.0, 36.0, widget_card_shadow_color(state.dark, true))
+            .shadow_outside(),
+    )
 }

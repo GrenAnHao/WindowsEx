@@ -140,7 +140,20 @@ pub(super) fn snapshot_tracked_tray_hwnds() -> Vec<isize> {
         .collect()
 }
 
-pub(super) fn is_tracked_tray_hwnd(raw: isize) -> bool {
+/// Returns `true` when any tracked native Windows taskbar HWND is currently visible (`0`
+/// allocations, `0` `EnumWindows` calls).
+pub(crate) fn any_tracked_tray_visible() -> bool {
+    TRACKED_TRAY_HWNDS.iter().any(|slot| {
+        let raw = slot.load(Ordering::Acquire);
+        if raw == 0 {
+            return false;
+        }
+        let hwnd = HWND(raw as *mut c_void);
+        unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() }
+    })
+}
+
+pub(crate) fn is_tracked_tray_hwnd(raw: isize) -> bool {
     raw != 0 && TRACKED_TRAY_HWNDS.iter().any(|slot| slot.load(Ordering::Acquire) == raw)
 }
 
@@ -165,7 +178,7 @@ pub(crate) fn is_explorer_exe_path(path: &std::path::Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
 }
 
-pub(super) fn is_explorer_exe_hwnd(hwnd: HWND) -> bool {
+pub(crate) fn is_explorer_exe_hwnd(hwnd: HWND) -> bool {
     let pid = hwnd_pid(hwnd);
     pid != 0
         && pid != unsafe { GetCurrentProcessId() }
@@ -285,7 +298,11 @@ fn track_and_cloak_tray_hwnd(raw: isize, hwnd: HWND) {
 fn notify_rehide_activity() {
     schedule_tray_guard_followup();
     if TRAY_GUARD_SKIP_OWN_PROCESS.load(Ordering::Acquire) {
-        crate::appbar::schedule_debounced_workarea_drift_check();
+        if crate::window_tracker::is_effective_drag_active() {
+            crate::appbar::schedule_workarea_drift_check_after_ms(220);
+        } else {
+            crate::appbar::schedule_debounced_workarea_drift_check();
+        }
     }
 }
 
@@ -441,9 +458,11 @@ pub(super) fn enforce_tray_target_on_win_event(
     hide_tray_window_async(target);
     log_rehide_throttled("win_event", raw);
     notify_rehide_activity();
-    #[cfg(test)]
-    TRAY_WIN_EVENT_PROMOTE_CALLS.fetch_add(1, Ordering::AcqRel);
-    crate::tray::promote_active_tray_proxy_zorder();
+    if !crate::window_tracker::is_effective_drag_active() {
+        #[cfg(test)]
+        TRAY_WIN_EVENT_PROMOTE_CALLS.fetch_add(1, Ordering::AcqRel);
+        crate::tray::promote_active_tray_proxy_zorder();
+    }
 }
 
 struct AutohideSettleGuard(bool);

@@ -46,6 +46,7 @@ pub use topmost_zorder::{
     set_shell_overlay_screenshot_yielded, set_shell_overlay_topmost_drag_paused,
     yield_shell_overlay_below_screenshot,
 };
+pub(crate) use topmost_zorder::with_async_swp_if_cross_thread;
 
 /// Maximum physical window extent (width or height in pixels) permitted by
 /// [`reposition_window_px_atomic`] and [`notify_window_geometry_sync`] (matches D3D11/DX12 max

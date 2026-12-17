@@ -1,11 +1,12 @@
-# WindowsEx (`rune-mac-shell`)
+<div align="center">
+  <img src="docs/assets/windowsex-icon.svg" width="96" height="96" alt="WindowsEx 图标" />
+  <h1>WindowsEx (<code>rune-mac-shell</code>)</h1>
+  <p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
+  <p>面向 Windows 11（22H2–25H2）的 macOS 27 Liquid Glass 桌面壳覆盖层，基于 Rust、<a href="https://github.com/anomalyco/rune">Rune</a>、DirectComposition <code>HostBackdrop</code> 与 <code>wgpu</code>（DirectX 12）构建。</p>
+</div>
 
-[English](README.md) | [简体中文](README.zh-CN.md)
-
-面向 Windows 11（22H2–25H2）的 macOS 27 Liquid Glass 桌面壳覆盖层，基于 Rust、[Rune](https://github.com/anomalyco/rune)、DirectComposition `HostBackdrop` 与 `wgpu`（DirectX 12）构建。
-
-![WindowsEx 桌面全景实机演示](docs/assets/shell-desktop-overview.png)
-*`shell-app` 无头实机演示：顶部 MenuBar 与实时系统托盘、底部高斯放大悬浮 Liquid Glass Dock，以及右上角 Sequoia Bento 控制中心。*
+![WindowsEx 宣传海报](docs/assets/windowsex-poster.png)
+*WindowsEx（`rune-mac-shell`）：液态玻璃桌面壳覆盖层、控制中心、11 款内置沙盒小组件与硬件加速实时折射光学引擎。*
 
 ## 一键下载与快速安装（无需编译）
 
@@ -64,6 +65,9 @@
 以下截图由 `shell-app` 与 `macos-kit-studio` 的无头 `wgpu` 渲染管线直接输出。
 
 ### 桌面壳（`shell-app`）
+
+![WindowsEx 桌面全景实机演示](docs/assets/shell-desktop-overview.png)
+*`shell-app` 无头实机演示：顶部 MenuBar 与实时系统托盘、底部高斯放大悬浮 Liquid Glass Dock，以及右上角 Sequoia Bento 控制中心。*
 
 | Sequoia Bento 控制中心与二级浮出 Sheet | 深浅主题与无障碍对比（降低透明度） |
 | :---: | :---: |

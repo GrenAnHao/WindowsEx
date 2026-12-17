@@ -1,5 +1,6 @@
 //! Live display topology change detection, DPI resync, and overlay layout refresh helpers.
 
+use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -9,6 +10,8 @@ use shell_ui::MenuBarState;
 use shell_win32::{
     MonitorTopology, enumerate_all_monitor_metrics, log_info, query_monitor_metrics_for_hwnd,
 };
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
 use crate::apps_launcher::AppsLauncherController;
 use crate::layout::{compute_shell_layout_from_metrics, monitor_changed};
@@ -19,9 +22,24 @@ use crate::state::ShellRuntime;
 
 use super::super::dock_compositor::{
     DockCompositorState, PendingDockPostAction, PendingDockReposition, enqueue_dock_reposition,
-    publish_live_dock_monitor_width_dip,
+    has_pending_dock_reposition_or_dpi_sync, publish_live_dock_monitor_width_dip,
 };
 use super::super::menubar_compositor::MenuBarCompositorState;
+
+#[inline]
+fn is_hwnd_visible_live(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { IsWindowVisible(HWND(hwnd as *mut c_void)) }.as_bool()
+}
+
+/// Returns `true` when checking an overlay HWND's live physical rect for geometry drift is safe:
+/// skips hidden (fullscreen/auto-hidden) HWNDs and HWNDs with queued async reposition / DPI resync.
+#[inline]
+pub(crate) const fn should_check_overlay_hwnd_drift(
+    hwnd_visible: bool,
+    async_reposition_pending: bool,
+) -> bool {
+    hwnd_visible && !async_reposition_pending
+}
 
 pub(crate) fn hwnd_rect_drifted(hwnd: isize, expected: (i32, i32, i32, i32)) -> bool {
     if hwnd == 0 {
@@ -36,6 +54,24 @@ pub(crate) fn hwnd_rect_drifted(hwnd: isize, expected: (i32, i32, i32, i32)) -> 
         || (r.bottom - expected.3).abs() > 2
 }
 
+/// Returns `true` when display topology changes or mounted secondary `MenuBar` count drifts
+/// (suppressing count-mismatch refresh while a reconcile is already pending so bursts coalesce
+/// without resetting the debounce timer).
+#[inline]
+pub(crate) fn topology_drift_requires_layout_refresh(
+    cached: &MonitorTopology,
+    live: &MonitorTopology,
+    mounted_secondary_menubars: usize,
+    reconcile_pending: bool,
+) -> bool {
+    cached.monitors() != live.monitors()
+        || (!reconcile_pending
+            && crate::multi_monitor::secondary_menubar_count_mismatch(
+                live,
+                mounted_secondary_menubars,
+            ))
+}
+
 pub(crate) fn display_layout_needs_refresh(runtime: &ShellRuntime) -> bool {
     let menu_hwnd = runtime.menubar_hwnd();
     if menu_hwnd == 0 {
@@ -45,13 +81,25 @@ pub(crate) fn display_layout_needs_refresh(runtime: &ShellRuntime) -> bool {
     // `active_dock_monitor` state — NEVER infer or overwrite `active_dock_monitor` from
     // `MonitorFromWindow(dock_hwnd, ...)`!
     let topo = MonitorTopology::from_descriptors(enumerate_all_monitor_metrics());
+    let cached_topo = runtime.current_monitor_topology();
+    if topology_drift_requires_layout_refresh(
+        &cached_topo,
+        &topo,
+        runtime.secondary_menubar_count(),
+        runtime.has_pending_multi_monitor_reconcile(),
+    ) {
+        return true;
+    }
     let prev = runtime.current_layout();
     let primary_metrics = topo
         .primary()
         .map(|d| d.metrics)
         .unwrap_or_else(|| query_monitor_metrics_for_hwnd(menu_hwnd));
     let base = compute_shell_layout_from_metrics(primary_metrics);
-    if monitor_changed(&prev, &base) || hwnd_rect_drifted(menu_hwnd, prev.menubar_rect_px()) {
+    let mb_drift_check = should_check_overlay_hwnd_drift(is_hwnd_visible_live(menu_hwnd), false);
+    if monitor_changed(&prev, &base)
+        || (mb_drift_check && hwnd_rect_drifted(menu_hwnd, prev.menubar_rect_px()))
+    {
         return true;
     }
     let dock_hwnd = runtime.dock_hwnd();
@@ -71,7 +119,11 @@ pub(crate) fn display_layout_needs_refresh(runtime: &ShellRuntime) -> bool {
                 return true;
             }
         }
-        if hwnd_rect_drifted(dock_hwnd, prev_dock.dock_rect_px()) {
+        let dock_drift_check = should_check_overlay_hwnd_drift(
+            is_hwnd_visible_live(dock_hwnd),
+            has_pending_dock_reposition_or_dpi_sync(),
+        );
+        if dock_drift_check && hwnd_rect_drifted(dock_hwnd, prev_dock.dock_rect_px()) {
             return true;
         }
     }
@@ -116,7 +168,41 @@ pub(crate) fn apply_live_display_layout(
     apps_ui: &Arc<Mutex<AppsLauncherController>>,
     reason: &str,
 ) {
+    let prev_topo = rt_ui.current_monitor_topology();
+    let prev_primary = rt_ui.primary_monitor_id();
     let topo = rt_ui.refresh_monitor_topology(enumerate_all_monitor_metrics());
+    let primary_hmon = rt_ui.primary_monitor_id();
+    if primary_hmon != 0 && mb_state.monitor_id != primary_hmon {
+        mb_state.monitor_id = primary_hmon;
+    }
+    if primary_hmon != 0
+        && primary_hmon != prev_primary
+        && let Ok(mut mc) = mc_ui.lock()
+    {
+        mc.sync_primary_monitor_id_and_capture_regions(primary_hmon);
+    }
+    let topo_changed = prev_topo.monitors() != topo.monitors();
+    let sec_mismatch = crate::multi_monitor::secondary_menubar_count_mismatch(
+        &topo,
+        rt_ui.secondary_menubar_count(),
+    );
+    if (topo_changed || (sec_mismatch && !rt_ui.has_pending_multi_monitor_reconcile()))
+        && !rt_ui.has_due_multi_monitor_reconcile(crate::watchdog::monotonic_now_ms())
+    {
+        rt_ui.schedule_multi_monitor_reconcile();
+    }
+    if topo_changed {
+        shell_win32::log_event(
+            "display_topology",
+            format!(
+                "reason={reason} prev={} next={} primary=0x{prev_primary:x}->0x{primary_hmon:x} sec_mb={}",
+                prev_topo.monitors().len(),
+                topo.monitors().len(),
+                rt_ui.secondary_menubar_count()
+            ),
+        );
+        rt_ui.request_workarea_setup_for_topology_if_changed(None);
+    }
     let dock_pos = rt_ui.dock_position();
     let separate_spaces = rt_ui.separate_spaces_enabled();
 
@@ -136,7 +222,8 @@ pub(crate) fn apply_live_display_layout(
     } else {
         prev_layout
     };
-    let menubar_drift = hwnd_rect_drifted(hwnd, new_layout.menubar_rect_px());
+    let mb_drift_check = should_check_overlay_hwnd_drift(is_hwnd_visible_live(hwnd), false);
+    let menubar_drift = mb_drift_check && hwnd_rect_drifted(hwnd, new_layout.menubar_rect_px());
 
     let cur_dock_hmon = rt_ui.active_dock_monitor();
     let resolved_dock_desc = topo.resolve_active_dock_monitor(cur_dock_hmon, dock_pos, separate_spaces);
@@ -147,7 +234,14 @@ pub(crate) fn apply_live_display_layout(
     let dock_monitor_switched = next_dock_hmon != cur_dock_hmon && next_dock_hmon != 0;
     let dock_mon_changed =
         dock_monitor_switched || monitor_changed(&prev_dock_layout, &next_dock_layout);
-    let dock_drift = hwnd_rect_drifted(rt_ui.dock_hwnd(), next_dock_layout.dock_rect_px());
+    let dock_hwnd = rt_ui.dock_hwnd();
+    let dock_drift_check = dock_hwnd != 0
+        && should_check_overlay_hwnd_drift(
+            is_hwnd_visible_live(dock_hwnd),
+            has_pending_dock_reposition_or_dpi_sync(),
+        );
+    let dock_drift =
+        dock_drift_check && hwnd_rect_drifted(dock_hwnd, next_dock_layout.dock_rect_px());
 
     if !mon_changed && !menubar_drift && !dock_mon_changed && !dock_drift {
         return;
@@ -178,14 +272,18 @@ pub(crate) fn apply_live_display_layout(
     }
 
     mb_state.window_width_dip = new_layout.menubar_size_dip.0;
-    log_info(format!(
-        "relayout reason={reason} mon_changed={mon_changed} menubar_drift={menubar_drift} dock_mon_changed={dock_mon_changed} dock_drift={dock_drift} dpi={} scale={} monitor_phys={:?} bar_px={:?} dock_px={:?}",
-        new_metrics.dpi,
-        new_metrics.scale,
-        new_metrics.size_phys,
-        new_layout.menubar_size_px,
-        next_dock_layout.dock_size_px
-    ));
+    let relayout_seq = rt_ui.record_display_relayout_run();
+    shell_win32::log_event(
+        "display_relayout",
+        format!(
+            "seq={relayout_seq} reason={reason} mon_changed={mon_changed} menubar_drift={menubar_drift} dock_mon_changed={dock_mon_changed} dock_drift={dock_drift} dpi={} scale={} monitor_phys={:?} bar_px={:?} dock_px={:?}",
+            new_metrics.dpi,
+            new_metrics.scale,
+            new_metrics.size_phys,
+            new_layout.menubar_size_px,
+            next_dock_layout.dock_size_px
+        ),
+    );
     // Defer both MenuBar and Dock `SetWindowPos` + `sync_window_dpi_scale` to top-level
     // `WM_APP_STATE_UPDATED` ticks outside all Rune borrows and compositor Mutexes.
     if (mon_changed || menubar_drift)
@@ -219,6 +317,7 @@ pub(crate) fn apply_live_display_layout(
             apps_ui,
             new_layout.scale,
             next_dock_layout.scale,
+            mon_changed || dock_monitor_switched,
         );
     }
 }
@@ -230,6 +329,7 @@ fn close_and_resync_transient_overlays(
     apps_ui: &Arc<Mutex<AppsLauncherController>>,
     primary_scale: f64,
     dock_scale: f64,
+    schedule_reconcile: bool,
 ) {
     if let Ok(mut pop) = pop_ui.lock() {
         pop.close(rt_ui);
@@ -250,5 +350,40 @@ fn close_and_resync_transient_overlays(
     if let Some((wh, apps_hwnd)) = apps_sync {
         sync_rune_window_scale("apps_launcher", wh.as_ref(), apps_hwnd, dock_scale);
     }
-    rt_ui.schedule_multi_monitor_reconcile();
+    if schedule_reconcile {
+        rt_ui.schedule_multi_monitor_reconcile();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_hwnd_drift_check_skips_hidden_and_pending_reposition() {
+        assert!(!should_check_overlay_hwnd_drift(false, false));
+        assert!(!should_check_overlay_hwnd_drift(false, true));
+        assert!(!should_check_overlay_hwnd_drift(true, true));
+        assert!(should_check_overlay_hwnd_drift(true, false));
+    }
+
+    #[test]
+    fn topology_drift_refresh_prevents_debounce_starvation_while_reconcile_pending() {
+        use shell_win32::{DisplayDescriptor, MonitorMetrics};
+
+        let make = |hmon: isize, is_primary: bool, x: i32| DisplayDescriptor {
+            hmonitor: hmon,
+            is_primary,
+            metrics: MonitorMetrics::from_raw(x, 0, x + 1920, 1080, 96),
+        };
+        let p = make(0x1005c, true, 0);
+        let s = make(0x20001, false, 1920);
+        let single = MonitorTopology::from_descriptors(vec![p]);
+        let dual = MonitorTopology::from_descriptors(vec![p, s]);
+
+        assert!(topology_drift_requires_layout_refresh(&single, &dual, 0, true));
+        assert!(topology_drift_requires_layout_refresh(&dual, &dual, 0, false));
+        assert!(!topology_drift_requires_layout_refresh(&dual, &dual, 0, true));
+        assert!(!topology_drift_requires_layout_refresh(&dual, &dual, 1, false));
+    }
 }

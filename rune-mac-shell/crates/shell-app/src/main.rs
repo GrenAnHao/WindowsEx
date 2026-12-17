@@ -19,6 +19,7 @@
 mod app;
 mod apps_launcher;
 mod cli;
+mod diag_report;
 mod genie_actor;
 mod layout;
 #[path = "main/embedded_tray_tap.rs"]
@@ -186,6 +187,11 @@ fn main() {
         return;
     }
 
+    #[cfg(target_os = "windows")]
+    if !is_headless {
+        rune::set_app_icon_resource(1);
+    }
+
     let run_result = rune::try_run_windows_with_args(
         RunOptions::default(),
         cli.rune_args,
@@ -235,6 +241,7 @@ fn main() {
     if !is_headless {
         emergency_restore_all();
     }
+    shell_win32::flush_shell_logger();
     drop(_early_replace_guard);
 
     if let Err(err) = run_result {

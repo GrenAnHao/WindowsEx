@@ -25,12 +25,13 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, CHILDID_SELF, CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART,
-    GA_ROOT, GetAncestor, GetMessageW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HOOKPROC,
-    HTMINBUTTON, IsIconic, IsWindow, MSG, MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, SMTO_ABORTIFHUNG, SPI_GETANIMATION, SPI_SETANIMATION,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW, SetWindowsHookExW,
-    SystemParametersInfoW, UnhookWindowsHookEx, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_QUIT, WindowFromPoint,
+    GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HHOOK, HOOKPROC, HTMINBUTTON, IsIconic, IsWindow, MSG,
+    MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SMTO_ABORTIFHUNG,
+    SPI_GETANIMATION, SPI_SETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
+    SetWindowsHookExW, SystemParametersInfoW, UnhookWindowsHookEx, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST,
+    WM_QUIT, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 
 #[cfg(test)]
@@ -262,7 +263,17 @@ fn root_window_class_name(hwnd: HWND) -> String {
 }
 
 fn is_eligible_root_window(root: HWND, self_pid: u32) -> bool {
-    if root.0.is_null() || !unsafe { IsWindow(Some(root)) }.as_bool() {
+    if crate::window_tracker::is_screenshot_overlay_active_hint()
+        || root.0.is_null()
+        || !unsafe { IsWindow(Some(root)) }.as_bool()
+    {
+        return false;
+    }
+    let style = unsafe { GetWindowLongPtrW(root, GWL_STYLE) } as u32;
+    let ex_style = unsafe { GetWindowLongPtrW(root, GWL_EXSTYLE) } as u32;
+    if (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)) != 0
+        || ((style & WS_CAPTION.0) == 0 && (ex_style & WS_EX_TOPMOST.0) != 0)
+    {
         return false;
     }
     let class = root_window_class_name(root);
@@ -306,6 +317,9 @@ pub(crate) fn is_point_in_min_button_hotzone_for_dpi(
 }
 
 fn is_eligible_min_button_target(x: i32, y: i32, self_pid: u32) -> Option<HWND> {
+    if crate::window_tracker::is_screenshot_overlay_active_hint() {
+        return None;
+    }
     let hit_hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
     if hit_hwnd.0.is_null() {
         return None;

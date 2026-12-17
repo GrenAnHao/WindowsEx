@@ -27,36 +27,41 @@ pub(crate) use tray_cloak::{
     cloak_tray_hwnd_transparent, is_native_tray_borrowed, with_native_tray_borrow,
 };
 pub(crate) use tray_guard::{
-    is_own_process_hwnd, notify_tray_guard_display_change, record_tracked_tray_hwnd,
-    rehide_visible_taskbars, wait_for_native_taskbar_autohide_settled,
+    any_tracked_tray_visible, is_explorer_exe_hwnd, is_own_process_hwnd, is_tracked_tray_hwnd,
+    notify_tray_guard_display_change, record_tracked_tray_hwnd, rehide_visible_taskbars,
+    wait_for_native_taskbar_autohide_settled,
 };
 pub use workarea::{
     DesktopRestoreReport, broadcast_setting_change_async, capture_original_workarea_once,
-    compute_zoomed_window_pos_rect, emergency_restore_all, is_spi_action_allowed_for_hwnd_broadcast,
-    is_workarea_update_in_progress, query_all_monitor_workareas, query_monitor_workarea,
-    query_primary_workarea, refresh_maximized_windows, refresh_maximized_windows_on_monitor,
-    register_appbar_hwnd, register_extra_emergency_restore_hook, restore_all_original_workareas,
+    compute_zoomed_window_pos_rect, effective_zoomed_visible_rect, emergency_restore_all,
+    is_spi_action_allowed_for_hwnd_broadcast, is_zoomed_window_intruding_reserved_workarea,
+    is_zoomed_window_intruding_reserved_workarea_with_raw, is_workarea_update_in_progress,
+    query_all_monitor_workareas, query_monitor_workarea, query_primary_workarea,
+    realign_intruding_maximized_windows_on_monitor, refresh_maximized_windows,
+    refresh_maximized_windows_on_monitor, register_appbar_hwnd,
+    register_extra_emergency_restore_hook, restore_all_original_workareas,
     restore_desktop_environment_now, restore_original_tray_state, restore_original_workarea,
     sanitize_captured_monitor_workarea, trim_process_working_set, unregister_appbar_hwnd,
 };
 pub(crate) use workarea::{
-    WorkAreaReentrancyGuard, are_shell_taskbars_hidden, mark_workarea_modified,
-    query_monitor_info, read_window_raw_and_ext_rects, rect_tuple, register_hidden_hwnd,
-    send_workarea_setting_change_and_placement, set_kernel_workarea_silent, unregister_hidden_hwnd,
+    WorkAreaReentrancyGuard, are_shell_taskbars_hidden, compute_zoomed_frame_insets,
+    mark_workarea_modified, query_monitor_info, read_window_raw_and_ext_rects, rect_tuple,
+    register_hidden_hwnd, send_workarea_setting_change_and_placement_with,
+    set_kernel_workarea_silent, unregister_hidden_hwnd,
 };
 
 #[cfg(test)]
 #[allow(unused_imports)]
 use tray_cloak::{
     SavedTrayCloakBaseline, SavedTrayLayeredAttrs, hide_native_trays_now,
-    repair_orphaned_tray_cloak, sanitize_tray_cloak_baseline,
+    is_tray_cloak_already_active, repair_orphaned_tray_cloak, sanitize_tray_cloak_baseline,
 };
 #[cfg(test)]
 #[allow(unused_imports)]
 use tray_guard::{
     TRAY_GUARD_SKIP_OWN_PROCESS, TRAY_WIN_EVENT_PROMOTE_CALLS, TaskbarKeepHiddenGuard,
     clear_tracked_tray_hwnds, enforce_tray_target_on_win_event, is_discoverable_explorer_tray_hwnd,
-    is_explorer_exe_path, is_tracked_tray_hwnd, resolve_root_tray_target_hwnd,
+    is_explorer_exe_path, resolve_root_tray_target_hwnd,
     resolve_tray_target_hwnd, tray_keep_hidden_win_event_proc, verify_tracked_taskbars_hidden_fast,
 };
 #[cfg(test)]

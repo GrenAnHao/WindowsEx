@@ -289,6 +289,7 @@ pub enum OpticalShaderStage {
 /// Compiles one standalone optical WGSL stage directly from source without consulting DXBC or
 /// pipeline caches so Naga emits HLSL debug logs for `regen_optical_dxbc`.
 pub fn compile_wgsl_stage_now(device: &wgpu::Device, stage: OpticalShaderStage) {
+    wgpu::wgsl::register_runtime_hooks();
     dxbc::with_dxbc_enabled(false, || match stage {
         OpticalShaderStage::BackdropBlur => {
             let _pyramid = WarmedPyramid::new(device);

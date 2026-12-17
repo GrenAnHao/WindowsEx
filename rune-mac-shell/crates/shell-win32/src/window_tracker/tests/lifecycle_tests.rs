@@ -129,6 +129,79 @@ fn window_tracker_start_with_callbacks_invokes_geometry_callback_and_drops_clean
     );
 }
 
+#[test]
+fn geometry_full_scan_flag_distinguishes_location_change_from_movesizeend() {
+    use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_WINDOW};
+
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(false));
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let dummy = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-win32-fullscan-flag-test"),
+            WS_POPUP | WS_CAPTION,
+            -32000,
+            -32000,
+            120,
+            80,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW fullscan flag test")
+    };
+    let raw = dummy.0 as isize;
+    assert_ne!(raw, 0);
+    struct DestroyOnDrop(HWND);
+    impl Drop for DestroyOnDrop {
+        fn drop(&mut self) {
+            super::events::reset_hooks_state_for_test();
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    let _cleanup = DestroyOnDrop(dummy);
+
+    let _ = take_pending_geometry_requires_full_scan();
+    let _ = take_foreground_location_dirty();
+    dispatch_win_event_for_test(
+        EVENT_SYSTEM_FOREGROUND,
+        raw,
+        OBJID_WINDOW.0,
+        CHILDID_SELF as i32,
+    );
+    assert!(!take_pending_geometry_requires_full_scan());
+
+    // Pure EVENT_OBJECT_LOCATIONCHANGE marks only the O(1) foreground location flag, NOT full scan.
+    dispatch_win_event_for_test(
+        EVENT_OBJECT_LOCATIONCHANGE,
+        raw,
+        OBJID_WINDOW.0,
+        CHILDID_SELF as i32,
+    );
+    assert!(is_foreground_location_dirty());
+    assert!(!take_pending_geometry_requires_full_scan());
+    let _ = take_foreground_location_dirty();
+
+    // Discrete EVENT_SYSTEM_MOVESIZEEND schedules a full multi-monitor scan once.
+    dispatch_win_event_for_test(
+        EVENT_SYSTEM_MOVESIZEEND,
+        raw,
+        OBJID_WINDOW.0,
+        CHILDID_SELF as i32,
+    );
+    assert!(take_pending_geometry_requires_full_scan());
+    assert!(!take_pending_geometry_requires_full_scan());
+}
+
 
 #[test]
 fn window_tracker_shell_change_callback_fires_and_followups_cleanly() {

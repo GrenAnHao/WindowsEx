@@ -34,7 +34,7 @@ pub use guards::{
     PendingGeometryChange, RepositionGuard, WM_APP_STATE_UPDATED, is_repositioning_hwnd,
     post_wm_app_state_updated,
 };
-pub(crate) use guards::DpiSyncGuard;
+pub(crate) use guards::{DpiSyncGuard, is_applying_dpi_sync};
 pub use menu_surface::{
     DisplayChangeHook, MenuSurfaceEvent, MenuSurfaceEventHook, MenuSurfaceSubclass,
 };

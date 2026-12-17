@@ -9,7 +9,8 @@ use shell_ui::{
     SETTINGS_WINDOW_WIDTH_DIP, SettingsWindowState, SpotlightState, ToastBannerState,
 };
 use shell_win32::{
-    enumerate_all_monitor_metrics, log_info, query_monitor_metrics_for_hwnd,
+    enumerate_all_monitor_metrics, install_menubar_appbar_subclass, log_info,
+    query_monitor_metrics_for_hwnd,
 };
 
 use crate::app::bootstrap::{
@@ -233,7 +234,7 @@ fn build_overlay_window_specs(input: OverlayWindowSpecsInput<'_>) -> Vec<AnyWind
 }
 
 fn build_menubar_window_spec(
-    menubar_app: App<MenuBarState>,
+    mut menubar_app: App<MenuBarState>,
     is_headless: bool,
     use_layout_px: bool,
     runtime: &Arc<ShellRuntime>,
@@ -241,6 +242,19 @@ fn build_menubar_window_spec(
     hosts: &ShellHostBundle,
     tray_hover_session: &Arc<Mutex<TrayHoverSessionState>>,
 ) -> AnyWindowSpec {
+    if !is_headless {
+        let rt_on_displays = Arc::downgrade(runtime);
+        menubar_app = menubar_app.on_displays(move |event, displays| {
+            if let Some(rt_ui) = rt_on_displays.upgrade() {
+                shell_win32::log_event(
+                    "rune_displays",
+                    format!("event={event:?} count={}", displays.len()),
+                );
+                rt_ui.mark_display_dirty();
+                rt_ui.schedule_multi_monitor_reconcile();
+            }
+        });
+    }
     let layout = runtime.current_layout();
     let menu_comp_created = Arc::clone(&hosts.menubar_compositor);
     let dock_comp_for_dpi = Arc::clone(&hosts.dock_compositor);
@@ -299,6 +313,7 @@ fn handle_menubar_window_created(
     rt_menu_created.set_menubar_hwnd(hwnd);
     let topo = rt_menu_created.refresh_monitor_topology(enumerate_all_monitor_metrics());
     let primary_hmon = rt_menu_created.primary_monitor_id();
+    let _ = install_menubar_appbar_subclass(hwnd, primary_hmon);
     let (app_count, cur_cfg) = {
         let guard = rt_menu_created
             .dock_entries
@@ -497,6 +512,7 @@ fn configure_windowless_overlays(
     let rt_pop_created = Arc::clone(runtime);
     let pop_released = Arc::clone(&hosts.popover_controller);
     let rt_pop_released = Arc::clone(runtime);
+    let rt_pop_drawn = Arc::clone(runtime);
     let popover_app = popover_app
         .windowless()
         .release_gpu_when_closed()
@@ -505,6 +521,27 @@ fn configure_windowless_overlays(
                 && let Ok(mut ctrl) = pop_created.lock()
             {
                 ctrl.attach_hwnd(handle, hwnd, &rt_pop_created, &pop_created);
+            }
+        })
+        .on_frame_drawn(move |rt| {
+            if rt.state.should_trigger_blank_guard() {
+                let recoveries = rt_pop_drawn.record_popover_blank_recovery();
+                let content_opacity = rt.state.content_opacity_value();
+                let enter_opacity = rt.state.enter_opacity_value();
+                shell_win32::log_event(
+                    "popover_blank_guard",
+                    format!(
+                        "recoveries={recoveries} content_opacity={content_opacity:.3} enter_opacity={enter_opacity:.3} reduce_motion={}",
+                        rt.state.reduce_motion
+                    ),
+                );
+                rt_pop_drawn.popover_handle.update(|st, tx| {
+                    if st.is_open_reveal_stuck() {
+                        st.snap_open_settled();
+                        tx.live_only();
+                    }
+                });
+                rt_pop_drawn.popover_handle.wake();
             }
         })
         .on_window_released(move |_handle| {

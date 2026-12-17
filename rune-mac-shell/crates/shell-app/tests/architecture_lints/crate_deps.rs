@@ -124,7 +124,8 @@ fn redline_workspace_forbids_competing_windows_ui_crates() {
 
 /// Gate 15: Workspace `Cargo.toml` alignment — all crate manifests use `windows* = { workspace = true }`,
 /// `shell-win32` stays decoupled from WinRT/CoreAudio features, and root `Cargo.toml` enforces
-/// `[profile.dev] debug = "line-tables-only"` plus complete `[patch.crates-io]` parity with `vendor/rune`.
+/// `[profile.dev] debug = "line-tables-only"` plus bidirectional `[patch.crates-io]` parity with
+/// `vendor/rune` (including empty when `vendor/rune` defines none).
 #[test]
 fn redline_workspace_windows_version_alignment_and_manifest_hygiene() {
     let crates_dir = workspace_crates_dir();
@@ -209,11 +210,17 @@ fn redline_workspace_windows_version_alignment_and_manifest_hygiene() {
     };
     let vendor_patches = parse_patch_keys(&vendor_toml);
     let root_patches = parse_patch_keys(&root_toml);
-    assert!(!vendor_patches.is_empty(), "expected [patch.crates-io] in vendor/rune/Cargo.toml");
-    for k in vendor_patches {
-        if !root_patches.contains(&k) {
+    for k in &vendor_patches {
+        if !root_patches.contains(k) {
             violations.push(format!(
                 "rune-mac-shell/Cargo.toml [patch.crates-io] missing mirrored vendor/rune entry `{k}`"
+            ));
+        }
+    }
+    for k in &root_patches {
+        if !vendor_patches.contains(k) {
+            violations.push(format!(
+                "rune-mac-shell/Cargo.toml [patch.crates-io] has stale entry `{k}` absent from vendor/rune"
             ));
         }
     }

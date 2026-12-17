@@ -299,8 +299,9 @@ fn workarea_drift_detection_self_excitation_suppression_and_zero_runtime_window_
     assert!(is_appbar_monitor_fullscreen(HMON_LOWER));
     set_appbar_fullscreen_monitors(&[]);
 
-    // 5. Runtime background drift engine source invariant: zero external window mutation APIs
-    //    and zero ABM_NEW / HWND_BROADCAST calls in executable code.
+    // 5. Runtime background drift engine source invariant: zero external window mutations,
+    //    zero SetWindowPlacement/SetWindowPos/ABM_NEW/HWND_BROADCAST calls, and zero backoff
+    //    auto-rearm loops inside `appbar/engine.rs`.
     let engine_code: String = include_str!("../src/appbar/engine.rs")
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
@@ -309,10 +310,11 @@ fn workarea_drift_detection_self_excitation_suppression_and_zero_runtime_window_
     for forbidden in [
         "SetWindowPlacement",
         "SetWindowPos",
-        "refresh_maximized_windows_on_monitor",
         "SHAppBarMessage",
         "ABM_NEW",
         "HWND_BROADCAST",
+        "refresh_maximized_windows",
+        "backoff_ms.saturating_add",
     ] {
         assert!(
             !engine_code.contains(forbidden),
@@ -950,4 +952,210 @@ fn startup_one_shot_aligns_preexisting_maximized_and_top_overlapping_floating_wi
         true,
         WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZE.0,
     ));
+}
+
+#[test]
+fn three_monitor_1080p_split_fence_and_drift_circuit_breaker_prevent_oscillation() {
+    use shell_win32::{
+        WORKAREA_CONTEST_BACKOFF_MS, WORKAREA_CONTEST_WINDOW_MS, WORKAREA_MAX_REPAIRS_PER_WINDOW,
+        WorkAreaDriftCircuitBreaker, should_run_startup_align_for_monitor,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME;
+
+    // 1. Per-monitor startup alignment fence skips already-aligned 1080p monitor across later epochs
+    //    so two non-IsZoomed left-right split windows are never re-squeezed.
+    let mon_1080p = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    assert!(should_run_startup_align_for_monitor(None, mon_1080p, 28));
+    assert!(!should_run_startup_align_for_monitor(
+        Some((mon_1080p, 28)),
+        mon_1080p,
+        28
+    ));
+    assert!(!should_run_startup_align_for_monitor(
+        Some((mon_1080p, 42)),
+        mon_1080p,
+        28
+    ));
+    // Increased top inset (DPI change or re-enabled top reserve) or resolution change re-aligns once.
+    assert!(should_run_startup_align_for_monitor(
+        Some((mon_1080p, 28)),
+        mon_1080p,
+        35
+    ));
+    let mon_1080p_moved = RECT {
+        left: 2560,
+        top: 0,
+        right: 4480,
+        bottom: 1080,
+    };
+    assert!(should_run_startup_align_for_monitor(
+        Some((mon_1080p, 28)),
+        mon_1080p_moved,
+        28
+    ));
+
+    // Verify 1080p left-right split half-screen non-IsZoomed windows overlap band detection on epoch 1 vs skip on epoch >= 2:
+    let work_1080p = RECT {
+        left: -1920,
+        top: 28,
+        right: 0,
+        bottom: 1080,
+    };
+    let left_split_action = compute_preexisting_startup_align_action(
+        false,
+        false,
+        WS_CAPTION.0 | WS_THICKFRAME.0,
+        0,
+        RECT {
+            left: -1928,
+            top: 0,
+            right: -952,
+            bottom: 1088,
+        },
+        RECT {
+            left: -1920,
+            top: 0,
+            right: -960,
+            bottom: 1080,
+        },
+        mon_1080p,
+        work_1080p,
+        28,
+    );
+    assert!(matches!(
+        left_split_action,
+        PreExistingStartupAlignAction::ShiftFloatingBelowMenuBar { .. }
+    ));
+
+    // 2. Contestation circuit breaker: allows WORKAREA_MAX_REPAIRS_PER_WINDOW (4) repairs in 4s
+    //    window on contested 1080p monitor, then trips 8s backoff with exact `remaining_backoff_ms`
+    //    while keeping 4K primary and 2K secondary unaffected.
+    let mut breaker = WorkAreaDriftCircuitBreaker::default();
+    let desired_4k = RECT {
+        left: 0,
+        top: 42,
+        right: 3840,
+        bottom: 2160,
+    };
+    let desired_1080p = work_1080p;
+    let desired_2k = RECT {
+        left: 3840,
+        top: 35,
+        right: 6400,
+        bottom: 1440,
+    };
+
+    assert_eq!(WORKAREA_MAX_REPAIRS_PER_WINDOW, 4);
+    assert_eq!(WORKAREA_CONTEST_BACKOFF_MS, 8_000);
+    for step in 0..WORKAREA_MAX_REPAIRS_PER_WINDOW {
+        let t = 1_000 + u64::from(step) * 400;
+        assert!(breaker.allow_drift_repair(HMON_LEFT, desired_1080p, t));
+        assert_eq!(breaker.remaining_backoff_ms(HMON_LEFT, t), 0);
+    }
+    // 5th contested reset inside WORKAREA_CONTEST_WINDOW_MS trips 8s backoff!
+    assert!(!breaker.allow_drift_repair(HMON_LEFT, desired_1080p, 2_600));
+    assert_eq!(breaker.remaining_backoff_ms(HMON_LEFT, 2_600), WORKAREA_CONTEST_BACKOFF_MS);
+    assert!(!breaker.allow_drift_repair(HMON_LEFT, desired_1080p, 10_000));
+    assert_eq!(breaker.remaining_backoff_ms(HMON_LEFT, 10_000), 600);
+    // Uncontested monitors are completely independent.
+    assert!(breaker.allow_drift_repair(HMON_PRIMARY, desired_4k, 2_600));
+    assert!(breaker.allow_drift_repair(HMON_LOWER, desired_2k, 2_600));
+
+    // Expires cleanly after WORKAREA_CONTEST_BACKOFF_MS + WORKAREA_CONTEST_WINDOW_MS, or immediately on reset_monitor.
+    let expired_t = 2_600 + WORKAREA_CONTEST_BACKOFF_MS + WORKAREA_CONTEST_WINDOW_MS + 1;
+    assert_eq!(breaker.remaining_backoff_ms(HMON_LEFT, expired_t), 0);
+    for step in 0..WORKAREA_MAX_REPAIRS_PER_WINDOW {
+        assert!(breaker.allow_drift_repair(HMON_LEFT, desired_1080p, expired_t + u64::from(step) * 300));
+    }
+    assert!(!breaker.allow_drift_repair(
+        HMON_LEFT,
+        desired_1080p,
+        expired_t + u64::from(WORKAREA_MAX_REPAIRS_PER_WINDOW) * 300
+    ));
+    breaker.reset_monitor(HMON_LEFT);
+    assert_eq!(breaker.remaining_backoff_ms(HMON_LEFT, expired_t + 2_000), 0);
+    assert!(breaker.allow_drift_repair(HMON_LEFT, desired_1080p, expired_t + 2_000));
+}
+
+#[test]
+fn workarea_drift_repairs_freeze_during_active_screenshot_or_recording_yield() {
+    use shell_win32::{
+        is_active_workarea_drifted_fast, is_screenshot_overlay_active_hint,
+        set_active_screenshot_overlay_hwnd_hint, set_screenshot_overlay_active_hint,
+    };
+
+    struct YieldHintResetGuard;
+    impl Drop for YieldHintResetGuard {
+        fn drop(&mut self) {
+            set_screenshot_overlay_active_hint(false);
+            set_active_screenshot_overlay_hwnd_hint(0);
+        }
+    }
+    let _reset = YieldHintResetGuard;
+
+    let engine_code: String = include_str!("../src/appbar/engine.rs")
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        engine_code.contains("is_screenshot_overlay_active_hint()"),
+        "appbar/engine.rs must gate drift probes and repairs on is_screenshot_overlay_active_hint()"
+    );
+
+    set_active_screenshot_overlay_hwnd_hint(0xDEAD_BEEF);
+    set_screenshot_overlay_active_hint(true);
+    assert!(is_screenshot_overlay_active_hint());
+    assert!(!is_active_workarea_drifted_fast());
+}
+
+#[test]
+fn intruding_zoomed_window_predicate_and_primary_abm_static_contracts_hold() {
+    use shell_win32::is_zoomed_window_intruding_reserved_workarea;
+
+    let reserved_top = RECT { left: 0, top: 42, right: 2560, bottom: 1440 };
+    // Maximized window pushed up to y=0 into MenuBar by Explorer's TrayNotifyWnd SPI_SETWORKAREA:
+    assert!(is_zoomed_window_intruding_reserved_workarea(
+        RECT { left: 0, top: 0, right: 2560, bottom: 1440 },
+        reserved_top,
+    ));
+    assert!(is_zoomed_window_intruding_reserved_workarea(
+        RECT { left: 0, top: 39, right: 2560, bottom: 1440 },
+        reserved_top,
+    ));
+    // Already-aligned maximized windows (including 2px DWM frame rounding tolerance) receive 0 touches:
+    assert!(!is_zoomed_window_intruding_reserved_workarea(
+        RECT { left: 0, top: 40, right: 2560, bottom: 1440 },
+        reserved_top,
+    ));
+    assert!(!is_zoomed_window_intruding_reserved_workarea(
+        reserved_top,
+        reserved_top,
+    ));
+
+    // Bottom Dock reservation intrusion check:
+    let reserved_both = RECT { left: 0, top: 42, right: 2560, bottom: 1332 };
+    assert!(is_zoomed_window_intruding_reserved_workarea(
+        RECT { left: 0, top: 42, right: 2560, bottom: 1440 },
+        reserved_both,
+    ));
+    assert!(!is_zoomed_window_intruding_reserved_workarea(
+        RECT { left: 0, top: 42, right: 2560, bottom: 1334 },
+        reserved_both,
+    ));
+
+    let primary_abm_code: String = include_str!("../src/appbar/primary_abm.rs")
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!primary_abm_code.contains("HWND_BROADCAST"));
+    assert!(!primary_abm_code.contains("ABE_BOTTOM"));
+    assert!(primary_abm_code.contains("is_screenshot_overlay_active_hint()"));
+    assert!(primary_abm_code.contains("is_effective_drag_active()"));
 }

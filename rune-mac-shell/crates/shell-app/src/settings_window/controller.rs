@@ -84,6 +84,7 @@ impl SettingsWindowController {
         ) {
             let _ = bd.set_style(style);
         }
+        runtime.set_settings_diag_status(None);
         runtime.sync_settings_window_state();
         self.show_or_request_open(runtime);
     }
@@ -189,6 +190,12 @@ fn wire_dock_and_menubar_callbacks(cb: &mut SettingsWindowCallbacks, runtime: &A
     cb.on_toggle_dock_autohide = Some(Arc::new(move || {
         let _ = rt_ah.toggle_dock_auto_hide();
         rt_ah.sync_settings_window_state();
+    }));
+
+    let rt_dm = Arc::clone(runtime);
+    cb.on_toggle_dodge_maximized = Some(Arc::new(move || {
+        rt_dm.set_dodge_maximized(!rt_dm.dodge_maximized_enabled());
+        rt_dm.sync_settings_window_state();
     }));
 
     let rt_sz = Arc::clone(runtime);
@@ -319,5 +326,23 @@ fn wire_launchpad_and_workspace_callbacks(
     let rt_gm = Arc::clone(runtime);
     cb.on_toggle_game_mode = Some(Arc::new(move || {
         rt_gm.set_game_mode(!rt_gm.game_mode_enabled());
+    }));
+
+    let rt_exp = Arc::clone(runtime);
+    cb.on_export_diagnostics = Some(Arc::new(move || {
+        crate::diag_report::trigger_issue_log_export_async(&rt_exp);
+    }));
+
+    let rt_copy = Arc::clone(runtime);
+    cb.on_copy_issue_summary = Some(Arc::new(move || {
+        crate::diag_report::trigger_issue_summary_copy_async(&rt_copy);
+    }));
+
+    cb.on_open_log_folder = Some(Arc::new(move || {
+        crate::os_services::thread_pool::submit_mta(move || {
+            shell_win32::flush_shell_logger();
+            let path = shell_win32::log_file_path();
+            crate::diag_report::reveal_file_in_explorer(&path);
+        });
     }));
 }

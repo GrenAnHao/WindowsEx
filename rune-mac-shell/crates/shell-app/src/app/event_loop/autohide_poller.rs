@@ -60,6 +60,9 @@ struct PollerServices {
 struct PollerLoopState {
     started_at: Instant,
     display_burst_until_ms: u64,
+    last_display_burst_probe_ms: u64,
+    display_burst_extensions: u8,
+    last_dispatched_mm_gen: u64,
     last_cursor: Option<(i32, i32)>,
     prev_cursor_speed: Option<(i32, i32, u64)>,
     ecology: WindowEcologyState,
@@ -133,7 +136,6 @@ struct PollerTickFlags {
     cursor_moved: bool,
     modes_refreshed: bool,
     immersive_hidden: bool,
-    pending_mm_reconcile: bool,
 }
 
 /// Pure zero-allocation fast-path gate: when window ecology has seeded and an external drag
@@ -153,6 +155,9 @@ fn run_autohide_poller_loop(svc: PollerServices) {
     let mut state = PollerLoopState {
         started_at: Instant::now(),
         display_burst_until_ms: 0,
+        last_display_burst_probe_ms: 0,
+        display_burst_extensions: 0,
+        last_dispatched_mm_gen: 0,
         last_cursor: None,
         prev_cursor_speed: None,
         ecology: WindowEcologyState::new(),
@@ -184,7 +189,7 @@ fn run_autohide_poller_loop(svc: PollerServices) {
 
         let now_ms = state.started_at.elapsed().as_millis() as u64;
         let display_dirty = poll_display_change_burst(&svc, &mut state, now_ms);
-        let pending_mm_reconcile = poll_hud_expiry_and_hot_actions(&svc);
+        poll_hud_expiry_and_hot_actions(&svc, &mut state.last_dispatched_mm_gen);
         let frame = sample_cursor_and_motion_frame(&svc.runtime, &mut state.prev_cursor_speed, now_ms);
 
         let dirty = svc.runtime.take_window_event_dirty();
@@ -247,7 +252,6 @@ fn run_autohide_poller_loop(svc: PollerServices) {
                 cursor_moved,
                 modes_refreshed,
                 immersive_hidden,
-                pending_mm_reconcile,
             },
         );
         svc.runtime
@@ -272,7 +276,6 @@ fn tick_dock_and_overlay_surfaces(
         cursor_moved,
         modes_refreshed,
         immersive_hidden,
-        pending_mm_reconcile,
     } = flags;
 
     let game_mode_lock = GameModeLockState::new(
@@ -403,7 +406,6 @@ fn tick_dock_and_overlay_surfaces(
         || dock_res.dock_hold_visible
         || (!state.hitting_widget_monitors.is_empty() && frame.mouse_button_down)
         || fan_hover_active
-        || pending_mm_reconcile
     {
         CURSOR_ACTIVE_TICK_MS
     } else {
@@ -474,39 +476,50 @@ fn poll_display_change_burst(
     // `motion_config.json` hot-reload (0 Hz Win32 syscalls when idle).
     let _ = svc.runtime.poll_motion_config_reload();
     let display_dirty = svc.runtime.take_display_dirty();
-    if display_dirty || now_ms < state.display_burst_until_ms {
-        if display_dirty {
-            state.display_burst_until_ms = now_ms.saturating_add(1500);
+    if display_dirty {
+        state.display_burst_extensions = 0;
+        state.display_burst_until_ms = now_ms.saturating_add(3000);
+    } else if now_ms >= state.display_burst_until_ms
+        || now_ms.saturating_sub(state.last_display_burst_probe_ms) < 150
+    {
+        return false;
+    }
+    state.last_display_burst_probe_ms = now_ms;
+    let menu_pending = svc
+        .menubar_compositor
+        .try_lock()
+        .is_ok_and(|mc| mc.has_pending_reconfigure());
+    let menu_hwnd = svc.runtime.menubar_hwnd();
+    if !menu_pending && menu_hwnd != 0 && display_layout_needs_refresh(&svc.runtime) {
+        if !display_dirty && state.display_burst_extensions < 4 {
+            state.display_burst_extensions += 1;
+            state.display_burst_until_ms = now_ms.saturating_add(3000);
         }
-        let menu_hwnd = svc.runtime.menubar_hwnd();
-        if menu_hwnd != 0 && display_layout_needs_refresh(&svc.runtime) {
-            state.display_burst_until_ms = now_ms.saturating_add(1500);
-            let rt_ui = Arc::clone(&svc.runtime);
-            let mc_ui = Arc::clone(&svc.menubar_compositor);
-            let dc_ui = Arc::clone(&svc.dock_compositor);
-            let pop_ui = Arc::clone(&svc.popovers);
-            let sp_ui = Arc::clone(&svc.spotlight);
-            let apps_ui = Arc::clone(&svc.apps_launcher);
-            svc.runtime.menubar_handle.update(move |mb_state, _| {
-                let _stage = enter_ui_stage(UiStage::DisplayChange);
-                apply_live_display_layout(
-                    mb_state,
-                    menu_hwnd,
-                    &rt_ui,
-                    &mc_ui,
-                    &dc_ui,
-                    &pop_ui,
-                    &sp_ui,
-                    &apps_ui,
-                    "wm_display_burst",
-                );
-            });
-        }
+        let rt_ui = Arc::clone(&svc.runtime);
+        let mc_ui = Arc::clone(&svc.menubar_compositor);
+        let dc_ui = Arc::clone(&svc.dock_compositor);
+        let pop_ui = Arc::clone(&svc.popovers);
+        let sp_ui = Arc::clone(&svc.spotlight);
+        let apps_ui = Arc::clone(&svc.apps_launcher);
+        svc.runtime.menubar_handle.update(move |mb_state, _| {
+            let _stage = enter_ui_stage(UiStage::DisplayChange);
+            apply_live_display_layout(
+                mb_state,
+                menu_hwnd,
+                &rt_ui,
+                &mc_ui,
+                &dc_ui,
+                &pop_ui,
+                &sp_ui,
+                &apps_ui,
+                "wm_display_burst",
+            );
+        });
     }
     display_dirty
 }
 
-fn poll_hud_expiry_and_hot_actions(svc: &PollerServices) -> bool {
+fn poll_hud_expiry_and_hot_actions(svc: &PollerServices, last_dispatched_mm_gen: &mut u64) {
     // Keep Option/Alt live for open popovers and Clock DND.
     if svc.runtime.is_popover_open() || svc.runtime.is_option_alt_held() {
         svc.runtime.set_option_alt_held(is_alt_key_down());
@@ -518,16 +531,28 @@ fn poll_hud_expiry_and_hot_actions(svc: &PollerServices) -> bool {
         svc.runtime.cancel_active_dock_drag();
     }
 
-    // Wake idle 0-FPS primary Dock once a 400 ms debounced multi-monitor reconcile
-    // comes due (strictly 1 atomic Acquire load when nothing is pending).
-    let pending_mm_reconcile = svc.runtime.has_pending_multi_monitor_reconcile();
-    if pending_mm_reconcile
-        && svc
-            .runtime
-            .has_due_multi_monitor_reconcile(monotonic_now_ms())
+    // Dispatch due multi-monitor reconcile once per generation onto the STA UI thread via
+    // `menubar_handle.update` (so hidden Dock never leaves it unconsumed at 50 Hz).
+    if let Some(mm_gen) = svc
+        .runtime
+        .due_multi_monitor_reconcile_stamp(monotonic_now_ms())
     {
-        svc.runtime.dock_handle.wake();
-        svc.runtime.wake_dock_surface();
+        if mm_gen != *last_dispatched_mm_gen
+            && crate::startup_metrics::global().is_dock_frame0_presented()
+        {
+            *last_dispatched_mm_gen = mm_gen;
+            svc.runtime.menubar_handle.update(|_, _| {
+                crate::app::dock_compositor::run_registered_multi_monitor_reconcile();
+            });
+            svc.runtime.menubar_handle.wake();
+            svc.runtime.wake_menubar_surface();
+            if !svc.runtime.dock_currently_hidden.load(Ordering::Acquire) {
+                svc.runtime.dock_handle.wake();
+                svc.runtime.wake_dock_surface();
+            }
+        }
+    } else if !svc.runtime.has_pending_multi_monitor_reconcile() {
+        *last_dispatched_mm_gen = 0;
     }
 
     // Clear Tahoe mini Volume HUD immediately on expiry (atomic clear & hide; no
@@ -549,8 +574,6 @@ fn poll_hud_expiry_and_hot_actions(svc: &PollerServices) -> bool {
             }
         });
     }
-
-    pending_mm_reconcile
 }
 
 fn sample_cursor_and_motion_frame(

@@ -905,3 +905,87 @@ fn live_hwnd_screenshot_yield_demotes_and_suppresses_topmost_raises() {
     ensure_shell_overlay_topmost(hwnd).expect("restored ensure_shell_overlay_topmost");
     assert!(is_window_topmost(hwnd));
 }
+
+#[test]
+fn cross_thread_set_window_pos_always_attaches_swp_asyncwindowpos() {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    };
+    use windows_core::w;
+
+    struct DestroyGuard(HWND);
+    impl Drop for DestroyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    let hinstance = unsafe { GetModuleHandleW(None).expect("GetModuleHandleW") };
+    let own_win = DestroyGuard(unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-compositor-test-own-win"),
+            WS_POPUP,
+            0,
+            0,
+            120,
+            40,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("CreateWindowExW own_win")
+    });
+    let base_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+
+    // 1. Same-thread window with pseudo-HWND `HWND_TOPMOST` keeps synchronous flags.
+    let same_thread_flags = with_async_swp_if_cross_thread(own_win.0, Some(HWND_TOPMOST), base_flags);
+    assert_eq!(same_thread_flags.0 & SWP_ASYNCWINDOWPOS.0, 0);
+
+    // 2. Cross-thread call touching `own_win` MUST attach `SWP_ASYNCWINDOWPOS`.
+    let raw_hwnd = own_win.0.0 as isize;
+    let cross_tid_flags = std::thread::spawn(move || {
+        with_async_swp_if_cross_thread(HWND(raw_hwnd as *mut _), Some(HWND_TOPMOST), base_flags)
+    })
+    .join()
+    .expect("spawn join");
+    assert_ne!(cross_tid_flags.0 & SWP_ASYNCWINDOWPOS.0, 0);
+
+    // 3. Same-thread window positioned relative to another thread's real HWND MUST attach `SWP_ASYNCWINDOWPOS`.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<isize>(1);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let helper = std::thread::spawn(move || {
+        let hinst = unsafe { GetModuleHandleW(None).expect("GetModuleHandleW") };
+        let peer_win = DestroyGuard(unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("shell-compositor-test-peer-win"),
+                WS_POPUP,
+                0,
+                0,
+                80,
+                40,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .expect("CreateWindowExW peer_win")
+        });
+        let _ = tx.send(peer_win.0.0 as isize);
+        let _ = done_rx.recv();
+    });
+    let peer_raw = rx.recv().expect("peer hwnd");
+    let cross_anchor_flags =
+        with_async_swp_if_cross_thread(own_win.0, Some(HWND(peer_raw as *mut _)), base_flags);
+    assert_ne!(cross_anchor_flags.0 & SWP_ASYNCWINDOWPOS.0, 0);
+    let _ = done_tx.send(());
+    helper.join().expect("helper join");
+}

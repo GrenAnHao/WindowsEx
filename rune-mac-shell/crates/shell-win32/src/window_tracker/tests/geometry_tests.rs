@@ -309,3 +309,123 @@ fn maximized_only_dodge_ignores_floating_manual_drag_into_dock_strip() {
     assert!(!evaluate_should_dodge_maximized_windows(&ctx, &[maximized], false));
 }
 
+#[test]
+fn synthetic_drag_survives_transient_snap_island_foreground_during_topbar_crossing() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CHILDID_SELF, CreateWindowExW, DestroyWindow, OBJID_WINDOW, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowPos, WS_EX_TOPMOST,
+    };
+
+    let _gui_serial = LIVE_TRACKER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct HookTestReset(HWND, HWND);
+    impl Drop for HookTestReset {
+        fn drop(&mut self) {
+            super::events::reset_hooks_state_for_test();
+            unsafe {
+                for h in [self.0, self.1] {
+                    if !h.0.is_null() {
+                        let _ = DestroyWindow(h);
+                    }
+                }
+            }
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let make_win = |ex_style, style, title, x, y| unsafe {
+        CreateWindowExW(
+            ex_style, w!("STATIC"), title, style, x, y, 360, 240, None, None, Some(hinst.into()), None,
+        )
+        .expect("create synthetic drag test window")
+    };
+    let app_hwnd = make_win(Default::default(), WS_POPUP | WS_CAPTION, w!("app-drag-win"), 100, 80);
+    let snap_island = make_win(
+        WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        WS_POPUP,
+        w!("snap-island-overlay"),
+        400,
+        0,
+    );
+    let _reset = HookTestReset(app_hwnd, snap_island);
+    let app_raw = app_hwnd.0 as isize;
+    let snap_raw = snap_island.0 as isize;
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(true));
+
+    // Seed foreground on `app_hwnd`, start custom-titlebar streak, then cross through a transient
+    // `WS_EX_NOACTIVATE` Snap Layouts island `EVENT_SYSTEM_FOREGROUND` both before and after arming.
+    dispatch_win_event_for_test(EVENT_SYSTEM_FOREGROUND, app_raw, OBJID_WINDOW.0, CHILDID_SELF as i32);
+    let _ = take_external_foreground_zorder_dirty();
+    dispatch_win_event_for_test(EVENT_OBJECT_LOCATIONCHANGE, app_raw, OBJID_WINDOW.0, CHILDID_SELF as i32);
+
+    dispatch_win_event_for_test(EVENT_SYSTEM_FOREGROUND, snap_raw, OBJID_WINDOW.0, CHILDID_SELF as i32);
+    assert!(!take_external_foreground_zorder_dirty());
+
+    unsafe { let _ = SetWindowPos(app_hwnd, None, 130, 20, 0, 0, SWP_NOSIZE | SWP_NOZORDER); }
+    dispatch_win_event_for_test(EVENT_OBJECT_LOCATIONCHANGE, app_raw, OBJID_WINDOW.0, CHILDID_SELF as i32);
+    assert!(super::events::is_synthetic_drag_active_for_test());
+    assert!(is_effective_drag_active());
+
+    dispatch_win_event_for_test(EVENT_SYSTEM_FOREGROUND, snap_raw, OBJID_WINDOW.0, CHILDID_SELF as i32);
+    assert!(is_effective_drag_active());
+    assert!(super::events::is_synthetic_drag_active_for_test());
+    assert!(!take_external_foreground_zorder_dirty());
+
+    assert!(!poll_and_heal_drag_state(false));
+    assert!(!is_effective_drag_active());
+}
+
+#[test]
+fn workarea_drift_reconcile_defers_cleanly_while_effective_drag_is_active() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CHILDID_SELF, CreateWindowExW, DestroyWindow, EVENT_SYSTEM_MOVESIZESTART, OBJID_WINDOW,
+    };
+
+    let _gui_serial = LIVE_TRACKER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state_serial = crate::explorer_guard::tests::lock_test_state();
+    struct DriftReset {
+        hwnd: HWND,
+        prev_last_ms: u64,
+    }
+    impl Drop for DriftReset {
+        fn drop(&mut self) {
+            crate::appbar::set_active_workarea_policy(None);
+            let _ = crate::appbar::swap_last_workarea_drift_reconcile_ms_for_test(self.prev_last_ms);
+            super::events::reset_hooks_state_for_test();
+            unsafe {
+                if !self.hwnd.0.is_null() {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let drag_hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("drift-defer-drag-win"),
+            WS_POPUP | WS_CAPTION,
+            80, 80, 300, 200, None, None, Some(hinst.into()), None,
+        )
+        .expect("create drift defer test window")
+    };
+    let prev_last_ms = crate::appbar::swap_last_workarea_drift_reconcile_ms_for_test(0);
+    let _reset = DriftReset { hwnd: drag_hwnd, prev_last_ms };
+
+    crate::appbar::set_active_workarea_policy(Some(crate::appbar::WorkAreaReservationPolicy::default()));
+    super::events::reset_hooks_state_for_test();
+    super::events::set_synthetic_drag_test_overrides(true, Some(true));
+    dispatch_win_event_for_test(
+        EVENT_SYSTEM_MOVESIZESTART,
+        drag_hwnd.0 as isize,
+        OBJID_WINDOW.0,
+        CHILDID_SELF as i32,
+    );
+    assert!(is_effective_drag_active());
+
+    crate::appbar::reconcile_active_workareas_if_drifted();
+    assert_eq!(crate::appbar::swap_last_workarea_drift_reconcile_ms_for_test(0), 0);
+}
+

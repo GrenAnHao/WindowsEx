@@ -2,6 +2,7 @@
 
 mod coalescing;
 mod hooks;
+mod screenshot_hints;
 mod state;
 mod tracker;
 mod wnd_proc;
@@ -20,14 +21,21 @@ pub(super) use coalescing::{
 };
 
 pub use hooks::{
-    ScreenshotWakeCallback, TrayHoverWinEventCallback, dispatch_win_event_for_test,
-    is_effective_drag_active, is_foreground_location_dirty, is_screenshot_overlay_dirty,
-    is_window_movesize_active, poll_and_heal_drag_state, set_screenshot_overlay_active_hint,
-    set_screenshot_overlay_wake_callback, set_tray_hover_winevent_watch,
-    should_dispatch_tray_hover_winevent, take_external_foreground_zorder_dirty,
-    take_foreground_location_dirty, take_pending_genie_recapture_hwnd,
-    take_pending_moved_with_size_flag, take_screenshot_overlay_dirty,
+    TrayHoverWinEventCallback, dispatch_win_event_for_test, is_effective_drag_active,
+    is_foreground_location_dirty, is_window_movesize_active, poll_and_heal_drag_state,
+    set_tray_hover_winevent_watch, should_dispatch_tray_hover_winevent,
+    take_external_foreground_zorder_dirty, take_foreground_location_dirty,
+    take_pending_genie_recapture_hwnd, take_pending_geometry_requires_full_scan,
+    take_pending_moved_with_size_flag,
 };
+pub use screenshot_hints::{
+    ScreenshotWakeCallback, active_screenshot_overlay_hwnd_hint,
+    is_screenshot_overlay_active_hint, is_screenshot_overlay_dirty,
+    set_active_screenshot_overlay_hwnd_hint, set_screenshot_overlay_active_hint,
+    set_screenshot_overlay_wake_callback, take_screenshot_overlay_dirty,
+};
+#[cfg(test)]
+pub(super) use screenshot_hints::should_wake_screenshot_overlay_on_teardown_event;
 pub(crate) use hooks::current_process_id_cached;
 #[cfg(test)]
 #[allow(unused_imports)]

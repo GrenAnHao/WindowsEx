@@ -5,14 +5,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use shell_widget_ir::{
-    CallbackToken, MEDIA_ARTWORK_PHOTO_KEY, TrapKind, WidgetNode, WidgetSize,
-    contains_forbidden_emoji,
+    CallbackToken, MEDIA_ARTWORK_PHOTO_KEY, SfSymbol, TrapKind, WidgetNode, WidgetSize,
+    WidgetStressKind, contains_forbidden_emoji,
 };
+use shell_widgets::host::context::read_bits;
 use shell_widgets::host::net::validate_fetch_url;
 use shell_widgets::{
-    HostLogBuffer, HostTelemetrySnapshot, SandboxEvalRequest, SwrNetService, WidgetCommand,
-    WidgetKvStore, WidgetMountSpec, WidgetRuntimeHandle, builtin_widgets, compile_widget_source,
-    eval_widget_sandboxed, find_builtin_source, is_ssrf_blocked_ip, sanitize_clipboard_summary,
+    HostAction, HostLogBuffer, HostTelemetrySnapshot, SandboxEvalRequest, SwrNetService,
+    WidgetCommand, WidgetKvStore, WidgetMountSpec, WidgetRuntimeHandle, builtin_widgets,
+    compile_widget_source, eval_widget_sandboxed, find_builtin_source, is_allowed_deep_link,
+    is_ssrf_blocked_ip, sanitize_clipboard_summary,
 };
 
 #[test]
@@ -958,4 +960,240 @@ fn multiple_instances_of_same_widget_have_isolated_kv_storage() {
     drop(list);
     handle.shutdown();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deep_link_hardening_and_shortcuts_dev_preset_all_allowed() {
+    for bad in [
+        "https://127.0.0.1/admin",
+        "https://[::1]/",
+        "https:///missing-host",
+        "https://example.com/a\"b",
+        "https://user@example.com/path",
+        "ms-settings:unknown-page",
+    ] {
+        assert!(!is_allowed_deep_link(bad), "disallowed deep link passed: {bad}");
+    }
+    assert!(is_allowed_deep_link("HTTPS://developer.apple.com/widgets"));
+
+    let logs = HostLogBuffer::new(true);
+    let compiled = compile_widget_source("shortcuts_quick.rn", "shortcuts_quick", find_builtin_source("shortcuts_quick").unwrap(), true, Some(&logs)).unwrap();
+    let kv = Arc::new(WidgetKvStore::in_memory());
+    let net = Arc::new(SwrNetService::new_headless());
+    let tel = Arc::new(HostTelemetrySnapshot::default());
+    for (preset, slots) in [
+        ("system", vec!["open_wifi", "open_sound", "open_bt", "open_display"]),
+        ("dev", vec!["open_dev", "open_update", "open_apps", "open_proxy"]),
+    ] {
+        let mut settings = BTreeMap::new();
+        settings.insert("preset".into(), preset.into());
+        let settings = Arc::new(settings);
+        for slot in slots {
+            let res = eval_widget_sandboxed(SandboxEvalRequest {
+                compiled: &compiled, instance_id: 301, generation: 1, size: WidgetSize::Medium, dev_mode: true,
+                stress_once: None, telemetry: Arc::clone(&tel), settings: Arc::clone(&settings),
+                kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: Some(slot),
+            });
+            assert!(res.actions.iter().any(|a| matches!(a, HostAction::OpenAllowedUri(_))), "{preset}:{slot} failed to emit allowed URI");
+        }
+    }
+}
+
+#[test]
+fn concurrent_arc_compiled_widget_eval_isolates_tls_contexts() {
+    let src = r#"
+        pub fn manifest() { #{ id: "iso", name: "Iso", sizes: ["small"], permissions: ["storage.kv"] } }
+        pub fn render(ctx) {
+            let tag = ::host::config::get("tag", "none");
+            ui::tree(ui::glass_bg(), 60, 0.5, ui::text("t", `${ctx.instance_id}:${tag}`, "body", 12.0, "primary"))
+        }
+    "#;
+    let compiled = Arc::new(compile_widget_source("iso.rn", "iso", src, false, None).unwrap());
+    let handles: Vec<_> = (1..=4_u64).map(|idx| {
+        let c = Arc::clone(&compiled);
+        std::thread::spawn(move || {
+            let mut settings = BTreeMap::new();
+            settings.insert("tag".into(), format!("thr_{idx}"));
+            let res = eval_widget_sandboxed(SandboxEvalRequest {
+                compiled: &c, instance_id: idx, generation: 1, size: WidgetSize::Small, dev_mode: false,
+                stress_once: None, telemetry: Arc::new(HostTelemetrySnapshot::default()),
+                settings: Arc::new(settings), kv_store: Arc::new(WidgetKvStore::in_memory()),
+                net_service: Arc::new(SwrNetService::new_headless()), logs: HostLogBuffer::new(false), action_slot: None,
+            });
+            let dump = format!("{:?}", res.tree.unwrap().root);
+            assert!(dump.contains(&format!("{idx}:thr_{idx}")), "cross-thread contamination: {dump}");
+        })
+    }).collect();
+    for h in handles { h.join().unwrap(); }
+}
+
+#[test]
+fn phase2_builtin_edge_fixes_pomodoro_stocks_reminders_batteries_photos_weather_compute_and_dfs_stress() {
+    let kv = Arc::new(WidgetKvStore::in_memory());
+    let net = Arc::new(SwrNetService::new_headless());
+    let logs = HostLogBuffer::new(false);
+
+    // 1. Focus Pomodoro (#23): expiry resets running=0, raises relevance, single click starts next round
+    let pom = compile_widget_source("focus_pomodoro.rn", "focus_pomodoro", find_builtin_source("focus_pomodoro").unwrap(), false, None).unwrap();
+    let ns_pom = shell_widgets::instance_kv_namespace("focus_pomodoro", 401);
+    kv.set_value(&ns_pom, "running", "1").unwrap();
+    kv.set_value(&ns_pom, "touched", "1").unwrap();
+    kv.set_value(&ns_pom, "end_unix", "100").unwrap();
+    let mut t_en = HostTelemetrySnapshot { locale: "en-US".into(), unix_secs: 105, ..HostTelemetrySnapshot::default() };
+    let res_done = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &pom, instance_id: 401, generation: 1, size: WidgetSize::Small, dev_mode: false, stress_once: None,
+        telemetry: Arc::new(t_en.clone()), settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+    });
+    let pom_tree = res_done.tree.unwrap();
+    assert!(pom_tree.smart_relevance_score >= 0.95, "completed pomodoro must boost relevance");
+    assert!(format!("{:?}", pom_tree.root).contains("\"Start\""), "completed pomodoro must show Start");
+    assert_eq!(kv.get_value(&ns_pom, "running").as_deref(), Some("0"));
+    t_en.unix_secs = 110;
+    let res_restart = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &pom, instance_id: 401, generation: 1, size: WidgetSize::Small, dev_mode: false, stress_once: None,
+        telemetry: Arc::new(t_en), settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: Some("toggle_timer"),
+    });
+    assert!(format!("{:?}", res_restart.tree.unwrap().root).contains("\"Pause\""), "single click should start next round");
+
+    // 2. Stocks downtrend icon (#24)
+    let stk = compile_widget_source("stocks_crypto.rn", "stocks_crypto", find_builtin_source("stocks_crypto").unwrap(), false, None).unwrap();
+    let stk_tree = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &stk, instance_id: 402, generation: 1, size: WidgetSize::Large, dev_mode: false, stress_once: None,
+        telemetry: Arc::new(HostTelemetrySnapshot::default()), settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+    }).tree.unwrap();
+    fn has_downtrend(n: &WidgetNode) -> bool {
+        match n {
+            WidgetNode::Icon { symbol, .. } => *symbol == SfSymbol::ChartLineDown,
+            WidgetNode::Column { children, .. } | WidgetNode::Row { children, .. } | WidgetNode::ZStack { children } => children.iter().any(|c| has_downtrend(&c.node)),
+            WidgetNode::CardSection { child, .. } => has_downtrend(&child.node),
+            _ => false,
+        }
+    }
+    assert!(has_downtrend(&stk_tree.root.node), "negative stock quote must show ChartLineDowntrend");
+
+    // 3. Reminders stable hash keys across item insertion (#25)
+    let rem = compile_widget_source("reminders_tasks.rn", "reminders_tasks", find_builtin_source("reminders_tasks").unwrap(), false, None).unwrap();
+    let mut rem_cfg = BTreeMap::new();
+    rem_cfg.insert("tasks_list".into(), "Alpha\nBeta".into());
+    eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &rem, instance_id: 403, generation: 1, size: WidgetSize::Small, dev_mode: false, stress_once: None,
+        telemetry: Arc::new(HostTelemetrySnapshot::default()), settings: Arc::new(rem_cfg),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: Some("task_0"),
+    });
+    let mut rem_reordered = BTreeMap::new();
+    rem_reordered.insert("tasks_list".into(), "Inserted\nAlpha\nBeta".into());
+    let rem_after = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &rem, instance_id: 403, generation: 1, size: WidgetSize::Small, dev_mode: false, stress_once: None,
+        telemetry: Arc::new(HostTelemetrySnapshot::default()), settings: Arc::new(rem_reordered),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+    }).tree.unwrap();
+    let WidgetNode::Column { children, .. } = rem_after.root.node else { panic!("col") };
+    assert!(matches!(&children[2].node, WidgetNode::Toggle { label, checked: false, .. } if label == "Inserted"));
+    assert!(matches!(&children[3].node, WidgetNode::Toggle { label, checked: true, .. } if label == "Alpha"));
+
+    // 4. Batteries show_names flag (#26)
+    let bat = compile_widget_source("batteries_devices.rn", "batteries_devices", find_builtin_source("batteries_devices").unwrap(), false, None).unwrap();
+    let mut bat_hide = BTreeMap::new();
+    bat_hide.insert("show_names".into(), "false".into());
+    let tel_en = Arc::new(HostTelemetrySnapshot { locale: "en-US".into(), ..HostTelemetrySnapshot::default() });
+    let bat_shown = format!("{:?}", eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &bat, instance_id: 404, generation: 1, size: WidgetSize::Medium, dev_mode: false, stress_once: None,
+        telemetry: Arc::clone(&tel_en), settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+    }).tree.unwrap().root);
+    let bat_hidden = format!("{:?}", eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &bat, instance_id: 404, generation: 1, size: WidgetSize::Medium, dev_mode: false, stress_once: None,
+        telemetry: Arc::clone(&tel_en), settings: Arc::new(bat_hide),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+    }).tree.unwrap().root);
+    assert!(bat_shown.contains("Workstation") && !bat_hidden.contains("Workstation"));
+
+    // 5. Photos negative timestamp (#38) + weather_air read_mask omits SYS_METRICS
+    let pho = compile_widget_source("photos_memories.rn", "photos_memories", find_builtin_source("photos_memories").unwrap(), false, None).unwrap();
+    let pho_res = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &pho, instance_id: 405, generation: 1, size: WidgetSize::Small, dev_mode: false, stress_once: None,
+        telemetry: Arc::new(HostTelemetrySnapshot { unix_secs: -10_000, ..HostTelemetrySnapshot::default() }), settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+    });
+    assert!(pho_res.trap.is_none() && pho_res.tree.is_some());
+
+    let wx = compile_widget_source("weather_air.rn", "weather_air", find_builtin_source("weather_air").unwrap(), false, None).unwrap();
+    assert!(!wx.manifest.permissions.iter().any(|p| p == "sys.metrics"));
+    let wx_res = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &wx, instance_id: 406, generation: 1, size: WidgetSize::Small, dev_mode: false, stress_once: None,
+        telemetry: Arc::clone(&tel_en), settings: Arc::new(BTreeMap::new()),
+        kv_store: Arc::clone(&kv), net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+    });
+    assert_eq!(wx_res.read_mask & read_bits::SYS_METRICS, 0);
+
+    // 6. DFS TextCutOverflow (#36) + compute NaN min_max / lttb 2 (#39)
+    let dfs_src = r#"
+        pub fn manifest() { #{ id: "dfs", name: "DFS", sizes: ["small"], permissions: ["compute"] } }
+        pub fn render(_ctx) {
+            let mm = ::host::compute::min_max([0.0 / 0.0]);
+            let ds = ::host::compute::lttb([1.0, 2.0, 3.0, 4.0], 2);
+            ui::tree(ui::glass_bg(), 60, 0.5, ui::row("r", 4.0, 0.0, "center", [
+                ui::icon("i", "sparkles", 14.0, "accent"),
+                ui::text("t", `${mm.min},${mm.max}|${ds[0]},${ds[1]}`, "body", 12.0, "primary"),
+            ]))
+        }
+    "#;
+    let dfs_c = compile_widget_source("dfs.rn", "dfs", dfs_src, false, None).unwrap();
+    let dfs_tree = eval_widget_sandboxed(SandboxEvalRequest {
+        compiled: &dfs_c, instance_id: 407, generation: 1, size: WidgetSize::Small, dev_mode: false,
+        stress_once: Some(WidgetStressKind::TextCutOverflow), telemetry: tel_en, settings: Arc::new(BTreeMap::new()),
+        kv_store: kv, net_service: net, logs, action_slot: None,
+    }).tree.unwrap();
+    let dfs_dump = format!("{:?}", dfs_tree.root);
+    assert!(dfs_dump.contains("[STRESS]") && dfs_dump.contains("0.0,0.0|1.0,4.0"), "dfs_dump={dfs_dump}");
+}
+
+#[test]
+fn perf_benchmark_all_11_builtins_warm_eval() {
+    let tel = Arc::new(HostTelemetrySnapshot::default());
+    let settings = Arc::new(BTreeMap::new());
+    let kv = Arc::new(WidgetKvStore::in_memory());
+    let net = Arc::new(SwrNetService::new_headless());
+    net.seed_cache_entry(
+        "https://api.open-meteo.com/v1/forecast?latitude=31.23&longitude=121.47&current_weather=true",
+        r#"{"current_weather":{"temperature":22.0}}"#,
+        10,
+    );
+    let logs = HostLogBuffer::new(false);
+    let compiled: Vec<_> = builtin_widgets().iter().map(|spec| {
+        let size = if spec.default_size.is_accessory() { WidgetSize::Small } else { spec.default_size };
+        (spec.id, size, compile_widget_source(spec.filename, spec.id, spec.source, false, None).unwrap())
+    }).collect();
+
+    let mut all_samples = Vec::with_capacity(compiled.len() * 40);
+    for (idx, (id, size, comp)) in compiled.iter().enumerate() {
+        let req = || SandboxEvalRequest {
+            compiled: comp, instance_id: 900 + idx as u64, generation: 1, size: *size, dev_mode: false, stress_once: None,
+            telemetry: Arc::clone(&tel), settings: Arc::clone(&settings), kv_store: Arc::clone(&kv),
+            net_service: Arc::clone(&net), logs: logs.clone(), action_slot: None,
+        };
+        for _ in 0..2 {
+            let r = eval_widget_sandboxed(req());
+            assert!(r.trap.is_none() && r.tree.is_some(), "{id} warmup failed");
+        }
+        let mut per_widget = Vec::with_capacity(40);
+        for _ in 0..40 {
+            let t0 = Instant::now();
+            let r = eval_widget_sandboxed(req());
+            let us = t0.elapsed().as_nanos() as f64 / 1_000.0;
+            assert!(r.trap.is_none() && r.tree.is_some(), "{id} eval failed");
+            per_widget.push(us);
+        }
+        per_widget.sort_by(|a, b| a.total_cmp(b));
+        println!("builtin_warm_eval_median_us[{id}]={:.3}", per_widget[per_widget.len() / 2]);
+        all_samples.extend(per_widget);
+    }
+    all_samples.sort_by(|a, b| a.total_cmp(b));
+    let median_us = all_samples[all_samples.len() / 2];
+    println!("builtins_11_warm_eval_median_us={median_us:.3}");
+    #[cfg(not(debug_assertions))]
+    assert!(median_us < 15.0, "Release 11-builtin warm eval median {median_us:.3} us exceeded 15.0 us target");
 }

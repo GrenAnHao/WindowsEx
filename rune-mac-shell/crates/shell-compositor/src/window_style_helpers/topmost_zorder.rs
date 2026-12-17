@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindow, IsWindowVisible,
+    SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::{CompositorError, Result};
@@ -32,6 +32,45 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn set_test_thread_screenshot_yield_override(override_val: Option<bool>) {
     TEST_SCREENSHOT_YIELD_OVERRIDE.with(|slot| slot.set(override_val));
+}
+
+/// Returns `flags | SWP_ASYNCWINDOWPOS` whenever `hwnd` or a non-pseudo `insert_after` window
+/// belongs to another thread/process so `SetWindowPos` cannot synchronously block on external UI
+/// threads (e.g., an initializing screen recorder).
+#[inline]
+pub(crate) fn with_async_swp_if_cross_thread(
+    hwnd: HWND,
+    insert_after: Option<HWND>,
+    flags: SET_WINDOW_POS_FLAGS,
+) -> SET_WINDOW_POS_FLAGS {
+    if (flags.0 & SWP_ASYNCWINDOWPOS.0) != 0 {
+        return flags;
+    }
+    let is_real_hwnd = |h: HWND| {
+        !h.0.is_null()
+            && h != HWND_TOP
+            && h != HWND_BOTTOM
+            && h != HWND_TOPMOST
+            && h != HWND_NOTOPMOST
+    };
+    // SAFETY: `GetCurrentThreadId` and `GetWindowThreadProcessId` read kernel/TEB thread IDs
+    // without sending synchronous messages across threads.
+    unsafe {
+        let cur_tid = GetCurrentThreadId();
+        let hwnd_tid = if hwnd.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(hwnd, None)
+        };
+        let after_tid = insert_after
+            .filter(|&h| is_real_hwnd(h))
+            .map_or(0, |h| GetWindowThreadProcessId(h, None));
+        if (hwnd_tid != 0 && hwnd_tid != cur_tid) || (after_tid != 0 && after_tid != cur_tid) {
+            flags | SWP_ASYNCWINDOWPOS
+        } else {
+            flags
+        }
+    }
 }
 
 /// Pauses or resumes global `SetWindowPos(HWND_TOPMOST)` re-assertions on shell overlays while
@@ -191,19 +230,15 @@ impl TopmostZOrderOps for Win32TopmostZOrderOps {
 
     fn set_window_topmost(&self, hwnd: isize) -> Result<()> {
         let hwnd_win = HWND(hwnd as *mut _);
+        let flags = with_async_swp_if_cross_thread(
+            hwnd_win,
+            Some(HWND_TOPMOST),
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
         record_set_window_pos(hwnd);
         // SAFETY: Caller validated `hwnd` via `is_window`.
         unsafe {
-            SetWindowPos(
-                hwnd_win,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            )
-            .map_err(|e| {
+            SetWindowPos(hwnd_win, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).map_err(|e| {
                 CompositorError::win32("SetWindowPos(ensure_shell_overlay_topmost)", e.to_string())
             })
         }
@@ -360,11 +395,20 @@ pub fn yield_shell_overlay_below_screenshot(
     if unsafe { !IsWindow(Some(hwnd_win)).as_bool() } {
         return Ok(());
     }
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if non_topmost_target_hwnd.is_none() {
+        // SAFETY: `hwnd_win` passed `IsWindow`; skip redundant `HWND_NOTOPMOST` transitions.
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd_win, GWL_EXSTYLE) } as u32;
+        if (ex_style & WS_EX_TOPMOST.0) == 0 {
+            return Ok(());
+        }
+    }
+    let base_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    let notopmost_flags = with_async_swp_if_cross_thread(hwnd_win, Some(HWND_NOTOPMOST), base_flags);
     record_set_window_pos(hwnd);
-    // SAFETY: `hwnd_win` is a validated live window; `HWND_NOTOPMOST` strips topmost band cleanly.
+    // SAFETY: `hwnd_win` is a validated live window; `HWND_NOTOPMOST` strips topmost band cleanly
+    // (async when called off the UI thread so cross-thread `SetWindowPos` never blocks).
     unsafe {
-        SetWindowPos(hwnd_win, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags).map_err(|e| {
+        SetWindowPos(hwnd_win, Some(HWND_NOTOPMOST), 0, 0, 0, 0, notopmost_flags).map_err(|e| {
             CompositorError::win32(
                 "SetWindowPos(yield_shell_overlay_below_screenshot:notopmost)",
                 e.to_string(),
@@ -376,16 +420,16 @@ pub fn yield_shell_overlay_below_screenshot(
         && target != hwnd
     {
         let target_win = HWND(target as *mut _);
-        // SAFETY: Target window liveness verified via `IsWindow`.
+        // SAFETY: Target window liveness verified via `IsWindow`. Force `SWP_ASYNCWINDOWPOS` when
+        // placing beneath an external recorder/screenshot window so its UI thread can never stall ours.
         if unsafe { IsWindow(Some(target_win)).as_bool() } {
+            let async_flags = base_flags | SWP_ASYNCWINDOWPOS;
             record_set_window_pos(hwnd);
-            // SAFETY: Place shell overlay directly beneath `target_win`; if UIPI blocks
-            // referencing an elevated screenshot overlay, drop to `HWND_BOTTOM`.
-            let inserted = unsafe { SetWindowPos(hwnd_win, Some(target_win), 0, 0, 0, 0, flags) };
+            let inserted = unsafe { SetWindowPos(hwnd_win, Some(target_win), 0, 0, 0, 0, async_flags) };
             if inserted.is_err() {
                 record_set_window_pos(hwnd);
                 unsafe {
-                    let _ = SetWindowPos(hwnd_win, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+                    let _ = SetWindowPos(hwnd_win, Some(HWND_BOTTOM), 0, 0, 0, 0, async_flags);
                 }
             }
         }

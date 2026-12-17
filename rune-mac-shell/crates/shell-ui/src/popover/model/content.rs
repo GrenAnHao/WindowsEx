@@ -288,7 +288,7 @@ pub enum PopoverWidgetDragEvent {
         widget_id: String,
         display_name: String,
         size: shell_widget_ir::WidgetSize,
-        tree: Option<Box<shell_widget_ir::WidgetTree>>,
+        tree: Option<Arc<shell_widget_ir::WidgetTree>>,
         screen_px: (i32, i32),
     },
     Drop {
@@ -312,6 +312,10 @@ pub type PopoverBtToggleDeviceCallback =
 #[derive(Clone, Default)]
 pub struct PopoverCallbacks {
     pub on_menu_action: Option<PopoverMenuActionCallback>,
+    /// Transition-safe variant invoked when an in-flight menu confirmation flash is flushed by
+    /// `PopoverState::open` / `switch_content`: runs the action without calling `ctrl.close()`
+    /// so it cannot immediately close or blank the newly opened popover.
+    pub on_flushed_menu_action: Option<PopoverMenuActionCallback>,
     pub on_volume_change: Option<PopoverVolumeCallback>,
     pub on_brightness_change: Option<PopoverVolumeCallback>,
     pub on_toggle_mute: Option<PopoverSimpleCallback>,

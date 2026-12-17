@@ -1,11 +1,12 @@
-# WindowsEx (`rune-mac-shell`)
+<div align="center">
+  <img src="docs/assets/windowsex-icon.svg" width="96" height="96" alt="WindowsEx Logo" />
+  <h1>WindowsEx (<code>rune-mac-shell</code>)</h1>
+  <p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a></p>
+  <p>A macOS 27 Liquid Glass desktop shell overlay for Windows 11 (22H2–25H2), built with Rust, <a href="https://github.com/anomalyco/rune">Rune</a>, DirectComposition <code>HostBackdrop</code>, and <code>wgpu</code> (DirectX 12).</p>
+</div>
 
-[English](README.md) | [简体中文](README.zh-CN.md)
-
-A macOS 27 Liquid Glass desktop shell overlay for Windows 11 (22H2–25H2), built with Rust, [Rune](https://github.com/anomalyco/rune), DirectComposition `HostBackdrop`, and `wgpu` (DirectX 12).
-
-![WindowsEx Desktop Overview](docs/assets/shell-desktop-overview.png)
-*Headless `shell-app` desktop showcase: top MenuBar with live tray integration, floating Liquid Glass Dock with Gaussian hover magnification, and Sequoia Bento Control Center.*
+![WindowsEx Promotional Poster](docs/assets/windowsex-poster.png)
+*WindowsEx (`rune-mac-shell`): Liquid Glass desktop shell overlay, Sequoia Bento Control Center, 11 built-in sandboxed widgets, and hardware-accelerated optical refraction engine.*
 
 ## Quick Download & Install (No Compilation Required)
 
@@ -64,6 +65,9 @@ Real-machine screenshots and recordings captured directly on Windows 11 (`2560×
 The screenshots below are rendered deterministically by the project's headless `wgpu` pipeline (`shell-app` and `macos-kit-studio`).
 
 ### Desktop Shell (`shell-app`)
+
+![WindowsEx Desktop Overview](docs/assets/shell-desktop-overview.png)
+*Headless `shell-app` desktop showcase: top MenuBar with live tray integration, floating Liquid Glass Dock with Gaussian hover magnification, and Sequoia Bento Control Center.*
 
 | Bento Control Center & Sub-Sheets | Adaptive Themes & Accessibility (`Reduce Transparency`) |
 | :---: | :---: |

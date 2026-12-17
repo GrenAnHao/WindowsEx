@@ -77,10 +77,49 @@ pub(crate) fn spawn_status_and_media_poller(
                 // Action Center toasts & Dock unread badges are event-driven via `WpnEvent`
                 // (0 Hz idle polling; no periodic `wpndatabase.db` polling loop).
 
+                // Periodic lightweight topology drift safety net (0 allocations on steady state)
+                // in case a virtual/external display driver omits or delays `WM_DISPLAYCHANGE`.
+                if !runtime.is_headless
+                    && tick_count >= 2
+                    && tick_count.is_multiple_of(2)
+                    && runtime.is_post_frame0_handoff_done()
+                    && !runtime.has_pending_multi_monitor_reconcile()
+                {
+                    let live_displays = shell_win32::enumerate_all_monitor_metrics();
+                    if !live_displays.is_empty() {
+                        let live_topo = shell_win32::MonitorTopology::from_descriptors(live_displays);
+                        let cached_topo = runtime.current_monitor_topology();
+                        let mounted_sec = runtime.secondary_menubar_count();
+                        if crate::multi_monitor::topology_needs_reconcile(
+                            &cached_topo,
+                            &live_topo,
+                            mounted_sec,
+                        ) {
+                            shell_win32::log_event(
+                                "display_drift",
+                                format!(
+                                    "live_displays={} cached_displays={} sec_mb={mounted_sec}",
+                                    live_topo.monitors().len(),
+                                    cached_topo.monitors().len()
+                                ),
+                            );
+                            runtime.mark_display_dirty();
+                            runtime.schedule_multi_monitor_reconcile_immediate();
+                        }
+                    }
+                }
+
                 // One-shot post-startup working-set trim (~4s after launch once initial GPU
                 // shaders, DirectWrite tables, and background Start Menu indexing settle).
                 if tick_count == 4 {
                     let _ = trim_process_working_set();
+                } else if tick_count > 4
+                    && tick_count.is_multiple_of(5)
+                    && runtime.is_post_frame0_handoff_done()
+                    && runtime.should_enforce_menubar_workarea()
+                    && shell_win32::is_active_workarea_drifted_fast()
+                {
+                    shell_win32::schedule_debounced_workarea_drift_check();
                 }
 
                 tick_count = tick_count.wrapping_add(1);

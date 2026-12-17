@@ -259,6 +259,19 @@ impl MenuBarCompositorState {
         }
     }
 
+    pub(crate) fn sync_primary_monitor_id_and_capture_regions(&mut self, primary_hmon: isize) {
+        if !self.is_primary || primary_hmon == 0 {
+            return;
+        }
+        self.monitor_id = primary_hmon;
+        sync_menubar_title_capture_regions_for_monitor(
+            &self.capture_regions,
+            self.monitor_id,
+            self.is_primary,
+            self.dpi_scale,
+        );
+    }
+
     pub(crate) fn apply_geometry(&mut self, width_dip: f32, height_dip: f32, scale: f32) {
         self.size_dip = (width_dip, height_dip);
         self.dpi_scale = if scale.is_finite() && scale > 0.0 {
@@ -268,6 +281,16 @@ impl MenuBarCompositorState {
         } else {
             1.0
         };
+        if self.is_primary
+            && let Some(pid) = self
+                .runtime
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .map(|rt| rt.primary_monitor_id())
+                .filter(|&id| id != 0)
+        {
+            self.monitor_id = pid;
+        }
         sync_menubar_title_capture_regions_for_monitor(
             &self.capture_regions,
             self.monitor_id,
@@ -308,6 +331,14 @@ impl MenuBarCompositorState {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(layout);
         let _ = self.post_state_updated();
+    }
+
+    #[inline]
+    pub(crate) fn has_pending_reconfigure(&self) -> bool {
+        self.pending_reconfigure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     pub(crate) fn post_state_updated(&self) -> bool {

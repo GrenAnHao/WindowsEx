@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 use shell_ui::{MenuBarBackdropMode, MotionConfig};
 use shell_win32::{
     ImmersiveHideInput, MonitorWindowMode, evaluate_immersive_hide,
-    is_foreground_location_dirty, probe_foreground_window_mode, query_active_focus_monitor,
-    query_immersive_hide_snapshot, query_window_ecology, take_foreground_location_dirty,
+    is_foreground_location_dirty, log_event, probe_foreground_window_mode,
+    query_active_focus_monitor, query_immersive_hide_snapshot, query_window_ecology,
+    take_foreground_location_dirty,
 };
 
 use crate::multi_monitor::{
@@ -49,6 +50,8 @@ pub(super) struct WindowEcologyState {
     pub(super) cached_fs_monitors: HashSet<isize>,
     pub(super) cached_focused_fs_monitor: Option<isize>,
     pub(super) cached_menubar_mode: MenuBarBackdropMode,
+    pub(super) cached_menubar_frosted: bool,
+    pub(super) cached_menubar_rt: bool,
     pub(super) cached_immersive_snap: Option<ImmersiveHideInput>,
     pub(super) last_immersive_probe_ms: Option<u64>,
     pub(super) last_d3d_fullscreen: bool,
@@ -71,6 +74,8 @@ impl WindowEcologyState {
             cached_fs_monitors: HashSet::new(),
             cached_focused_fs_monitor: None,
             cached_menubar_mode: MenuBarBackdropMode::TahoeTransparent,
+            cached_menubar_frosted: false,
+            cached_menubar_rt: false,
             cached_immersive_snap: None,
             last_immersive_probe_ms: None,
             last_d3d_fullscreen: false,
@@ -131,6 +136,17 @@ impl WindowEcologyState {
 
     fn query_and_cache_all_modes(&mut self, runtime: &ShellRuntime, own_hwnds: &[isize]) {
         let ecology = query_window_ecology(own_hwnds);
+        if self.cached_monitor_modes != ecology.modes
+            || self.cached_focused_fs_monitor != ecology.focused_fullscreen_monitor
+        {
+            log_event(
+                "ecology",
+                format!(
+                    "scan modes={:?} focused_fs={:?}",
+                    ecology.modes, ecology.focused_fullscreen_monitor
+                ),
+            );
+        }
         let fs_vec: Vec<isize> = ecology
             .modes
             .iter()
@@ -195,6 +211,10 @@ impl WindowEcologyState {
                     self.cached_fs_vec.retain(|&m| m != hmonitor);
                 }
                 runtime.update_single_monitor_window_mode(hmonitor, mode);
+                log_event(
+                    "ecology",
+                    format!("fg hmon=0x{hmonitor:x} mode={mode:?} fg_hwnd=0x{fg_hwnd:x}"),
+                );
                 true
             }
             ForegroundLocationUpdate::RelocatedAcrossMonitors { .. } => {
@@ -235,14 +255,27 @@ impl WindowEcologyState {
         self.cached_primary_fs = primary_mode.is_fullscreen();
         self.cached_dock_fs = self.cached_dock_mode.is_fullscreen();
 
+        let rt = runtime.effective_reduce_transparency();
+        let frosted = runtime.menubar_frosted_bar();
         let desired_menubar_mode = resolve_menubar_backdrop_mode_with_frosted(
             primary_mode,
             primary_mode,
-            runtime.effective_reduce_transparency(),
-            runtime.menubar_frosted_bar(),
+            rt,
+            frosted,
         );
-        if desired_menubar_mode != self.cached_menubar_mode {
+        if desired_menubar_mode != self.cached_menubar_mode
+            || frosted != self.cached_menubar_frosted
+            || rt != self.cached_menubar_rt
+        {
             self.cached_menubar_mode = desired_menubar_mode;
+            self.cached_menubar_frosted = frosted;
+            self.cached_menubar_rt = rt;
+            log_event(
+                "menubar",
+                format!(
+                    "backdrop={desired_menubar_mode:?} primary_mode={primary_mode:?} frosted={frosted} rt={rt}"
+                ),
+            );
             runtime.menubar_handle.update_if(move |state, _| {
                 if state.backdrop_mode != desired_menubar_mode {
                     state.backdrop_mode = desired_menubar_mode;
@@ -314,14 +347,104 @@ impl WindowEcologyState {
     }
 
     pub(super) fn update_dock_dodge(&mut self, runtime: &ShellRuntime, motion_cfg: &MotionConfig) {
-        let effective_smart_dodge = runtime.dodge_maximized_enabled.load(Ordering::Acquire)
-            && motion_cfg.tunables.dock_maximized_policy
-                == shell_ui::MaximizedDockPolicy::SmartDodge;
-        self.cached_should_dodge = self.cached_dock_fs
+        let effective_smart_dodge =
+            runtime.effective_dock_smart_dodge(motion_cfg.tunables.dock_maximized_policy);
+        let next_dodge = self.cached_dock_fs
             || (effective_smart_dodge
                 && self.cached_dock_mode == MonitorWindowMode::Win11MaximizedOrBottomSnap);
+        if next_dodge != self.cached_should_dodge {
+            log_event(
+                "dock_dodge",
+                format!(
+                    "active={next_dodge} dock_fs={} dock_mode={:?} dodge_max={} reserve_dock={} policy={:?}",
+                    self.cached_dock_fs,
+                    self.cached_dock_mode,
+                    runtime.dodge_maximized_enabled(),
+                    runtime.reserve_dock_workarea(),
+                    motion_cfg.tunables.dock_maximized_policy
+                ),
+            );
+        }
+        self.cached_should_dodge = next_dodge;
         runtime
             .dock_dodge_active
             .store(self.cached_should_dodge, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_dock_dodge_respects_workarea_reserve_and_preserves_fullscreen_hide() {
+        let (rt, _w1, _w2, _w3, cleanup) =
+            crate::state::tests::make_test_headless_runtime("window_ecology_dodge");
+        let motion_cfg = MotionConfig::default();
+        let mut ecology = WindowEcologyState::new();
+
+        ecology.cached_dock_mode = MonitorWindowMode::Win11MaximizedOrBottomSnap;
+        ecology.cached_dock_fs = false;
+        ecology.update_dock_dodge(&rt, &motion_cfg);
+        assert!(ecology.cached_should_dodge);
+        assert!(rt.dock_dodge_active.load(Ordering::Acquire));
+
+        rt.set_reserve_dock_workarea(true);
+        ecology.update_dock_dodge(&rt, &motion_cfg);
+        assert!(!ecology.cached_should_dodge);
+        assert!(!rt.dock_dodge_active.load(Ordering::Acquire));
+
+        rt.set_reserve_dock_workarea(false);
+        rt.set_dodge_maximized(false);
+        ecology.update_dock_dodge(&rt, &motion_cfg);
+        assert!(!ecology.cached_should_dodge);
+        assert!(!rt.dock_dodge_active.load(Ordering::Acquire));
+
+        ecology.cached_dock_mode = MonitorWindowMode::BorderlessFullscreen;
+        ecology.cached_dock_fs = true;
+        ecology.update_dock_dodge(&rt, &motion_cfg);
+        assert!(ecology.cached_should_dodge);
+        assert!(rt.dock_dodge_active.load(Ordering::Acquire));
+
+        for p in cleanup {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn sync_primary_menubar_tracks_frosted_bar_and_rt_toggles() {
+        let (rt, _w1, _w2, _w3, cleanup) =
+            crate::state::tests::make_test_headless_runtime("window_ecology_frosted");
+        let mc = Arc::new(Mutex::new(MenuBarCompositorState::new()));
+        let primary_hmon = rt.primary_monitor_id();
+        let mut ecology = WindowEcologyState::new();
+
+        rt.set_menubar_frosted_bar(false);
+        ecology
+            .cached_monitor_modes
+            .insert(primary_hmon, MonitorWindowMode::NormalFloating);
+        ecology.sync_primary_modes_and_menubar_backdrop(&rt, &mc);
+        assert_eq!(ecology.cached_menubar_mode, MenuBarBackdropMode::TahoeTransparent);
+        assert!(!ecology.cached_menubar_frosted);
+
+        rt.set_menubar_frosted_bar(true);
+        ecology.sync_primary_modes_and_menubar_backdrop(&rt, &mc);
+        assert_eq!(ecology.cached_menubar_mode, MenuBarBackdropMode::FrostedBar);
+        assert!(ecology.cached_menubar_frosted);
+
+        rt.set_menubar_frosted_bar(false);
+        ecology.sync_primary_modes_and_menubar_backdrop(&rt, &mc);
+        assert_eq!(ecology.cached_menubar_mode, MenuBarBackdropMode::TahoeTransparent);
+        assert!(!ecology.cached_menubar_frosted);
+
+        ecology
+            .cached_monitor_modes
+            .insert(primary_hmon, MonitorWindowMode::Win11MaximizedOrBottomSnap);
+        ecology.sync_primary_modes_and_menubar_backdrop(&rt, &mc);
+        assert_eq!(ecology.cached_menubar_mode, MenuBarBackdropMode::FrostedBar);
+
+        for p in cleanup {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }

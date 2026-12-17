@@ -4,10 +4,8 @@ use rune::{Env, Runtime};
 
 use crate::state::MenuBarCallbacks;
 
+use super::trigger_rects::TRIGGER_TEST_LOCK as MENUBAR_RECTS_TEST_LOCK;
 use super::*;
-
-/// Serializes unit tests that read the module-level `MENUBAR_TRIGGER_RECTS` layout cache.
-static MENUBAR_RECTS_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn menubar_triggers_are_single_channel_and_hit_test_rects_match_all_buttons() {
@@ -889,7 +887,7 @@ fn menubar_tray_default_6dip_spacing_and_custom_spacing_geometry() {
         ..Default::default()
     };
     assert!((default_state.effective_tray_item_gap_dip() - 6.0).abs() < 1e-4);
-    assert!(!default_state.tray_hover_bg);
+    assert!(default_state.tray_hover_bg);
 
     let mut rt = Runtime::new(
         default_state,

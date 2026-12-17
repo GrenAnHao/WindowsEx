@@ -1,78 +1,24 @@
 pub fn manifest() {
     #{
-        id: "notes_quick",
-        name: "速记备忘录",
+        id: "notes_quick", name: "速记备忘录", category: "productivity", icon: "note.text", accent_rgb: [255, 204, 0],
         description: "桌面直接输入的实时速记本，支持多行文本与一键复制清空",
-        category: "productivity",
-        icon: "note.text",
-        accent_rgb: [255, 204, 0],
-        sizes: ["small", "medium", "large", "acc_rect", "acc_circular"],
-        permissions: ["storage.kv", "time"],
-        allow_domains: [],
-        default_refresh_secs: 300,
+        sizes: ["small", "medium", "large", "acc_rect", "acc_circular"], permissions: ["storage.kv", "time"], allow_domains: [], default_refresh_secs: 300,
     }
 }
 
-fn read_kv_int(key, fallback) {
-    match ::host::storage::get_str(key) {
-        Some(v) => {
-            let started = false;
-            let acc = 0;
-            for ch in v.chars() {
-                if ch >= '0' && ch <= '9' {
-                    started = true;
-                    let d = match ch {
-                        '0' => 0, '1' => 1, '2' => 2, '3' => 3, '4' => 4,
-                        '5' => 5, '6' => 6, '7' => 7, '8' => 8, _ => 9,
-                    };
-                    acc = acc * 10 + d;
-                } else if started {
-                    break;
-                }
-            }
-            if started { acc } else { fallback }
-        }
-        None => fallback,
+fn title_for(raw) {
+    match raw {
+        "" => ::host::i18n::tr("快速备忘录", "快速備忘錄", "Quick Notes"),
+        "__quick__" => ::host::i18n::tr("快速备忘录", "快速備忘錄", "Quick Notes"),
+        "__work__" => ::host::i18n::tr("工作笔记", "工作筆記", "Work Notes"),
+        "__ideas__" => ::host::i18n::tr("灵感收集", "靈感收集", "Ideas"),
+        _ => raw,
     }
-}
-
-fn resolve_title_label(raw) {
-    if raw == "" || raw == "__quick__" || raw == "快速备忘录" {
-        ::host::i18n::tr("快速备忘录", "快速備忘錄", "Quick Notes")
-    } else if raw == "__work__" || raw == "工作笔记" {
-        ::host::i18n::tr("工作笔记", "工作筆記", "Work Notes")
-    } else if raw == "__idea__" || raw == "灵感收集" {
-        ::host::i18n::tr("灵感收集", "靈感收集", "Ideas")
-    } else {
-        raw
-    }
-}
-
-fn resolve_font_size(raw) {
-    if raw == "small" {
-        11.5
-    } else if raw == "large" {
-        14.0
-    } else {
-        12.5
-    }
-}
-
-fn first_nonempty_line(text) {
-    let out = "";
-    for line in text.split("\n") {
-        let trimmed = line.trim();
-        if out == "" && trimmed.len() > 0 {
-            out = `${trimmed}`;
-        }
-    }
-    out
 }
 
 pub fn on_action(_ctx, slot_id) {
     if slot_id == "note_copy" {
-        let now = ::host::time::now();
-        ::host::storage::set_str("copied_until", `${now.unix_secs + 2}`);
+        ::host::storage::set_int("copied_until", ::host::time::now().unix_secs + 2);
         ::host::storage::remove("copied_flag");
     } else if slot_id == "note_clear" {
         ::host::storage::remove("copied_until");
@@ -81,141 +27,39 @@ pub fn on_action(_ctx, slot_id) {
 }
 
 pub fn render(ctx) {
-    let raw_title = ::host::config::get("title", "");
-    if raw_title == "" {
-        raw_title = ::host::config::get("folder_name", "__quick__");
-    }
-    let title = resolve_title_label(raw_title);
-    let content = ::host::config::get("note_text", "");
-    let fsize = resolve_font_size(::host::config::get("font_size", "medium"));
-    let paper_tint = ::host::config::get("paper_tint", "paper");
-    let now = ::host::time::now();
-    let copied_until = read_kv_int("copied_until", 0);
-    let char_cnt = 0;
-    for _ch in content.chars() {
-        char_cnt += 1;
-    }
-    let copied = char_cnt > 0 && copied_until > now.unix_secs;
-    if !copied && copied_until > 0 {
-        ::host::storage::remove("copied_until");
-    }
-    let refresh_secs = if copied {
-        let rem = copied_until - now.unix_secs;
-        if rem < 1 { 1 } else if rem > 2 { 2 } else { rem }
-    } else {
-        300
-    };
-
-    let dark_mode = ctx.get("dark_mode") == Some(true);
-    let bg = if paper_tint == "warm" {
-        if dark_mode {
-            ui::gradient([48, 42, 28], [34, 30, 20], 180.0)
-        } else {
-            ui::gradient([254, 249, 224], [248, 237, 194], 180.0)
-        }
-    } else if paper_tint == "glass" {
-        ui::glass_bg()
-    } else {
-        if dark_mode {
-            ui::gradient([36, 36, 40], [27, 27, 31], 180.0)
-        } else {
-            ui::gradient([255, 253, 247], [248, 244, 234], 180.0)
-        }
-    };
-
-    let placeholder = ::host::i18n::tr(
-        "点击此处直接输入速记…",
-        "點擊此處直接輸入速記…",
-        "Click to jot a note...",
-    );
-
+    let raw_t = ::host::config::get("title", "");
+    if raw_t == "" { raw_t = ::host::config::get("folder_name", "__quick__"); }
+    let (title, content, tint) = (title_for(raw_t), ::host::config::get("note_text", ""), ::host::config::get("paper_tint", "paper"));
+    let fsize = match ::host::config::get("font_size", "medium") { "small" => 11.5, "large" => 14.5, _ => 12.5 };
+    let now = ::host::time::now().unix_secs;
+    let copied_until = ::host::storage::get_int("copied_until", 0);
+    let copied = copied_until > now;
+    if copied_until > 0 && !copied { ::host::storage::remove("copied_until"); }
+    let refresh = if copied { copied_until - now } else { 300 };
+    let dark = ctx.get("dark_mode") == Some(true);
+    let bg = if tint == "warm" {
+        if dark { ui::gradient([48, 42, 28], [34, 30, 20], 180.0) } else { ui::gradient([254, 249, 224], [248, 237, 194], 180.0) }
+    } else if tint == "glass" { ui::glass_bg() }
+    else if dark { ui::gradient([36, 36, 40], [27, 27, 31], 180.0) }
+    else { ui::gradient([255, 253, 247], [248, 244, 234], 180.0) };
+    let placeholder = ::host::i18n::tr("点击此处直接输入速记...", "點擊此處直接輸入速記...", "Click here to type a note...");
     if ctx.size == "acc_circular" {
-        return ui::tree(
-            ui::glass_bg(),
-            300,
-            0.70,
-            ui::col("ac", 0.0, 4.0, "center", [
-                ui::spacer("sp_t", 0.0),
-                ui::ring("nr", 1.0, 62.0, "warning", #{ stroke: 5.0, center_label: `${char_cnt}`, center_icon: "note.text" }),
-                ui::spacer("sp_b", 0.0),
-            ]),
-        );
+        return ui::tree(ui::glass_bg(), refresh, 0.72, ui::col("ac", 0.0, 4.0, "center", [
+            ui::spacer("st", 0.0), ui::ring("nr", 1.0, 62.0, "warning", `5.0|note.text|${content.len()}`), ui::spacer("sb", 0.0),
+        ]));
     }
-
     if ctx.size == "acc_rect" {
-        let preview = first_nonempty_line(content);
-        if preview == "" {
-            preview = placeholder;
-        }
-        return ui::tree(
-            ui::glass_bg(),
-            300,
-            0.74,
-            ui::col("ar", 4.0, 9.0, "stretch", [
-                ui::spacer("sp_t", 0.0),
-                ui::row("h", 5.0, 0.0, "center", [
-                    ui::icon("i", "note.text", 13.0, "warning"),
-                    ui::text("f", title, "caption", 11.5, #{ role: "warning", bold: true, max_lines: 1 }),
-                    ui::spacer("sp", 4.0),
-                    ui::text("cnt", `${char_cnt}`, "caption", 11.5, #{ role: "secondary", tabular: true }),
-                ]),
-                ui::text("n1", preview, "micro", 11.5, #{ role: "primary", bold: true, max_lines: 2 }),
-                ui::spacer("sp_b", 0.0),
-            ]),
-        );
+        return ui::tree(ui::glass_bg(), refresh, 0.72, ui::col("ar", 3.0, 8.0, "stretch", [
+            ui::spacer("st", 0.0),
+            ui::row("ah", 5.0, 0.0, "center", [ui::icon("ico", "note.text", 12.5, "warning"), ui::text("ttl", title, "caption", 11.5, "primary|b")]),
+            ui::text("pv", if content.len() > 0 { content } else { placeholder }, "micro", 11.5, "secondary|2"),
+            ui::spacer("sb", 0.0),
+        ]));
     }
-
-    if ctx.size == "small" {
-        let sm_placeholder = ::host::i18n::tr(
-            "点击输入速记…",
-            "點擊輸入速記…",
-            "Click to jot a note...",
-        );
-        return ui::tree(
-            bg,
-            300,
-            0.80,
-            ui::notepad("pad", content, sm_placeholder, "save_note", #{
-                font_size: fsize,
-                min_h: 96.0,
-                title: title,
-                compact: true,
-                show_copy: false,
-                show_clear: char_cnt > 0,
-                copied: false,
-            }),
-        );
-    }
-
-    if ctx.size == "large" {
-        return ui::tree(
-            bg,
-            refresh_secs,
-            0.85,
-            ui::notepad("pad", content, placeholder, "save_note", #{
-                font_size: fsize,
-                min_h: 236.0,
-                title: title,
-                compact: false,
-                show_copy: char_cnt > 0,
-                show_clear: char_cnt > 0,
-                copied: copied,
-            }),
-        );
-    }
-
-    ui::tree(
-        bg,
-        refresh_secs,
-        0.82,
-        ui::notepad("pad", content, placeholder, "save_note", #{
-            font_size: fsize,
-            min_h: 96.0,
-            title: title,
-            compact: false,
-            show_copy: char_cnt > 0,
-            show_clear: char_cnt > 0,
-            copied: copied,
-        }),
-    )
+    let (compact, min_h, show_clear) = match ctx.size { "small" => (true, 92.0, false), "large" => (false, 254.0, true), _ => (false, 96.0, true) };
+    let ph = if ctx.size == "small" { ::host::i18n::tr("点此记事...", "點此記事...", "Type a note...") } else { placeholder };
+    ui::tree(bg, refresh, if content.trim() != "" { 0.74 } else { 0.45 }, ui::notepad("pad", content, ph, "save_note", #{
+        title: title, font_size: fsize, min_h: min_h, role: "primary", compact: compact,
+        show_copy: true, show_clear: show_clear, copied: copied, copy_slot: "note_copy", clear_slot: "note_clear",
+    }))
 }

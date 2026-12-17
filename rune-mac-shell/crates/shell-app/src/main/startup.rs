@@ -11,8 +11,8 @@ use shell_ui::UiLocale;
 use shell_win32::{
     HotkeySpec, InstanceReplaceListener, InstanceStartupLock, ShellSettingsStore,
     capture_original_workarea_once, detect_system_locale, emergency_restore_all,
-    init_shell_logger_with_level, is_previous_shell_instance_active, log_info, log_warn,
-    restore_desktop_environment_now, signal_previous_shell_instance,
+    init_shell_logger_with_level, is_previous_shell_instance_active, log_event, log_info,
+    log_warn, restore_desktop_environment_now, signal_previous_shell_instance,
 };
 
 use crate::app::dock_compositor::{DOCK_VSYNC_ENTER_HINT, DOCK_VSYNC_HANDLES, DOCK_VSYNC_HWND};
@@ -58,6 +58,9 @@ pub(super) fn parse_cli_or_exit(raw_args: Vec<String>) -> Option<ShellCliArgs> {
     // COM / GPU / ExplorerGuard / AppBar initialization so the taskbar and work area stay untouched.
     if cli.list_tray {
         std::process::exit(tray_diag::run_list_tray_diagnostic());
+    }
+    if cli.dump_diag {
+        std::process::exit(crate::diag_report::run_dump_diag_cli());
     }
     if let Some(audit_args) = cli.widget_audit_args {
         std::process::exit(crate::widgets::run_widget_audit_cli(&audit_args));
@@ -184,6 +187,18 @@ pub(super) fn init_live_gpu_logger_and_handoff(
             || benchmark_startup_ms.is_some()
             || cfg!(debug_assertions),
     );
+    rune::on_diagnostic(|d| {
+        log_event(
+            "rune_diag",
+            format!(
+                "severity={} code={} window={} msg={}",
+                d.severity(),
+                d.code(),
+                d.window().unwrap_or("none"),
+                d.message()
+            ),
+        );
+    });
 
     let replace_guard = if benchmark_startup_ms.is_none() {
         let binder = EarlyReplaceBinder {
@@ -232,10 +247,15 @@ pub(super) fn init_live_gpu_logger_and_handoff(
     });
     rune::fast_exit(emergency_restore_all);
 
-    log_info(format!(
-        "shell-app starting dpi_v2_ok={dpi_v2_ok} pid={}",
-        std::process::id()
-    ));
+    log_event(
+        "startup",
+        format!(
+            "version={} dpi_v2_ok={dpi_v2_ok} pid={} debug_log={}",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id(),
+            shell_win32::is_debug_log_enabled()
+        ),
+    );
     replace_guard
 }
 
@@ -269,6 +289,34 @@ pub(super) fn load_initial_settings_and_locale(
     } else {
         settings_store.settings().dock_auto_hide
     };
+    if !is_headless {
+        let s = settings_store.settings();
+        let mons: Vec<String> = shell_win32::MonitorTopology::enumerate_live()
+            .monitors()
+            .iter()
+            .map(|d| {
+                format!(
+                    "0x{:x}@{}dpi({}x{})",
+                    d.hmonitor, d.metrics.dpi, d.metrics.size_phys.0, d.metrics.size_phys.1
+                )
+            })
+            .collect();
+        log_event(
+            "startup",
+            format!(
+                "settings dock_auto_hide={} dodge_max={} reserve_mb={} reserve_dock={} dock_pos={} separate_spaces={} frosted={} game_mode={} monitors=[{}]",
+                s.dock_auto_hide,
+                s.dodge_maximized,
+                s.reserve_menubar_workarea,
+                s.reserve_dock_workarea,
+                s.dock_position.as_str(),
+                s.separate_spaces,
+                s.menubar_frosted_bar,
+                s.game_mode,
+                mons.join(",")
+            ),
+        );
+    }
     (settings_store, initial_locale, initial_dock_auto_hide)
 }
 

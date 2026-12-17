@@ -653,7 +653,7 @@ fn notification_center_bento_accessory_widgets_do_not_overlap_and_are_interactiv
         widget_id: wid.to_string(),
         display_name: title.to_string(),
         enabled: true,
-        tree: Some(WidgetTree {
+        tree: Some(std::sync::Arc::new(WidgetTree {
             manifest_id: wid.to_string(),
             size: WidgetSize::AccRect,
             background: if wid == "weather_air" {
@@ -692,7 +692,7 @@ fn notification_center_bento_accessory_widgets_do_not_overlap_and_are_interactiv
             next_refresh_secs: 60,
             smart_relevance_score: 0.7,
             skeleton_loading: false,
-        }),
+        })),
         health: WidgetHealthState::Ok { render_us: 200 },
         ui_issues: Vec::new(),
     };

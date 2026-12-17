@@ -20,7 +20,7 @@ pub use diagnostics::{
 pub use node::{
     CallbackToken, KeyedWidgetNode, MAX_WIDGET_CHART_ITEMS, MAX_WIDGET_CHILDREN_PER_CONTAINER,
     MAX_WIDGET_IR_DEPTH, MAX_WIDGET_IR_TOTAL_NODES, MAX_WIDGET_STRING_BYTES,
-    MEDIA_ARTWORK_PHOTO_KEY, WidgetManifest, WidgetNode, WidgetTree,
+    MEDIA_ARTWORK_PHOTO_KEY, TEXT_MAX_LINES_MARQUEE, WidgetManifest, WidgetNode, WidgetTree,
 };
 pub use size::{WidgetAppearancePolicy, WidgetRenderMode, WidgetSize};
 pub use style::{CrossAlign, FontRole, SemanticRole, WidgetBackground, WidgetCategory};

@@ -12,7 +12,7 @@ use shell_win32::{
 
 use crate::apps_launcher::AppsLauncherController;
 use crate::popovers::PopoverController;
-use crate::state::{DockAutoHideInput, ShellRuntime};
+use crate::state::ShellRuntime;
 use crate::watchdog::{UiStage, enter_ui_stage};
 
 use super::super::dock_compositor::DockCompositorState;
@@ -152,25 +152,40 @@ fn handle_dock_migration_action(
             ctx.dock_state.fs_peek.reset();
             ctx.dock_state.fs_peeking = false;
             ctx.dock_state.machine.reset_peek();
-            let target_is_fs = ctx.ecology.cached_fs_monitors.contains(&target.hmonitor);
+            let target_mode = ctx
+                .ecology
+                .cached_monitor_modes
+                .get(&target.hmonitor)
+                .copied()
+                .unwrap_or(MonitorWindowMode::NormalFloating);
+            let target_is_fs = ctx.ecology.cached_fs_monitors.contains(&target.hmonitor)
+                || target_mode.is_fullscreen();
+            let effective_smart_dodge = ctx
+                .runtime
+                .effective_dock_smart_dodge(ctx.motion_cfg.tunables.dock_maximized_policy);
+            let target_should_dodge = target_is_fs
+                || (effective_smart_dodge
+                    && target_mode == MonitorWindowMode::Win11MaximizedOrBottomSnap);
+            ctx.ecology.cached_dock_mode = target_mode;
             ctx.ecology.cached_dock_fs = target_is_fs;
+            ctx.ecology.cached_should_dodge = target_should_dodge;
+            ctx.runtime
+                .dock_dodge_active
+                .store(target_should_dodge, Ordering::Release);
             ctx.runtime
                 .fullscreen_active
                 .store(target_is_fs, Ordering::Release);
-            let remain_hidden = ctx.user_auto_hide || target_is_fs;
-            if animate_present && ctx.user_auto_hide && !target_is_fs {
+            let remain_hidden = ctx.user_auto_hide || target_should_dodge;
+            shell_win32::log_event(
+                "dock_migrate",
+                format!(
+                    "reposition target_hmon=0x{:x} mode={target_mode:?} fs={target_is_fs} dodge={target_should_dodge} animate={animate_present}",
+                    target.hmonitor
+                ),
+            );
+            if animate_present && !target_is_fs && remain_hidden {
                 // Prime `DockAutoHideMachine` peek immediately on summoned presentation.
-                let _ = ctx.dock_state.machine.update_with_delay(
-                    DockAutoHideInput {
-                        now_ms: ctx.now_ms,
-                        user_auto_hide: true,
-                        should_dodge_windows: false,
-                        cursor_at_bottom_edge: true,
-                        cursor_in_expanded_dock: true,
-                        dock_popover_open: false,
-                    },
-                    0,
-                );
+                ctx.dock_state.machine.force_peek_open();
             } else if animate_present && target_is_fs {
                 ctx.dock_state.fs_peeking = true;
                 let _ = ctx.dock_state.fs_peek.update(FullscreenOverlayPeekInput {
@@ -214,7 +229,15 @@ fn handle_home_indicator_dock_wake(monitor_id: isize, ctx: &mut DockMigrationTic
 }
 
 fn wake_dock_on_current_monitor(ctx: &mut DockMigrationTickCtx<'_>) {
-    if ctx.ecology.cached_dock_fs {
+    let fs_now = ctx.ecology.cached_dock_fs;
+    shell_win32::log_event(
+        "dock_migrate",
+        format!(
+            "wake_home_indicator hmon=0x{:x} fs={fs_now}",
+            ctx.runtime.active_dock_monitor()
+        ),
+    );
+    if fs_now {
         ctx.dock_state.fs_peek.force_dock_peek_open();
         ctx.dock_state.fs_peeking = true;
     } else {
@@ -286,10 +309,17 @@ fn recall_dock_to_target_monitor(
         .unwrap_or(MonitorWindowMode::NormalFloating);
     let target_is_fs = ctx.ecology.cached_fs_monitors.contains(&target.hmonitor)
         || ctx.ecology.cached_dock_mode.is_fullscreen();
+    shell_win32::log_event(
+        "dock_migrate",
+        format!(
+            "recall target_hmon=0x{:x} mode={:?} fs={target_is_fs}",
+            target.hmonitor, ctx.ecology.cached_dock_mode
+        ),
+    );
     ctx.ecology.cached_dock_fs = target_is_fs;
-    let effective_smart_dodge = ctx.runtime.dodge_maximized_enabled.load(Ordering::Acquire)
-        && ctx.motion_cfg.tunables.dock_maximized_policy
-            == shell_ui::MaximizedDockPolicy::SmartDodge;
+    let effective_smart_dodge = ctx
+        .runtime
+        .effective_dock_smart_dodge(ctx.motion_cfg.tunables.dock_maximized_policy);
     ctx.ecology.cached_should_dodge = target_is_fs
         || (effective_smart_dodge
             && ctx.ecology.cached_dock_mode == MonitorWindowMode::Win11MaximizedOrBottomSnap);

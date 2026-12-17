@@ -97,8 +97,9 @@ pub fn is_taskbar_eligible_window_with_props(
     !has_tasklist_deleted && is_taskbar_eligible_window(input)
 }
 
-/// Returns `true` when `class_name` is a native Windows desktop wallpaper, taskbar, or XAML
-/// tray island surface that must never be treated as a manageable user foreground application.
+/// Returns `true` when `class_name` is a native Windows desktop wallpaper, taskbar, Aero Snap /
+/// Task View preview, or XAML shell overlay surface that must never be treated as a manageable
+/// user foreground application or screenshot capture overlay.
 pub fn is_shell_desktop_or_taskbar_class(class_name: &str) -> bool {
     matches!(
         class_name,
@@ -111,6 +112,13 @@ pub fn is_shell_desktop_or_taskbar_class(class_name: &str) -> bool {
             | "NotifyIconOverflowWindow"
             | "TopLevelWindowForOverflowXamlIsland"
             | "XamlExplorerHostIslandWindow"
+            | "PhantomWindow"
+            | "ForegroundStaging"
+            | "MultitaskingViewFrame"
+            | "EdgeUiInputTopWndClass"
+            | "EdgeUiInputWndClass"
+            | "Shell_LightDismissOverlay"
+            | "ApplicationManager_DesktopShellWindow"
     )
 }
 

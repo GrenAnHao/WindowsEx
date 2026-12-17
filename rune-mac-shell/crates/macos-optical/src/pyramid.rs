@@ -245,6 +245,7 @@ impl WarmedPyramid {
             (pass(&m[0], &m[1], "fs_down"), pass(&m[0], &m[2], "fs_up"))
         });
         let (down, up) = precompiled.unwrap_or_else(|| {
+            wgpu::wgsl::register_runtime_hooks();
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("optical backdrop blur"),
                 source: wgpu::ShaderSource::Wgsl(BACKDROP_BLUR_WGSL.into()),

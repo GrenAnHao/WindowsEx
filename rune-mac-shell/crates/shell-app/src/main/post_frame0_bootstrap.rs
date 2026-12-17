@@ -15,7 +15,7 @@ use shell_win32::{
     GlobalHotkeyListener, HotkeySpec, TrayTracker, WindowFlashEvent,
     WindowLifecycleEvent, WindowTracker, cycle_foreground_app_windows, is_effective_drag_active,
     log_info, log_warn, prune_dead_app_hidden_hwnds, query_recycle_bin_async,
-    take_pending_moved_with_size_flag,
+    take_pending_geometry_requires_full_scan, take_pending_moved_with_size_flag,
 };
 
 use crate::app::dock_compositor::{
@@ -445,7 +445,11 @@ fn start_window_tracker(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
             );
         },
         move || {
-            rt_geo.mark_window_event_dirty();
+            if take_pending_geometry_requires_full_scan() {
+                rt_geo.mark_window_event_dirty();
+            } else {
+                rt_geo.notify_autohide_poller();
+            }
             let Some((moved_hwnd, size_changed)) = take_pending_moved_with_size_flag() else {
                 return;
             };

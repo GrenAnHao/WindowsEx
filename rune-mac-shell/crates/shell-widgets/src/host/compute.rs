@@ -1,129 +1,127 @@
-use rune_script::runtime::{Object, VmError, VmResult};
-use rune_script::{ContextError, Module, ToValue};
+use rune_script::Value;
+use rune_script::runtime::{Vec as RuneVec, VmError, VmResult};
+use rune_script::{ContextError, Module};
 
-use crate::host::context::{HostExecSlot, current_exec_ctx};
+use crate::host::context::{to_vm_result, val_of, vec_push_val, with_exec_ctx};
+
+#[derive(Clone, rune_script::Any)]
+#[rune(module = rune_script)]
+struct MinMax {
+    #[rune(get)]
+    min: f64,
+    #[rune(get)]
+    max: f64,
+}
+
+#[inline]
+fn val_to_f64(v: &Value) -> Option<f64> {
+    v.as_float().ok().or_else(|| v.as_integer::<i64>().ok().map(|n| n as f64))
+}
 
 /// Native Rust `FloatSeries` statistical helpers keeping heavy loop compute out of Rune VM.
 pub fn compute_ema(values: &[f64], period: usize) -> Vec<f64> {
-    if values.is_empty() {
-        return Vec::new();
-    }
-    let p = period.max(1) as f64;
-    let alpha = 2.0 / (p + 1.0);
+    if values.is_empty() { return Vec::new(); }
+    let alpha = 2.0 / (period.max(1) as f64 + 1.0);
+    let mut cur = if values[0].is_finite() { values[0] } else { 0.0 };
     let mut out = Vec::with_capacity(values.len());
-    let mut current = values[0];
-    out.push(current);
+    out.push(cur);
     for &v in &values[1..] {
-        current = alpha * v + (1.0 - alpha) * current;
-        out.push(current);
+        if v.is_finite() { cur = alpha * v + (1.0 - alpha) * cur; }
+        out.push(cur);
     }
     out
 }
 
 /// Largest-Triangle-Three-Buckets downsampling preserving visual extrema of sparklines.
 pub fn compute_lttb(values: &[f64], target_points: usize) -> Vec<f64> {
-    if values.len() <= target_points || target_points < 3 {
-        return values.to_vec();
-    }
+    if values.len() <= target_points || target_points < 2 { return values.to_vec(); }
+    if target_points == 2 { return vec![values[0], values[values.len() - 1]]; }
     let mut out = Vec::with_capacity(target_points);
     out.push(values[0]);
     let every = (values.len() - 2) as f64 / (target_points - 2) as f64;
     let mut a_idx = 0usize;
-
     for i in 0..(target_points - 2) {
-        let range_start = ((i as f64 + 1.0) * every).floor() as usize + 1;
-        let range_end = (((i as f64 + 2.0) * every).floor() as usize + 1).min(values.len());
-        let avg_slice = &values[range_start..range_end];
-        let (avg_x, avg_y) = if avg_slice.is_empty() {
-            (range_start as f64, values[range_start.min(values.len() - 1)])
+        let rs = ((i as f64 + 1.0) * every).floor() as usize + 1;
+        let re = (((i as f64 + 2.0) * every).floor() as usize + 1).min(values.len());
+        let avg = &values[rs..re];
+        let (avg_x, avg_y) = if avg.is_empty() {
+            (rs as f64, values[rs.min(values.len() - 1)])
         } else {
-            let sum_x: f64 = (range_start..range_end).map(|x| x as f64).sum();
-            let sum_y: f64 = avg_slice.iter().sum();
-            let len = avg_slice.len() as f64;
-            (sum_x / len, sum_y / len)
+            ((rs..re).map(|x| x as f64).sum::<f64>() / avg.len() as f64, avg.iter().sum::<f64>() / avg.len() as f64)
         };
-
-        let bucket_start = ((i as f64) * every).floor() as usize + 1;
-        let bucket_end = (((i as f64 + 1.0) * every).floor() as usize + 1).min(values.len() - 1);
-        let ax = a_idx as f64;
-        let ay = values[a_idx];
-        let mut best_area = -1.0_f64;
-        let mut best_idx = bucket_start;
-        for (offset, &val) in values[bucket_start..bucket_end].iter().enumerate() {
-            let px = (bucket_start + offset) as f64;
-            let area = ((ax - avg_x) * (val - ay) - (ax - px) * (avg_y - ay)).abs() * 0.5;
-            if area > best_area {
-                best_area = area;
-                best_idx = bucket_start + offset;
-            }
+        let bs = ((i as f64) * every).floor() as usize + 1;
+        let be = (((i as f64 + 1.0) * every).floor() as usize + 1).min(values.len() - 1);
+        let (ax, ay, mut best_area, mut best_idx) = (a_idx as f64, values[a_idx], -1.0_f64, bs);
+        for (off, &val) in values[bs..be].iter().enumerate() {
+            let area = ((ax - avg_x) * (val - ay) - (ax - (bs + off) as f64) * (avg_y - ay)).abs() * 0.5;
+            if area > best_area { best_area = area; best_idx = bs + off; }
         }
         out.push(values[best_idx]);
         a_idx = best_idx;
     }
-
-    out.push(*values.last().unwrap());
+    out.push(values[values.len() - 1]);
     out
 }
 
+fn check_compute_perm() -> Result<(), VmError> {
+    if let Some(Err(err)) = with_exec_ctx(|h| h.require_permission("compute")) { return Err(VmError::panic(err)); }
+    Ok(())
+}
+
 /// Installs `::host::compute` (`ema`, `lttb`, `min_max`, `pct_change`) gated on `"compute"`.
-pub fn install_compute_module(
-    ctx: &mut rune_script::Context,
-    exec_slot: HostExecSlot,
-) -> Result<(), ContextError> {
+pub fn install_compute_module(ctx: &mut rune_script::Context) -> Result<(), ContextError> {
     let mut m = Module::with_crate_item("host", ["compute"])?;
-
-    let c_ema = exec_slot.clone();
-    m.function("ema", move |values: Vec<f64>, period: i64| -> VmResult<Vec<f64>> {
-        if let Some(host) = current_exec_ctx(&c_ema)
-            && let Err(err) = host.require_permission("compute")
-        {
-            return VmResult::Err(VmError::panic(err));
+    m.ty::<MinMax>()?;
+    m.function("ema", |values: &[Value], period: i64| -> VmResult<RuneVec> {
+        to_vm_result((|| -> Result<RuneVec, VmError> {
+            check_compute_perm()?;
+            let mut out = RuneVec::with_capacity(values.len()).map_err(|_| VmError::panic("alloc limit exceeded"))?;
+            if values.is_empty() { return Ok(out); }
+            let alpha = 2.0 / (period.max(1) as f64 + 1.0);
+            let first = val_to_f64(&values[0]).filter(|v| v.is_finite()).unwrap_or(0.0);
+            let mut cur = first;
+            vec_push_val(&mut out, cur)?;
+            for v in &values[1..] {
+                if let Some(x) = val_to_f64(v) && x.is_finite() { cur = alpha * x + (1.0 - alpha) * cur; }
+                vec_push_val(&mut out, cur)?;
+            }
+            Ok(out)
+        })())
+    }).build()?;
+    m.function("lttb", |values: Value, target: i64| -> VmResult<Value> {
+        let t_pts = target.max(2) as usize;
+        let len_opt = match check_compute_perm() {
+            Ok(()) => values.borrow_ref::<RuneVec>().map(|v| v.len()).map_err(|_| VmError::panic("lttb expects an array")),
+            Err(e) => Err(e),
+        };
+        let len = match len_opt { Ok(l) => l, Err(e) => return VmResult::Err(e) };
+        if len <= t_pts {
+            return VmResult::Ok(values);
         }
-        VmResult::Ok(compute_ema(&values, period.max(1) as usize))
-    })
-    .build()?;
-
-    let c_lttb = exec_slot.clone();
-    m.function("lttb", move |values: Vec<f64>, target: i64| -> VmResult<Vec<f64>> {
-        if let Some(host) = current_exec_ctx(&c_lttb)
-            && let Err(err) = host.require_permission("compute")
-        {
-            return VmResult::Err(VmError::panic(err));
-        }
-        VmResult::Ok(compute_lttb(&values, target.max(2) as usize))
-    })
-    .build()?;
-
-    let c_mm = exec_slot.clone();
-    m.function("min_max", move |values: Vec<f64>| -> VmResult<Object> {
-        if let Some(host) = current_exec_ctx(&c_mm)
-            && let Err(err) = host.require_permission("compute")
-        {
-            return VmResult::Err(VmError::panic(err));
-        }
-        let mut obj = Object::new();
-        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
-        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let (min_v, max_v) = if values.is_empty() { (0.0, 0.0) } else { (min, max) };
-        let _ = obj.insert("min".try_into().unwrap(), min_v.to_value().unwrap());
-        let _ = obj.insert("max".try_into().unwrap(), max_v.to_value().unwrap());
-        VmResult::Ok(obj)
-    })
-    .build()?;
-
-    m.function("pct_change", move |values: Vec<f64>| -> VmResult<f64> {
-        if let Some(host) = current_exec_ctx(&exec_slot)
-            && let Err(err) = host.require_permission("compute")
-        {
-            return VmResult::Err(VmError::panic(err));
-        }
-        if values.len() < 2 || values[0].abs() <= f64::EPSILON {
-            return VmResult::Ok(0.0);
-        }
-        let last = *values.last().unwrap();
-        VmResult::Ok(((last - values[0]) / values[0]) * 100.0)
-    })
-    .build()?;
-
+        to_vm_result((|| -> Result<Value, VmError> {
+            let list = values.borrow_ref::<RuneVec>().map_err(|_| VmError::panic("lttb expects an array"))?;
+            let buf: Vec<f64> = list.iter().map(|v| val_to_f64(v).unwrap_or(0.0)).collect();
+            drop(list);
+            let sampled = compute_lttb(&buf, t_pts);
+            let mut out = RuneVec::with_capacity(sampled.len()).map_err(|_| VmError::panic("alloc limit exceeded"))?;
+            for v in sampled { vec_push_val(&mut out, v)?; }
+            val_of(out)
+        })())
+    }).build()?;
+    m.function("min_max", |values: &[Value]| -> VmResult<MinMax> {
+        to_vm_result((|| -> Result<MinMax, VmError> {
+            check_compute_perm()?;
+            let mut finite = values.iter().filter_map(val_to_f64).filter(|v| v.is_finite());
+            let (min, max) = finite.next().map_or((0.0, 0.0), |f| finite.fold((f, f), |(a, b), v| (a.min(v), b.max(v))));
+            Ok(MinMax { min, max })
+        })())
+    }).build()?;
+    m.function("pct_change", |values: &[Value]| -> VmResult<f64> {
+        to_vm_result(check_compute_perm().map(|()| {
+            let (Some(fv), Some(lv)) = (values.first(), values.last()) else { return 0.0; };
+            let (Some(first), Some(last)) = (val_to_f64(fv), val_to_f64(lv)) else { return 0.0; };
+            if values.len() < 2 || !first.is_finite() || !last.is_finite() || first.abs() <= f64::EPSILON { 0.0 } else { ((last - first) / first) * 100.0 }
+        }))
+    }).build()?;
     ctx.install(m)
 }

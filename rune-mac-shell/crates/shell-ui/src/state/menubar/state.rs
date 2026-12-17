@@ -63,7 +63,7 @@ pub struct MenuBarState {
     pub glass_refraction_strength: u32,
     /// Horizontal spacing between adjacent System Tray icons in DIPs (`1..=14`, default `6.0`).
     pub tray_item_gap_dip: f32,
-    /// Whether hovering or pressing a System Tray icon shows a rounded capsule background fill.
+    /// Whether hovering or pressing a System Tray icon shows a rounded hover focus highlight (`true` default).
     pub tray_hover_bg: bool,
     /// Mirrors live `VK_MENU` (`Alt`/`Option`) modifier state for `Alt+Click` Clock DND toggle.
     pub option_alt_held: bool,
@@ -167,7 +167,7 @@ impl Default for MenuBarState {
             glass_effect_style: GlassEffectStyle::LiquidGlass,
             glass_refraction_strength: 100,
             tray_item_gap_dip: MENUBAR_TRAY_DEFAULT_SPACING_DIP,
-            tray_hover_bg: false,
+            tray_hover_bg: true,
             option_alt_held: false,
             motion_config: MotionConfig::default(),
             volume_hud_visible: false,

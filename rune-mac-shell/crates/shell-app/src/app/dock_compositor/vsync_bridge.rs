@@ -91,18 +91,25 @@ pub(super) fn compute_effective_dock_hit_rect_px(
 /// tick (`GetCursorPos` + `ScreenToClient`), advances `shell_ui::dock_poll_with_cursor`, and
 /// immediately updates `InteractiveHitRegions` (including expanded edge hysteresis) with zero
 /// `SetWindowPos` or `surface.configure` calls.
+/// Runs the registered STA UI-thread multi-monitor reconciliation closure if present.
+/// Safe to invoke either from `shell_dock_poll` or from a `menubar_handle.update(...)`
+/// wakeup when the primary Dock is currently hidden.
+pub(crate) fn run_registered_multi_monitor_reconcile() {
+    let cb = MULTI_MONITOR_RECONCILE_SLOT
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned();
+    if let Some(reconcile) = cb {
+        reconcile();
+    }
+}
+
 pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool {
     let _tick_probe = startup_metrics::MainThreadTickProbe::enter();
     if startup_metrics::global().is_dock_frame0_presented() {
-        let cb = MULTI_MONITOR_RECONCILE_SLOT
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .cloned();
-        if let Some(reconcile) = cb {
-            reconcile();
-        }
+        run_registered_multi_monitor_reconcile();
     }
 
     let icons_updated = {

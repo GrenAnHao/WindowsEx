@@ -324,7 +324,7 @@ fn classify_window_ecology_tracks_occluded_monitors_for_fullscreen_and_zoomed_wi
 }
 
 #[test]
-fn workarea_established_protects_chromium_f11_and_uwp_when_rcwork_top_zero() {
+fn runtime_rcwork_reset_never_promotes_maximized_window_to_fullscreen() {
     use windows::Win32::UI::WindowsAndMessaging::{WS_MAXIMIZE, WS_THICKFRAME};
 
     struct ResetEstablishedGuard;
@@ -335,14 +335,23 @@ fn workarea_established_protects_chromium_f11_and_uwp_when_rcwork_top_zero() {
     }
 
     let mon = (0, 0, 2560, 1440);
-    let reset_work = (0, 0, 2560, 1440); // Explorer reset rcWork.top back to 0
-    let uwp_raw = (-8, -8, 2568, 1448);
+    let reset_work = (0, 0, 2560, 1440); // Explorer reset rcWork.top back to 0 at runtime
+    let reserved_work = (0, 42, 2560, 1440);
+    let dwm_overhang_raw = (-8, -8, 2568, 1448);
     let style_captioned_thick = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZE.0;
 
-    // 1. Chromium F11 with IsZoomed + WS_CAPTION|WS_THICKFRAME while Explorer cleared rcWork.top=0:
-    //    menubar_workarea_established=true -> unconditionally TrueFullscreen!
-    assert!(is_true_fullscreen_window_on_monitor_with_policy(
+    let _serial = LIVE_TRACKER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _state_guard = crate::explorer_guard::tests::lock_test_state();
+    let _guard = ResetEstablishedGuard;
+    set_menubar_workarea_established(true);
+    assert!(is_menubar_workarea_established());
+
+    // 1. Chromium F11 with `raw == mon` while Explorer reset rcWork.top=0 -> STILL TrueFullscreen!
+    assert!(is_true_fullscreen_window_on_monitor_for_class(
         false,
+        "Chrome_WidgetWin_1",
         mon,
         Some(mon),
         mon,
@@ -353,53 +362,64 @@ fn workarea_established_protects_chromium_f11_and_uwp_when_rcwork_top_zero() {
         true,
     ));
 
-    // 2. UWP ApplicationFrameWindow with -8px raw outer bounds + IsZoomed + WS_CAPTION|WS_THICKFRAME
-    //    while rcWork.top=0: menubar_workarea_established=true -> unconditionally TrueFullscreen!
-    assert!(is_true_fullscreen_window_on_monitor_with_policy(
-        false,
-        mon,
-        Some(uwp_raw),
-        mon,
-        reset_work,
-        42,
-        true,
-        style_captioned_thick,
-        true,
-    ));
-
-    // 3. Global atomic integration: classify_window_ecology respects set_menubar_workarea_established(true).
-    let _serial = LIVE_TRACKER_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _state_guard = crate::explorer_guard::tests::lock_test_state();
-    let _guard = ResetEstablishedGuard;
-    set_menubar_workarea_established(true);
-    assert!(is_menubar_workarea_established());
-
-    let uwp_f11 = MonitorWindowProbe {
-        hwnd: 0x7101,
-        monitor_id: 0x100,
-        owner_root_hwnd: 0,
-        is_visible: true,
-        is_iconic: false,
-        is_zoomed: true,
-        is_foreground: true,
-        is_topmost: false,
-        is_own_process: false,
-        cloaked: 0,
-        class_name: "ApplicationFrameWindow",
-        exe_name: "ApplicationFrameHost.exe",
-        style: style_captioned_thick,
-        ex_style: WS_EX_WINDOWEDGE.0,
-        raw_window_rect: Some(uwp_raw),
-        frame_rect: mon,
-        monitor_rect: mon,
-        work_rect: reset_work,
-        is_behind_desktop_or_wallpaper: false,
+    // 2. Ordinary maximized Chrome / File Explorer / UWP with 4-edge -8px DWM overhang after
+    //    Explorer reset rcWork.top=0 MUST stay Win11MaximizedOrBottomSnap even when
+    //    `MENUBAR_WORKAREA_ESTABLISHED == true` (NEVER fake-fullscreen)!
+    let make_max_probe = |hwnd: isize, class_name: &'static str, exe_name: &'static str, work_rect| {
+        MonitorWindowProbe {
+            hwnd,
+            monitor_id: 0x100,
+            owner_root_hwnd: 0,
+            is_visible: true,
+            is_iconic: false,
+            is_zoomed: true,
+            is_foreground: true,
+            is_topmost: false,
+            is_own_process: false,
+            cloaked: 0,
+            class_name,
+            exe_name,
+            style: style_captioned_thick,
+            ex_style: WS_EX_WINDOWEDGE.0,
+            raw_window_rect: Some(dwm_overhang_raw),
+            frame_rect: mon,
+            monitor_rect: mon,
+            work_rect,
+            is_behind_desktop_or_wallpaper: false,
+        }
     };
-    let snap = classify_window_ecology(&[uwp_f11], false, None, &[]);
+
+    for (class_name, exe_name) in [
+        ("Chrome_WidgetWin_1", "chrome.exe"),
+        ("CabinetWClass", "explorer.exe"),
+        ("ApplicationFrameWindow", "ApplicationFrameHost.exe"),
+    ] {
+        let probe = make_max_probe(0x7101, class_name, exe_name, reset_work);
+        let snap = classify_window_ecology(&[probe], false, None, &[]);
+        assert_eq!(
+            snap.modes.get(&0x100),
+            Some(&MonitorWindowMode::Win11MaximizedOrBottomSnap),
+            "{class_name} must NOT become fullscreen on runtime rcWork.top=0 reset"
+        );
+        assert_eq!(snap.focused_fullscreen_monitor, None);
+    }
+
+    // 3. After silent SPI_SETWORKAREA restores `rcWork = (0, 42, 2560, 1440)` while Chrome has not
+    //    yet re-snapped (`ext == mon, raw == -8 overhang`), Chrome still stays Maximized, whereas
+    //    UWP `ApplicationFrameWindow` covering a reserved workarea counts as Fullscreen!
+    let chrome_mid_resnap = make_max_probe(0x7102, "Chrome_WidgetWin_1", "chrome.exe", reserved_work);
     assert_eq!(
-        snap.modes.get(&0x100),
+        classify_window_ecology(&[chrome_mid_resnap], false, None, &[]).modes.get(&0x100),
+        Some(&MonitorWindowMode::Win11MaximizedOrBottomSnap)
+    );
+    let uwp_fullscreen = make_max_probe(
+        0x7103,
+        "ApplicationFrameWindow",
+        "ApplicationFrameHost.exe",
+        reserved_work,
+    );
+    assert_eq!(
+        classify_window_ecology(&[uwp_fullscreen], false, None, &[]).modes.get(&0x100),
         Some(&MonitorWindowMode::BorderlessFullscreen)
     );
 }
@@ -581,4 +601,217 @@ fn z_order_owned_popups_and_small_unfocused_topmost_do_not_break_fullscreen() {
     };
     let snap_indep = classify_monitor_window_modes(&[independent_fg, fullscreen_f], false, None, &[]);
     assert_eq!(snap_indep.get(&0x100), Some(&MonitorWindowMode::NormalFloating));
+}
+
+#[test]
+fn aero_snap_and_explorer_shell_overlays_never_trigger_screenshot_yield() {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+
+    let mon_left = (0x101, (-1920, 0, 0, 1080));
+    let mon_right = (0x102, (0, 0, 2560, 1440));
+    let mon_bottom = (0x103, (0, 1440, 1920, 2520));
+    let monitors = [mon_left, mon_right, mon_bottom];
+
+    assert!(is_non_screenshot_system_shell_exe("explorer.exe"));
+    assert!(is_non_screenshot_system_shell_exe(r"C:\Windows\System32\dwm.exe"));
+    assert!(is_non_screenshot_system_shell_exe("ShellExperienceHost.exe"));
+    assert!(!is_non_screenshot_system_shell_exe("SnippingTool.exe"));
+    assert!(!is_non_screenshot_system_shell_exe("ScreenClippingHost.exe"));
+    assert!(!is_non_screenshot_system_shell_exe("PixPin.exe"));
+
+    let make_probe = |hwnd: isize,
+                      class_name: &'static str,
+                      exe_name: &'static str,
+                      rect: (i32, i32, i32, i32)| ScreenshotOverlayProbe {
+        hwnd,
+        is_visible: true,
+        is_iconic: false,
+        is_own_process: false,
+        cloaked: 0,
+        class_name,
+        exe_name,
+        style: WS_POPUP.0,
+        ex_style: WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0,
+        window_rect: rect,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    let false_positives = [
+        make_probe(0x9001, "PhantomWindow", "explorer.exe", mon_right.1),
+        make_probe(0x9002, "ForegroundStaging", "dwm.exe", mon_left.1),
+        make_probe(0x9003, "XamlExplorerHostIslandWindow", "ShellExperienceHost.exe", mon_right.1),
+        make_probe(0x9004, "MultitaskingViewFrame", "explorer.exe", mon_bottom.1),
+        make_probe(0x9005, "CustomSnapGlassHost", "explorer.exe", mon_left.1),
+        make_probe(0x9006, "DwmAeroSnapOverlay", "dwm.exe", mon_bottom.1),
+    ];
+    let res_snap = detect_active_screenshot_overlay(&false_positives, &monitors, &[]);
+    assert!(!res_snap.active);
+    assert!(res_snap.covered_monitors.is_empty());
+
+    let real_tools = [
+        make_probe(0x9101, "SnippingWindow", "SnippingTool.exe", mon_right.1),
+        make_probe(0x9102, "Microsoft.UI.Content.PopupWindowSiteBridge", "ScreenClippingHost.exe", mon_left.1),
+        make_probe(0x9103, "SnapshotWnd", "custom_helper.exe", mon_bottom.1),
+        make_probe(0x9104, "PixPinCanvas", "PixPin.exe", mon_right.1),
+    ];
+    for tool in real_tools {
+        let res = detect_active_screenshot_overlay(&[tool], &monitors, &[]);
+        assert!(res.active);
+    }
+}
+
+#[test]
+fn screen_recorder_overlays_never_split_brain_into_borderless_fullscreen() {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TOPMOST};
+
+    let mon1 = (0x101, (0, 0, 2560, 1440));
+    let work1 = (0, 42, 2560, 1440);
+    let mon2 = (0x102, (2560, 0, 4480, 1080));
+    let monitors = [mon1, mon2];
+
+    let ss_probe = |hwnd: isize,
+                    class_name: &'static str,
+                    exe_name: &'static str,
+                    style: u32,
+                    ex_style: u32,
+                    window_rect: (i32, i32, i32, i32)| ScreenshotOverlayProbe {
+        hwnd,
+        is_visible: true,
+        is_iconic: false,
+        is_own_process: false,
+        cloaked: 0,
+        class_name,
+        exe_name,
+        style,
+        ex_style,
+        window_rect,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    let eco_probe = |hwnd: isize,
+                     class_name: &'static str,
+                     exe_name: &'static str,
+                     style: u32,
+                     ex_style: u32,
+                     frame_rect: (i32, i32, i32, i32)| MonitorWindowProbe {
+        hwnd,
+        monitor_id: mon1.0,
+        owner_root_hwnd: 0,
+        is_visible: true,
+        is_iconic: false,
+        is_zoomed: false,
+        is_foreground: true,
+        is_topmost: (ex_style & WS_EX_TOPMOST.0) != 0,
+        is_own_process: false,
+        cloaked: 0,
+        class_name,
+        exe_name,
+        style,
+        ex_style,
+        raw_window_rect: Some(frame_rect),
+        frame_rect,
+        monitor_rect: mon1.1,
+        work_rect: work1,
+        is_behind_desktop_or_wallpaper: false,
+    };
+
+    // 1. Known recorders + unknown third-party Qt/WPF layered topmost (`WS_EX_APPWINDOW`) +
+    //    multi-monitor non-topmost selection mask MUST all yield as screenshot overlays AND stay
+    //    `NormalFloating` (zero split-brain into `BorderlessFullscreen`).
+    let recorder_cases = [
+        ("EVMainWnd", "evcapture.exe", WS_POPUP.0, WS_EX_TOPMOST.0 | WS_EX_APPWINDOW.0, mon1.1),
+        ("bdcamWnd", "bandicam.exe", WS_POPUP.0, WS_EX_TOPMOST.0 | WS_EX_APPWINDOW.0, mon1.1),
+        ("obs64Wnd", "obs64.exe", WS_POPUP.0, WS_EX_TOPMOST.0, mon1.1),
+        ("ApowerRecWnd", "apowerrec.exe", WS_POPUP.0, WS_EX_TOPMOST.0, mon1.1),
+        ("XunjieLuping", "xunjieluping.exe", WS_POPUP.0, WS_EX_TOPMOST.0, mon1.1),
+        (
+            "Qt650QWindowIcon",
+            "MyStudioRecorder.exe",
+            WS_POPUP.0,
+            WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_APPWINDOW.0,
+            mon1.1,
+        ),
+        (
+            "Qt650QWindowIcon",
+            "MyStudioRecorder.exe",
+            WS_POPUP.0,
+            WS_EX_APPWINDOW.0,
+            (0, 0, 4480, 1440),
+        ),
+    ];
+
+    for (idx, (cls, exe, style, ex_style, rect)) in recorder_cases.into_iter().enumerate() {
+        let hwnd = 0xA100 + idx as isize;
+        let ss = detect_active_screenshot_overlay(
+            &[ss_probe(hwnd, cls, exe, style, ex_style, rect)],
+            &monitors,
+            &[],
+        );
+        assert!(ss.active, "{exe} ({cls}) must trigger screenshot/recording yield");
+
+        let eco = classify_window_ecology(
+            &[eco_probe(hwnd, cls, exe, style, ex_style, rect)],
+            false,
+            None,
+            &[],
+        );
+        assert_eq!(
+            eco.modes.get(&mon1.0),
+            Some(&MonitorWindowMode::NormalFloating),
+            "{exe} ({cls}) must NOT split-brain into BorderlessFullscreen"
+        );
+    }
+
+    // 2. Chrome F11 fullscreen remains BorderlessFullscreen and never triggers screenshot yield.
+    assert!(!detect_active_screenshot_overlay(
+        &[ss_probe(0xB100, "Chrome_WidgetWin_1", "chrome.exe", WS_CAPTION.0, 0, mon1.1)],
+        &monitors,
+        &[],
+    ).active);
+    let chrome_eco = classify_window_ecology(
+        &[eco_probe(0xB100, "Chrome_WidgetWin_1", "chrome.exe", WS_CAPTION.0, 0, mon1.1)],
+        false,
+        None,
+        &[],
+    );
+    assert_eq!(chrome_eco.modes.get(&mon1.0), Some(&MonitorWindowMode::BorderlessFullscreen));
+}
+
+#[test]
+fn screenshot_teardown_filter_blocks_child_window_storm_and_catches_active_overlay() {
+    use windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_DESTROY;
+
+    assert!(!events::should_wake_screenshot_overlay_on_teardown_event(
+        false,
+        EVENT_OBJECT_HIDE,
+        0xDEAD,
+        0xDEAD,
+        true,
+    ));
+    assert!(!events::should_wake_screenshot_overlay_on_teardown_event(
+        true,
+        EVENT_OBJECT_LOCATIONCHANGE,
+        0xDEAD,
+        0xDEAD,
+        true,
+    ));
+    // Child controls inside an active recorder (`is_root_window == false`, `raw != active`) MUST NOT wake.
+    for ev in [EVENT_OBJECT_HIDE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_CLOAKED] {
+        assert!(!events::should_wake_screenshot_overlay_on_teardown_event(
+            true, ev, 0xBEEF, 0xDEAD, false,
+        ));
+    }
+    // The active overlay itself closing/hiding (`raw == active`) wakes even if `GetAncestor` failed (`is_root = false`).
+    for ev in [EVENT_OBJECT_HIDE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_CLOAKED] {
+        assert!(events::should_wake_screenshot_overlay_on_teardown_event(
+            true, ev, 0xDEAD, 0xDEAD, false,
+        ));
+    }
+    assert!(events::should_wake_screenshot_overlay_on_teardown_event(
+        true,
+        EVENT_OBJECT_HIDE,
+        0xCAFE,
+        0xDEAD,
+        true,
+    ));
 }
