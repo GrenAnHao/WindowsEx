@@ -4,6 +4,40 @@ All notable changes to **WindowsEx (`rune-mac-shell`)** are documented in this f
 
 ---
 
+## [v0.1.8-dev] - 2026-12-17
+
+> 开发预发布版（Pre-release）：汇总 `v0.1.8` 之后的多显示器工作区、DX12 浮层渲染、桌面小组件与一键诊断修复。
+
+### 新增功能 / Features
+
+- **应用图标内嵌与品牌视觉更新**：
+  - `shell-app.exe` 编译期正式内嵌 `windowsex-icon.ico` 应用图标资源，同步更新 README 标志与宣传海报。
+- **一键诊断报告与飞行记录器（Flight Recorder）**：
+  - 新增隐私安全的内存飞行记录器与只读诊断汇总模块（`diag_report`），支持 `--dump-diag` 命令行导出 `%TEMP%\rune-mac-shell-diag.txt`。
+  - 在顶部菜单栏菜单与「系统设置」中新增 **「一键导出反馈日志」**、**「复制 Issue 诊断摘要」** 及 **「打开日志文件位置」** 入口。
+- **程序坞最大化避让设置**：
+  - 系统设置「程序坞」面板新增 **「窗口最大化时自动避让程序坞」** 开关，可按偏好协调保留工作区与自动隐藏行为。
+
+### 性能优化与问题修复 / Improvements & Fixes
+
+- **DX12 浮层渲染与 `WindowsEx-rune` 引擎修复**：
+  - 将 `rune-mac-shell/vendor/rune` 子模块切换至 `GrenAnHao/WindowsEx-rune@windowsex-dev`，为 DX12 placed-memory 增加零初始化及显式清零 `Renderer::globals` 尾字节，修复 Popover / Spotlight 偶发空白及 Launchpad 遮罩偏移问题。
+  - `macos-optical` 在 `OpticalCompositor::release_gpu` 时保留共享设备缓存，避免重复重建着色器管线。
+- **多显示器工作区、全屏生态与 `ExplorerGuard` 重构**：
+  - `ExplorerGuard` 引入常驻透明护盾（`tray_cloak`），消除多屏任务栏首启冲突与周期性闪烁。
+  - 重构 `appbar` / `workarea` 为纯内核 `SPI_SETWORKAREA` 引擎并统一主屏 AppBar 注册与工作区建立状态，修复显示器热插拔及三屏回归异常。
+  - 重写单遍历全屏生态（`window_tracker` / `fullscreen_peek`）与全屏截图浮层提示识别（`screenshot_hints`），增强非全屏状态自愈能力。
+- **热路径性能与稳定性加固**：
+  - 消除窗口拖拽热路径的 6 处性能瓶颈，序列化 `OpenClipboard` 访问避免并发剪贴板竞争，并精简优化 `tray_guard` 与长函数拆分。
+- **桌面小组件修缮**：
+  - 修复电池小组件（`batteries_devices`）2x2 布局溢出与蓝牙外设分类及电量读取问题；为 `desk_hub` 歌曲标题全尺寸补齐跑马灯滚动标识，并优化桌面小组件交互一致性。
+
+### 发布产物 / Release Artifacts
+
+- `WindowsEx-v0.1.8-dev-win64.exe` / `WindowsEx-win64.exe`（单文件便携版）
+- `WindowsEx-v0.1.8-dev-win64.zip` / `WindowsEx-win64.zip`（发布压缩包）
+- `SHA256SUMS.txt`
+
 ## [v0.1.8] - 2026-12-15
 
 ### 新增功能 / Features

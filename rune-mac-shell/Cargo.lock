@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "macos-kit"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "macos-optical",
  "png",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "macos-kit-studio"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "macos-kit",
  "macos-optical",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "macos-optical"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2299,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "shell-app"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "arc-swap",
  "crossbeam-channel",
@@ -2324,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "shell-compositor"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "windows",
  "windows-core 0.62.2",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "shell-ui"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "bytemuck",
  "macos-kit",
@@ -2349,14 +2349,14 @@ dependencies = [
 
 [[package]]
 name = "shell-widget-ir"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "shell-widgets"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "notify",
  "rune 0.14.2",
@@ -2369,7 +2369,7 @@ dependencies = [
 
 [[package]]
 name = "shell-win32"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "rune 0.0.1",
  "shell-compositor",
@@ -2666,7 +2666,7 @@ dependencies = [
 
 [[package]]
 name = "tray-tap-dll"
-version = "0.1.8"
+version = "0.1.8-dev"
 dependencies = [
  "windows",
  "windows-core 0.62.2",
