@@ -88,6 +88,37 @@ impl DockState {
         self.external_cursor_sampling
     }
 
+    /// Enables or disables critically damped horizontal `u_c` smoothing for remote desktop sessions.
+    pub fn set_remote_hover_smoothing(&mut self, enabled: bool) {
+        let was_enabled = self.remote_hover_smoothing;
+        self.remote_hover_smoothing = enabled;
+        if was_enabled && !enabled && self.clock_now >= self.hover_coarse_until_secs {
+            let target = self.u_c_spring.target;
+            self.u_c_spring.snap_to(target);
+            if self.is_hovering {
+                self.active_u_c = Some(target);
+                self.last_u_c = Some(target);
+                let _ = self.refresh_live_transforms();
+                self.publish_current_pill_rect();
+                self.sync_animation_active();
+            }
+        }
+    }
+
+    /// Returns whether explicit remote horizontal hover smoothing is enabled.
+    #[inline]
+    pub fn remote_hover_smoothing(&self) -> bool {
+        self.remote_hover_smoothing
+    }
+
+    /// Returns `true` when horizontal fisheye `u_c` interpolation is active (explicit remote mode
+    /// or temporary coarse-cadence fallback, suppressed under `Reduce Motion`).
+    #[inline]
+    pub(crate) fn effective_hover_x_smoothing(&self) -> bool {
+        !self.reduce_motion
+            && (self.remote_hover_smoothing || self.clock_now < self.hover_coarse_until_secs)
+    }
+
     /// Immediately snaps the fisheye `envelope_alpha` (`0.0..=1.0`) for deterministic headless
     /// snapshots and benchmarks, recomputing all live transforms and capsule bounds in lockstep.
     pub fn snap_fisheye_envelope(&mut self, alpha: f32) {

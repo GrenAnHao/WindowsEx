@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use shell_win32::icons::{
     DOCK_ICON_SIZE, IconRgba, apply_squircle_tile_bleed, normalize_icon_to_square,
@@ -408,14 +409,92 @@ pub fn hydrate_uwp_logos_parallel(
 ///
 /// Accepts raw AUMIDs (`Microsoft.WindowsTerminal_8wekyb3d8bbwe!App`), `aumid:<id>`, or
 /// `shell:AppsFolder\<id>` strings.
+static PACKAGE_FAMILY_AUMID_CACHE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+
+fn lookup_package_family_aumids_on_mta(family: &str) -> Vec<String> {
+    let _com = MtaComGuard::enter();
+    let Ok(pm) = PackageManager::new() else { return Vec::new() };
+    let Ok(pkgs) = pm.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(family)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for pkg in pkgs {
+        if should_skip_package(&pkg) { continue; }
+        let Ok(op) = pkg.GetAppListEntriesAsync() else { continue };
+        let Ok(entries) = op.join() else { continue };
+        for idx in 0..entries.Size().unwrap_or(0) {
+            if let Ok(entry) = entries.GetAt(idx)
+                && let Ok(id) = entry.AppUserModelId()
+            {
+                let s = id.to_string().trim().to_string();
+                if !s.is_empty() && !out.iter().any(|e: &String| e.eq_ignore_ascii_case(&s)) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Resolves the canonical manifest-case AUMID for a packaged MSIX/UWP `package_family`
+/// via WinRT `PackageManager` (cached in memory across calls).
+pub fn resolve_uwp_aumid_for_package_family(
+    package_family: &str,
+    hint: Option<&str>,
+) -> Option<String> {
+    let family = package_family.trim();
+    if family.is_empty() { return None; }
+    let key = family.to_ascii_lowercase();
+    let cached = PACKAGE_FAMILY_AUMID_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_key_value(&key)
+        .map(|(_, v)| v.clone());
+    let candidates = match cached {
+        Some(v) => v,
+        None => {
+            let owned = family.to_string();
+            let found = run_mta_blocking(move || lookup_package_family_aumids_on_mta(&owned)).unwrap_or_default();
+            if !found.is_empty() {
+                PACKAGE_FAMILY_AUMID_CACHE
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key, found.clone());
+            }
+            found
+        }
+    };
+    if let Some(clean_hint) = hint.and_then(strip_aumid_prefix) {
+        if clean_hint.contains('!') {
+            if let Some(exact) = candidates.iter().find(|c| c.eq_ignore_ascii_case(clean_hint)) {
+                return Some(exact.clone());
+            }
+        } else if let Some(stem_hit) = candidates.iter().find(|c| {
+            c.split_once('!').is_some_and(|(_, app)| app.eq_ignore_ascii_case(clean_hint))
+        }) {
+            return Some(stem_hit.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
 pub fn activate_application_with_args(aumid: &str, arguments: Option<&str>) -> Result<u32, String> {
     let clean = strip_aumid_prefix(aumid)
         .ok_or_else(|| "activate_application requires a non-empty AUMID".to_string())?;
+    let canonical = if shell_win32::is_packaged_msix_aumid(clean)
+        && let Some(family) = shell_win32::extract_msix_package_family_name(clean)
+    {
+        resolve_uwp_aumid_for_package_family(&family, Some(clean)).unwrap_or_else(|| clean.to_string())
+    } else {
+        clean.to_string()
+    };
     let _com = MtaComGuard::enter();
     let manager: IApplicationActivationManager =
         unsafe { CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER) }
             .map_err(|e| format!("CoCreateInstance(ApplicationActivationManager) failed: {e}"))?;
-    let aumid_h = HSTRING::from(clean);
+    let aumid_h = HSTRING::from(canonical.as_str());
     let args_h = arguments
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -424,7 +503,7 @@ pub fn activate_application_with_args(aumid: &str, arguments: Option<&str>) -> R
         .as_ref()
         .map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
     let pid = unsafe { manager.ActivateApplication(&aumid_h, args_pw, AO_NONE) }
-        .map_err(|e| format!("ActivateApplication({clean}) failed: {e}"))?;
+        .map_err(|e| format!("ActivateApplication({canonical}) failed: {e}"))?;
     if pid != 0 {
         let _ = shell_win32::allow_set_foreground_window_pid(pid);
     }

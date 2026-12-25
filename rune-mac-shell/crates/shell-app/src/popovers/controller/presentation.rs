@@ -544,6 +544,17 @@ impl PopoverController {
             ActivePopoverSource::MenuBar(MenuBarTriggerKind::Battery)
         );
         let is_window_fan = source.is_window_fan();
+        if !is_window_fan {
+            if self
+                .active_source
+                .as_ref()
+                .is_some_and(ActivePopoverSource::is_window_fan)
+            {
+                runtime.dismiss_window_fan_visit();
+            } else {
+                runtime.clear_window_fan_live_peek();
+            }
+        }
         if is_cc || is_nc || is_net_menu || is_battery {
             self.hide_volume_hud_now();
         }

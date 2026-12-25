@@ -16,10 +16,14 @@ pub use filter::{
 };
 pub use identity::{
     canonical_app_family_stem, extract_app_install_dirs, extract_msix_package_family_name,
-    extract_profile_directory_arg, extract_squirrel_process_start_arg, normalize_helper_exe_path,
-    normalize_path_key, squirrel_stub_matches,
+    extract_profile_directory_arg, extract_squirrel_process_start_arg,
+    is_file_explorer_identity, is_packaged_msix_aumid, is_protected_windows_apps_package_path,
+    native_file_explorer_name, normalize_explorer_display_title, normalize_helper_exe_path,
+    normalize_path_key, safe_dock_launch_path, squirrel_stub_matches,
 };
 pub(crate) use identity::normalize_app_id;
+#[cfg(test)]
+pub(in crate::window_tracker) use identity::friendly_app_name;
 
 pub use live_windows::{enumerate_taskbar_windows, get_foreground_info};
 pub(crate) use live_windows::{

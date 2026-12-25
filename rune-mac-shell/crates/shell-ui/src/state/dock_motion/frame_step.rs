@@ -3,19 +3,23 @@ use crate::motion::{REDUCE_MOTION_MAX_FADE_MS, SPRING_DOCK_ENTER, SPRING_DOCK_EX
 use super::super::dock::{DockDragPhase, DockState};
 
 impl DockState {
-    /// Returns whether the Dock fisheye envelope, hide slide, or reduce-motion fade is still animating.
+    /// Returns whether the Dock fisheye envelope, horizontal hover smoothing, hide slide, or
+    /// reduce-motion fade is still animating.
     pub fn is_pill_animating(&self) -> bool {
         !self.envelope_spring.settled
+            || (self.is_hovering && self.effective_hover_x_smoothing() && !self.u_c_spring.settled)
             || !self.hide_spring_y.settled
             || !self.hide_fade_spring.settled
     }
 
-    /// Returns whether any Dock animation (fisheye envelope, auto-hide y slide/fade, launch bounce,
-    /// slot `presence` entrance/exit, or sibling drag slide) is currently active.
+    /// Returns whether any Dock animation (fisheye envelope, horizontal hover smoothing, auto-hide
+    /// y slide/fade, launch bounce, slot `presence` entrance/exit, or sibling drag slide) is
+    /// currently active.
     pub fn is_animating(&self) -> bool {
         !self.envelope_spring.settled
             || (self.envelope_spring.pos - self.envelope_spring.target).abs() > 0.001
             || self.envelope_spring.vel.abs() > 0.001
+            || (self.is_hovering && self.effective_hover_x_smoothing() && !self.u_c_spring.settled)
             || !self.hide_spring_y.settled
             || !self.hide_fade_spring.settled
             || self.has_active_bounce()
@@ -83,8 +87,22 @@ impl DockState {
         let drag_slide_changed = self.step_slot_drag_slides(dt);
         let bounce_changed = self.step_slot_bounces(now);
         let (moved_env, moved_y, moved_hide_fade) = self.step_envelope_and_hide_springs(dt);
+        let moved_u_c = if self.is_hovering
+            && self.effective_hover_x_smoothing()
+            && !self.u_c_spring.settled
+        {
+            let moved = self
+                .u_c_spring
+                .step(crate::motion::SPRING_DOCK_REMOTE_HOVER_X, dt);
+            self.active_u_c = Some(self.u_c_spring.pos);
+            self.last_u_c = Some(self.u_c_spring.pos);
+            moved
+        } else {
+            false
+        };
 
         if moved_env
+            || moved_u_c
             || moved_y
             || moved_hide_fade
             || bounce_changed
@@ -99,6 +117,7 @@ impl DockState {
         let needs_rebuild = pruned || divider_vis_changed;
 
         if moved_env
+            || moved_u_c
             || moved_y
             || moved_hide_fade
             || bounce_changed
@@ -111,6 +130,7 @@ impl DockState {
                 .set([current.x, current.y, current.width, current.height]);
             self.hide_offset_y.set([0.0, self.hide_spring_y.pos]);
             let force_settled_report = (moved_env && self.envelope_spring.settled)
+                || (moved_u_c && self.u_c_spring.settled)
                 || (moved_y && self.hide_spring_y.settled)
                 || (moved_hide_fade && self.hide_fade_spring.settled)
                 || ((presence_changed || pruned) && !self.has_active_presence_transitions());

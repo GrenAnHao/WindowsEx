@@ -1,6 +1,12 @@
 //! Application identity normalization, CLI arg parsing, helper collapsing, and alias stems.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
+use windows::core::HSTRING;
+
+use super::super::system_status::{SystemLocale, detect_system_locale};
 
 /// Extracts a normalized lowercase MSIX/UWP `PackageFamilyName` (`<Name>_<PublisherId>`) from
 /// either an AUMID (e.g. `Microsoft.WindowsTerminal_8wekyb3d8bbwe!App` or
@@ -469,7 +475,151 @@ pub(super) fn is_squirrel_update_exe_path(path: &Path) -> bool {
         .is_some_and(|n| n == "update.exe")
 }
 
-pub(super) fn friendly_app_name(exe_path: Option<&Path>, fallback_title: &str) -> String {
+fn strip_aumid_prefix_ci(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    let stripped = if trimmed
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("aumid:"))
+    {
+        &trimmed[6..]
+    } else if trimmed
+        .get(..17)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"shell:appsfolder\"))
+    {
+        &trimmed[17..]
+    } else {
+        trimmed
+    };
+    let clean = stripped.trim().trim_matches('"').trim();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Returns `true` when `path` points inside an ACL-protected MSIX/UWP package installation
+/// directory (`\Program Files\WindowsApps\...` or `\WindowsApps\<PackageFullName>\...`),
+/// where direct `ShellExecuteExW` always fails with `ERROR_ACCESS_DENIED (0x80070005)`.
+/// Returns `false` for user-invocable App Execution Aliases under `%LOCALAPPDATA%\Microsoft\WindowsApps`.
+pub fn is_protected_windows_apps_package_path(path: &Path) -> bool {
+    let norm = normalize_path_key(path);
+    if norm.is_empty() || norm.starts_with("shell:") {
+        return false;
+    }
+    norm.contains(r"\program files\windowsapps\")
+        || norm.contains(r"\program files (x86)\windowsapps\")
+        || (norm.contains(r"\windowsapps\") && extract_msix_package_family_name(&norm).is_some())
+}
+
+/// Returns `true` when `raw` is a packaged MSIX/UWP Application User Model ID
+/// (`<PackageFamilyName>!<AppId>`), optionally prefixed with `aumid:` or `shell:AppsFolder\`.
+pub fn is_packaged_msix_aumid(raw: &str) -> bool {
+    let Some(clean) = strip_aumid_prefix_ci(raw) else {
+        return false;
+    };
+    clean.contains('!') && extract_msix_package_family_name(clean).is_some()
+}
+
+/// Returns a safe Dock launch target, redirecting ACL-protected `WindowsApps` package binaries
+/// and `ApplicationFrameHost.exe` hosts to `shell:AppsFolder\<AUMID>` when `app_id` is a packaged
+/// MSIX AUMID.
+pub fn safe_dock_launch_path(
+    app_id: &str,
+    exe_path: Option<&Path>,
+    launch_path: Option<&Path>,
+) -> Option<PathBuf> {
+    let is_unlaunchable_uwp_exe = |p: &Path| {
+        is_protected_windows_apps_package_path(p)
+            || exe_stem_lowercase(p).as_deref() == Some("applicationframehost")
+    };
+    if let Some(lp) = launch_path
+        && !is_unlaunchable_uwp_exe(lp)
+    {
+        return Some(lp.to_path_buf());
+    }
+    if is_packaged_msix_aumid(app_id)
+        && let Some(clean) = strip_aumid_prefix_ci(app_id)
+    {
+        return Some(PathBuf::from(format!(r"shell:AppsFolder\{clean}")));
+    }
+    launch_path.or(exe_path).map(Path::to_path_buf)
+}
+
+fn fallback_file_explorer_name_for_locale(locale: SystemLocale) -> &'static str {
+    match locale {
+        SystemLocale::ZhCn => "文件资源管理器",
+        SystemLocale::ZhTw | SystemLocale::ZhHk => "檔案總管",
+        SystemLocale::EnUs => "File Explorer",
+    }
+}
+
+fn query_shell_apps_folder_display_name(aumid: &str) -> Option<String> {
+    let _com = crate::ComGuard::init_sta();
+    let uri = HSTRING::from(format!(r"shell:AppsFolder\{aumid}"));
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&uri, None) }.ok()?;
+    let pwstr = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }.ok()?;
+    let guard = crate::raii::OwnedCoTaskMemPwstr::from_raw(pwstr)?;
+    let text = guard.to_string_lossy();
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Returns Windows File Explorer's own localized display name from
+/// `shell:AppsFolder\Microsoft.Windows.Explorer`, falling back to the active OS locale label.
+pub fn native_file_explorer_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        query_shell_apps_folder_display_name("Microsoft.Windows.Explorer")
+            .unwrap_or_else(|| fallback_file_explorer_name_for_locale(detect_system_locale()).to_string())
+    })
+    .as_str()
+}
+
+/// Returns `true` when `(app_id, exe_path, launch_path)` identifies Windows File Explorer.
+pub fn is_file_explorer_identity(
+    app_id: &str,
+    exe_path: Option<&Path>,
+    launch_path: Option<&Path>,
+) -> bool {
+    let is_explorer_file = |p: &Path| {
+        let norm = normalize_path_key(p);
+        Path::new(&norm)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "explorer.exe")
+    };
+    if exe_path.is_some_and(is_explorer_file) || launch_path.is_some_and(is_explorer_file) {
+        return true;
+    }
+    let norm_id = normalize_app_id(app_id);
+    if norm_id == "microsoft.windows.explorer"
+        || norm_id == "explorer.exe"
+        || norm_id.ends_with(r"\explorer.exe")
+    {
+        return true;
+    }
+    launch_path.is_some_and(|p| {
+        let s = p.to_string_lossy().to_ascii_lowercase();
+        s.contains("::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}")
+            || s.contains("::{20d04fe0-3aea-1069-a2d8-08002b30309d}")
+            || s.contains("shell:mycomputerfolder")
+    })
+}
+
+/// Rewrites empty or legacy `"Finder"` titles on File Explorer entries to [`native_file_explorer_name`].
+pub fn normalize_explorer_display_title(
+    title: &str,
+    app_id: &str,
+    exe_path: Option<&Path>,
+    launch_path: Option<&Path>,
+) -> String {
+    let trimmed = title.trim();
+    if is_file_explorer_identity(app_id, exe_path, launch_path)
+        && (trimmed.is_empty() || trimmed.eq_ignore_ascii_case("finder"))
+    {
+        return native_file_explorer_name().to_string();
+    }
+    title.to_string()
+}
+
+pub(in crate::window_tracker) fn friendly_app_name(exe_path: Option<&Path>, fallback_title: &str) -> String {
     if let Some(stem) = exe_path
         .and_then(|p| p.file_stem())
         .and_then(|s| s.to_str())
@@ -480,12 +630,12 @@ pub(super) fn friendly_app_name(exe_path: Option<&Path>, fallback_title: &str) -
     if !fallback_title.is_empty() {
         return fallback_title.to_string();
     }
-    "Finder".to_string()
+    String::new()
 }
 
 fn prettify_process_stem(stem: &str) -> String {
     match stem.to_lowercase().as_str() {
-        "explorer" => "Finder".into(),
+        "explorer" => native_file_explorer_name().to_string(),
         "msedge" => "Microsoft Edge".into(),
         "chrome" => "Google Chrome".into(),
         "firefox" => "Firefox".into(),

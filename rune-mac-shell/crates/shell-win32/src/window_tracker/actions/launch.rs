@@ -27,14 +27,15 @@ pub fn launch_new_window(entry: &DockAppEntry) -> Result<()> {
 /// Launches a fresh instance / new window of `entry` respecting de-elevation rules when elevated,
 /// returning the spawned child [`LaunchResult`] when available.
 pub fn launch_new_window_with_result(entry: &DockAppEntry) -> Result<LaunchResult> {
-    let target = entry
-        .launch_path
-        .as_deref()
-        .or(entry.exe_path.as_deref())
-        .ok_or_else(|| {
-            ShellWin32Error::NotFound(format!("no launch_path or exe_path for {}", entry.title))
-        })?;
-    launch_path_deelevated_with_result(target)
+    let target = crate::window_tracker::safe_dock_launch_path(
+        &entry.app_id,
+        entry.exe_path.as_deref(),
+        entry.launch_path.as_deref(),
+    )
+    .ok_or_else(|| {
+        ShellWin32Error::NotFound(format!("no launch_path or exe_path for {}", entry.title))
+    })?;
+    launch_path_deelevated_with_result(&target)
 }
 
 struct OwnedVariant(VARIANT);

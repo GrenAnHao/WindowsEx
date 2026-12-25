@@ -152,6 +152,7 @@ pub(in crate::state) struct MotionRuntimeState {
     pub(in crate::state) effective_reduce_motion: AtomicBool,
     pub(in crate::state) window_animations_disabled: Arc<AtomicBool>,
     pub(in crate::state) os_reduce_transparency: AtomicBool,
+    pub(in crate::state) remote_rdp_session: AtomicBool,
 }
 
 pub(in crate::state) struct HomeIndicatorRuntimeState {
@@ -233,7 +234,10 @@ pub(in crate::state) struct DockAttentionState {
 
 pub(in crate::state) struct WindowFanRuntimeState {
     pub(in crate::state) window_fan_machine: Mutex<WindowFanHoverMachine>,
+    pub(in crate::state) live_peek: Mutex<shell_win32::LivePeekSession>,
     pub(in crate::state) fan_request_id: AtomicU64,
+    pub(in crate::state) hovered_fan_hwnd: AtomicIsize,
+    pub(in crate::state) fan_stream_wake: Arc<(Mutex<u64>, Condvar)>,
     pub(in crate::state) preview_cache: Arc<crate::state::overlays::WindowPreviewCache>,
     pub(in crate::state) preview_capturer: crate::state::overlays::WindowPreviewBackgroundCapturer,
     pub(in crate::state) preview_warmed_once: AtomicBool,
@@ -243,7 +247,10 @@ impl Default for WindowFanRuntimeState {
     fn default() -> Self {
         Self {
             window_fan_machine: Mutex::new(WindowFanHoverMachine::new()),
+            live_peek: Mutex::new(shell_win32::LivePeekSession::new()),
             fan_request_id: AtomicU64::new(0),
+            hovered_fan_hwnd: AtomicIsize::new(0),
+            fan_stream_wake: Arc::new((Mutex::new(0), Condvar::new())),
             preview_cache: Arc::new(crate::state::overlays::WindowPreviewCache::default()),
             preview_capturer: crate::state::overlays::WindowPreviewBackgroundCapturer::default(),
             preview_warmed_once: AtomicBool::new(false),

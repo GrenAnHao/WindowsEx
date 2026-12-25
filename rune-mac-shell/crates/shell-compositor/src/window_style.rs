@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows_version::OsVersion;
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-    DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -163,6 +163,7 @@ pub fn configure_shell_overlay_window(hwnd: isize) -> Result<()> {
         true,
         true,
         false,
+        true,
         "SetWindowPos(configure_shell_overlay_window)",
     )
 }
@@ -184,6 +185,7 @@ pub fn configure_menubar_overlay_window(hwnd: isize) -> Result<()> {
         true,
         false,
         false,
+        true,
         "SetWindowPos(configure_menubar_overlay_window)",
     )
 }
@@ -206,6 +208,7 @@ pub fn configure_popover_window(hwnd: isize) -> Result<()> {
         true,
         true,
         false,
+        true,
         "SetWindowPos(configure_popover_window)",
     )
 }
@@ -221,6 +224,7 @@ pub fn configure_popover_window(hwnd: isize) -> Result<()> {
 pub fn configure_spotlight_window(hwnd: isize) -> Result<()> {
     apply_overlay_styles(
         hwnd,
+        false,
         false,
         false,
         false,
@@ -244,6 +248,7 @@ pub fn configure_hud_overlay_window(hwnd: isize) -> Result<()> {
         true,
         true,
         true,
+        true,
         "SetWindowPos(configure_hud_overlay_window)",
     )
 }
@@ -264,6 +269,7 @@ pub fn configure_toast_banner_window(hwnd: isize) -> Result<()> {
         true,
         false,
         false,
+        true,
         "SetWindowPos(configure_toast_banner_window)",
     )
 }
@@ -282,6 +288,7 @@ pub fn configure_home_indicator_window(hwnd: isize) -> Result<()> {
         true,
         false,
         false,
+        true,
         "SetWindowPos(configure_home_indicator_window)",
     )
 }
@@ -330,12 +337,36 @@ pub fn hide_home_indicator_window(hwnd: isize) -> Result<()> {
     Ok(())
 }
 
+/// Marks or unmarks `hwnd` as excluded from DWM Aero Peek / Live Preview (`DWMWA_EXCLUDED_FROM_PEEK`)
+/// so persistent shell chrome (`Dock`, `MenuBar`, `PopoverWindow`, `DesktopWidgets`) stays visible
+/// while hovering Window Fan thumbnail cards.
+pub fn set_window_excluded_from_peek(hwnd: isize, excluded: bool) -> Result<()> {
+    let hwnd_win = validate_hwnd(hwnd)?;
+    let val: u32 = u32::from(excluded);
+    // SAFETY: `hwnd_win` passed `IsWindow`; `val` is a 4-byte Win32 `BOOL` (`u32`).
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd_win,
+            DWMWA_EXCLUDED_FROM_PEEK,
+            (&raw const val).cast(),
+            size_of::<u32>() as u32,
+        )
+        .map_err(|e| {
+            CompositorError::win32(
+                "DwmSetWindowAttribute(DWMWA_EXCLUDED_FROM_PEEK)",
+                e.to_string(),
+            )
+        })
+    }
+}
+
 fn apply_overlay_styles(
     hwnd: isize,
     initially_visible: bool,
     no_activate: bool,
     layered: bool,
     transparent: bool,
+    exclude_from_peek: bool,
     swp_context: &'static str,
 ) -> Result<()> {
     let hwnd_win = validate_hwnd(hwnd)?;
@@ -405,6 +436,14 @@ fn apply_overlay_styles(
                 size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
         }
+
+        let peek_excluded: u32 = u32::from(exclude_from_peek);
+        let _ = DwmSetWindowAttribute(
+            hwnd_win,
+            DWMWA_EXCLUDED_FROM_PEEK,
+            (&raw const peek_excluded).cast(),
+            size_of::<u32>() as u32,
+        );
     }
 
     Ok(())

@@ -200,7 +200,11 @@ impl AppActivationBackend for Win32AppActivationBackend<'_> {
 
     fn spawn_new_process(&mut self, target: &AppTargetSpec) -> Result<(), String> {
         allow_set_foreground_window_any();
-        match launch_target_deelevated_with_result_sync(self.source, target) {
+        match launch_target_deelevated_with_result_sync(
+            self.source,
+            self.runtime.map(Arc::as_ref),
+            target,
+        ) {
             Ok(res) => {
                 if let (Some(rt), Some(tx_id), Some(pid)) = (self.runtime, self.tx_id, res.pid) {
                     rt.attach_launch_tx_pid(tx_id, pid);
@@ -287,16 +291,101 @@ impl Drop for LaunchDispatchGuard {
     }
 }
 
+fn resolve_target_msix_aumid(
+    runtime: Option<&ShellRuntime>,
+    target: &AppTargetSpec,
+    allow_os_lookup: bool,
+) -> Option<String> {
+    let candidate = crate::state::resolve_uwp_aumid(
+        target.aumid.as_deref(),
+        target.launch_path.as_deref(),
+    )
+    .or_else(|| {
+        shell_win32::is_packaged_msix_aumid(&target.app_id)
+            .then(|| crate::os_services::strip_aumid_prefix(&target.app_id).map(str::to_string))
+            .flatten()
+    });
+    let pfn = candidate
+        .as_deref()
+        .and_then(shell_win32::extract_msix_package_family_name)
+        .or_else(|| shell_win32::extract_msix_package_family_name(&target.app_id))
+        .or_else(|| {
+            target
+                .launch_path
+                .as_deref()
+                .and_then(|p| shell_win32::extract_msix_package_family_name(&p.to_string_lossy()))
+        })
+        .or_else(|| {
+            target
+                .exe_path
+                .as_deref()
+                .and_then(|p| shell_win32::extract_msix_package_family_name(&p.to_string_lossy()))
+        });
+    if let Some(rt) = runtime
+        && (candidate.is_some() || pfn.is_some())
+    {
+        let uwp_apps = rt.discovered_uwp_apps_snapshot();
+        if let Some(ref cand) = candidate
+            && let Some(hit) = uwp_apps.iter().find(|e| e.aumid.eq_ignore_ascii_case(cand))
+        {
+            return Some(hit.aumid.clone());
+        }
+        if let Some(ref fam) = pfn
+            && let Some(hit) = uwp_apps
+                .iter()
+                .find(|e| e.package_family_name.eq_ignore_ascii_case(fam))
+        {
+            return Some(hit.aumid.clone());
+        }
+    }
+    if allow_os_lookup
+        && let Some(ref fam) = pfn
+        && let Some(resolved) =
+            crate::os_services::resolve_uwp_aumid_for_package_family(fam, candidate.as_deref())
+    {
+        return Some(resolved);
+    }
+    candidate
+}
+
+fn activate_aumid_with_shell_folder_fallback(
+    source: &'static str,
+    aumid: &str,
+    fallback_path: Option<PathBuf>,
+) -> Result<LaunchResult, String> {
+    match crate::os_services::activate_application(aumid) {
+        Ok(pid) => Ok(LaunchResult {
+            pid: (pid != 0).then_some(pid),
+        }),
+        Err(err) => {
+            let fb = fallback_path
+                .unwrap_or_else(|| PathBuf::from(format!(r"shell:AppsFolder\{aumid}")));
+            let fb_res = launch_shell_path_deelevated_with_result_and_url_fallback(&fb);
+            if let Err(ref fb_err) = fb_res {
+                let msg = format!(
+                    "{source} activate_application('{aumid}') & fallback '{}' failed: {err}; {fb_err}",
+                    fb.display()
+                );
+                shell_win32::log_warn(&msg);
+                eprintln!("[shell-app] {msg}");
+            }
+            fb_res
+        }
+    }
+}
+
 fn launch_target_deelevated_with_result_sync(
     source: &'static str,
+    runtime: Option<&ShellRuntime>,
     target: &AppTargetSpec,
 ) -> Result<LaunchResult, String> {
     let path_exists = target.launch_path.as_deref().is_some_and(|p| {
         !crate::state::is_virtual_uwp_launch_path(p) && p.exists()
     });
+    let effective_aumid = resolve_target_msix_aumid(runtime, target, true);
     match crate::state::decide_app_launch_plan(
         target.launch_path.as_deref(),
-        target.aumid.as_deref(),
+        effective_aumid.as_deref(),
         path_exists,
     ) {
         crate::state::AppLaunchPlan::ShellPathThenAumid {
@@ -308,9 +397,10 @@ fn launch_target_deelevated_with_result_sync(
                 let msg = format!("{source} shell launch '{}' failed: {err}", path.display());
                 shell_win32::log_warn(&msg);
                 eprintln!("[shell-app] {msg}");
-                if let Some(aumid) = fallback_aumid {
-                    crate::os_services::activate_application(&aumid)
-                        .map(|pid| LaunchResult { pid: (pid != 0).then_some(pid) })
+                if let Some(aumid) =
+                    fallback_aumid.or_else(|| resolve_target_msix_aumid(runtime, target, true))
+                {
+                    activate_aumid_with_shell_folder_fallback(source, &aumid, None)
                 } else {
                     Err(err)
                 }
@@ -319,28 +409,16 @@ fn launch_target_deelevated_with_result_sync(
         crate::state::AppLaunchPlan::AumidThenShellFolder {
             aumid,
             fallback_path,
-        } => match crate::os_services::activate_application(&aumid) {
-            Ok(pid) => Ok(LaunchResult {
-                pid: (pid != 0).then_some(pid),
-            }),
-            Err(err) => {
-                let fb = fallback_path
-                    .unwrap_or_else(|| PathBuf::from(format!(r"shell:AppsFolder\{aumid}")));
-                let fb_res = launch_shell_path_deelevated_with_result_and_url_fallback(&fb);
-                if let Err(ref fb_err) = fb_res {
-                    let msg = format!(
-                        "{source} activate_application('{aumid}') & fallback '{}' failed: {err}; {fb_err}",
-                        fb.display()
-                    );
-                    shell_win32::log_warn(&msg);
-                    eprintln!("[shell-app] {msg}");
-                }
-                fb_res
-            }
-        },
+        } => activate_aumid_with_shell_folder_fallback(source, &aumid, fallback_path),
         crate::state::AppLaunchPlan::Unlaunchable => {
             if let Some(ref exe) = target.exe_path {
-                launch_shell_path_deelevated_with_result_and_url_fallback(exe)
+                if shell_win32::is_protected_windows_apps_package_path(exe)
+                    && let Some(aumid) = effective_aumid
+                {
+                    activate_aumid_with_shell_folder_fallback(source, &aumid, None)
+                } else {
+                    launch_shell_path_deelevated_with_result_and_url_fallback(exe)
+                }
             } else {
                 Err(format!("{source} cannot launch '{}': missing target", target.title))
             }
@@ -650,8 +728,7 @@ fn launch_new_instance_inner(
     let path_exists = target.launch_path.as_deref().is_some_and(|p| {
         !crate::state::is_virtual_uwp_launch_path(p) && p.exists()
     });
-    let resolved_aumid =
-        crate::state::resolve_uwp_aumid(target.aumid.as_deref(), target.launch_path.as_deref());
+    let resolved_aumid = resolve_target_msix_aumid(runtime.as_deref(), &target, false);
     match crate::state::decide_app_launch_plan(
         target.launch_path.as_deref(),
         resolved_aumid.as_deref(),
@@ -724,7 +801,11 @@ fn launch_new_instance_inner(
                         rt.merge_launch_tx_target_keys(id, &enriched);
                     }
                     allow_set_foreground_window_any();
-                    match launch_target_deelevated_with_result_sync(source, &enriched) {
+                    match launch_target_deelevated_with_result_sync(
+                        source,
+                        runtime.as_deref(),
+                        &enriched,
+                    ) {
                         Ok(res) => {
                             if let (Some(rt), Some(id), Some(pid)) =
                                 (runtime.as_ref(), tx_id, res.pid)

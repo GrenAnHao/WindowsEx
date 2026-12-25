@@ -16,8 +16,8 @@ use windows::Win32::UI::Shell::{
     SHOpenFolderAndSelectItems, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ANIMATIONINFO, ASFW_ANY, AllowSetForegroundWindow, SPI_GETANIMATION,
-    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SW_SHOWNORMAL,
+    ANIMATIONINFO, ASFW_ANY, AllowSetForegroundWindow, GetSystemMetrics, SM_REMOTESESSION,
+    SPI_GETANIMATION, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
@@ -518,6 +518,14 @@ pub fn query_system_reduce_transparency() -> bool {
     .is_ok()
         && (hc.dwFlags.0 & HCF_HIGHCONTRASTON.0) != 0;
     resolve_reduce_transparency(enable_transparency, high_contrast)
+}
+
+/// Returns `true` when the current Windows session is an active Remote Desktop (`RDP`)
+/// session (`GetSystemMetrics(SM_REMOTESESSION) != 0`).
+#[inline]
+pub fn query_is_remote_rdp_session() -> bool {
+    // SAFETY: Read-only Win32 system metric query.
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
 }
 
 /// Locks the Windows workstation (`LockWorkStation`).

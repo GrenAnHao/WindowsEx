@@ -368,3 +368,106 @@ fn mailbox_concurrent_publish_and_wait_never_loses_wakeup() {
     producer.join().expect("producer thread joined cleanly");
     assert_eq!(mb.signal.waiters.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn compute_thumbnail_target_size_preserves_aspect_without_upscaling() {
+    assert_eq!(compute_thumbnail_target_size(0, 100, 384, 260), None);
+    assert_eq!(compute_thumbnail_target_size(100, 0, 384, 260), None);
+    assert_eq!(compute_thumbnail_target_size(100, 100, 0, 260), None);
+    assert_eq!(compute_thumbnail_target_size(320, 200, 384, 260), Some((320, 200)));
+    assert_eq!(compute_thumbnail_target_size(1920, 1080, 384, 260), Some((384, 216)));
+    assert_eq!(compute_thumbnail_target_size(1000, 1000, 384, 260), Some((260, 260)));
+}
+
+#[test]
+fn gpu_thumbnail_downscaler_converts_bgra_to_rgba_crops_border_and_rejects_empty() {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_USAGE_DEFAULT,
+    };
+
+    let (device, _context) =
+        create_bgra_d3d11_device().expect("D3D11 hardware or WARP device");
+    let downscaler = WgcThumbnailDownscaler::new(&device, 384, 260).expect("downscaler init");
+
+    let (w, h) = (1920u32, 1080u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            let in_crop = (8..1912).contains(&x) && y < 1072;
+            if in_crop {
+                // BGRA interior: B=32, G=144, R=224, A=255 -> RGBA [224, 144, 32, 255]
+                pixels[off] = 32;
+                pixels[off + 1] = 144;
+                pixels[off + 2] = 224;
+                pixels[off + 3] = 255;
+            } else {
+                // Poisoned green border outside crop region (must never bleed in).
+                pixels[off] = 0;
+                pixels[off + 1] = 255;
+                pixels[off + 2] = 0;
+                pixels[off + 3] = 255;
+            }
+        }
+    }
+
+    let make_tex = |data: &[u8]| -> ID3D11Texture2D {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: data.as_ptr().cast(),
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex_opt = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut tex_opt)) }
+            .expect("CreateTexture2D");
+        tex_opt.expect("non-null texture")
+    };
+
+    let tex = make_tex(&pixels);
+    let mut out = Vec::new();
+    let (dw, dh) = downscaler
+        .downscale_texture_crop_into(&tex, 8, 0, 1904, 1072, &mut out)
+        .expect("downscaled crop");
+    assert_eq!((dw, dh), (384, 216));
+    for y in 0..dh {
+        for x in 0..dw {
+            let off = ((y * dw + x) * 4) as usize;
+            let [r, g, b, a] = [out[off], out[off + 1], out[off + 2], out[off + 3]];
+            assert!(
+                (r as i32 - 224).abs() <= 2
+                    && (g as i32 - 144).abs() <= 2
+                    && (b as i32 - 32).abs() <= 2
+                    && a == 255,
+                "unexpected RGBA at ({x},{y}): [{r}, {g}, {b}, {a}]"
+            );
+        }
+    }
+
+    let empty = vec![0u8; (w * h * 4) as usize];
+    let empty_tex = make_tex(&empty);
+    let (ew, eh) = downscaler
+        .downscale_texture_crop_into(&empty_tex, 8, 0, 1904, 1072, &mut out)
+        .expect("downscaled empty");
+    assert_eq!((ew, eh), (384, 216));
+    assert!(out.as_chunks::<4>().0.iter().all(|px| px[3] == 0));
+    assert!(shell_win32::window_snapshot_body_is_dead(
+        ew,
+        eh,
+        1904,
+        &out
+    ));
+}

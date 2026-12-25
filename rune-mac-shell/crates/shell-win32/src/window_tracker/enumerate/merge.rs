@@ -4,10 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::identity::{
-    aumid_family_stem, canonical_app_family_stem, extract_msix_package_family_name,
-    friendly_app_name, helper_base_stem, is_generic_wrapper_stem, normalize_app_id,
-    normalize_helper_exe_path, normalize_optional_aumid, normalize_optional_profile,
-    normalize_path_key,
+    aumid_family_stem, canonical_app_family_stem, exe_stem_lowercase,
+    extract_msix_package_family_name, friendly_app_name, helper_base_stem,
+    is_generic_wrapper_stem, is_packaged_msix_aumid, is_protected_windows_apps_package_path,
+    normalize_app_id, normalize_explorer_display_title, normalize_helper_exe_path,
+    normalize_optional_aumid, normalize_optional_profile, normalize_path_key,
 };
 use super::matching::best_pinned_match_with_resolved;
 use super::shortcuts::resolve_lnk_if_existing;
@@ -202,7 +203,12 @@ impl DockOrderTracker {
                 } else {
                     norm_id
                 },
-                title: p.title.clone(),
+                title: normalize_explorer_display_title(
+                    &p.title,
+                    &p.app_id,
+                    effective_pin_exe.as_deref(),
+                    Some(&p.launch_path),
+                ),
                 exe_path: effective_pin_exe,
                 launch_path: Some(p.launch_path.clone()),
                 hwnds: Vec::new(),
@@ -278,7 +284,12 @@ fn seed_recent_unpinned_entries(
         state.active_keys.insert(rec_id.clone());
         state.entries.push(DockAppEntry {
             app_id: rec_id,
-            title: rec.title.clone(),
+            title: normalize_explorer_display_title(
+                &rec.title,
+                &rec.app_id,
+                rec.exe_path.as_deref(),
+                rec.launch_path.as_deref(),
+            ),
             exe_path: rec.exe_path.clone(),
             launch_path: rec.launch_path.clone().or_else(|| rec.exe_path.clone()),
             hwnds: Vec::new(),
@@ -458,11 +469,33 @@ fn insert_new_unpinned_entry(
         "Application".to_string()
     };
 
+    let entry_title = normalize_explorer_display_title(
+        &entry_title,
+        &canonical_id,
+        sig.effective_exe.as_deref(),
+        sig.effective_exe.as_deref(),
+    );
+    let packaged_aumid = sig
+        .win_aumid
+        .as_deref()
+        .or(sig.proc_aumid.as_deref())
+        .or(Some(canonical_id.as_str()))
+        .filter(|id| is_packaged_msix_aumid(id));
+    let launch_path = if sig.effective_exe.as_deref().is_some_and(|p| {
+        is_protected_windows_apps_package_path(p)
+            || exe_stem_lowercase(p).as_deref() == Some("applicationframehost")
+    }) && let Some(aumid) = packaged_aumid
+    {
+        Some(PathBuf::from(format!(r"shell:AppsFolder\{aumid}")))
+    } else {
+        sig.effective_exe.clone()
+    };
+
     state.entries.push(DockAppEntry {
         app_id: canonical_id,
         title: entry_title,
         exe_path: sig.effective_exe.clone(),
-        launch_path: sig.effective_exe.clone(),
+        launch_path,
         hwnds: Vec::new(),
         windows: Vec::new(),
         is_pinned: false,

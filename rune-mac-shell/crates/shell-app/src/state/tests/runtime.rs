@@ -407,3 +407,34 @@ fn refresh_monitor_topology_rotates_primary_handle_and_preserves_static_apple_tr
     }
 }
 
+#[test]
+fn resolve_effective_glass_effect_style_adapts_only_heavy_modes_in_rdp() {
+    use shell_win32::GlassEffectStyle;
+
+    assert_eq!(
+        resolve_effective_glass_effect_style(GlassEffectStyle::LiquidGlass, true),
+        GlassEffectStyle::Translucent
+    );
+    assert_eq!(
+        resolve_effective_glass_effect_style(GlassEffectStyle::LightBlur, true),
+        GlassEffectStyle::Translucent
+    );
+    assert_eq!(
+        resolve_effective_glass_effect_style(GlassEffectStyle::Translucent, true),
+        GlassEffectStyle::Translucent
+    );
+    assert_eq!(
+        resolve_effective_glass_effect_style(GlassEffectStyle::Solid, true),
+        GlassEffectStyle::Solid
+    );
+
+    for style in [
+        GlassEffectStyle::LiquidGlass,
+        GlassEffectStyle::LightBlur,
+        GlassEffectStyle::Translucent,
+        GlassEffectStyle::Solid,
+    ] {
+        assert_eq!(resolve_effective_glass_effect_style(style, false), style);
+    }
+}
+

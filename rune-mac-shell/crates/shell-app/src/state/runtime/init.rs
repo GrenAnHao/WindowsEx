@@ -137,6 +137,12 @@ fn init_motion_and_personalize(
     } else {
         !initial_personalize.enable_transparency || query_system_reduce_transparency()
     };
+    let remote_rdp_session = if is_headless {
+        false
+    } else {
+        shell_win32::query_is_remote_rdp_session()
+    };
+    super::motion::publish_remote_rdp_session_global(remote_rdp_session);
     if let Some(ref idx) = *spotlight_indexer {
         idx.set_locale(ui_to_system_locale(initial_locale));
     }
@@ -151,6 +157,7 @@ fn init_motion_and_personalize(
         effective_reduce_motion: AtomicBool::new(effective_reduce_motion),
         window_animations_disabled: Arc::new(AtomicBool::new(window_animations_disabled)),
         os_reduce_transparency: AtomicBool::new(os_reduce_transparency),
+        remote_rdp_session: AtomicBool::new(remote_rdp_session),
     };
     (motion_state, initial_personalize)
 }
@@ -790,9 +797,16 @@ impl ShellRuntime {
         self.set_dock_auto_hide(next)
     }
 
+    /// Returns `true` once [`Self::quit_shell`] has initiated shell shutdown.
+    #[inline]
+    pub fn is_shell_quitting(&self) -> bool {
+        self.shell_quitting.load(Ordering::Acquire)
+    }
+
     /// Cleanly restores Explorer & quits the entire multi-window Rune shell.
     pub fn quit_shell(&self) {
         self.shell_quitting.store(true, Ordering::SeqCst);
+        let _ = self.invalidate_fan_requests();
         self.workarea_state
             .enforce_menubar_workarea
             .store(false, Ordering::SeqCst);

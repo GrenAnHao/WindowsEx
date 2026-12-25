@@ -132,8 +132,18 @@ impl AppTargetSpec {
             .map(resolve_shortcut_target_meta_cached)
             .unwrap_or_default();
         let resolved_exe = exe_path.or(meta.exe_path);
+        let alias_aumid = launch_path
+            .as_deref()
+            .and_then(shell_win32::icons::resolve_app_exec_alias)
+            .map(|a| a.aumid)
+            .filter(|s| !s.is_empty());
+        let packaged_app_id = shell_win32::is_packaged_msix_aumid(&app_id).then_some(app_id.as_str());
         let resolved_aumid = crate::state::resolve_uwp_aumid(
-            aumid.as_deref().or(meta.aumid.as_deref()),
+            aumid
+                .as_deref()
+                .or(meta.aumid.as_deref())
+                .or(alias_aumid.as_deref())
+                .or(packaged_app_id),
             launch_path.as_deref(),
         );
         Self {
@@ -427,6 +437,10 @@ pub fn classify_app_exemption(target: &AppTargetSpec) -> AppExemption {
             .launch_path
             .as_deref()
             .is_some_and(crate::state::is_virtual_uwp_launch_path);
+        let launch_is_protected_uwp = target
+            .launch_path
+            .as_deref()
+            .is_some_and(shell_win32::is_protected_windows_apps_package_path);
         let on_disk_launch_missing = target
             .launch_path
             .as_deref()
@@ -435,7 +449,7 @@ pub fn classify_app_exemption(target: &AppTargetSpec) -> AppExemption {
             .exe_path
             .as_deref()
             .is_none_or(is_windows_apps_binary);
-        if virtual_uwp || (exe_is_packaged && on_disk_launch_missing) {
+        if virtual_uwp || launch_is_protected_uwp || (exe_is_packaged && on_disk_launch_missing) {
             return AppExemption::UwpPackaged { aumid };
         }
     }

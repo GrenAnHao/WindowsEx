@@ -197,7 +197,7 @@ fn dock_divider_el(
     live_rect: &rune::Live<[f32; 4]>,
     live_opacity: &rune::Live<f32>,
     dark: bool,
-    reduce_transparency: bool,
+    use_simple_fill: bool,
 ) -> El {
     let base = el()
         .key(key)
@@ -208,7 +208,7 @@ fn dock_divider_el(
         .live_opacity(live_opacity)
         .transition(Transition::none())
         .inert();
-    if reduce_transparency {
+    if use_simple_fill {
         base.fill(dock_divider_color(dark))
     } else if dark {
         base.vibrant_blend(
@@ -463,13 +463,18 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
         .child(glass_pill);
 
     // Vertical dividers (width locked to 1.0 DIP, centered at `0.5 * (X(u_j) + X(u_{j+1}))`).
+    let use_simple_divider_fill = s.reduce_transparency
+        || matches!(
+            s.glass_effect_style,
+            GlassEffectStyle::Translucent | GlassEffectStyle::Solid
+        );
     if layout.pinned_divider_before_idx.is_some() && layout.pinned_divider_weight > 0.001 {
         origin_layer = origin_layer.child(dock_divider_el(
             "dock-divider-pinned",
             &s.divider_pinned_rect,
             &s.divider_pinned_opacity,
             dark,
-            s.reduce_transparency,
+            use_simple_divider_fill,
         ));
     }
     if !s.items.is_empty() && layout.trailing_divider_weight > 0.001 {
@@ -478,7 +483,7 @@ pub fn dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
             &s.divider_trailing_rect,
             &s.divider_trailing_opacity,
             dark,
-            s.reduce_transparency,
+            use_simple_divider_fill,
         ));
     }
 

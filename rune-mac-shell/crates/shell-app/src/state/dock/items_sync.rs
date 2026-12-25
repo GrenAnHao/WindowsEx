@@ -58,6 +58,21 @@ impl ShellRuntime {
                     || e.windows.iter().any(|w| w.hwnd == hwnd_fallback));
             id_match || hwnd_match
         })?;
+        let has_protected_uwp_path = entry
+            .launch_path
+            .as_deref()
+            .is_some_and(shell_win32::is_protected_windows_apps_package_path)
+            || entry
+                .exe_path
+                .as_deref()
+                .is_some_and(shell_win32::is_protected_windows_apps_package_path);
+        if has_protected_uwp_path {
+            return shell_win32::safe_dock_launch_path(
+                &entry.app_id,
+                entry.exe_path.as_deref(),
+                entry.launch_path.as_deref(),
+            );
+        }
         if let Some(ref lp) = entry.launch_path {
             let s = lp.to_string_lossy();
             if (s.contains(':') && !lp.is_absolute()) || lp.exists() {

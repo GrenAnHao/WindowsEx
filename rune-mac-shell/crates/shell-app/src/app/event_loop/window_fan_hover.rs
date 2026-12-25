@@ -7,7 +7,10 @@ use shell_ui::{MotionConfig, is_virtual_apps_launcher_id};
 
 use crate::layout::ShellWindowLayout;
 use crate::popovers::{PopoverController, PopoverMonitorContext, open_window_fan_on_monitor};
-use crate::state::{DockSlotHit, ShellRuntime, WindowFanAction, WindowFanHoveredSlot, WindowFanTickInput};
+use crate::state::{
+    DockSlotHit, ShellRuntime, WINDOW_FAN_MIN_WINDOWS, WindowFanAction, WindowFanHoveredSlot,
+    WindowFanTickInput,
+};
 
 use super::super::dock_compositor::is_escape_key_down;
 
@@ -55,15 +58,28 @@ pub(super) fn tick_window_fan_hover(ctx: &WindowFanTickCtx<'_>) -> bool {
     let fan_dwell_ms = u64::from(ctx.motion_cfg.tunables.dock_window_fan_dwell_ms);
     let fan_mon_ctx = hovered_fan_target.as_ref().map(|(_, mon_ctx)| *mon_ctx);
     let fan_slot = hovered_fan_target.map(|(slot, _)| slot);
-    let fan_hover_active = fan_slot.as_ref().is_some_and(|s| s.window_count >= 2)
+    let fan_hover_active = fan_slot
+        .as_ref()
+        .is_some_and(|s| s.window_count >= WINDOW_FAN_MIN_WINDOWS)
         || cursor_in_fan_card
         || fan_card_rect.is_some();
+    let active_fan_app_has_windows = ctx
+        .runtime
+        .active_window_fan_target()
+        .is_none_or(|(_, app_id)| {
+            ctx.runtime
+                .find_dock_entry_by_app_id(&app_id)
+                .is_some_and(|e| e.windows.len() >= WINDOW_FAN_MIN_WINDOWS)
+        });
     let fan_action = ctx.runtime.tick_window_fan(WindowFanTickInput {
         now_ms: ctx.now_ms,
         dwell_ms: fan_dwell_ms,
         hovered_slot: fan_slot,
         cursor_in_fan_card,
-        suppressed_by_ui: ctx.dock_drag_active || non_fan_open || is_escape_key_down(),
+        suppressed_by_ui: ctx.dock_drag_active
+            || non_fan_open
+            || is_escape_key_down()
+            || !active_fan_app_has_windows,
     });
     dispatch_window_fan_action(fan_action, fan_mon_ctx, ctx.runtime, ctx.popovers);
     fan_hover_active

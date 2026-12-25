@@ -235,6 +235,9 @@ pub fn restore_original_workarea(synchronous_broadcast: bool) -> Option<RECT> {
 pub fn emergency_restore_all() {
     crate::appbar::emergency_clear_menubar_workareas();
 
+    // Exit any active DWM Aero Peek (`DwmpActivateLivePreview`) session before restoring windows.
+    crate::live_peek::emergency_deactivate_live_peek();
+
     // Restore Windows minimize animation (`SPI_SETANIMATION`) and any cloaked (`LWA_ALPHA = 1`)
     // windows before releasing overlays.
     crate::genie_hook::restore_system_minimize_animation();

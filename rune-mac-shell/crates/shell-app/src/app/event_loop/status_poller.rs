@@ -82,29 +82,32 @@ pub(crate) fn spawn_status_and_media_poller(
                 if !runtime.is_headless
                     && tick_count >= 2
                     && tick_count.is_multiple_of(2)
-                    && runtime.is_post_frame0_handoff_done()
-                    && !runtime.has_pending_multi_monitor_reconcile()
                 {
-                    let live_displays = shell_win32::enumerate_all_monitor_metrics();
-                    if !live_displays.is_empty() {
-                        let live_topo = shell_win32::MonitorTopology::from_descriptors(live_displays);
-                        let cached_topo = runtime.current_monitor_topology();
-                        let mounted_sec = runtime.secondary_menubar_count();
-                        if crate::multi_monitor::topology_needs_reconcile(
-                            &cached_topo,
-                            &live_topo,
-                            mounted_sec,
-                        ) {
-                            shell_win32::log_event(
-                                "display_drift",
-                                format!(
-                                    "live_displays={} cached_displays={} sec_mb={mounted_sec}",
-                                    live_topo.monitors().len(),
-                                    cached_topo.monitors().len()
-                                ),
-                            );
-                            runtime.mark_display_dirty();
-                            runtime.schedule_multi_monitor_reconcile_immediate();
+                    runtime.sync_remote_rdp_session(shell_win32::query_is_remote_rdp_session());
+                    if runtime.is_post_frame0_handoff_done()
+                        && !runtime.has_pending_multi_monitor_reconcile()
+                    {
+                        let live_displays = shell_win32::enumerate_all_monitor_metrics();
+                        if !live_displays.is_empty() {
+                            let live_topo = shell_win32::MonitorTopology::from_descriptors(live_displays);
+                            let cached_topo = runtime.current_monitor_topology();
+                            let mounted_sec = runtime.secondary_menubar_count();
+                            if crate::multi_monitor::topology_needs_reconcile(
+                                &cached_topo,
+                                &live_topo,
+                                mounted_sec,
+                            ) {
+                                shell_win32::log_event(
+                                    "display_drift",
+                                    format!(
+                                        "live_displays={} cached_displays={} sec_mb={mounted_sec}",
+                                        live_topo.monitors().len(),
+                                        cached_topo.monitors().len()
+                                    ),
+                                );
+                                runtime.mark_display_dirty();
+                                runtime.schedule_multi_monitor_reconcile_immediate();
+                            }
                         }
                     }
                 }

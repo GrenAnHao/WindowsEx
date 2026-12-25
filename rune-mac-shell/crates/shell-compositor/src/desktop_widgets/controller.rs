@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, SetFocus};
@@ -84,6 +87,13 @@ pub fn configure_desktop_widgets_window(hwnd: isize) -> Result<()> {
             let corner_pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(hwnd_win, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corner_pref).cast(), size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
         }
+        let peek_excluded: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd_win,
+            DWMWA_EXCLUDED_FROM_PEEK,
+            (&raw const peek_excluded).cast(),
+            size_of::<u32>() as u32,
+        );
     }
     Ok(())
 }

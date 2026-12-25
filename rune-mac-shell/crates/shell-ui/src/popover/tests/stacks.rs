@@ -289,6 +289,162 @@ fn window_fan_popover_caps_8_cards_hit_tests_hydrates_thumbnails_and_dispatches_
 }
 
 #[test]
+fn window_fan_single_card_upright_pose_and_hover_peek_callback_lifecycle() {
+    use std::sync::Mutex;
+
+    // 1. Single-window card sits centered and upright (`angle_deg == 0.0`).
+    let single_cards = vec![WindowFanCard::new(701, "Windows PowerShell", true, false)];
+    let single_layout = compute_window_fan_arc_layout(&single_cards);
+    assert_eq!(single_layout.rest_poses.len(), 1);
+    assert!((single_layout.rest_poses[0].angle_deg).abs() < 1e-5);
+
+    // 2. Hover peek callback sequence across card sweep, leave, card click, and popover close.
+    let cards = vec![
+        WindowFanCard::new(501, "PowerShell 1", false, false),
+        WindowFanCard::new(502, "PowerShell 2 (Minimized)", false, true),
+        WindowFanCard::new(503, "decision-hub", true, false),
+    ];
+    let layout = compute_window_fan_arc_layout(&cards);
+    let content = PopoverContent::WindowFan {
+        app_id: "wt".to_string(),
+        app_name: "Windows Terminal".to_string(),
+        windows: cards,
+        locale: UiLocale::ZhCn,
+    };
+
+    let hover_log = Arc::new(Mutex::new(Vec::<Option<(isize, bool)>>::new()));
+    let hover_log_cb = Arc::clone(&hover_log);
+    let mut st = PopoverState::new(content, PopoverCallbacks::default());
+    st.set_on_window_fan_hover(Some(Arc::new(move |target| {
+        hover_log_cb.lock().unwrap().push(target);
+    })));
+    st.snap_open_settled();
+
+    let p2 = layout.rest_poses[2];
+    let p1 = layout.rest_poses[1];
+    let p0 = layout.rest_poses[0];
+
+    // Enter card 2 -> emits once; duplicate move on card 2 emits nothing.
+    assert!(st.update_window_fan_pointer(p2.center_x, p2.center_y - p2.height * 0.5, None));
+    assert!(!st.update_window_fan_pointer(p2.center_x, p2.center_y - p2.height * 0.4, None));
+    assert_eq!(st.hovered_window_fan_target(), Some((503, false)));
+
+    // Sweep directly to card 1 (minimized) -> card 0 without intermediate `None`.
+    assert!(st.update_window_fan_pointer(p1.center_x, p1.center_y - p1.height * 0.5, None));
+    assert_eq!(st.hovered_window_fan_target(), Some((502, true)));
+    assert!(st.update_window_fan_pointer(p0.center_x, p0.center_y - p0.height * 0.5, None));
+    assert_eq!(st.hovered_window_fan_target(), Some((501, false)));
+
+    // Pointer leaves stage -> emits `None` once.
+    assert!(st.clear_window_fan_hover(None));
+    assert!(!st.clear_window_fan_hover(None));
+    assert_eq!(st.hovered_window_fan_target(), None);
+
+    // Re-enter card 2 and close popover -> `close()` guarantees `None` teardown notification.
+    assert!(st.update_window_fan_pointer(p2.center_x, p2.center_y - p2.height * 0.5, None));
+    st.close();
+    assert_eq!(st.hovered_window_fan_target(), None);
+
+    assert_eq!(
+        *hover_log.lock().unwrap(),
+        vec![
+            Some((503, false)),
+            Some((502, true)),
+            Some((501, false)),
+            None,
+            Some((503, false)),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn window_fan_live_thumbnail_stream_replaces_frames_and_recycles_buffers() {
+    let cards = vec![WindowFanCard::new(801, "Live Video", true, false)];
+    let content = PopoverContent::WindowFan {
+        app_id: "mpv".to_string(),
+        app_name: "mpv".to_string(),
+        windows: cards,
+        locale: UiLocale::ZhCn,
+    };
+    let mut st = PopoverState::new(content, PopoverCallbacks::default());
+    st.snap_open_settled();
+    let win_sz = st.window_size_dip();
+    let mut rt = rune::Runtime::new(st, popover_view, win_sz, rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.presented("window-fan-fallback-monogram-0").is_some());
+    assert!(rt.presented("window-fan-thumb-img-0").is_none());
+
+    let frame1_bytes = [10u8, 80, 200, 255].repeat(16 * 10);
+    let frame1 = RgbaImage::new(16, 10, frame1_bytes.clone()).expect("frame1");
+    let bound_slot = Arc::new(std::sync::Mutex::new(None));
+    let bound_slot_cb = Arc::clone(&bound_slot);
+    rt.update(move |st, _| {
+        *bound_slot_cb.lock().unwrap() = st.bind_window_fan_thumbnail_stream(801, frame1);
+    });
+    let px = bound_slot
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("bound live thumbnail pixels");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("window-fan-thumb-img-0").is_some());
+    assert_eq!(px.to_rgba(), Some((16, 10, frame1_bytes.clone())));
+
+    // Streaming updates replace the shared Pixels buffer directly without rebuilding PopoverContent.
+    let frame2_bytes = [220u8, 90, 20, 255].repeat(16 * 10);
+    let mut spare = px.replace(16, 10, frame2_bytes.clone());
+    assert_eq!(px.to_rgba(), Some((16, 10, frame2_bytes)));
+    assert_eq!(spare.len(), frame1_bytes.len());
+
+    spare.fill(0);
+    for chunk in spare.as_chunks_mut::<4>().0 {
+        *chunk = [40, 200, 110, 255];
+    }
+    let recycled_expected = spare.clone();
+    let spare2 = px.replace(16, 10, spare);
+    assert_eq!(px.to_rgba(), Some((16, 10, recycled_expected)));
+    assert_eq!(spare2.len(), frame1_bytes.len());
+}
+
+#[test]
+fn window_fan_select_fires_before_hover_clear_notify() {
+    use std::sync::Mutex;
+
+    let cards = vec![WindowFanCard::new(901, "Minimized Terminal", false, true)];
+    let layout = compute_window_fan_arc_layout(&cards);
+    let content = PopoverContent::WindowFan {
+        app_id: "wt".to_string(),
+        app_name: "Windows Terminal".to_string(),
+        windows: cards,
+        locale: UiLocale::ZhCn,
+    };
+    let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let ev_sel = Arc::clone(&events);
+    let ev_hov = Arc::clone(&events);
+    let mut st = PopoverState::new(content, PopoverCallbacks::default());
+    st.set_on_window_fan_select(Some(Arc::new(move |_, _| {
+        ev_sel.lock().unwrap().push("select");
+    })));
+    st.set_on_window_fan_hover(Some(Arc::new(move |target| {
+        if target.is_none() {
+            ev_hov.lock().unwrap().push("hover_none");
+        } else {
+            ev_hov.lock().unwrap().push("hover_some");
+        }
+    })));
+    st.snap_open_settled();
+
+    let p0 = layout.rest_poses[0];
+    assert!(st.update_window_fan_pointer(p0.center_x, p0.center_y - p0.height * 0.5, None));
+    st.emit_window_fan_select(901, true);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["hover_some", "select", "hover_none"]
+    );
+}
+
+#[test]
 fn battery_popover_formats_power_flow_renders_all_modes_and_updates_in_place() {
     assert_eq!(format_watts_mw(0), "0 W");
     assert_eq!(format_watts_mw(4_620), "4.6 W");

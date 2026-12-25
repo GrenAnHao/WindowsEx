@@ -918,3 +918,147 @@ fn should_throttle_tray_hover_gates_within_35ms_and_allows_distinct_or_elapsed()
         t0 + Duration::from_millis(50)
     ));
 }
+
+#[test]
+fn tap_nim_add_ignores_u_timeout_or_version_and_defers_version_verification_to_setversion() {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    use windows::core::w;
+    use crate::tray::click::lookup_verified_tray_callback;
+    use crate::tray::tap_protocol::{
+        TAP_NIF_ICON, TAP_NIF_MESSAGE, TAP_NIF_TIP, TAP_NIM_ADD, TAP_NIM_MODIFY,
+        TAP_NIM_SETVERSION, TapNotifyIcon,
+    };
+    use crate::tray::types::NOTIFYICON_VERSION_3;
+
+    struct DummyHwnd(HWND);
+    impl Drop for DummyHwnd {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    let make_dummy = || {
+        DummyHwnd(
+            unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    w!("STATIC"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("create message-only test window"),
+        )
+    };
+    let dummy_v4 = make_dummy();
+    let dummy_v3 = make_dummy();
+
+    let mut state = make_hermetic_state();
+    let make_ev = |dw_message, owner_hwnd, uid, u_flags, u_timeout_or_version| TapNotifyIcon {
+        dw_message,
+        uid,
+        owner_hwnd,
+        u_flags,
+        u_callback_message: 0x04C8,
+        dw_state: 0,
+        dw_state_mask: 0,
+        u_timeout_or_version,
+        dw_info_flags: 0,
+        guid_bytes: None,
+        tip: "AMD Software".into(),
+        info: String::new(),
+        info_title: String::new(),
+        icon_rgba: Some(TapIconRgba {
+            width: 2,
+            height: 2,
+            pixels: vec![255; 16],
+        }),
+    };
+
+    // 1. NIM_ADD with uVersion = 4 must leave version unverified (0, false).
+    let hwnd_v4 = dummy_v4.0.0 as isize as i64;
+    let list = state
+        .apply_tap_event(
+            &make_ev(
+                TAP_NIM_ADD,
+                hwnd_v4,
+                77,
+                TAP_NIF_MESSAGE | TAP_NIF_TIP | TAP_NIF_ICON,
+                NOTIFYICON_VERSION_4,
+            ),
+            r"C:\Program Files\AMD\CNext\CNext\RadeonSoftware.exe".into(),
+        )
+        .0
+        .expect("TAP_NIM_ADD v4 must commit");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].version, 0);
+    assert_eq!(lookup_verified_tray_callback(&list[0]), Some((0x04C8, 0, false)));
+
+    // 2. NIM_ADD with uVersion = 3 must also leave version unverified (0, false).
+    let hwnd_v3 = dummy_v3.0.0 as isize as i64;
+    let list = state
+        .apply_tap_event(
+            &make_ev(
+                TAP_NIM_ADD,
+                hwnd_v3,
+                78,
+                TAP_NIF_MESSAGE | TAP_NIF_TIP | TAP_NIF_ICON,
+                NOTIFYICON_VERSION_3,
+            ),
+            r"C:\Apps\LegacyV3.exe".into(),
+        )
+        .0
+        .expect("TAP_NIM_ADD v3 must commit");
+    let v3_entry = list
+        .iter()
+        .find(|e| e.hwnd == hwnd_v3 as isize)
+        .expect("v3 entry present");
+    assert_eq!(v3_entry.version, 0);
+    assert_eq!(lookup_verified_tray_callback(v3_entry), Some((0x04C8, 0, false)));
+
+    // 3. Explicit NIM_SETVERSION verifies NOTIFYICON_VERSION_4.
+    let list = state
+        .apply_tap_event(
+            &make_ev(TAP_NIM_SETVERSION, hwnd_v4, 77, 0, NOTIFYICON_VERSION_4),
+            String::new(),
+        )
+        .0
+        .expect("TAP_NIM_SETVERSION must commit");
+    let v4_entry = list
+        .iter()
+        .find(|e| e.hwnd == hwnd_v4 as isize)
+        .expect("v4 entry present");
+    assert_eq!(v4_entry.version, NOTIFYICON_VERSION_4);
+    assert_eq!(
+        lookup_verified_tray_callback(v4_entry),
+        Some((0x04C8, NOTIFYICON_VERSION_4, true))
+    );
+
+    // 4. Subsequent NIM_MODIFY with timeout=3000 must preserve verified NOTIFYICON_VERSION_4.
+    let v4_id = v4_entry.id.clone();
+    let mut mod_ev = make_ev(TAP_NIM_MODIFY, hwnd_v4, 77, TAP_NIF_MESSAGE, 3000);
+    mod_ev.icon_rgba = None;
+    let _ = state.apply_tap_event(&mod_ev, String::new());
+    let v4_entry = &state
+        .tap_items
+        .get(&v4_id)
+        .expect("v4 entry present after modify")
+        .entry;
+    assert_eq!(v4_entry.version, NOTIFYICON_VERSION_4);
+    assert_eq!(
+        lookup_verified_tray_callback(v4_entry),
+        Some((0x04C8, NOTIFYICON_VERSION_4, true))
+    );
+}

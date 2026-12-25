@@ -315,3 +315,45 @@ fn dock_order_tracker_merge_with_recents_promotes_in_place_without_shifting_pins
     assert!(active[3].is_running && active[3].first_seen_seq > 0);
 }
 
+#[test]
+fn unpinned_msix_window_uses_appsfolder_launch_path_and_preserves_exe_path() {
+    let exe = PathBuf::from(
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe",
+    );
+    let win = RunningWindowInfo {
+        hwnd: 7777,
+        app_id: "microsoft.windowsterminal_8wekyb3d8bbwe!app".into(),
+        window_aumid: None,
+        process_aumid: Some("microsoft.windowsterminal_8wekyb3d8bbwe!app".into()),
+        title: "PowerShell".into(),
+        app_name: "Terminal".into(),
+        exe_path: Some(exe.clone()),
+        profile_directory: None,
+        is_minimized: false,
+    };
+    let merged = merge_pinned_and_running(&[], &[win], 7777, &HashSet::new());
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].exe_path, Some(exe));
+    assert_eq!(
+        merged[0].launch_path,
+        Some(PathBuf::from(
+            r"shell:AppsFolder\microsoft.windowsterminal_8wekyb3d8bbwe!app"
+        ))
+    );
+}
+
+#[test]
+fn legacy_finder_title_on_pinned_explorer_is_normalized_to_native_name() {
+    let pinned = vec![PinnedShortcut {
+        app_id: r"c:\windows\explorer.exe".into(),
+        title: "Finder".into(),
+        exe_path: Some(PathBuf::from(r"C:\Windows\explorer.exe")),
+        launch_path: PathBuf::from(r"C:\Pins\File Explorer.lnk"),
+        profile_directory: None,
+    }];
+    let merged = merge_pinned_and_running(&pinned, &[], 0, &HashSet::new());
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].title, native_file_explorer_name());
+    assert!(!merged[0].title.eq_ignore_ascii_case("finder"));
+}
+

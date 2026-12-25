@@ -67,7 +67,7 @@ pub fn build_desktop_widgets_app(dev_mode: bool, work_area_dip: [f32; 4], dark: 
         poll: Some(desktop_widgets_poll),
         ..AppSpec::new("Rune Desktop Widgets", (work_area_dip[2].max(180.0), work_area_dip[3].max(180.0)), default_widget_state, desktop_widgets_view)
     };
-    let app = App::new(app_spec).frame_latency(1).init(move || {
+    let app = App::new(app_spec).frame_latency(2).init(move || {
         let mut st = DesktopWidgetsState::new(work_area_dip, dark, reduce_transparency);
         st.dev_mode = dev_mode;
         st

@@ -196,7 +196,8 @@ impl AppsLauncherController {
         let rm = runtime.effective_reduce_motion();
         let rt_flag = runtime.effective_reduce_transparency();
         let backdrop_disabled = runtime.effective_backdrop_disabled();
-        let ui_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
+        let ui_glass =
+            crate::state::win32_to_ui_glass_style(runtime.effective_glass_effect_style());
         let refraction_strength = runtime.glass_refraction_strength();
         let fullscreen = runtime.launchpad_fullscreen();
         let grid_cols = runtime.launchpad_columns() as u8;

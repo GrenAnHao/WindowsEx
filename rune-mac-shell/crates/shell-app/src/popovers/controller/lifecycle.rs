@@ -352,6 +352,8 @@ impl PopoverController {
     /// hidden Win32 HWND + DX12 SwapChain, detaching Win32 subclasses & `HostBackdrop` cleanly.
     pub fn on_hwnd_released(&mut self, runtime: &ShellRuntime) {
         let _stage = enter_ui_stage(UiStage::WindowLifecycle);
+        runtime.clear_window_fan_live_peek();
+        let _ = runtime.invalidate_fan_requests();
         let old_hwnd = self.hwnd;
         self.dismiss_guard = None;
         self.backdrop = None;
@@ -472,6 +474,8 @@ impl PopoverController {
         self.set_keyboard_focusable(false);
         if was_window_fan {
             runtime.dismiss_window_fan_visit();
+        } else {
+            runtime.clear_window_fan_live_peek();
         }
         if was_widget_drag_source
             && let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime)
@@ -645,6 +649,8 @@ impl PopoverController {
         self.set_keyboard_focusable(false);
         if was_window_fan {
             runtime.dismiss_window_fan_visit();
+        } else {
+            runtime.clear_window_fan_live_peek();
         }
         if was_widget_drag_source
             && let Some(ctrl_arc) = crate::widgets::resolve_widgets_controller(runtime)

@@ -91,11 +91,21 @@ fn handle_dock_entry_action(action_id: &str, runtime: &Arc<ShellRuntime>) -> boo
                 launch_path: entry.launch_path.clone(),
                 ..Default::default()
             };
-            crate::os_services::launch_new_instance_async("DockMenu-NewWindow", target);
+            crate::os_services::launch_new_instance_from_runtime(
+                "DockMenu-NewWindow",
+                Arc::clone(runtime),
+                target,
+                None,
+                None,
+            );
         }
     } else if let Some(app_id) = action_id.strip_prefix("dock:pin:") {
         if let Some(entry) = lookup_entry(app_id)
-            && let Some(launch_path) = entry.launch_path.clone().or(entry.exe_path.clone())
+            && let Some(launch_path) = shell_win32::safe_dock_launch_path(
+                &entry.app_id,
+                entry.exe_path.as_deref(),
+                entry.launch_path.as_deref(),
+            )
         {
             let shortcut = PinnedShortcut {
                 app_id: entry.app_id.clone(),

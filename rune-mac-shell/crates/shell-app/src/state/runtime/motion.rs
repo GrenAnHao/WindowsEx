@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use shell_compositor::{BackdropGlassPreset, BackdropStyle};
@@ -133,6 +133,41 @@ pub fn persist_motion_config_at(path: Option<&Path>, cfg: &MotionConfig) -> Opti
     file_metadata_sig(p)
 }
 
+/// Process-wide mirror of `ShellRuntime::is_remote_rdp_session` for lock-free VSync Dock polling.
+static REMOTE_RDP_SESSION_GLOBAL: AtomicBool = AtomicBool::new(false);
+
+/// Publishes whether the current session is an active Windows RDP session (`SM_REMOTESESSION`).
+#[inline]
+pub fn publish_remote_rdp_session_global(active: bool) {
+    REMOTE_RDP_SESSION_GLOBAL.store(active, Ordering::Release);
+}
+
+/// Returns whether an active Windows RDP session (`SM_REMOTESESSION`) was last detected.
+#[inline]
+pub fn is_remote_rdp_session_global() -> bool {
+    REMOTE_RDP_SESSION_GLOBAL.load(Ordering::Acquire)
+}
+
+/// Resolves the runtime [`GlassEffectStyle`] for rendering, downgrading heavy blur presets
+/// (`LiquidGlass` / `LightBlur`) to `Translucent` while an RDP session (`SM_REMOTESESSION`) is active
+/// without mutating the user's persisted preference.
+#[inline]
+pub const fn resolve_effective_glass_effect_style(
+    configured: GlassEffectStyle,
+    remote_rdp_session: bool,
+) -> GlassEffectStyle {
+    if remote_rdp_session
+        && matches!(
+            configured,
+            GlassEffectStyle::LiquidGlass | GlassEffectStyle::LightBlur
+        )
+    {
+        GlassEffectStyle::Translucent
+    } else {
+        configured
+    }
+}
+
 /// Pure predicate determining whether window minimize/restore animations are disabled.
 ///
 /// Returns `true` whenever **any** of the following conditions holds:
@@ -183,12 +218,50 @@ impl ShellRuntime {
             || self.glass_effect_style() == GlassEffectStyle::Solid
     }
 
+    /// Returns `true` when running inside an active Windows Remote Desktop (`RDP`) session.
+    #[inline]
+    pub fn is_remote_rdp_session(&self) -> bool {
+        self.motion_state
+            .remote_rdp_session
+            .load(Ordering::Acquire)
+    }
+
+    /// Returns the runtime [`GlassEffectStyle`] applied to live surfaces and `HostBackdrop`
+    /// (adapting `LiquidGlass`/`LightBlur` -> `Translucent` during RDP sessions without altering
+    /// persisted `settings.json`).
+    #[inline]
+    pub fn effective_glass_effect_style(&self) -> GlassEffectStyle {
+        resolve_effective_glass_effect_style(
+            self.glass_effect_style(),
+            self.is_remote_rdp_session(),
+        )
+    }
+
+    /// Updates cached Windows RDP session state (`SM_REMOTESESSION`) and re-syncs surface glass
+    /// materials & `HostBackdrop` visuals immediately on transitions.
+    pub fn sync_remote_rdp_session(&self, active: bool) {
+        publish_remote_rdp_session_global(active);
+        let prev = self
+            .motion_state
+            .remote_rdp_session
+            .swap(active, Ordering::AcqRel);
+        if prev == active {
+            return;
+        }
+        shell_win32::log_event(
+            "remote_rdp_session",
+            format!("active={active} effective_glass={:?}", self.effective_glass_effect_style()),
+        );
+        self.sync_visual_appearance_to_surfaces();
+    }
+
     /// Returns `true` when live DirectComposition `HostBackdrop` blur visuals must stay hidden
-    /// (OS `Reduce Transparency`, `GlassEffectStyle::Solid`, or `GlassEffectStyle::Translucent`).
+    /// (OS `Reduce Transparency`, `GlassEffectStyle::Solid`, `GlassEffectStyle::Translucent`, or
+    /// RDP-adapted `Translucent`).
     #[inline]
     pub fn effective_backdrop_disabled(&self) -> bool {
         self.effective_reduce_transparency()
-            || self.glass_effect_style() == GlassEffectStyle::Translucent
+            || self.effective_glass_effect_style() == GlassEffectStyle::Translucent
     }
 
     /// Resolves the [`BackdropStyle`] to apply for a surface's `base` preset, or `None` when
@@ -199,7 +272,7 @@ impl ShellRuntime {
             None
         } else {
             base.with_glass_preset(
-                win32_to_compositor_glass_preset(self.glass_effect_style()),
+                win32_to_compositor_glass_preset(self.effective_glass_effect_style()),
                 self.glass_blur_strength(),
             )
         }
@@ -234,32 +307,33 @@ impl ShellRuntime {
     pub fn sync_visual_appearance_to_surfaces(&self) {
         let reduce_transparency = self.effective_reduce_transparency();
         let backdrop_disabled = self.effective_backdrop_disabled();
-        let ui_glass = win32_to_ui_glass_style(self.glass_effect_style());
+        let effective_ui_glass = win32_to_ui_glass_style(self.effective_glass_effect_style());
+        let saved_ui_glass = win32_to_ui_glass_style(self.glass_effect_style());
         let blur_strength = self.glass_blur_strength();
         let refraction_strength = self.glass_refraction_strength();
         let ui_anim = win32_to_ui_anim_style(self.window_animation_style());
         let dock_magnify = self.dock_magnify_percent() > 100;
         self.dock_handle.update(move |state, _| {
             state.set_reduce_transparency(reduce_transparency);
-            state.set_glass_effect_style(ui_glass);
+            state.set_glass_effect_style(effective_ui_glass);
             state.set_glass_refraction_strength(refraction_strength);
         });
         self.update_apps_launcher(move |state| {
             state.set_reduce_transparency(reduce_transparency);
-            state.set_glass_effect_style(ui_glass);
+            state.set_glass_effect_style(effective_ui_glass);
             state.set_glass_refraction_strength(refraction_strength);
         });
         self.broadcast_to_all_menubars(move |state| {
             state.set_reduce_transparency(reduce_transparency);
-            state.set_glass_effect_style(ui_glass);
+            state.set_glass_effect_style(effective_ui_glass);
             state.set_glass_refraction_strength(refraction_strength);
         });
         self.popover_handle.update(move |state, _| {
             state.set_reduce_transparency(reduce_transparency);
-            state.set_glass_effect_style(ui_glass);
+            state.set_glass_effect_style(effective_ui_glass);
             state.set_glass_refraction_strength(refraction_strength);
             if let shell_ui::PopoverContent::ControlCenter(ref mut cc) = state.content {
-                cc.glass_effect_style = ui_glass;
+                cc.glass_effect_style = saved_ui_glass;
                 cc.glass_blur_strength = blur_strength;
                 cc.glass_refraction_strength = refraction_strength;
                 cc.window_animation_style = ui_anim;
@@ -268,17 +342,17 @@ impl ShellRuntime {
         });
         self.spotlight_handle.update(move |state, _| {
             state.set_reduce_transparency(reduce_transparency);
-            state.set_glass_effect_style(ui_glass);
+            state.set_glass_effect_style(effective_ui_glass);
             state.set_glass_refraction_strength(refraction_strength);
         });
         self.update_volume_hud(move |state| {
             state.set_reduce_transparency(reduce_transparency);
-            state.set_glass_effect_style(ui_glass);
+            state.set_glass_effect_style(effective_ui_glass);
             state.set_glass_refraction_strength(refraction_strength);
         });
         self.update_toast_banner(move |state| {
             state.set_reduce_transparency(reduce_transparency);
-            state.set_glass_effect_style(ui_glass);
+            state.set_glass_effect_style(effective_ui_glass);
             state.set_glass_refraction_strength(refraction_strength);
         });
         self.sync_menubar_preferences_to_bars();

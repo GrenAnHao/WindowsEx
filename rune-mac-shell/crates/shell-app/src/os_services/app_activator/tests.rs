@@ -1412,3 +1412,27 @@ use super::*;
         assert!(backend.show_window_async_calls.is_empty());
         assert_eq!(backend.spawn_new_process_calls, 0);
     }
+
+    #[test]
+    fn packaged_msix_windows_apps_target_resolves_aumid_and_uwp_exemption() {
+        let protected = PathBuf::from(
+            r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe",
+        );
+        let spec = AppTargetSpec::from_dock_fields(
+            "microsoft.windowsterminal_8wekyb3d8bbwe!app".to_string(),
+            "Terminal".to_string(),
+            Some(protected.clone()),
+            Some(protected),
+            None,
+        );
+        assert_eq!(
+            spec.aumid.as_deref(),
+            Some("microsoft.windowsterminal_8wekyb3d8bbwe!app")
+        );
+        assert_eq!(
+            classify_app_exemption(&spec),
+            AppExemption::UwpPackaged {
+                aumid: "microsoft.windowsterminal_8wekyb3d8bbwe!app".to_string(),
+            }
+        );
+    }

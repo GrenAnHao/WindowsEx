@@ -10,6 +10,7 @@ mod notification_center;
 mod toast_banner;
 mod volume_hud;
 mod window_fan;
+mod window_fan_stream;
 
 #[allow(unused_imports)]
 pub use battery::kickoff_battery_popover_refresh;

@@ -106,7 +106,9 @@ impl<'a> SecondarySpawnSnapshot<'a> {
             motion_cfg: shell_rt.current_motion_config(),
             reduce_motion: shell_rt.effective_reduce_motion(),
             reduce_transparency: shell_rt.effective_reduce_transparency(),
-            glass_effect_style: crate::state::win32_to_ui_glass_style(shell_rt.glass_effect_style()),
+            glass_effect_style: crate::state::win32_to_ui_glass_style(
+                shell_rt.effective_glass_effect_style(),
+            ),
             glass_refraction_strength: shell_rt.glass_refraction_strength(),
             tray_spacing_dip: shell_rt.menubar_tray_spacing_dip() as f32,
             tray_hover_bg: shell_rt.menubar_tray_hover_bg(),
@@ -181,7 +183,7 @@ fn build_secondary_app(
         )
     })
     .compositor(macos_optical::OpticalCompositor::new())
-    .frame_latency(1)
+    .frame_latency(2)
     .init(move || init_mb_state)
     .on_window_geometry(|state, geom, _| {
         let scale = if geom.scale_factor.is_finite() && geom.scale_factor > 0.0 {

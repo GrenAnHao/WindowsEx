@@ -168,6 +168,9 @@ pub(crate) fn apply_live_display_layout(
     apps_ui: &Arc<Mutex<AppsLauncherController>>,
     reason: &str,
 ) {
+    if !rt_ui.is_headless {
+        rt_ui.sync_remote_rdp_session(shell_win32::query_is_remote_rdp_session());
+    }
     let prev_topo = rt_ui.current_monitor_topology();
     let prev_primary = rt_ui.primary_monitor_id();
     let topo = rt_ui.refresh_monitor_topology(enumerate_all_monitor_metrics());

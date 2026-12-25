@@ -87,6 +87,14 @@ pub fn decide_app_launch_plan(
                 },
             };
         }
+        if shell_win32::is_protected_windows_apps_package_path(path)
+            && let Some(aumid) = resolved_aumid
+        {
+            return AppLaunchPlan::AumidThenShellFolder {
+                aumid,
+                fallback_path: None,
+            };
+        }
         if path_exists_on_disk {
             return AppLaunchPlan::ShellPathThenAumid {
                 path: path.to_path_buf(),

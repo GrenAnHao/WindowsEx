@@ -92,6 +92,9 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
             }
         }
         BusEvent::WinShow(hwnd) => {
+            if shell_win32::is_temporary_peek_wake_or_reminimizing(hwnd) {
+                return;
+            }
             if !st.screenshot_yielded
                 && !shell_win32::is_screenshot_overlay_active_hint()
                 && (!external_drag_busy || st.engine.is_tracked(hwnd))
@@ -100,6 +103,9 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
             }
         }
         BusEvent::WinForeground(hwnd) => {
+            if shell_win32::is_temporary_peek_wake_or_reminimizing(hwnd) {
+                return;
+            }
             if st.screenshot_yielded
                 || shell_win32::is_screenshot_overlay_active_hint()
                 || external_drag_busy
@@ -118,6 +124,9 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
             st.mark_all_monitors_dirty();
         }
         BusEvent::WinMinimizeStart(hwnd) => {
+            if shell_win32::is_temporary_peek_wake_or_reminimizing(hwnd) {
+                return;
+            }
             st.wgc.freeze_thumbnail(hwnd);
             if st.cloaks.contains(hwnd) {
                 return;

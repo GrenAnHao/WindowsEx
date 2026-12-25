@@ -1,13 +1,15 @@
 //! Window Fan hover-dwell & seam-crossing state machine plus ShellRuntime thumbnail request tracking.
 
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
 
 use shell_ui::RgbaImage;
 use shell_win32::{DockAppEntry, WindowBgraSnapshot};
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
-use super::window_preview_cache::capture_window_fan_thumbnail_wgc_first;
 use crate::state::runtime::ShellRuntime;
+
+/// Minimum open window count on a running Dock app required to summon [`PopoverContent::WindowFan`].
+pub const WINDOW_FAN_MIN_WINDOWS: usize = 1;
 
 /// Seam-crossing grace duration (ms) keeping an open Window Fan alive while the pointer travels
 /// vertically across the gap between the Dock icon and the Window Fan card.
@@ -44,9 +46,9 @@ pub enum WindowFanAction {
     Close,
 }
 
-/// Deterministic hover-dwell & seam-crossing state machine for the multi-window Dock Window Fan:
-/// - Triggers at most once per hover visit after `dwell_ms` (default `400 ms`) when `window_count >= 2`.
-/// - Never triggers for single-window (`<= 1`) or non-running icons.
+/// Deterministic hover-dwell & seam-crossing state machine for the Dock Window Fan:
+/// - Triggers at most once per hover visit after `dwell_ms` (default `400 ms`) when `window_count >= 1`.
+/// - Never triggers for non-running / zero-window (`0`) icons.
 /// - Enforces `150 ms` seam-crossing grace between the Dock slot and the open Window Fan card.
 /// - Immediately suppresses & closes on drag start, context menu open, Dock click, or `Escape`,
 ///   and never reopens until the pointer leaves that icon slot and re-enters.
@@ -94,7 +96,7 @@ impl WindowFanHoverMachine {
         let multi_hover = input
             .hovered_slot
             .as_ref()
-            .filter(|slot| slot.window_count >= 2);
+            .filter(|slot| slot.window_count >= WINDOW_FAN_MIN_WINDOWS);
         let hovered_pair = multi_hover.map(|slot| (slot.monitor_hmonitor, slot.app_id.clone()));
 
         if input.suppressed_by_ui {
@@ -193,12 +195,33 @@ impl WindowFanHoverMachine {
 }
 
 impl ShellRuntime {
+    pub(crate) fn notify_window_fan_stream_wake(&self) {
+        let (lock, cvar) = &*self.window_fan.fan_stream_wake;
+        let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1);
+        drop(seq);
+        cvar.notify_all();
+    }
+
+    pub(crate) fn window_fan_stream_wake(&self) -> Arc<(Mutex<u64>, Condvar)> {
+        Arc::clone(&self.window_fan.fan_stream_wake)
+    }
+
+    /// Returns the currently hovered `WindowFan` card `HWND` (`0` when no card is hovered).
+    #[inline]
+    pub fn hovered_window_fan_hwnd(&self) -> isize {
+        self.window_fan.hovered_fan_hwnd.load(Ordering::Acquire)
+    }
+
     /// Allocates a new monotonically increasing Window Fan thumbnail request ID.
     pub fn next_fan_request_id(&self) -> u64 {
-        self.window_fan
+        let id = self
+            .window_fan
             .fan_request_id
             .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1)
+            .wrapping_add(1);
+        self.notify_window_fan_stream_wake();
+        id
     }
 
     /// Invalidates all in-flight Window Fan thumbnail requests by advancing the monotonic ID.
@@ -231,15 +254,83 @@ impl ShellRuntime {
             .mark_opened(monitor_hmonitor, app_id);
     }
 
-    /// Dismisses any active Window Fan visit, advances `fan_request_id` to cancel stale background
-    /// thumbnail jobs, and suppresses reopening while the pointer stays stationary on that icon.
+    /// Dismisses any active Window Fan visit, exits any active DWM Aero Peek session, advances
+    /// `fan_request_id` to cancel stale background thumbnail jobs, and suppresses reopening while
+    /// the pointer stays stationary on that icon.
     pub fn dismiss_window_fan_visit(&self) {
+        self.clear_window_fan_live_peek();
         let _ = self.invalidate_fan_requests();
         self.window_fan
             .window_fan_machine
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .dismiss_and_suppress_visit();
+    }
+
+    /// Synchronizes native DWM Window Live Preview (`DwmpActivateLivePreview`) with the currently
+    /// hovered `WindowFan` preview card (`target = Some((hwnd, is_minimized))`), or deactivates
+    /// peek when `target` is `None`. Updates `hovered_window_fan_hwnd` even in headless mode so
+    /// live thumbnail stream tiering stays testable.
+    pub fn sync_window_fan_live_peek(&self, target: Option<(isize, bool)>) {
+        let target_hwnd = target.map(|(hwnd, _)| hwnd).filter(|&h| h != 0);
+        let prev = self
+            .window_fan
+            .hovered_fan_hwnd
+            .swap(target_hwnd.unwrap_or(0), Ordering::AcqRel);
+        if prev != target_hwnd.unwrap_or(0) {
+            self.notify_window_fan_stream_wake();
+        }
+        if self.is_headless {
+            return;
+        }
+        let pop_hwnd = self.popover_hwnd();
+        let topmost_hwnd = if pop_hwnd != 0 {
+            pop_hwnd
+        } else {
+            self.dock_hwnd()
+        };
+        let _ = self
+            .window_fan
+            .live_peek
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sync_target(target_hwnd, topmost_hwnd);
+    }
+
+    /// Deactivates any active DWM Window Live Preview session owned by `WindowFan` (resetting
+    /// in-memory session state without Win32 calls when `self.is_headless` is `true`).
+    pub fn clear_window_fan_live_peek(&self) {
+        if self.window_fan.hovered_fan_hwnd.swap(0, Ordering::AcqRel) != 0 {
+            self.notify_window_fan_stream_wake();
+        }
+        let mut guard = self
+            .window_fan
+            .live_peek
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.is_headless {
+            guard.reset_local();
+        } else {
+            let _ = guard.clear();
+        }
+    }
+
+    /// Claims a temporarily peek-woken minimized window on card click so closing the `WindowFan`
+    /// keeps it restored in place instead of re-minimizing it.
+    pub fn commit_window_fan_peek_restore(&self, hwnd: isize) -> bool {
+        if self.window_fan.hovered_fan_hwnd.swap(0, Ordering::AcqRel) != 0 {
+            self.notify_window_fan_stream_wake();
+        }
+        let mut guard = self
+            .window_fan
+            .live_peek
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.is_headless {
+            guard.commit_woken_local(hwnd)
+        } else {
+            guard.commit_woken_target(hwnd)
+        }
     }
 
     /// Returns `(monitor_hmonitor, app_id)` if a Window Fan is currently active.
@@ -251,14 +342,6 @@ impl ShellRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .active_fan()
             .map(|(h, id)| (h, id.to_string()))
-    }
-
-    pub(crate) fn capture_and_cache_window_fan_thumbnail(
-        &self,
-        hwnd: isize,
-        shared_d3d: Option<&ID3D11Device>,
-    ) -> Option<RgbaImage> {
-        capture_window_fan_thumbnail_wgc_first(hwnd, shared_d3d, &self.window_fan.preview_cache)
     }
 
     pub(crate) fn refresh_window_fan_minimized_from_bgra(

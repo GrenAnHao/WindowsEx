@@ -21,6 +21,7 @@ pub mod icon_cache;
 pub mod icons;
 pub mod indexer;
 pub mod interaction;
+pub mod live_peek;
 pub mod logger;
 pub mod monitor_topology;
 pub mod photo_loader;
@@ -70,8 +71,9 @@ pub use controls::{
     open_network_adapters_cpl, open_network_connections, open_path_safely,
     open_path_safely_with_result, open_power_options, open_run_dialog, open_settings_uri,
     open_system_about_settings, open_system_information, open_system_settings, open_task_manager,
-    open_terminal, open_windows_search, query_system_min_animate, query_system_reduce_motion,
-    query_system_reduce_transparency, query_system_window_animations_disabled, query_wifi_status,
+    open_terminal, open_windows_search, query_is_remote_rdp_session, query_system_min_animate,
+    query_system_reduce_motion, query_system_reduce_transparency,
+    query_system_window_animations_disabled, query_wifi_status,
     read_apps_use_light_theme, read_enable_transparency, read_system_uses_light_theme,
     resolve_reduce_transparency, resolve_system_window_animations_disabled,
     resolve_terminal_executable, resolve_terminal_executable_with, restart_system,
@@ -227,6 +229,12 @@ pub use interaction::{
     compute_expanded_dock_keep_open_rect_px_with_margin, compute_home_indicator_geometry,
     decide_toggle_transition, is_cursor_at_bottom_wake_edge, is_cursor_at_top_wake_edge,
 };
+pub use live_peek::{
+    DWM_LIVE_PREVIEW_ORDINAL, DWM_LIVE_PREVIEW_PEEK_TYPE_WINDOW, LivePeekOps, LivePeekSession,
+    LivePeekTransition, Win32LivePeekOps, activate_live_window_peek, active_live_peek_hwnd,
+    deactivate_live_window_peek, emergency_deactivate_live_peek,
+    is_temporary_peek_wake_or_reminimizing,
+};
 pub use logger::{
     diagnostic_bundle_path, dropped_log_count, flush_shell_logger, init_shell_logger,
     init_shell_logger_with_level, is_debug_log_enabled, log_error, log_event, log_file_path,
@@ -339,11 +347,13 @@ pub use window_tracker::{
     interpolate_window_rect, is_bottom_aero_snap_rect, is_capture_tool_exe,
     is_clip_rect_confined_to_window,
     is_eligible_foreground_menubar_window, is_empty_immersive_shell_host,
-    is_effective_drag_active, is_focus_or_minimize_win_event, is_foreground_location_dirty,
+    is_effective_drag_active, is_file_explorer_identity, is_focus_or_minimize_win_event,
+    is_foreground_location_dirty,
     is_foreground_maximized_on_primary, is_fullscreen_capture_overlay_candidate,
     is_known_screenshot_tool_exe,
     is_manageable_foreground_window, is_monitor_fullscreen, is_native_popup_menu_open,
-    is_non_screenshot_system_shell_exe, is_primary_monitor_fullscreen,
+    is_non_screenshot_system_shell_exe, is_packaged_msix_aumid, is_primary_monitor_fullscreen,
+    is_protected_windows_apps_package_path,
     is_screenshot_or_overlay_exe, is_screenshot_overlay_active_hint, is_screenshot_overlay_class,
     is_screenshot_overlay_dirty, is_screenshot_overlay_hwnd_still_active,
     is_shell_desktop_or_taskbar_class, is_shell_flash_code, is_taskbar_eligible_window,
@@ -354,6 +364,7 @@ pub use window_tracker::{
     launch_new_window_with_result, launch_path_deelevated, launch_path_deelevated_with_result,
     load_pinned_taskbar_shortcuts, local_timezone_city_label, local_utc_offset_secs,
     merge_pinned_and_running, minimize_all_windows, minimize_all_windows_for_app_hwnd,
+    native_file_explorer_name, normalize_explorer_display_title,
     normalize_helper_exe_path, normalize_path_key, pinned_match_score, poll_and_heal_drag_state,
     probe_foreground_window_mode, promote_launched_window_to_foreground,
     query_active_focus_monitor, query_active_screenshot_overlay, query_foreground_window_diag,
@@ -363,7 +374,8 @@ pub use window_tracker::{
     query_user_preferred_ui_languages, quit_app, quit_pids_safely, rect_covers_monitor,
     rect_covers_monitor_with_tolerance, rect_overlaps_dock_resting_zone,
     rect_spans_workarea_height, resolve_flash_event_for_snapshot, resolve_shortcut_target_meta,
-    restore_window_preserve_others, sample_fast_cpu_memory_battery, select_next_cycle_window,
+    restore_window_preserve_others, safe_dock_launch_path, sample_fast_cpu_memory_battery,
+    select_next_cycle_window,
     set_active_screenshot_overlay_hwnd_hint, set_screenshot_overlay_active_hint,
     set_screenshot_overlay_wake_callback,
     set_tray_hover_winevent_watch, should_accept_winevent_entry,

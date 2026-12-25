@@ -182,10 +182,14 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
     let rt_fan_sel = Arc::clone(runtime);
     let pop_fan_sel = Arc::clone(&hosts.popover_controller);
     let on_window_fan_select = Arc::new(move |hwnd: isize, is_minimized: bool| {
+        handle_window_fan_select_action(hwnd, is_minimized, &rt_fan_sel);
         if let Ok(mut ctrl) = pop_fan_sel.lock() {
             ctrl.close(&rt_fan_sel);
         }
-        handle_window_fan_select_action(hwnd, is_minimized, &rt_fan_sel);
+    });
+    let rt_fan_hover = Arc::clone(runtime);
+    let on_window_fan_hover = Arc::new(move |target: Option<(isize, bool)>| {
+        rt_fan_hover.sync_window_fan_live_peek(target);
     });
     let rt_sub = Arc::clone(runtime);
     let pop_sub = Arc::clone(&hosts.popover_controller);
@@ -197,6 +201,7 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
     surface.popover_handle.update(move |state, _| {
         state.callbacks = pop_cbs;
         state.set_on_window_fan_select(Some(on_window_fan_select));
+        state.set_on_window_fan_hover(Some(on_window_fan_hover));
         state.set_on_submenu_changed(Some(on_submenu_changed));
     });
 

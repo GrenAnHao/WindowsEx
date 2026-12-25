@@ -27,7 +27,8 @@ use crate::state::{DockSlotHit, ShellRuntime, should_trigger_drop_launch_bounce}
 use super::reposition::{flush_pending_dock_reposition_unlocked, is_escape_key_down};
 use super::state::DockCompositorState;
 use super::vsync_bridge::{
-    DOCK_VSYNC_HANDLES, DOCK_VSYNC_HWND, DockVSyncUiHandles, publish_dock_vsync_dpi,
+    DOCK_POLL_PUMPED_SINCE_ANIM_TICK, DOCK_VSYNC_HANDLES, DOCK_VSYNC_HWND,
+    DOCK_VSYNC_NEEDS_HIT_SYNC, DockVSyncUiHandles, publish_dock_vsync_dpi,
 };
 
 fn handle_dock_pointer_up(
@@ -248,15 +249,19 @@ fn build_dock_surface_event_hook(
             DockSurfaceEvent::AnimTick => {
                 // Spring integration and live cursor sampling run strictly once per display
                 // frame in `shell_dock_poll`; only refresh slot hit snapshots when slots are
-                // entering/leaving or sliding during drag.
-                let rt_tick = Arc::clone(&rt);
-                rt.dock_handle.update_if(move |state, _| {
-                    if state.has_active_presence_transitions() || state.has_active_drag_slide() {
-                        rt_tick.sync_dock_live_hit_snapshot(state);
-                    }
-                    false
-                });
-                rt.dock_handle.wake();
+                // entering/leaving or sliding during drag, and only wake as a stall watchdog.
+                if DOCK_VSYNC_NEEDS_HIT_SYNC.load(Ordering::Acquire) {
+                    let rt_tick = Arc::clone(&rt);
+                    rt.dock_handle.update_if(move |state, _| {
+                        if state.has_active_presence_transitions() || state.has_active_drag_slide() {
+                            rt_tick.sync_dock_live_hit_snapshot(state);
+                        }
+                        false
+                    });
+                }
+                if !DOCK_POLL_PUMPED_SINCE_ANIM_TICK.swap(false, Ordering::AcqRel) {
+                    rt.dock_handle.wake();
+                }
             }
             DockSurfaceEvent::StateUpdated => {
                 flush_pending_dock_reposition_unlocked(&rt);
@@ -430,6 +435,7 @@ impl DockCompositorState {
                     *cell.borrow_mut() = Some(DockVSyncUiHandles {
                         pointer_dirty: dirty_handle,
                         dock_hovered: hovered_handle,
+                        raw_mouse_is_absolute: shell_compositor::raw_mouse_is_absolute_handle(),
                         hit_regions: hit_regions_handle,
                         last_hit_rect_px: None,
                     });

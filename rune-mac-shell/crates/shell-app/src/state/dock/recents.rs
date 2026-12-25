@@ -182,8 +182,13 @@ impl ShellRuntime {
             } else {
                 non_running_recent_ids.push(rec.app_id.clone());
                 zone2.push(DockAppEntry {
-                    app_id: rec.app_id,
-                    title: rec.title,
+                    app_id: rec.app_id.clone(),
+                    title: shell_win32::normalize_explorer_display_title(
+                        &rec.title,
+                        &rec.app_id,
+                        rec.exe_path.as_deref(),
+                        rec.launch_path.as_deref(),
+                    ),
                     exe_path: rec.exe_path,
                     launch_path: rec.launch_path,
                     hwnds: Vec::new(),

@@ -12,9 +12,10 @@ mod workers;
 
 pub use init::{system_to_ui_locale, ui_to_system_locale};
 pub use motion::{
-    compute_window_animations_disabled, default_motion_config_path, load_or_init_motion_config_at,
-    persist_motion_config_at, ui_to_win32_anim_style, ui_to_win32_glass_style,
-    win32_to_ui_anim_style, win32_to_ui_glass_style,
+    compute_window_animations_disabled, default_motion_config_path, is_remote_rdp_session_global,
+    load_or_init_motion_config_at, persist_motion_config_at, resolve_effective_glass_effect_style,
+    ui_to_win32_anim_style, ui_to_win32_glass_style, win32_to_ui_anim_style,
+    win32_to_ui_glass_style,
 };
 #[allow(unused_imports)]
 pub(super) use types::{

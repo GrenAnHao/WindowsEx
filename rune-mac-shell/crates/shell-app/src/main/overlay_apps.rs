@@ -204,7 +204,7 @@ fn build_popover_app(
     };
     let popover_app = App::new(popover_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || {
             let mut st = PopoverState::new(PopoverContent::default(), PopoverCallbacks::default());
             st.set_locale(initial_locale);
@@ -230,7 +230,7 @@ fn build_spotlight_app(
     );
     let spotlight_app = App::new(spotlight_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || {
             let mut st = SpotlightState::new(SpotlightCallbacks::default());
             st.set_locale(initial_locale);
@@ -450,7 +450,7 @@ fn build_settings_window_app(
     let callbacks_init = Arc::clone(&callbacks_slot);
     let app = App::new(settings_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || {
             let callbacks = callbacks_init
                 .lock()
@@ -490,7 +490,7 @@ fn build_apps_launcher_app(
     };
     let apps_launcher_app = App::new(apps_launcher_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || {
             let mut st = AppsLauncherState::new(AppsLauncherCallbacks::default());
             st.set_locale(initial_locale);
@@ -549,7 +549,7 @@ fn build_volume_hud_app_and_controller(
     };
     let volume_hud_app = App::new(volume_hud_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || {
             let mut st = PopoverState::new(
                 PopoverContent::VolumeHud {
@@ -615,7 +615,7 @@ fn build_toast_banner_app_and_controller(
         let tb_callbacks_init = Arc::clone(&tb_callbacks_slot);
         let app = App::new(toast_banner_spec)
             .compositor(macos_optical::OpticalCompositor::new())
-            .frame_latency(1)
+            .frame_latency(2)
             .init(move || {
                 let callbacks = tb_callbacks_init
                     .lock()

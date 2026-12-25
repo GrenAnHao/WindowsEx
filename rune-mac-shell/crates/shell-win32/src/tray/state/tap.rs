@@ -2,7 +2,6 @@
 //! crashed-owner eviction (`remove_tap_owner`).
 
 use std::path::Path;
-use windows::Win32::UI::Shell::NOTIFYICON_VERSION_4;
 
 use crate::icons::IconRgba;
 use crate::window_tracker::normalize_path_key;
@@ -22,7 +21,7 @@ use super::super::tap_protocol::{
     TapNotifyIcon, guid_from_windows_bytes,
 };
 use super::super::types::{
-    BLANK_FRAME_HASH, NOTIFYICON_VERSION_3, ShellTrayBalloonEvent, TrayIconEntry,
+    BLANK_FRAME_HASH, ShellTrayBalloonEvent, TrayIconEntry,
     explorer_tray_is_rendering, monotonic_ms_now, within_taskbar_created_grace,
 };
 use super::matching::preserve_evicted_nis_hints;
@@ -441,13 +440,11 @@ impl TrayState {
         } else {
             prev.map(|e| e.callback_message).unwrap_or(0)
         };
-        let mut version = prev.map(|e| e.version).unwrap_or(0);
-        if version == 0 && ev.dw_message == TAP_NIM_ADD {
-            let norm_v = normalize_tray_protocol_version(ev.u_timeout_or_version);
-            if norm_v == NOTIFYICON_VERSION_3 || norm_v == NOTIFYICON_VERSION_4 {
-                version = norm_v;
-            }
-        }
+        // Per Win32 `NOTIFYICONDATAW` (matching `proxy/wire.rs`), the `uTimeout`/`uVersion` union
+        // is a protocol version ONLY for `NIM_SETVERSION` (handled in `handle_tap_set_version`).
+        // Reading it during `NIM_ADD` misclassifies legacy double-click-only icons (e.g. AMD
+        // Radeon Software) as verified v4 and suppresses left-click double-click escalation.
+        let version = prev.map(|e| e.version).unwrap_or(0);
 
         let tooltip = if (ev.u_flags & TAP_NIF_TIP) != 0 {
             let cleaned = sanitize_tray_tooltip(&ev.tip);
@@ -557,15 +554,16 @@ impl TrayState {
         };
 
         if (ev.u_flags & TAP_NIF_MESSAGE) != 0 && fields.callback_message != 0 {
-            let version_verified =
-                fields.version == NOTIFYICON_VERSION_3 || fields.version == NOTIFYICON_VERSION_4;
+            // `NIM_ADD` / `NIM_MODIFY` never verify `uVersion`; passing `false` preserves any
+            // prior `version_verified = true` from `NIM_SETVERSION` inside
+            // `record_verified_tray_callback` without falsely verifying unversioned icons.
             record_verified_tray_callback(
                 &key,
                 fields.final_hwnd,
                 ev.uid,
                 fields.callback_message,
                 fields.version,
-                version_verified,
+                false,
             );
             if !fields.resolved_exe.is_empty() {
                 forget_tray_reregister_useless(&fields.resolved_exe);

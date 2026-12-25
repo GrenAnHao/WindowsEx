@@ -242,7 +242,11 @@ impl ShellRuntime {
     /// Returns `true` when a new pin was persisted.
     pub fn pin_dock_app_from_drag(&self, app_id: &str, to_idx: usize) -> bool {
         let shortcut = self.find_dock_entry_by_app_id(app_id).and_then(|entry| {
-            let launch_path = entry.launch_path.clone().or(entry.exe_path.clone())?;
+            let launch_path = shell_win32::safe_dock_launch_path(
+                &entry.app_id,
+                entry.exe_path.as_deref(),
+                entry.launch_path.as_deref(),
+            )?;
             Some(PinnedShortcut {
                 app_id: entry.app_id,
                 title: entry.title,
@@ -344,7 +348,12 @@ impl ShellRuntime {
             } else {
                 next.push(DockAppEntry {
                     app_id: p.app_id.clone(),
-                    title: p.title.clone(),
+                    title: shell_win32::normalize_explorer_display_title(
+                        &p.title,
+                        &p.app_id,
+                        p.exe_path.as_deref(),
+                        Some(&p.launch_path),
+                    ),
                     exe_path: p.exe_path.clone(),
                     launch_path: Some(p.launch_path.clone()),
                     hwnds: Vec::new(),

@@ -741,7 +741,7 @@ fn build_headless_home_indicator_window(
     };
     let home_indicator_app = App::new(hi_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || {
             let mut st = shell_ui::HomeIndicatorState::new(hi_size_dip);
             let _ = st.sync_flags(true, false, init_rt, init_rm);

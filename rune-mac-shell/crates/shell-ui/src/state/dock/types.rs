@@ -77,7 +77,7 @@ pub struct DockItemState {
     pub gpu_icon: macos_optical::MipmapIconHandle,
     /// Tracks whether `icon` has been populated with valid RGBA bytes.
     pub has_icon: bool,
-    /// Live open window count for this app (`>= 2` shows multi-window Window Fan instead of hover tooltip).
+    /// Live open window count for this app (`>= 1` shows Window Fan preview instead of hover tooltip).
     pub window_count: usize,
 }
 
@@ -544,6 +544,17 @@ pub struct DockState {
     /// When `true`, live Win32 mode samples the cursor once per VSync in `dock_poll_with_cursor`,
     /// so `dock_view::on_pointer_move_local` skips hover fisheye recomputation (preserving drag).
     pub(crate) external_cursor_sampling: bool,
+    /// Enables critically damped horizontal `u_c` interpolation (`SPRING_DOCK_REMOTE_HOVER_X`)
+    /// during remote desktop sessions (`SM_REMOTESESSION` / `MOUSE_MOVE_ABSOLUTE`).
+    pub(crate) remote_hover_smoothing: bool,
+    /// Critically damped horizontal `u_c` spring used only when `effective_hover_x_smoothing()` is true.
+    pub(crate) u_c_spring: AnalyticSpring1D,
+    /// Last sampled `(cursor_x_dip, now_secs)` used by the coarse-cadence remote input detector.
+    pub(crate) last_hover_sample: Option<(f32, f64)>,
+    /// Consecutive coarse pointer jumps (`24..=140 ms`, `>= 12 DIP`).
+    pub(crate) hover_coarse_streak: u8,
+    /// Timestamp (`clock_now`) until which temporary coarse-input horizontal smoothing stays active.
+    pub(crate) hover_coarse_until_secs: f64,
     /// Live raw cursor X in Dock canvas DIPs while hovering (for same-frame active-slot targeting).
     pub(crate) active_cursor_x: Option<f32>,
     /// Continuous resting-axis anchor `u_c in [0, L]` while hovering (zero spring lag).
@@ -665,6 +676,11 @@ impl DockState {
             pixel_scale: 0.0,
             is_hovering: false,
             external_cursor_sampling: false,
+            remote_hover_smoothing: false,
+            u_c_spring: AnalyticSpring1D::with_tolerance(0.0, 0.25, 2.0),
+            last_hover_sample: None,
+            hover_coarse_streak: 0,
+            hover_coarse_until_secs: 0.0,
             active_cursor_x: None,
             active_u_c: None,
             last_u_c: None,

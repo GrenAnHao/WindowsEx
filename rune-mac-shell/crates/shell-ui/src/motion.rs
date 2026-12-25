@@ -22,6 +22,10 @@ pub const SPRING_DOCK_ENVELOPE_EXIT: Spring = Spring::new(0.15, 0.0);
 /// Canonical critically damped Dock fisheye envelope spring alias (`response = 0.13s`, `zeta = 1.00`).
 pub const SPRING_DOCK_ENVELOPE: Spring = SPRING_DOCK_ENVELOPE_ENTER;
 
+/// Critically damped Dock horizontal fisheye anchor smoothing spring for remote/coarse pointer input
+/// (`response = 0.060s`, `zeta = 1.00`).
+pub const SPRING_DOCK_REMOTE_HOVER_X: Spring = Spring::new(0.060, 0.0);
+
 /// Dock asymmetric entrance spring (`T = 0.23s`, `zeta = 0.87`, subtle `< 1.2%` breathing overshoot).
 pub const SPRING_DOCK_ENTER: Spring = Spring::new(0.23, 0.13);
 

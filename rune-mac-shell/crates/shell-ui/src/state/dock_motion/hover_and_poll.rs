@@ -18,6 +18,10 @@ impl DockState {
         self.active_u_c = None;
         self.pointer_x_in_pill = None;
         self.hovered_index = None;
+        self.u_c_spring.snap_to(self.u_c_spring.pos);
+        self.last_hover_sample = None;
+        self.hover_coarse_streak = 0;
+        self.hover_coarse_until_secs = 0.0;
         self.tooltip_visible = false;
         if self.reduce_motion {
             self.tooltip_opacity.snap(0.0);
@@ -105,10 +109,40 @@ impl DockState {
         let bounds = self.current_resting_bounds();
         let local_x = (wx - bounds.x).clamp(0.0, bounds.width.max(0.0));
 
+        if self.external_cursor_sampling && self.clock_now > 0.0 {
+            if let Some((prev_wx, prev_t)) = self.last_hover_sample {
+                let dx = (wx - prev_wx).abs();
+                let dt_move = self.clock_now - prev_t;
+                if dx > 0.5 {
+                    self.last_hover_sample = Some((wx, self.clock_now));
+                    if (0.024..=0.140).contains(&dt_move) && dx >= 12.0 {
+                        self.hover_coarse_streak = self.hover_coarse_streak.saturating_add(1);
+                        if self.hover_coarse_streak >= 2 {
+                            self.hover_coarse_until_secs = self.clock_now + 0.60;
+                        }
+                    } else if (dt_move > 0.0 && dt_move <= 0.020) || dt_move > 0.140 {
+                        self.hover_coarse_streak = 0;
+                    }
+                }
+            } else {
+                self.last_hover_sample = Some((wx, self.clock_now));
+            }
+        }
+
+        let was_hovering = self.is_hovering && self.active_u_c.is_some();
+        let use_smoothing = self.effective_hover_x_smoothing();
+
         self.is_hovering = true;
         self.active_cursor_x = Some(wx);
-        self.active_u_c = Some(u_c);
-        self.last_u_c = Some(u_c);
+        if !use_smoothing || !was_hovering {
+            self.u_c_spring.snap_to(u_c);
+            self.active_u_c = Some(u_c);
+            self.last_u_c = Some(u_c);
+        } else {
+            self.u_c_spring.retarget(u_c);
+            self.active_u_c = Some(self.u_c_spring.pos);
+            self.last_u_c = Some(self.u_c_spring.pos);
+        }
         self.pointer_x_in_pill = Some(local_x);
         self.last_pointer_x_in_pill = Some(local_x);
 
@@ -139,6 +173,7 @@ impl DockState {
         } else {
             0.0
         };
+        self.clock_now = now_secs;
         let _ = self.update_hover_pointer_dip(cursor_client_dip);
         let (still_animating, needs_rebuild) = self.step_animations_detailed(dt, now_secs);
         DockFrameTickResult {

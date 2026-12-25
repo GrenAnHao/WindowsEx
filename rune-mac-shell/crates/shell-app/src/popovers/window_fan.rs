@@ -11,18 +11,17 @@ use shell_ui::{
 };
 use shell_win32::{
     MinAnimateSuppressor, focus_specific_hwnd, restore_or_reopen_hwnd,
-    window_snapshot_body_is_dead,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
 
-use crate::os_services::live_window_capture::create_shared_wgc_d3d11_device;
-use crate::state::ShellRuntime;
+use crate::state::{ShellRuntime, WINDOW_FAN_MIN_WINDOWS};
 
 use super::controller::{ActivePopoverSource, PopoverController, PopoverMonitorContext};
+use super::window_fan_stream::run_window_fan_live_stream;
 
 /// Builds the frame-0 [`PopoverContent::WindowFan`] payload for `app_id` (returning `None` if the
-/// app does not currently have `>= 2` open windows). Populates cached fallback app icons
+/// app does not currently have `>= 1` open windows). Populates cached fallback app icons
 /// immediately with zero disk/Win32 I/O and returns `(hwnd, is_minimized)` capture targets for the
 /// asynchronous background thumbnail worker (capped at [`WINDOW_FAN_MAX_CARDS`]).
 pub fn build_window_fan_content(
@@ -34,7 +33,7 @@ pub fn build_window_fan_content(
         return None;
     }
     let entry = runtime.find_dock_entry_by_app_id(app_id)?;
-    if entry.windows.len() < 2 {
+    if entry.windows.len() < WINDOW_FAN_MIN_WINDOWS {
         return None;
     }
     let fallback_icon: Option<RgbaImage> = runtime.icon_store.dock_fallback_rgba(&entry.app_id);
@@ -82,9 +81,9 @@ pub fn build_window_fan_content(
     ))
 }
 
-/// Spawns a single bounded background worker that captures downscaled (`<= 384x260 px`) thumbnails
-/// for up to [`WINDOW_FAN_MAX_CARDS`] windows (preferring the cached Genie preview snapshot for
-/// minimized windows) and hydrates `PopoverState` in place only while `req_id` remains current.
+/// Spawns a single bounded background MTA worker that hydrates minimized Genie preview snapshots
+/// once and streams live GPU-downscaled (`<= 384x260 px`) WGC frames for up to
+/// [`WINDOW_FAN_MAX_CARDS`] non-minimized windows while `req_id` remains current.
 pub fn spawn_window_fan_thumbnail_worker(
     req_id: u64,
     targets: Vec<(isize, bool)>,
@@ -94,50 +93,14 @@ pub fn spawn_window_fan_thumbnail_worker(
         return;
     }
     crate::os_services::thread_pool::submit_mta(move || {
-        let genie_client = runtime.genie_client();
-        let needs_live_capture = targets
-            .iter()
-            .take(WINDOW_FAN_MAX_CARDS)
-            .any(|&(_, is_min)| !is_min);
-        let shared_d3d = needs_live_capture
-            .then(|| create_shared_wgc_d3d11_device().ok())
-            .flatten();
-        for (hwnd, is_minimized) in targets.into_iter().take(WINDOW_FAN_MAX_CARDS) {
-            if runtime.current_fan_request_id() != req_id {
-                return;
-            }
-            let thumb_img: Option<RgbaImage> = if is_minimized {
-                if runtime.peek_window_fan_preview(hwnd).is_some() {
-                    continue;
-                }
-                genie_client
-                    .as_ref()
-                    .and_then(|client| client.load_preview_snapshot(hwnd))
-                    .filter(|s| !window_snapshot_body_is_dead(s.width, s.height, s.w_px, &s.bgra))
-                    .and_then(|snap| runtime.refresh_window_fan_minimized_from_bgra(hwnd, &snap))
-            } else {
-                runtime.capture_and_cache_window_fan_thumbnail(hwnd, shared_d3d.as_ref())
-            };
-            if runtime.current_fan_request_id() != req_id {
-                return;
-            }
-            if let Some(img) = thumb_img {
-                let rt_check = Arc::clone(&runtime);
-                runtime.popover_handle.update_if(move |state, _| {
-                    if rt_check.current_fan_request_id() != req_id {
-                        return false;
-                    }
-                    state.update_window_fan_thumbnail(hwnd, img)
-                });
-            }
-        }
+        run_window_fan_live_stream(req_id, targets, runtime);
     });
 }
 
 
-/// Opens the non-activating hover-dwell [`PopoverContent::WindowFan`] flyout above a multi-window
-/// Dock icon on `monitor_ctx`. Returns `true` if the flyout was shown, or `false` if suppressed
-/// (non-fan popover already open, `< 2` windows, or virtual `rune:apps` icon).
+/// Opens the non-activating hover-dwell [`PopoverContent::WindowFan`] flyout above a running
+/// Dock icon (`>= 1` open windows) on `monitor_ctx`. Returns `true` if the flyout was shown, or
+/// `false` if suppressed (non-fan popover already open, `0` windows, or virtual `rune:apps` icon).
 #[allow(dead_code)]
 pub fn open_window_fan_on_monitor(
     app_id: &str,
@@ -177,15 +140,41 @@ pub fn open_window_fan_on_monitor(
     true
 }
 
-/// Executes selection of a [`WindowFanCard`] (`hwnd`, `is_minimized`): restores minimized windows
-/// via the Genie actor (falling back to `restore_or_reopen_hwnd`) or raises visible windows via
-/// `focus_specific_hwnd` without affecting sibling minimized windows.
+/// Executes selection of a [`WindowFanCard`] (`hwnd`, `is_minimized`): commits any temporarily
+/// peek-woken minimized window directly in place (zero Genie double-reveal), restores untouched
+/// minimized windows via the Genie actor (falling back to `restore_or_reopen_hwnd`), or raises
+/// visible windows via `focus_specific_hwnd`.
 pub fn handle_window_fan_select_action(hwnd: isize, is_minimized: bool, runtime: &Arc<ShellRuntime>) {
     if hwnd == 0 {
         return;
     }
-    let actually_minimized = is_minimized || unsafe { IsIconic(HWND(hwnd as *mut _)) }.as_bool();
+    let _ = runtime.advance_focus_intent_gen();
+    let committed_peek_wake = runtime.commit_window_fan_peek_restore(hwnd);
+    let currently_iconic = unsafe { IsIconic(HWND(hwnd as *mut _)) }.as_bool();
     let relaunch_path = runtime.relaunch_path_for_app(None, hwnd);
+    if committed_peek_wake {
+        let genie_client = runtime.genie_client();
+        thread::spawn(move || {
+            if currently_iconic {
+                let _suppress = MinAnimateSuppressor::suppress();
+                if let Err(err) = restore_or_reopen_hwnd(hwnd, relaunch_path.as_deref()) {
+                    eprintln!("[shell-app] WindowFan restore_or_reopen_hwnd failed: {err}");
+                }
+            } else if let Err(err) = focus_specific_hwnd(hwnd) {
+                eprintln!("[shell-app] WindowFan focus_specific_hwnd failed: {err}");
+            }
+            if let Some(client) = genie_client {
+                client.pre_capture(hwnd);
+            }
+        });
+        return;
+    }
+
+    let actually_minimized = if runtime.is_headless {
+        is_minimized
+    } else {
+        currently_iconic
+    };
     let animations_disabled = runtime.are_window_animations_disabled();
     if actually_minimized && !animations_disabled && let Some(client) = runtime.genie_client() {
         let icon_rect = runtime.dock_slot_screen_rect_px(None, hwnd);

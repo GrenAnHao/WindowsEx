@@ -40,15 +40,18 @@ pub use monitors::{
     TOPMOST_REASSERT_COALESCE_MS, TopmostReassertCoalescer, evaluate_coalesced_topmost_with,
 };
 #[allow(unused_imports)]
+pub(crate) use overlays::{WINDOW_FAN_THUMB_MAX_H, WINDOW_FAN_THUMB_MAX_W};
+#[allow(unused_imports)]
 pub use overlays::{
-    WINDOW_FAN_SEAM_GRACE_MS, WindowFanAction, WindowFanHoverMachine, WindowFanHoveredSlot,
-    WindowFanTickInput,
+    WINDOW_FAN_MIN_WINDOWS, WINDOW_FAN_SEAM_GRACE_MS, WindowFanAction, WindowFanHoverMachine,
+    WindowFanHoveredSlot, WindowFanTickInput,
 };
 #[allow(unused_imports)]
 pub use runtime::{
     DockAutoHideSyncFn, DockLayoutReconfigureFn, RefreshTrackerFn, ShellRuntime, SurfaceWakeFn,
     WidgetRuntimeSummary, compute_window_animations_disabled, default_motion_config_path,
-    load_or_init_motion_config_at, persist_motion_config_at, system_to_ui_locale,
+    is_remote_rdp_session_global, load_or_init_motion_config_at, persist_motion_config_at,
+    resolve_effective_glass_effect_style, system_to_ui_locale,
     ui_to_system_locale, ui_to_win32_anim_style, ui_to_win32_glass_style, win32_to_ui_anim_style,
     win32_to_ui_glass_style,
 };

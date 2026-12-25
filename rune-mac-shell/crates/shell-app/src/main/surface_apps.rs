@@ -371,7 +371,7 @@ fn build_dock_app(
     let frame0_gate_for_dock = Arc::clone(&hosts.frame0_gate);
     let mut dock_app = App::new(dock_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || initial_dock_state)
         .on_frame_drawn(move |rt| {
             let _tick_probe = startup_metrics::MainThreadTickProbe::enter();
@@ -530,7 +530,7 @@ fn build_menubar_app(
     };
     let mut menubar_app = App::new(menubar_spec)
         .compositor(macos_optical::OpticalCompositor::new())
-        .frame_latency(1)
+        .frame_latency(2)
         .init(move || initial_menubar_state)
         .on_window_geometry(|state, geom, _| {
             let scale = if geom.scale_factor.is_finite() && geom.scale_factor > 0.0 {
@@ -663,7 +663,8 @@ fn sync_initial_motion_and_toast_callbacks(
     let init_cfg = runtime.current_motion_config();
     let init_rm = runtime.effective_reduce_motion();
     let init_rt = runtime.effective_reduce_transparency();
-    let init_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
+    let init_glass = crate::state::win32_to_ui_glass_style(runtime.effective_glass_effect_style());
+    let saved_glass = crate::state::win32_to_ui_glass_style(runtime.glass_effect_style());
     let init_dark = runtime.effective_dark_theme();
     runtime.set_volume_hud_handle(Some(overlays.volume_hud_handle.clone()));
     let init_refraction = runtime.glass_refraction_strength();
@@ -737,7 +738,7 @@ fn sync_initial_motion_and_toast_callbacks(
             st.dark = init_dark;
             st.reduce_motion = init_rm;
             st.reduce_transparency = init_rt;
-            st.glass_effect_style = init_glass;
+            st.glass_effect_style = saved_glass;
             st.glass_blur_strength = init_blur;
             st.glass_refraction_strength = init_refraction;
         }

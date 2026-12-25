@@ -131,6 +131,7 @@ impl LiveServices {
 
 impl Drop for LiveServices {
     fn drop(&mut self) {
+        shell_win32::emergency_deactivate_live_peek();
         self._watchdog.take();
         // Deterministically tear down WPN takeover (WNF -> COM DataSink -> watcher -> restore
         // `NOC_GLOBAL_SETTING_TOASTS_ENABLED`) before stopping remaining background services.

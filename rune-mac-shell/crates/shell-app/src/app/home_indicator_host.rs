@@ -286,7 +286,7 @@ impl HomeIndicatorHost {
         };
         let app = App::new(spec)
             .compositor(macos_optical::OpticalCompositor::new())
-            .frame_latency(1)
+            .frame_latency(2)
             .init(move || {
                 let mut st = HomeIndicatorState::new(init_size_dip);
                 st.sync_flags(init_light, false, init_rt, init_rm);

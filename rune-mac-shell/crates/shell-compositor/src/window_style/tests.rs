@@ -989,3 +989,37 @@ fn cross_thread_set_window_pos_always_attaches_swp_asyncwindowpos() {
     let _ = done_tx.send(());
     helper.join().expect("helper join");
 }
+
+#[test]
+fn set_window_excluded_from_peek_succeeds_on_live_hwnd_and_rejects_invalid() {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+    use windows_core::w;
+
+    assert!(set_window_excluded_from_peek(0, true).is_err());
+
+    let hwnd = unsafe {
+        let hinstance = GetModuleHandleW(None).expect("GetModuleHandleW");
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("shell-compositor-test-peek-exclusion"),
+            WS_POPUP,
+            0,
+            0,
+            64,
+            64,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .expect("CreateWindowExW")
+    };
+    let raw = hwnd.0 as isize;
+    set_window_excluded_from_peek(raw, true).expect("exclude from peek");
+    set_window_excluded_from_peek(raw, false).expect("include in peek");
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}

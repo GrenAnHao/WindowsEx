@@ -51,6 +51,11 @@ pub fn parse_window_fan_action(action_id: &str) -> Option<WindowFanSelectAction>
 /// is clicked so `shell-app` activates visible windows or Genie-restores minimized windows.
 pub type WindowFanSelectCallback = Arc<dyn Fn(isize, bool) + Send + Sync>;
 
+/// Callback invoked with `Some((hwnd, is_minimized))` when the hovered preview card inside
+/// [`PopoverContent::WindowFan`] changes, or `None` when pointer hover leaves all cards / closes
+/// the Window Fan (driving native DWM Aero Peek / Live Window Preview).
+pub type WindowFanHoverCallback = Arc<dyn Fn(Option<(isize, bool)>) + Send + Sync>;
+
 /// One preview card rendered inside a [`PopoverContent::WindowFan`] arc flyout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowFanCard {
@@ -224,38 +229,40 @@ fn card_inner_surface(
         );
     inner = inner.child(title_scrim);
 
-    // Subtle status pill in top-right (preserves active/minimized visual distinction & test keys).
+    // Subtle status pill in top-right (preserves active/minimized visual distinction & test keys,
+    // strictly honoring the Apple HIG >= 11.0 DIP global readability floor).
     if card.is_active {
+        let badge_w = if ctx.locale.is_chinese() { 40.0 } else { 52.0 };
         inner = inner.child(
             row()
                 .key(format!("window-fan-badge-active-{idx}"))
-                .absolute((pose.width - 43.0).max(6.0), 6.0)
-                .w(37.0)
-                .h(16.0)
+                .absolute((pose.width - badge_w - 6.0).max(6.0), 6.0)
+                .w(badge_w)
+                .h(18.0)
                 .center()
-                .radius(8.0)
+                .radius(9.0)
                 .fill(accent_blue_for(ctx.dark).alpha(0.92))
                 .child(
                     text(strings.window_fan_active)
-                        .font(TextStyle::new(9.5, 660.0))
+                        .font(TextStyle::new(11.0, 660.0))
                         .color(Color::WHITE),
                 ),
         );
     } else if card.is_minimized {
-        let badge_w = if ctx.locale.is_chinese() { 48.0 } else { 56.0 };
+        let badge_w = if ctx.locale.is_chinese() { 56.0 } else { 68.0 };
         inner = inner.child(
             row()
                 .key(format!("window-fan-badge-min-{idx}"))
                 .absolute((pose.width - badge_w - 6.0).max(6.0), 6.0)
                 .w(badge_w)
-                .h(16.0)
+                .h(18.0)
                 .center()
-                .radius(8.0)
+                .radius(9.0)
                 .fill(Color::BLACK.alpha(0.76))
                 .border(1.0, Color::WHITE.alpha(0.22))
                 .child(
                     text(strings.window_fan_minimized)
-                        .font(TextStyle::new(9.5, 620.0))
+                        .font(TextStyle::new(11.0, 620.0))
                         .color(warning_amber_for(true)),
                 ),
         );

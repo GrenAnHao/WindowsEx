@@ -311,9 +311,12 @@ impl DockState {
         let dl_idx = self.downloads_stack_slot_index();
         let trash_idx = self.recycle_bin_slot_index();
         if self.is_hovering && !self.auto_hidden && !self.is_dragging() {
-            let cursor_x = self
-                .active_cursor_x
-                .unwrap_or(solved.rest_left + solved.u_c);
+            let cursor_x = if self.effective_hover_x_smoothing() {
+                solved.rest_left + solved.u_c
+            } else {
+                self.active_cursor_x
+                    .unwrap_or(solved.rest_left + solved.u_c)
+            };
             let active = solved
                 .active_slot_for_cursor_x(cursor_x, self.hovered_index, DOCK_HOVER_SWITCH_HYSTERESIS_DIP)
                 .copied();
@@ -325,7 +328,7 @@ impl DockState {
                 } else if idx < app_count {
                     self.items
                         .get(idx)
-                        .filter(|item| item.window_count < 2 || item.is_virtual_apps_launcher())
+                        .filter(|item| item.window_count == 0 || item.is_virtual_apps_launcher())
                         .map(|item| item.title.clone())
                 } else if dl_idx == Some(idx) {
                     Some(self.downloads_stack.tooltip_text_for(self.locale))

@@ -909,6 +909,9 @@ fn start_genie_services(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
             match GenieMinimizeHook::start_without_mouse_ll(
                 Arc::clone(&anim_disabled_flag),
                 move |trigger| {
+                    if shell_win32::is_temporary_peek_wake_or_reminimizing(trigger.hwnd) {
+                        return;
+                    }
                     if let Some(ref snap) = trigger.snapshot {
                         rt_genie.store_window_fan_preview_from_bgra(trigger.hwnd, snap);
                     }

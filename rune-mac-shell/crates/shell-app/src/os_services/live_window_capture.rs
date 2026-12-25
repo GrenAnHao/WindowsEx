@@ -19,15 +19,18 @@
 //! - [`d3d11`]: BGRA device creation, WinRT device wrapping, pool sizing, staging textures.
 //! - [`frame`]: acquired frame handle + visible-crop geometry.
 //! - [`readback`]: BGRA visibility probing + tight GPU-to-CPU readback.
+//! - [`downscaler`]: GPU 4x4-supersampled crop-blit downscaler into compact RGBA8 thumbnails.
 //! - [`session`]: active capture session + one-shot single-frame capture.
 
 mod d3d11;
+mod downscaler;
 mod frame;
 mod mailbox;
 mod readback;
 mod session;
 
 pub use d3d11::create_shared_wgc_d3d11_device;
+pub use downscaler::{WgcThumbnailDownscaler, compute_thumbnail_target_size};
 pub use frame::{AcquiredWgcFrame, compute_visible_crop};
 pub use readback::check_frame_has_visible_content;
 pub use session::{

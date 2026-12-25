@@ -10,7 +10,7 @@ use shell_compositor::{
 use shell_ui::{DockBoundsDip, DockState, dock_poll, dock_poll_with_cursor, dock_view};
 
 use crate::startup_metrics;
-use crate::state::{ShellRuntime, is_dock_popover_open_global};
+use crate::state::{ShellRuntime, is_dock_popover_open_global, is_remote_rdp_session_global};
 
 use super::reposition::{
     DOCK_BLANK_RCLICK_SLOT, DOCK_ICON_DRAIN_SLOT, MULTI_MONITOR_RECONCILE_SLOT,
@@ -23,10 +23,13 @@ pub(super) static DOCK_VSYNC_DPI_BITS: AtomicU32 = AtomicU32::new(0);
 pub(super) static DOCK_VSYNC_HIDDEN: AtomicBool = AtomicBool::new(false);
 pub(super) static DOCK_VSYNC_POPOVER_OPEN: AtomicBool = AtomicBool::new(false);
 pub(crate) static DOCK_VSYNC_ENTER_HINT: AtomicBool = AtomicBool::new(false);
+pub(crate) static DOCK_POLL_PUMPED_SINCE_ANIM_TICK: AtomicBool = AtomicBool::new(false);
+pub(crate) static DOCK_VSYNC_NEEDS_HIT_SYNC: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct DockVSyncUiHandles {
     pub(crate) pointer_dirty: Arc<AtomicBool>,
     pub(crate) dock_hovered: Arc<AtomicBool>,
+    pub(crate) raw_mouse_is_absolute: Arc<AtomicBool>,
     pub(crate) hit_regions: InteractiveHitRegions,
     pub(crate) last_hit_rect_px: Option<RectPx>,
 }
@@ -108,6 +111,7 @@ pub(crate) fn run_registered_multi_monitor_reconcile() {
 
 pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool {
     let _tick_probe = startup_metrics::MainThreadTickProbe::enter();
+    DOCK_POLL_PUMPED_SINCE_ANIM_TICK.store(true, Ordering::Release);
     if startup_metrics::global().is_dock_frame0_presented() {
         run_registered_multi_monitor_reconcile();
     }
@@ -131,16 +135,19 @@ pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool 
     let hidden = DOCK_VSYNC_HIDDEN.load(Ordering::Acquire);
     let scale = current_dock_vsync_dpi();
     let enter_hint = DOCK_VSYNC_ENTER_HINT.swap(false, Ordering::AcqRel);
-    let (was_dirty, win32_hovered) = DOCK_VSYNC_HANDLES.with(|cell| {
+    let (was_dirty, win32_hovered, raw_abs) = DOCK_VSYNC_HANDLES.with(|cell| {
         if let Some(h) = cell.borrow().as_ref() {
             (
                 h.pointer_dirty.swap(false, Ordering::AcqRel),
                 h.dock_hovered.load(Ordering::Acquire),
+                h.raw_mouse_is_absolute.load(Ordering::Acquire),
             )
         } else {
-            (false, false)
+            (false, false, false)
         }
     });
+
+    s.set_remote_hover_smoothing(is_remote_rdp_session_global() || raw_abs);
 
     let cursor_dip = if hidden || s.is_dragging() {
         None
@@ -158,6 +165,10 @@ pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool 
     let dock_popover_open = is_dock_popover_open_global();
     let tooltip_suppressed_changed = s.set_tooltip_suppressed_by_popover(dock_popover_open);
     let needs_rebuild = dock_poll_with_cursor(s, cursor_dip, now, tx);
+    DOCK_VSYNC_NEEDS_HIT_SYNC.store(
+        s.has_active_presence_transitions() || s.has_active_drag_slide(),
+        Ordering::Release,
+    );
     if tooltip_suppressed_changed && !needs_rebuild {
         tx.live_only();
     }

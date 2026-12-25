@@ -184,6 +184,37 @@ fn decide_app_launch_plan_covers_all_six_shortcut_and_uwp_branches() {
         decide_app_launch_plan(Some(Path::new("   ")), None, false),
         AppLaunchPlan::Unlaunchable
     );
+
+    // 7. Protected WindowsApps package binary (even if path_exists_on_disk == true) must launch
+    //    via AUMID with shell:AppsFolder fallback, never via raw ShellExecuteExW on the exe.
+    let protected_wt = Path::new(
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe",
+    );
+    assert_eq!(
+        decide_app_launch_plan(
+            Some(protected_wt),
+            Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+            true
+        ),
+        AppLaunchPlan::AumidThenShellFolder {
+            aumid: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_string(),
+            fallback_path: None,
+        }
+    );
+
+    // 8. User App Execution Alias under %LOCALAPPDATA%\Microsoft\WindowsApps still runs directly.
+    let wt_alias = Path::new(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wt.exe");
+    assert_eq!(
+        decide_app_launch_plan(
+            Some(wt_alias),
+            Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+            true
+        ),
+        AppLaunchPlan::ShellPathThenAumid {
+            path: wt_alias.to_path_buf(),
+            fallback_aumid: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_string()),
+        }
+    );
 }
 
 #[test]

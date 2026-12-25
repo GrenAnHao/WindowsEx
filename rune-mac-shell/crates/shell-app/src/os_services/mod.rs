@@ -58,7 +58,7 @@ pub use app_discovery::{
     activate_application_async, activate_application_with_args, deduplicate_app_catalog,
     discover_uwp_apps_async, discover_uwp_apps_blocking, extract_uwp_logo_on_mta,
     extract_uwp_logo_rgba, extract_uwp_logo_rgba_sized, hydrate_uwp_logos_parallel,
-    strip_aumid_prefix,
+    resolve_uwp_aumid_for_package_family, strip_aumid_prefix,
 };
 #[allow(unused_imports)]
 pub use audio_endpoint::{

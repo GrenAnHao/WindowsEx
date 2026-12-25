@@ -4,6 +4,7 @@ mod menu_items;
 mod state;
 mod state_control_center;
 mod state_menu;
+mod state_window_fan;
 
 pub use content::{
     AboutPcState, DOWNLOADS_STACK_OPEN_FOLDER_PREFIX, DOWNLOADS_STACK_OPEN_ITEM_PREFIX,
