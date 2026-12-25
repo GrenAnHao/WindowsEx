@@ -4,6 +4,38 @@ All notable changes to **WindowsEx (`rune-mac-shell`)** are documented in this f
 
 ---
 
+## [v0.1.9] - 2026-12-25
+
+> 正式稳定版发布：整合 `v0.1.8-dev` 的全部多显示器、DX12、诊断与桌面小组件修复，并新增 Dock 实时窗口预览流、原生 DWM Aero Peek、RDP 流畅度优化与 MSIX/托盘兼容加固。
+
+### 新增功能 / Features
+
+- **Dock 窗口扇面实时 WGC 预览流与 GPU 硬件缩放（`WindowFan`）**：
+  - 单窗口与多窗口运行应用悬停即可呼出实时缩略图预览。
+  - 新增独立 `Windows.Graphics.Capture` 流工作线程（`window_fan_stream`）与 D3D11 4x4 超采样裁剪缩放器（`WgcThumbnailDownscaler`），按悬停卡 `~30 FPS` / 兄弟卡 `~15 FPS` 零重建直接推送纹理，并在单/多窗口应用悬停时隐藏重复文字 Tooltip。
+- **原生 Windows 11 DWM Live Preview（Aero Peek）悬停实景预览**：
+  - 新增 `shell-win32::live_peek`（`DwmpActivateLivePreview`），悬停 `WindowFan` 窗口卡片时支持实景预览目标窗口，以及最小化窗口无焦点临时唤醒与离开静默还原。
+  - 为 MenuBar、Dock、Popover 与桌面小组件启用 `DWMWA_EXCLUDED_FROM_PEEK` 保持壳层可见，并在 `ExplorerGuard` 与 `LiveServices::drop` 接入紧急退出恢复。
+
+### 性能优化与问题修复 / Improvements & Fixes
+
+- **远程桌面（RDP）与高延迟光标流畅度优化**：
+  - 自动检测 RDP 远程会话（`query_is_remote_rdp_session`），在远程桌面、绝对坐标鼠标或稀疏采样下启用 Dock 水平平滑弹簧（`u_c_spring`）与自适应渲染策略。
+  - 将核心壳层与浮层窗口调整为 `frame_latency(2)` 并减少 Dock `AnimTick` 空转唤醒。
+- **MSIX / UWP 应用启动与固定路径加固**：
+  - 识别受保护的 `WindowsApps` 包路径与 MSIX AUMID（`safe_dock_launch_path`、`resolve_target_msix_aumid`），优先通过 AUMID 与 `shell:AppsFolder\<AUMID>` 激活启动。
+  - 统一将文件资源管理器历史 `"Finder"` / 空标题规范化为系统原生名称。
+- **系统托盘旧协议双击唤醒修复**：
+  - 修正 `TrayState` 在 `NIM_ADD` 时误将 `uTimeout` 解析为 `NOTIFYICON_VERSION_3/4` 的问题（仅 `NIM_SETVERSION` 可验证协议版本），修复 AMD Radeon Software 等旧式双击托盘应用无法正常打开的问题。
+- **整合 `v0.1.8-dev` 全部修复**：
+  - 完整包含 `WindowsEx-rune` DX12 浮层空白修复、常驻透明护盾多屏任务栏防闪烁、纯内核 `SPI_SETWORKAREA` 工作区引擎、一键诊断报告与飞行记录器、最大化窗口避让程序坞选项以及电池/媒体桌面小组件修复。
+
+### 发布产物 / Release Artifacts
+
+- `WindowsEx-v0.1.9-win64.exe` / `WindowsEx-win64.exe`（单文件便携版）
+- `WindowsEx-v0.1.9-win64.zip` / `WindowsEx-win64.zip`（发布压缩包）
+- `SHA256SUMS.txt`
+
 ## [v0.1.8-dev] - 2026-12-17
 
 > 开发预发布版（Pre-release）：汇总 `v0.1.8` 之后的多显示器工作区、DX12 浮层渲染、桌面小组件与一键诊断修复。

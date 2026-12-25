@@ -8,7 +8,7 @@ exclude = ["vendor/rune"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.1.8-dev"
+version = "0.1.9"
 repository = "https://github.com/GrenAnHao/WindowsEx"
 
 [workspace.dependencies]
