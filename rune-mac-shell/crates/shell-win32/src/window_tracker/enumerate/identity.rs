@@ -264,13 +264,14 @@ pub(super) fn known_alias_family_stem(raw_stem: &str) -> Option<&'static str> {
         "weixin" | "wechat" | "wechatappex" | "weixinappex" | "wechatplayer" | "wechatbrowser" => {
             Some("weixin")
         }
+        "qq" | "qqsclauncher" => Some("qq"),
         _ => None,
     }
 }
 
 /// Maps Windows launcher/host/alias executable stems to a canonical application family key so
-/// launcher pins (`wt.exe`, `WeChat.exe`, etc.) unify seamlessly with real runtime host windows
-/// (`WindowsTerminal.exe`, `Weixin.exe`).
+/// launcher pins (`wt.exe`, `WeChat.exe`, `QQScLauncher.exe`, etc.) unify seamlessly with real
+/// runtime host windows (`WindowsTerminal.exe`, `Weixin.exe`, `QQ.exe`).
 pub fn canonical_app_family_stem(raw_stem: &str) -> String {
     let lower = raw_stem.trim().to_ascii_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
@@ -278,6 +279,7 @@ pub fn canonical_app_family_stem(raw_stem: &str) -> String {
         "wt" | "windowsterminal" | "windowsterminalpreview" => "windowsterminal".to_string(),
         "weixin" | "wechat" | "wechatappex" | "weixinappex" | "wechatplayer"
         | "wechatbrowser" => "weixin".to_string(),
+        "qq" | "qqsclauncher" => "qq".to_string(),
         _ => stem.to_string(),
     }
 }
@@ -293,6 +295,9 @@ pub(super) fn aumid_family_stem(norm_id: &str) -> Option<String> {
     }
     if norm_id.contains("tencent.weixin") || norm_id.contains("tencent.wechat") {
         return Some("weixin".to_string());
+    }
+    if norm_id.contains("tencent.qq") {
+        return Some("qq".to_string());
     }
     None
 }

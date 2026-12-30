@@ -26,14 +26,16 @@ pub use enumerate::{
     ForegroundWindowProps, PinnedShortcut, RunningWindowInfo, ShortcutTargetMeta,
     WindowFilterInput, best_pinned_match, canonical_app_family_stem, enumerate_taskbar_windows,
     extract_app_install_dirs, extract_msix_package_family_name, extract_profile_directory_arg,
-    extract_squirrel_process_start_arg, get_foreground_info, has_tasklist_deleted_prop,
+    extract_squirrel_process_start_arg, get_foreground_hwnd_fast, get_foreground_info,
+    has_tasklist_deleted_prop,
     is_eligible_foreground_menubar_window, is_empty_immersive_shell_host,
     is_file_explorer_identity, is_manageable_foreground_window, is_packaged_msix_aumid,
     is_protected_windows_apps_package_path, is_shell_desktop_or_taskbar_class,
     is_taskbar_eligible_window, is_taskbar_eligible_window_with_props,
     load_pinned_shortcuts_from_dir, load_pinned_taskbar_shortcuts, merge_pinned_and_running,
     native_file_explorer_name, normalize_explorer_display_title, normalize_helper_exe_path,
-    normalize_path_key, pinned_match_score, resolve_shortcut_target_meta, safe_dock_launch_path,
+    normalize_path_key, pinned_match_score, query_hwnd_exe_path_cached,
+    query_process_exe_path_cached, resolve_shortcut_target_meta, safe_dock_launch_path,
     squirrel_stub_matches,
 };
 pub(crate) use enumerate::{

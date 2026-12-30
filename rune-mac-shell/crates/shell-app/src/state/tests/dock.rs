@@ -189,3 +189,111 @@ fn exiting_dodge_mode_restores_dock_immediately_and_clicking_visible_dock_stays_
     assert!(!back.dodge_mode && !back.dock_peek_active && !back.should_hide);
 }
 
+fn make_test_dock_entry(
+    app_id: &str,
+    title: &str,
+    exe_path: Option<&str>,
+    launch_path: Option<&str>,
+    is_pinned: bool,
+    is_running: bool,
+) -> DockAppEntry {
+    DockAppEntry {
+        app_id: app_id.into(),
+        title: title.into(),
+        exe_path: exe_path.map(PathBuf::from),
+        launch_path: launch_path.map(PathBuf::from),
+        hwnds: Vec::new(),
+        windows: Vec::new(),
+        is_pinned,
+        is_running,
+        is_active: false,
+        is_flashing: false,
+        unread_count: 0,
+        first_seen_seq: 0,
+    }
+}
+
+#[test]
+fn dock_slot_resolution_falls_back_to_exe_path_and_qq_family_stem() {
+    let entries = vec![
+        make_test_dock_entry(
+            r"c:\windows\explorer.exe",
+            "Explorer",
+            Some(r"C:\Windows\explorer.exe"),
+            Some(r"C:\Windows\explorer.exe"),
+            true,
+            false,
+        ),
+        make_test_dock_entry(
+            r"c:\program files\google\chrome\application\chrome.exe",
+            "Chrome",
+            Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            None,
+            true,
+            false,
+        ),
+        make_test_dock_entry(
+            r"c:\program files (x86)\tencent\qq\bin\qqsclauncher.exe",
+            "QQ",
+            Some(r"C:\Program Files (x86)\Tencent\QQ\Bin\QQScLauncher.exe"),
+            Some(r"C:\Pins\QQ.lnk"),
+            true,
+            false,
+        ),
+    ];
+
+    // Unlisted HWND from QQ.exe must resolve to QQ's slot (index 2) instead of middle fallback (1).
+    let qq_exe = Path::new(r"C:\Program Files (x86)\Tencent\QQ\Bin\QQ.exe");
+    assert_eq!(
+        crate::state::dock::resolve_dock_slot_index_for_target(&entries, None, 0x9999, Some(qq_exe)),
+        2
+    );
+
+    // Exact exe path match for Chrome when HWND wasn't yet synced into dock_entries.
+    let chrome_exe = Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
+    assert_eq!(
+        crate::state::dock::resolve_dock_slot_index_for_target(
+            &entries,
+            None,
+            0x8888,
+            Some(chrome_exe),
+        ),
+        1
+    );
+}
+
+#[test]
+fn unpinned_recent_qq_keeps_background_tray_resident_dot_when_closed_to_tray() {
+    let qq_tray = TrayIconEntry {
+        id: "qq-live".into(),
+        exe_name: r"C:\Program Files\Tencent\QQNT\QQ.exe".into(),
+        is_visible: true,
+        ..Default::default()
+    };
+    let unpinned_recent_qq = make_test_dock_entry(
+        r"c:\program files\tencent\qqnt\qq.exe",
+        "QQ",
+        Some(r"C:\Program Files\Tencent\QQNT\QQ.exe"),
+        Some(r"C:\Program Files\Tencent\QQNT\QQ.exe"),
+        false,
+        false,
+    );
+    assert!(ShellRuntime::is_entry_background_tray_resident_with_trays(
+        &unpinned_recent_qq,
+        std::slice::from_ref(&qq_tray),
+    ));
+
+    let running_qq = DockAppEntry {
+        is_running: true,
+        ..unpinned_recent_qq.clone()
+    };
+    assert!(!ShellRuntime::is_entry_background_tray_resident_with_trays(
+        &running_qq,
+        &[qq_tray],
+    ));
+    assert!(!ShellRuntime::is_entry_background_tray_resident_with_trays(
+        &unpinned_recent_qq,
+        &[],
+    ));
+}
+

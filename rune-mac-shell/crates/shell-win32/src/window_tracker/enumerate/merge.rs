@@ -32,6 +32,9 @@ pub struct DockOrderTracker {
     next_seq: u64,
     unpinned_first_seen: HashMap<String, u64>,
     lnk_target_cache: HashMap<PathBuf, LnkResolvedMeta>,
+    /// Runtime-discovered `exe_path` remembered for pinned slots whose shortcut / `shell:AppsFolder`
+    /// pin has no static executable path (e.g. Store/MSIX apps that close to system tray).
+    pinned_runtime_exe: HashMap<String, PathBuf>,
 }
 
 #[derive(Default)]
@@ -139,6 +142,12 @@ impl DockOrderTracker {
             let matched_pin_idx = best_pinned_match_with_resolved(pinned, &resolved_meta, w);
 
             let target_entry = if let Some(pin_idx) = matched_pin_idx {
+                if let Some(ref exe) = sig.effective_exe {
+                    let pin_key = normalize_app_id(&pinned_entries[pin_idx].app_id);
+                    if !pin_key.is_empty() {
+                        self.pinned_runtime_exe.insert(pin_key, exe.clone());
+                    }
+                }
                 &mut pinned_entries[pin_idx]
             } else {
                 let uidx = match find_matching_unpinned_idx(&unpinned, &sig) {
@@ -191,8 +200,16 @@ impl DockOrderTracker {
 
         for p in pinned {
             let meta = self.resolve_pin_lnk_cached(&p.launch_path);
-            let effective_pin_exe = p.exe_path.clone().or_else(|| meta.exe_path.clone());
             let norm_id = normalize_app_id(&p.app_id);
+            let effective_pin_exe = p
+                .exe_path
+                .clone()
+                .or_else(|| meta.exe_path.clone())
+                .or_else(|| {
+                    (!norm_id.is_empty())
+                        .then(|| self.pinned_runtime_exe.get(&norm_id).cloned())
+                        .flatten()
+                });
 
             pinned_entries.push(DockAppEntry {
                 app_id: if norm_id.is_empty() {
@@ -226,6 +243,13 @@ impl DockOrderTracker {
         if !self.lnk_target_cache.is_empty() {
             self.lnk_target_cache
                 .retain(|path, _| pinned.iter().any(|p| p.launch_path == *path));
+        }
+        if !self.pinned_runtime_exe.is_empty() {
+            self.pinned_runtime_exe.retain(|id, _| {
+                pinned_entries
+                    .iter()
+                    .any(|e| normalize_app_id(&e.app_id) == *id)
+            });
         }
 
         (pinned_entries, resolved_meta)

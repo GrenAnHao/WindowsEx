@@ -168,6 +168,7 @@ impl ActorRuntimeState {
             return resolve_collapse_snapshot(
                 hwnd,
                 minimize_route_allows_live_wgc(is_explicit, is_iconic_now),
+                is_iconic_now,
                 caller_snapshot,
                 registry,
                 &self.cache,
@@ -360,21 +361,21 @@ impl ActorRuntimeState {
         };
 
         let is_iconic_now = is_window_minimized(hwnd);
-        if was_idle {
-            let already_there = matches!(
-                (parsed.cmd_target, is_iconic_now),
-                (GenieTarget::Minimized, true) | (GenieTarget::Restored, false)
-            );
-            if already_there {
-                registry.settle(hwnd, now_tick);
-                if parsed.cmd_target == GenieTarget::Restored {
-                    if shell_win32::is_focus_intent_current(parsed.focus_gen) {
-                        focus_uncloaked_window(hwnd);
-                    }
-                    arm_delayed_pre_capture(&mut self.delayed_pre_captures, hwnd);
+        if was_idle
+            && super::routing::should_skip_already_in_target_state(
+                parsed.cmd_target,
+                parsed.is_explicit,
+                is_iconic_now,
+            )
+        {
+            registry.settle(hwnd, now_tick);
+            if parsed.cmd_target == GenieTarget::Restored {
+                if shell_win32::is_focus_intent_current(parsed.focus_gen) {
+                    focus_uncloaked_window(hwnd);
                 }
-                return;
+                arm_delayed_pre_capture(&mut self.delayed_pre_captures, hwnd);
             }
+            return;
         }
         if (start_u - target.u()).abs() <= f32::EPSILON {
             registry.settle_if_unchanged(hwnd, generation, now_tick);

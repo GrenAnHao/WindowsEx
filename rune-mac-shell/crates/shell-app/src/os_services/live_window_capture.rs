@@ -34,7 +34,8 @@ pub use downscaler::{WgcThumbnailDownscaler, compute_thumbnail_target_size};
 pub use frame::{AcquiredWgcFrame, compute_visible_crop};
 pub use readback::check_frame_has_visible_content;
 pub use session::{
-    LiveWindowCapture, capture_single_bgra_frame, capture_single_bgra_frame_with_device,
+    LiveWindowCapture, PendingLiveWindowCapture, capture_single_bgra_frame,
+    capture_single_bgra_frame_with_device,
 };
 
 // Items shared with the test module (crate/super-visible, not part of the public API).

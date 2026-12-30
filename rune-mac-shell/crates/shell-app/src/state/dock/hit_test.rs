@@ -1,10 +1,14 @@
 //! Dock slot hit-testing, live hit snapshot mirroring, animated X span, and click-through state.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::RwLock;
 
 use shell_ui::{DockBoundsDip, DockState, compute_dock_pill_bounds_for_layout_with_metrics};
-use shell_win32::{DOCK_FISHEYE_HEADROOM_DIP, DockAppEntry, ScreenRectPx};
+use shell_win32::{
+    DOCK_FISHEYE_HEADROOM_DIP, DockAppEntry, ScreenRectPx, canonical_app_family_stem,
+    normalize_path_key, query_hwnd_exe_path_cached,
+};
 
 use crate::layout::dock_scale_metrics_for_layout;
 use crate::state::runtime::ShellRuntime;
@@ -108,6 +112,56 @@ pub(super) fn write_dock_live_hit_snapshot(
     });
 }
 
+pub(crate) fn resolve_dock_slot_index_for_target(
+    entries: &[DockAppEntry],
+    app_id: Option<&str>,
+    hwnd_fallback: isize,
+    hwnd_exe_path: Option<&Path>,
+) -> usize {
+    if entries.is_empty() {
+        return 0;
+    }
+    if let Some(idx) = entries.iter().position(|e| {
+        let id_match = app_id.is_some_and(|id| e.app_id.eq_ignore_ascii_case(id));
+        let hwnd_match = hwnd_fallback != 0
+            && (e.hwnds.contains(&hwnd_fallback)
+                || e.windows.iter().any(|w| w.hwnd == hwnd_fallback));
+        id_match || hwnd_match
+    }) {
+        return idx;
+    }
+    if let Some(exe_path) = hwnd_exe_path {
+        let target_norm = normalize_path_key(exe_path);
+        if !target_norm.is_empty()
+            && let Some(idx) = entries.iter().position(|e| {
+                e.exe_path
+                    .as_deref()
+                    .is_some_and(|p| normalize_path_key(p) == target_norm)
+                    || e.launch_path
+                        .as_deref()
+                        .is_some_and(|p| normalize_path_key(p) == target_norm)
+            })
+        {
+            return idx;
+        }
+        let target_family = canonical_app_family_stem(Some(exe_path), None, None, None);
+        if let Some(ref family) = target_family
+            && let Some(idx) = entries.iter().position(|e| {
+                let entry_family = canonical_app_family_stem(
+                    e.exe_path.as_deref().or(e.launch_path.as_deref()),
+                    Some(e.app_id.as_str()),
+                    None,
+                    None,
+                );
+                entry_family.as_deref() == Some(family.as_str())
+            })
+        {
+            return idx;
+        }
+    }
+    entries.len() / 2
+}
+
 impl ShellRuntime {
     pub fn dock_slot_screen_rect_px(
         &self,
@@ -120,16 +174,24 @@ impl ShellRuntime {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         let app_count = entries.len();
-        let slot_idx = entries
-            .iter()
-            .position(|e| {
-                let id_match = app_id.is_some_and(|id| e.app_id.eq_ignore_ascii_case(id));
-                let hwnd_match = hwnd_fallback != 0
-                    && (e.hwnds.contains(&hwnd_fallback)
-                        || e.windows.iter().any(|w| w.hwnd == hwnd_fallback));
-                id_match || hwnd_match
-            })
-            .unwrap_or(app_count / 2);
+        let direct_match = entries.iter().any(|e| {
+            let id_match = app_id.is_some_and(|id| e.app_id.eq_ignore_ascii_case(id));
+            let hwnd_match = hwnd_fallback != 0
+                && (e.hwnds.contains(&hwnd_fallback)
+                    || e.windows.iter().any(|w| w.hwnd == hwnd_fallback));
+            id_match || hwnd_match
+        });
+        let hwnd_exe = if !direct_match && hwnd_fallback != 0 {
+            query_hwnd_exe_path_cached(hwnd_fallback)
+        } else {
+            None
+        };
+        let slot_idx = resolve_dock_slot_index_for_target(
+            &entries,
+            app_id,
+            hwnd_fallback,
+            hwnd_exe.as_deref(),
+        );
 
         let cfg = self.current_dock_layout_config(&entries);
         let metrics = dock_scale_metrics_for_layout(app_count, &cfg, layout.monitor_width_dip());

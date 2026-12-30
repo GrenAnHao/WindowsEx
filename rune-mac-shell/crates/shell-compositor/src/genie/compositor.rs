@@ -311,8 +311,25 @@ impl GpuGenieCompositor {
         self.slots.contains_active(hwnd)
     }
 
-    /// Draws and presents one frame for `hwnd`'s slot (normal genie morph or `HandoffHold` frame).
+    /// Draws and presents one frame for `hwnd`'s slot (normal genie morph or `HandoffHold` frame)
+    /// and immediately commits DirectComposition.
     pub fn draw_slot_frame(
+        &mut self,
+        hwnd: isize,
+        u: f32,
+        opacity: f32,
+        holding: bool,
+        icon_override: Option<GenieRect>,
+        ensure_z_after: Option<isize>,
+    ) -> Result<()> {
+        self.draw_slot_frame_deferred(hwnd, u, opacity, holding, icon_override, ensure_z_after)?;
+        self.pipeline.commit();
+        Ok(())
+    }
+
+    /// Draws and presents one frame for `hwnd`'s slot without committing DirectComposition yet so
+    /// multi-slot frame loops can batch all slots into a single `commit()` per VBlank.
+    pub fn draw_slot_frame_deferred(
         &mut self,
         hwnd: isize,
         u: f32,
@@ -406,7 +423,6 @@ impl GpuGenieCompositor {
             }
         }
 
-        self.pipeline.commit();
         Ok(())
     }
 

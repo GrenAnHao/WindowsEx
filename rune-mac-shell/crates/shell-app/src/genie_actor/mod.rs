@@ -61,6 +61,7 @@ use self::routing::{
     GENIE_OVERLAY_IDLE_TIMEOUT, GENIE_OVERLAY_RETRY_BACKOFF, GenieMinimizePath,
     GenieOverlayLifecycle, GenieRestoreDriver, GenieRestorePlan, compute_next_actor_deadline,
     minimize_route_allows_live_wgc, plan_minimize_with_ledger, plan_restore_with_ledger,
+    should_skip_already_in_target_state,
 };
 
 #[cfg(test)]

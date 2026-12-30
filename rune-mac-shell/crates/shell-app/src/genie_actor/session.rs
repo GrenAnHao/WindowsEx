@@ -23,7 +23,9 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 
 use crate::os_services::live_window_capture::LiveWindowCapture;
 
-use super::capture_slot::{LiveCaptureSlot, ensure_path_b_wgc_probe};
+use super::capture_slot::{
+    LiveCaptureSlot, ensure_lazy_wgc_capture_async, ensure_path_b_wgc_probe,
+};
 use super::client::to_genie_rect;
 use super::routing::{
     MINIMIZE_SETTLE_POLL, MINIMIZE_SETTLE_TIMEOUT, RESTORE_REOPEN_TIMEOUT,
@@ -496,20 +498,12 @@ impl GenieSessionControllerImpl {
                 if !Cell::get(&self.after_frame0_done) && !self.planner.flags().is_iconic {
                     return None;
                 }
-                let iconic = is_window_minimized(self.hwnd);
-                let should_start = self
-                    .capture_slot
-                    .borrow_mut()
-                    .should_start_lazy_capture(iconic);
-                if should_start {
-                    match LiveWindowCapture::start(self.hwnd, Some(dev)) {
-                        Ok(cap) => self.capture_slot.borrow_mut().set_capture(cap),
-                        Err(err) => eprintln!(
-                            "[shell-app] Genie Path A WGC start failed for 0x{:X}: {err}",
-                            self.hwnd as usize
-                        ),
-                    }
-                }
+                ensure_lazy_wgc_capture_async(
+                    &self.capture_slot,
+                    self.hwnd,
+                    dev,
+                    "Genie Path A WGC start",
+                );
                 self.capture_slot.borrow_mut().poll_live_update(
                     self.hwnd,
                     self.needs_first_visible_check(),
@@ -518,13 +512,18 @@ impl GenieSessionControllerImpl {
                 )
             }
             GenieCloakPath::Uncloakable => {
-                if self.hold_fsm.borrow().is_none() {
-                    return None;
-                }
+                let needs_readback = {
+                    let hold = self.hold_fsm.borrow();
+                    let Some(fsm) = hold.as_ref() else {
+                        return None;
+                    };
+                    !fsm.fresh_frame_latched()
+                };
                 ensure_path_b_wgc_probe(&self.capture_slot, self.hwnd, dev);
                 self.capture_slot.borrow_mut().poll_live_update_for_handoff(
                     self.hwnd,
                     self.pre_restore_frame_seq.load(Ordering::Acquire),
+                    needs_readback,
                     dev,
                     ctx,
                 )
@@ -728,11 +727,12 @@ impl UnhideSessionController {
         dev: &ID3D11Device,
         ctx: &ID3D11DeviceContext,
     ) -> Option<LiveTextureUpdate> {
-        self.hold_fsm.as_ref()?;
+        let needs_readback = !self.hold_fsm.as_ref()?.fresh_frame_latched();
         ensure_path_b_wgc_probe(&self.capture_slot, self.focus_hwnd, dev);
         self.capture_slot.borrow_mut().poll_live_update_for_handoff(
             self.focus_hwnd,
             self.pre_restore_frame_seq.load(Ordering::Acquire),
+            needs_readback,
             dev,
             ctx,
         )

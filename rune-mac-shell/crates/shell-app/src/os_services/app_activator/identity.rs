@@ -12,8 +12,13 @@ use shell_win32::{
 
 /// Multi-instance IM clients that lack a native single-instance `CreateMutex` guard and must
 /// NEVER be cold-relaunched in Step 1E while an existing process in this session is still alive.
-pub const MULTI_INSTANCE_IM_BLOCKLIST: &[&str] =
-    &["weixin.exe", "wechat.exe", "qq.exe", "tim.exe"];
+pub const MULTI_INSTANCE_IM_BLOCKLIST: &[&str] = &[
+    "weixin.exe",
+    "wechat.exe",
+    "qq.exe",
+    "qqsclauncher.exe",
+    "tim.exe",
+];
 
 pub type AppIdentityKey = String;
 

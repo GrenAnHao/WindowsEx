@@ -10,17 +10,16 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::Win32::System::Threading::{
-    GetCurrentProcessId, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
-};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
-use windows::core::PWSTR;
 
 use crate::os_services::raii_handles::OwnedKernelHandle;
 use shell_win32::TrayIconEntry;
-use shell_win32::raii::{OwnedHandle, enumerate_wts_processes};
-use shell_win32::{extract_app_install_dirs, normalize_path_key};
+use shell_win32::raii::enumerate_wts_processes;
+use shell_win32::{
+    canonical_app_family_stem, extract_app_install_dirs, extract_msix_package_family_name,
+    normalize_path_key, query_hwnd_exe_path_cached, query_process_exe_path_cached,
+};
 
 use super::identity::{AppExemption, AppTargetSpec, classify_app_exemption, leaf_file_name_lower};
 use super::window_filter::TrayWakeTarget;
@@ -36,7 +35,7 @@ pub struct ProcessRecord {
 }
 
 /// Captures `(current_session_id, processes_in_current_session)` via `CreateToolhelp32Snapshot`,
-/// `ProcessIdToSessionId`, and RAII [`OwnedHandle::open_process`] + `QueryFullProcessImageNameW`.
+/// `ProcessIdToSessionId`, and [`query_process_exe_path_cached`].
 pub fn snapshot_current_session_processes() -> (u32, Vec<ProcessRecord>) {
     let cur_pid = unsafe { GetCurrentProcessId() };
     let mut cur_session = 0u32;
@@ -109,19 +108,7 @@ fn utf16_array_to_string(buf: &[u16]) -> String {
 }
 
 fn query_limited_process_image_path(pid: u32) -> Option<PathBuf> {
-    let guard = OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-    let mut buf = vec![0u16; 1024];
-    let mut len = buf.len() as u32;
-    unsafe {
-        QueryFullProcessImageNameW(
-            guard.0,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-    }
-    .ok()?;
-    (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    query_process_exe_path_cached(pid)
 }
 
 /// Returns `true` if `exe_file_name_lower` is an uninstaller, crashpad, updater, or helper daemon
@@ -170,8 +157,27 @@ fn exe_leaf_alias_matches(candidate_leaf: &str, target_leaf: &str) -> bool {
     candidate_leaf == target_leaf
         || matches!(
             (candidate_leaf, target_leaf),
-            ("weixin.exe", "wechat.exe") | ("wechat.exe", "weixin.exe")
+            ("weixin.exe", "wechat.exe")
+                | ("wechat.exe", "weixin.exe")
+                | ("qqsclauncher.exe", "qq.exe")
+                | ("qq.exe", "qqsclauncher.exe")
         )
+}
+
+fn resolve_tray_entry_exe_path(entry: &TrayIconEntry) -> PathBuf {
+    let resolved = shell_win32::resolve_notify_icon_exe_path(&entry.exe_name);
+    if !resolved.as_os_str().is_empty() {
+        return resolved;
+    }
+    if !entry.exe_name.trim().is_empty() {
+        return PathBuf::from(&entry.exe_name);
+    }
+    if entry.hwnd != 0
+        && let Some(path) = query_hwnd_exe_path_cached(entry.hwnd)
+    {
+        return path;
+    }
+    PathBuf::new()
 }
 
 fn collect_target_exe_candidates(target: &AppTargetSpec) -> Vec<PathBuf> {
@@ -380,12 +386,8 @@ pub(super) fn resolve_matching_tray_and_pids(
             continue;
         }
 
-        let resolved_tray_exe = shell_win32::resolve_notify_icon_exe_path(&entry.exe_name);
-        let tray_norm = if !resolved_tray_exe.as_os_str().is_empty() {
-            normalize_path_key(&resolved_tray_exe)
-        } else {
-            normalize_path_key(Path::new(&entry.exe_name))
-        };
+        let tray_path = resolve_tray_entry_exe_path(entry);
+        let tray_norm = normalize_path_key(&tray_path);
         let tray_leaf = Path::new(&tray_norm)
             .file_name()
             .and_then(|n| n.to_str())
@@ -481,14 +483,20 @@ pub(super) fn resolve_matching_tray_and_pids(
 }
 
 /// Returns `true` when `target` corresponds to any visible live system tray icon in `tray_entries`
-/// (excluding Explorer, UWP hosts, terminals, and multi-profile Chrome entries) so Dock can keep
-/// its soft background-resident indicator lit when 0 desktop windows are open.
+/// (excluding Explorer, raw `ApplicationFrameHost`, terminals, browsers, and multi-profile Chrome
+/// entries) so Dock can keep its soft background-resident indicator lit when 0 desktop windows are
+/// open (for both pinned and recent slots, including `QQScLauncher.exe` aliases and packaged
+/// Store/MSIX apps).
 pub fn entry_matches_live_tray_icon(
     target: &AppTargetSpec,
     tray_entries: &[TrayIconEntry],
 ) -> bool {
-    if !matches!(classify_app_exemption(target), AppExemption::None)
-        || target.profile_directory.is_some()
+    let is_uwp_packaged = match classify_app_exemption(target) {
+        AppExemption::None => false,
+        AppExemption::UwpPackaged { aumid } if !aumid.is_empty() => true,
+        _ => return false,
+    };
+    if target.profile_directory.is_some()
         || target.app_id.contains("::profile=")
         || tray_entries.is_empty()
     {
@@ -501,6 +509,26 @@ pub fn entry_matches_live_tray_icon(
         .iter()
         .filter_map(|p| leaf_file_name_lower(p))
         .collect();
+    let target_pfn = target
+        .aumid
+        .as_deref()
+        .and_then(extract_msix_package_family_name)
+        .or_else(|| extract_msix_package_family_name(&target.app_id))
+        .or_else(|| {
+            target_norm_paths
+                .iter()
+                .find_map(|p| extract_msix_package_family_name(p))
+        });
+    let target_family = if is_uwp_packaged && target_paths.is_empty() {
+        canonical_app_family_stem(
+            target.exe_path.as_deref().or(target.launch_path.as_deref()),
+            target.aumid.as_deref().or(Some(target.app_id.as_str())),
+            None,
+            None,
+        )
+    } else {
+        None
+    };
     let squirrel_leaf = target
         .squirrel_process_start
         .as_deref()
@@ -521,12 +549,7 @@ pub fn entry_matches_live_tray_icon(
         if !entry.is_visible {
             continue;
         }
-        let resolved_tray_exe = shell_win32::resolve_notify_icon_exe_path(&entry.exe_name);
-        let tray_path = if !resolved_tray_exe.as_os_str().is_empty() {
-            resolved_tray_exe
-        } else {
-            PathBuf::from(&entry.exe_name)
-        };
+        let tray_path = resolve_tray_entry_exe_path(entry);
         let tray_norm = normalize_path_key(&tray_path);
         let tray_leaf = Path::new(&tray_norm)
             .file_name()
@@ -551,10 +574,18 @@ pub fn entry_matches_live_tray_icon(
                     && tray_norm.starts_with(dir.as_str())
                     && matches!(tray_norm.as_bytes().get(dir.len()).copied(), Some(b'\\' | b'/'))
             });
-        let leaf_hit = squirrel_leaf.as_deref() == Some(tray_leaf.as_str())
-            || (target_leaves.contains(&tray_leaf) && tray_leaf != "update.exe");
+        let leaf_hit = squirrel_leaf
+            .as_deref()
+            .is_some_and(|sl| exe_leaf_alias_matches(&tray_leaf, sl))
+            || target_leaves
+                .iter()
+                .any(|tl| tl != "update.exe" && exe_leaf_alias_matches(&tray_leaf, tl));
+        let pfn_hit = target_pfn.is_some()
+            && target_pfn == extract_msix_package_family_name(&tray_norm);
+        let uwp_family_hit = target_family.is_some()
+            && target_family == canonical_app_family_stem(Some(&tray_path), None, None, None);
 
-        if exact_hit || squirrel_hit || dir_hit || leaf_hit {
+        if exact_hit || squirrel_hit || dir_hit || leaf_hit || pfn_hit || uwp_family_hit {
             return true;
         }
     }

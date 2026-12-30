@@ -4,6 +4,7 @@
 
 use std::mem::size_of;
 use std::ptr::copy_nonoverlapping;
+use std::sync::OnceLock;
 
 use shell_win32::{WindowBgraSnapshot, downscale_bgra_to_rgba_thumbnail};
 use windows::Win32::Foundation::RECT;
@@ -137,6 +138,18 @@ fn compile_shader_bytecode(source: &str, entry: PCSTR, target: PCSTR) -> Result<
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
 }
 
+fn cached_thumb_shader_bytecode() -> Result<&'static (Vec<u8>, Vec<u8>), String> {
+    static THUMB_SHADER_BYTECODE: OnceLock<Result<(Vec<u8>, Vec<u8>), String>> = OnceLock::new();
+    THUMB_SHADER_BYTECODE
+        .get_or_init(|| {
+            let vs = compile_shader_bytecode(THUMB_BLIT_HLSL, s!("vs_main"), s!("vs_4_0"))?;
+            let ps = compile_shader_bytecode(THUMB_BLIT_HLSL, s!("ps_main"), s!("ps_4_0"))?;
+            Ok((vs, ps))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 fn create_pipeline_objects(
     device: &ID3D11Device,
 ) -> Result<
@@ -149,16 +162,15 @@ fn create_pipeline_objects(
     ),
     String,
 > {
-    let vs_bytes = compile_shader_bytecode(THUMB_BLIT_HLSL, s!("vs_main"), s!("vs_4_0"))?;
-    let ps_bytes = compile_shader_bytecode(THUMB_BLIT_HLSL, s!("ps_main"), s!("ps_4_0"))?;
+    let (vs_bytes, ps_bytes) = cached_thumb_shader_bytecode()?;
 
     let mut vs_opt = None;
-    unsafe { device.CreateVertexShader(&vs_bytes, None, Some(&mut vs_opt)) }
+    unsafe { device.CreateVertexShader(vs_bytes, None, Some(&mut vs_opt)) }
         .map_err(|e| format!("CreateVertexShader(thumb): {e}"))?;
     let vs = vs_opt.ok_or_else(|| "null thumb vertex shader".to_string())?;
 
     let mut ps_opt = None;
-    unsafe { device.CreatePixelShader(&ps_bytes, None, Some(&mut ps_opt)) }
+    unsafe { device.CreatePixelShader(ps_bytes, None, Some(&mut ps_opt)) }
         .map_err(|e| format!("CreatePixelShader(thumb): {e}"))?;
     let ps = ps_opt.ok_or_else(|| "null thumb pixel shader".to_string())?;
 

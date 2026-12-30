@@ -39,6 +39,35 @@ use super::readback::{
 const WGC_PIXEL_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const WGC_BUFFER_COUNT: i32 = 2;
 
+/// Non-blocking handle for an in-flight background [`LiveWindowCapture::start`] call on the MTA
+/// thread pool, preventing WinRT/DWM capture-item initialization from stalling the Genie VBlank
+/// compositor thread mid-animation.
+pub struct PendingLiveWindowCapture {
+    rx: std::sync::mpsc::Receiver<Result<SendWgcCapture, String>>,
+}
+
+struct SendWgcCapture(LiveWindowCapture);
+
+// SAFETY: `LiveWindowCapture` is initialized under `MtaComGuard` (`COINIT_MULTITHREADED`) over a
+// multithread-protected `ID3D11Device` (`SetMultithreadProtected(true)`) and free-threaded WGC
+// objects (`Direct3D11CaptureFramePool::CreateFreeThreaded`), identical to `close_async`.
+unsafe impl Send for SendWgcCapture {}
+
+impl PendingLiveWindowCapture {
+    /// Non-blocking poll returning `Some(Ok(cap))` / `Some(Err(err))` once MTA startup finishes,
+    /// or `None` while still starting.
+    pub fn try_take(&self) -> Option<Result<LiveWindowCapture, String>> {
+        match self.rx.try_recv() {
+            Ok(Ok(cap)) => Some(Ok(cap.0)),
+            Ok(Err(err)) => Some(Err(err)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("async WGC start worker disconnected".to_string()))
+            }
+        }
+    }
+}
+
 /// Active `Windows.Graphics.Capture` free-threaded live window capture stream.
 pub struct LiveWindowCapture {
     hwnd: isize,
@@ -52,6 +81,13 @@ pub struct LiveWindowCapture {
     pub(super) mailbox: Arc<LatestFrameMailbox<AcquiredWgcFrame>>,
 }
 
+struct SendD3D11Device(ID3D11Device);
+
+// SAFETY: `enable_d3d11_multithread` enables `ID3D10Multithread::SetMultithreadProtected(true)`
+// before sending the cloned COM device interface to an MTA worker thread (`submit_mta` enters
+// `MtaComGuard`), matching `LiveWindowCapture::close_async`.
+unsafe impl Send for SendD3D11Device {}
+
 impl LiveWindowCapture {
     /// Starts a free-threaded WGC capture session for `hwnd`.
     ///
@@ -59,6 +95,29 @@ impl LiveWindowCapture {
     /// with `GpuGenieOverlay`, or `None` to create a dedicated temporary BGRA D3D11 device.
     pub fn start(hwnd: isize, d3d_device: Option<&ID3D11Device>) -> Result<Self, String> {
         Self::start_with_callbacks(hwnd, d3d_device, None, None)
+    }
+
+    /// Starts a free-threaded WGC capture session asynchronously on the OS MTA thread pool so the
+    /// Genie VBlank compositor thread never stalls mid-animation on WinRT/DWM capture-item setup.
+    pub fn start_async(
+        hwnd: isize,
+        d3d_device: Option<&ID3D11Device>,
+    ) -> PendingLiveWindowCapture {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if is_process_shutting_down() {
+            let _ = tx.send(Err("process shutting down".to_string()));
+            return PendingLiveWindowCapture { rx };
+        }
+        let shared_dev = d3d_device.map(|existing| {
+            enable_d3d11_multithread(existing);
+            SendD3D11Device(existing.clone())
+        });
+        super::super::thread_pool::submit_mta(move || {
+            let dev_wrap = shared_dev;
+            let res = Self::start(hwnd, dev_wrap.as_ref().map(|d| &d.0)).map(SendWgcCapture);
+            let _ = tx.send(res);
+        });
+        PendingLiveWindowCapture { rx }
     }
 
     /// Starts a free-threaded WGC capture session with an optional lock-free arrival hook

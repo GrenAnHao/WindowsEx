@@ -90,6 +90,7 @@ struct CachedProcessIdentity {
     creation_time: u64,
     exe_path: Option<PathBuf>,
     aumid: Option<String>,
+    aumid_queried: bool,
 }
 
 fn process_identity_cache() -> &'static Mutex<HashMap<u32, CachedProcessIdentity>> {
@@ -112,31 +113,12 @@ fn query_process_creation_time(handle: windows::Win32::Foundation::HANDLE) -> u6
     }
 }
 
-/// Resolves `(exe_path, aumid)` for `pid` with a `(pid, creation_time)` cache so repeated lookups
-/// avoid calling `QueryFullProcessImageNameW(..., PROCESS_NAME_WIN32, ...)` — which on Windows 11
-/// issues 6 `MountPointManager` IOCTLs (`I/O Other`) per call to translate `\Device\HarddiskVolume*`.
-pub(crate) fn query_process_exe_and_aumid(pid: u32) -> (Option<PathBuf>, Option<String>) {
-    if pid == 0 {
-        return (None, None);
-    }
-    let Ok(handle) = OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-        return (None, None);
-    };
-
-    let creation_time = query_process_creation_time(handle.0);
-    if creation_time != 0
-        && let Ok(guard) = process_identity_cache().lock()
-        && let Some((_, cached)) = guard.get_key_value(&pid)
-        && cached.creation_time == creation_time
-    {
-        return (cached.exe_path.clone(), cached.aumid.clone());
-    }
-
-    let mut path_buf = vec![0u16; 1024];
+fn query_process_image_path_from_handle(handle: windows::Win32::Foundation::HANDLE) -> Option<PathBuf> {
+    let mut path_buf = [0u16; 1024];
     let mut path_len = path_buf.len() as u32;
-    let exe_path = if unsafe {
+    if unsafe {
         QueryFullProcessImageNameW(
-            handle.0,
+            handle,
             PROCESS_NAME_WIN32,
             PWSTR(path_buf.as_mut_ptr()),
             &mut path_len,
@@ -150,7 +132,95 @@ pub(crate) fn query_process_exe_and_aumid(pid: u32) -> (Option<PathBuf>, Option<
         )))
     } else {
         None
+    }
+}
+
+fn prune_process_identity_cache_if_full(guard: &mut HashMap<u32, CachedProcessIdentity>) {
+    if guard.len() >= 512 {
+        guard.retain(|&p, entry| {
+            OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, p)
+                .map(|h| query_process_creation_time(h.0) == entry.creation_time)
+                .unwrap_or(false)
+        });
+    }
+}
+
+/// Resolves `exe_path` for `pid` backed by the process-wide `(pid, creation_time)` cache so
+/// repeated Dock activation / tray / Genie lookups avoid repeating `QueryFullProcessImageNameW`
+/// (`MountPointManager` IOCTLs) for live session processes.
+pub fn query_process_exe_path_cached(pid: u32) -> Option<PathBuf> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let creation_time = query_process_creation_time(handle.0);
+    if creation_time != 0
+        && let Ok(guard) = process_identity_cache().lock()
+        && let Some((_, cached)) = guard.get_key_value(&pid)
+        && cached.creation_time == creation_time
+    {
+        return cached.exe_path.clone();
+    }
+
+    let exe_path = query_process_image_path_from_handle(handle.0);
+    if creation_time != 0
+        && let Ok(mut guard) = process_identity_cache().lock()
+    {
+        prune_process_identity_cache_if_full(&mut guard);
+        guard.insert(
+            pid,
+            CachedProcessIdentity {
+                creation_time,
+                exe_path: exe_path.clone(),
+                aumid: None,
+                aumid_queried: false,
+            },
+        );
+    }
+    exe_path
+}
+
+/// Resolves the owning executable path for `hwnd_raw` using [`query_process_exe_path_cached`].
+pub fn query_hwnd_exe_path_cached(hwnd_raw: isize) -> Option<PathBuf> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return None;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    query_process_exe_path_cached(pid)
+}
+
+/// Resolves `(exe_path, aumid)` for `pid` with a `(pid, creation_time)` cache so repeated lookups
+/// avoid calling `QueryFullProcessImageNameW(..., PROCESS_NAME_WIN32, ...)` — which on Windows 11
+/// issues 6 `MountPointManager` IOCTLs (`I/O Other`) per call to translate `\Device\HarddiskVolume*`.
+pub(crate) fn query_process_exe_and_aumid(pid: u32) -> (Option<PathBuf>, Option<String>) {
+    if pid == 0 {
+        return (None, None);
+    }
+    let Ok(handle) = OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+        return (None, None);
     };
+
+    let creation_time = query_process_creation_time(handle.0);
+    let mut cached_exe: Option<Option<PathBuf>> = None;
+    if creation_time != 0
+        && let Ok(guard) = process_identity_cache().lock()
+        && let Some((_, cached)) = guard.get_key_value(&pid)
+        && cached.creation_time == creation_time
+    {
+        if cached.aumid_queried {
+            return (cached.exe_path.clone(), cached.aumid.clone());
+        }
+        cached_exe = Some(cached.exe_path.clone());
+    }
+
+    let exe_path = cached_exe.unwrap_or_else(|| query_process_image_path_from_handle(handle.0));
 
     let mut aumid_len: u32 = 0;
     let _ = unsafe { GetApplicationUserModelId(handle.0, &mut aumid_len, None) };
@@ -172,19 +242,14 @@ pub(crate) fn query_process_exe_and_aumid(pid: u32) -> (Option<PathBuf>, Option<
     if creation_time != 0
         && let Ok(mut guard) = process_identity_cache().lock()
     {
-        if guard.len() >= 512 {
-            guard.retain(|&p, entry| {
-                OwnedHandle::open_process(PROCESS_QUERY_LIMITED_INFORMATION, false, p)
-                    .map(|h| query_process_creation_time(h.0) == entry.creation_time)
-                    .unwrap_or(false)
-            });
-        }
+        prune_process_identity_cache_if_full(&mut guard);
         guard.insert(
             pid,
             CachedProcessIdentity {
                 creation_time,
                 exe_path: exe_path.clone(),
                 aumid: aumid.clone(),
+                aumid_queried: true,
             },
         );
     }
@@ -379,6 +444,19 @@ pub fn enumerate_taskbar_windows() -> Vec<RunningWindowInfo> {
         .into_iter()
         .map(|r| r.info)
         .collect()
+}
+
+/// Fast foreground HWND query avoiding STA COM initialization, child-window enumeration,
+/// process image path resolution, and cross-process window title IPC. Returns `0` when the
+/// foreground window is absent or not a manageable user application window.
+pub fn get_foreground_hwnd_fast() -> isize {
+    let fg = unsafe { GetForegroundWindow() };
+    let raw = fg.0 as isize;
+    if raw != 0 && is_manageable_foreground_window(raw) {
+        raw
+    } else {
+        0
+    }
 }
 
 /// Queries the current foreground window metadata for the Top MenuBar.

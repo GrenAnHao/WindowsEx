@@ -201,10 +201,10 @@ fn build_dock_surface_event_hook(
                 rt.dismiss_window_fan_visit();
                 rt.set_dock_long_press_consumed(false);
                 rt.set_dock_drag_click_suppressed(false);
-                rt.dock_handle.update(move |state, _| {
-                    state.on_pointer_down_drag(client_x_dip, client_y_dip);
+                rt.dock_handle.update_if(move |state, _| {
+                    let _ = state.on_pointer_down_drag(client_x_dip, client_y_dip);
+                    false
                 });
-                rt.wake_dock_surface();
             }
             DockSurfaceEvent::PointerMove {
                 client_x_dip,

@@ -143,7 +143,10 @@ pub fn build_dock_app_menu_content(
                 s.menu_keep_in_dock,
             ));
         }
-        if !entry.is_running && runtime.is_recent_non_running_app(&entry.app_id) {
+        if !entry.is_running
+            && !is_background_tray_resident
+            && runtime.is_recent_non_running_app(&entry.app_id)
+        {
             items.push(PopoverMenuItem::action(
                 format!("dock:remove_recent:{}", entry.app_id),
                 s.menu_remove_from_recents,

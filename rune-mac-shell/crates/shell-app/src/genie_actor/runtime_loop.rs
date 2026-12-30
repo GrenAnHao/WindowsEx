@@ -340,7 +340,7 @@ impl ActorRuntimeState {
                             comp.set_slot_live_underlay(hwnd, false);
                         }
                         let icon = Some(session.current_icon_rect());
-                        if let Err(err) = comp.draw_slot_frame(
+                        if let Err(err) = comp.draw_slot_frame_deferred(
                             hwnd,
                             u,
                             opacity,
@@ -361,9 +361,14 @@ impl ActorRuntimeState {
                         }
                         any_needs_dwm_flush = true;
                         let icon = Some(session.current_icon_rect());
-                        if let Err(err) =
-                            comp.draw_slot_frame(hwnd, 0.0, opacity, true, icon, Some(0))
-                        {
+                        if let Err(err) = comp.draw_slot_frame_deferred(
+                            hwnd,
+                            0.0,
+                            opacity,
+                            true,
+                            icon,
+                            Some(0),
+                        ) {
                             eprintln!(
                                 "[shell-app] Genie hold draw_slot_frame failed for 0x{hwnd:X}: {err}"
                             );
@@ -445,7 +450,18 @@ impl ActorRuntimeState {
 
                 let now_tick = Instant::now();
                 let anim_disabled = self.animations_disabled.load(Ordering::Acquire);
-                self.run_idle_housekeeping(now_tick, anim_disabled);
+                let is_interactive_anim = !anim_disabled
+                    && matches!(
+                        next_cmd,
+                        Some(
+                            GenieActorCmd::Minimize { .. }
+                                | GenieActorCmd::Restore { .. }
+                                | GenieActorCmd::UnhideAndFocus { .. }
+                        )
+                    );
+                if !is_interactive_anim {
+                    self.run_idle_housekeeping(now_tick, anim_disabled);
+                }
 
                 if let Some(cmd) = next_cmd
                     && !self.dispatch_cmd(cmd, now_tick, anim_disabled)
@@ -453,6 +469,9 @@ impl ActorRuntimeState {
                     break 'actor;
                 }
                 if self.active_sessions.is_empty() {
+                    if is_interactive_anim {
+                        self.run_idle_housekeeping(now_tick, anim_disabled);
+                    }
                     continue 'actor;
                 }
             }

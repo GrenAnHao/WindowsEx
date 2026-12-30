@@ -762,3 +762,43 @@ fn dock_click_reversal_with_clock_advances_focus_gen_only_when_flipped() {
     assert_eq!(registry.take_focus_gen_override(hwnd_a), None);
     assert_eq!(registry.take_focus_gen_override(hwnd_b), None);
 }
+
+#[test]
+fn pre_minimize_snapshot_validator_accepts_healthy_and_rejects_stub_or_dead() {
+    let healthy = crate::genie_hook::WindowBgraSnapshot {
+        bgra: vec![180u8; 64 * 64 * 4],
+        width: 64,
+        height: 64,
+        x_px: 100,
+        y_px: 80,
+        w_px: 1024,
+        h_px: 720,
+        pid: 123,
+        is_maximized: false,
+        seq: 1,
+        normal_rect_px: None,
+    };
+    assert_eq!(
+        evaluate_pre_minimize_snapshot(&healthy),
+        SnapshotVerdict::Accept
+    );
+
+    let stub = crate::genie_hook::WindowBgraSnapshot {
+        w_px: 160,
+        h_px: 28,
+        ..healthy.clone()
+    };
+    assert_eq!(
+        evaluate_pre_minimize_snapshot(&stub),
+        SnapshotVerdict::RejectStubSize
+    );
+
+    let dead = crate::genie_hook::WindowBgraSnapshot {
+        bgra: vec![0u8; 64 * 64 * 4],
+        ..healthy
+    };
+    assert_eq!(
+        evaluate_pre_minimize_snapshot(&dead),
+        SnapshotVerdict::RejectDeadPixels
+    );
+}

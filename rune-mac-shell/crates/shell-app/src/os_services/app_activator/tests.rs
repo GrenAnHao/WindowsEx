@@ -1436,3 +1436,37 @@ use super::*;
             }
         );
     }
+
+    #[test]
+    fn qq_launcher_alias_and_packaged_store_qq_match_live_tray_icon() {
+        assert!(MULTI_INSTANCE_IM_BLOCKLIST.contains(&"qqsclauncher.exe"));
+        let qq_tray = TrayIconEntry {
+            id: "qq-tray".to_string(),
+            exe_name: r"C:\Program Files (x86)\Tencent\QQ\Bin\QQ.exe".to_string(),
+            is_visible: true,
+            ..Default::default()
+        };
+        let qq_launcher = AppTargetSpec {
+            app_id: r"c:\program files (x86)\tencent\qq\bin\qqsclauncher.exe".to_string(),
+            title: "QQ".to_string(),
+            exe_path: Some(PathBuf::from(
+                r"C:\Program Files (x86)\Tencent\QQ\Bin\QQScLauncher.exe",
+            )),
+            ..Default::default()
+        };
+        assert!(entry_matches_live_tray_icon(
+            &qq_launcher,
+            std::slice::from_ref(&qq_tray),
+        ));
+
+        let store_qq = AppTargetSpec {
+            app_id: "tencent.qq_1234567890abc!app".to_string(),
+            title: "QQ".to_string(),
+            launch_path: Some(PathBuf::from(
+                r"shell:AppsFolder\Tencent.QQ_1234567890abc!App",
+            )),
+            aumid: Some("tencent.qq_1234567890abc!app".to_string()),
+            ..Default::default()
+        };
+        assert!(entry_matches_live_tray_icon(&store_qq, &[qq_tray]));
+    }

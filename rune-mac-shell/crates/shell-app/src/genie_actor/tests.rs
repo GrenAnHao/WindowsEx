@@ -1396,3 +1396,44 @@ fn frame0_and_finish_flush_gates_enforce_multi_flush_composition_and_safety_cap(
         Some(true)
     );
 }
+
+#[test]
+fn hook_minimize_when_already_iconic_does_not_skip_genie_animation() {
+    // Out-of-context EVENT_SYSTEM_MINIMIZESTART for custom-titlebar apps (e.g. QQ) often arrives
+    // after IsIconic(hwnd) has already flipped to true; hook-originated minimize must still run.
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        false,
+        true
+    ));
+    assert!(should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        true,
+        true
+    ));
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        false,
+        false
+    ));
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        true,
+        false
+    ));
+    assert!(should_skip_already_in_target_state(
+        GenieTarget::Restored,
+        false,
+        false
+    ));
+    assert!(should_skip_already_in_target_state(
+        GenieTarget::Restored,
+        true,
+        false
+    ));
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Restored,
+        true,
+        true
+    ));
+}

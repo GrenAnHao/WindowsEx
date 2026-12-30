@@ -545,6 +545,13 @@ impl PopoverController {
         self.close_inner(runtime, false, false);
     }
 
+    /// Closes and immediately hides the popover overlay + backdrop while deferring DX12 SwapChain
+    /// teardown by [`TOOLTIP_RELEASE_DEBOUNCE_MS`] so Dock click launch/Genie animations and rapid
+    /// Window Fan hover switches never hitch the UI thread on synchronous GPU destruction.
+    pub fn close_deferred(&mut self, runtime: &ShellRuntime) {
+        self.close_inner(runtime, true, false);
+    }
+
     /// Closes the popover only when it is currently showing a lightweight tray hover tooltip
     /// (hides visually right away and debounces DX12 SwapChain release by `1.2s`).
     pub fn close_tooltip_only(&mut self, runtime: &ShellRuntime) {
