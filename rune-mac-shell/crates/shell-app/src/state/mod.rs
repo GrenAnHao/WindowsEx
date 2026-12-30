@@ -26,9 +26,9 @@ pub use dock::{
 };
 #[allow(unused_imports)]
 pub use icons::{
-    AppLaunchPlan, SPOTLIGHT_ICON_LRU_CAPACITY, UiIconStore, decide_app_launch_plan,
-    is_virtual_uwp_launch_path, launch_app_entry_async, merge_shortcut_and_uwp_entries,
-    resolve_uwp_aumid, should_load_uwp_logo_on_mta,
+    AppLaunchPlan, LAUNCHER_ICON_TARGET_PX, LauncherHydrationToken, SPOTLIGHT_ICON_LRU_CAPACITY,
+    UiIconStore, decide_app_launch_plan, is_virtual_uwp_launch_path, launch_app_entry_async,
+    merge_shortcut_and_uwp_entries, resolve_uwp_aumid, should_load_uwp_logo_on_mta,
 };
 #[allow(unused_imports)]
 pub use menubar::{

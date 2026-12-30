@@ -13,6 +13,9 @@ mod controller {
 mod hydration {
     include!("apps_launcher/hydration.rs");
 }
+mod prewarm {
+    include!("apps_launcher/prewarm.rs");
+}
 mod window {
     include!("apps_launcher/window.rs");
 }
@@ -24,6 +27,10 @@ pub use catalog::{
 #[allow(unused_imports)]
 pub use controller::{AppsLauncherController, build_apps_launcher_callbacks};
 #[allow(unused_imports)]
+pub(crate) use prewarm::{
+    prewarm_discovered_uwp_launcher_icons, spawn_startup_launcher_icon_prewarm,
+};
+#[allow(unused_imports)]
 pub use window::compute_apps_launcher_card_rect_px;
 #[allow(unused_imports)]
 pub(crate) use window::note_apps_launcher_frame_drawn;
@@ -31,7 +38,12 @@ pub(crate) use window::note_apps_launcher_frame_drawn;
 #[cfg(test)]
 use catalog::clear_closed_launcher_state;
 #[cfg(test)]
-use hydration::{LauncherIconMiss, pick_next_hydration_index};
+use hydration::{
+    LauncherIconMiss, pick_next_hydration_index, pick_next_hydration_index_with_window,
+    take_hydration_wave, take_priority_hydration_items,
+};
+#[cfg(test)]
+use prewarm::{collect_prewarm_plan, prewarm_launcher_plan_blocking};
 
 #[cfg(test)]
 mod tests {

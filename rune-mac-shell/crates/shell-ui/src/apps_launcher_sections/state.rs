@@ -220,15 +220,13 @@ impl AppsLauncherState {
         self.current_page = page.min(max_page);
         self.wheel_page_accum = 0.0;
         self.context_menu_app_id = None;
+        self.sync_visible_range_notification();
     }
 
     /// Advances to the next Launchpad page if available; returns `true` if page changed.
     pub fn next_launchpad_page(&mut self) -> bool {
-        let max_page = self.launchpad_page_count().saturating_sub(1);
-        if self.current_page < max_page {
-            self.current_page += 1;
-            self.wheel_page_accum = 0.0;
-            self.context_menu_app_id = None;
+        if self.current_page < self.launchpad_page_count().saturating_sub(1) {
+            self.set_launchpad_page(self.current_page + 1);
             true
         } else {
             false
@@ -238,9 +236,7 @@ impl AppsLauncherState {
     /// Returns to the previous Launchpad page if available; returns `true` if page changed.
     pub fn prev_launchpad_page(&mut self) -> bool {
         if self.current_page > 0 {
-            self.current_page -= 1;
-            self.wheel_page_accum = 0.0;
-            self.context_menu_app_id = None;
+            self.set_launchpad_page(self.current_page - 1);
             true
         } else {
             false
@@ -278,6 +274,7 @@ impl AppsLauncherState {
         if self.current_page > max_page {
             self.current_page = max_page;
         }
+        self.sync_visible_range_notification();
     }
 
     /// Configures the transparent outer shadow margin (in DIPs, `>= 20.0 DIP` recommended).
@@ -443,10 +440,19 @@ impl AppsLauncherState {
         applied
     }
 
-    /// Returns the 0-based index of the first grid item currently visible in the scrolled viewport.
+    /// Returns the 0-based index of the first grid item currently visible (the active Launchpad
+    /// page offset in fullscreen paged mode, or the top scrolled grid item in compact card mode).
     #[inline]
     pub fn first_visible_item_index(&self) -> usize {
-        first_visible_item_index_for_offset(self.current_scroll_offset_y())
+        if self.fullscreen_launchpad {
+            let per_page = self.launchpad_page_size().max(1);
+            let page = self
+                .current_page
+                .min(self.launchpad_page_count().saturating_sub(1));
+            page.saturating_mul(per_page)
+        } else {
+            first_visible_item_index_for_offset(self.current_scroll_offset_y())
+        }
     }
 
     /// Returns the live native scroll offset reported by Rune (or the tracked `scroll_offset_y`
@@ -465,6 +471,16 @@ impl AppsLauncherState {
         }
     }
 
+    fn sync_visible_range_notification(&self) {
+        let idx = self.first_visible_item_index();
+        let prev = self.last_reported_vis_idx.swap(idx, Ordering::Relaxed);
+        if idx != prev
+            && let Some(cb) = &self.callbacks.on_visible_range_change
+        {
+            cb(idx);
+        }
+    }
+
     fn notify_visible_range_changed(&self) {
         let idx = self.first_visible_item_index();
         self.last_reported_vis_idx.store(idx, Ordering::Relaxed);
@@ -480,11 +496,11 @@ impl AppsLauncherState {
         self.scrollbar_hovered.store(false, Ordering::Relaxed);
         self.scrollbar_dragging.store(false, Ordering::Relaxed);
         self.scrollbar_grab_y_dip = 0.0;
-        self.last_reported_vis_idx.store(0, Ordering::Relaxed);
         if let Ok(mut pos) = self.live_scroll_pos.lock() {
             pos.offset = [0.0, 0.0];
         }
         self.sync_scrollbar_visuals(true);
+        self.sync_visible_range_notification();
     }
 
     pub(super) fn sync_scrollbar_visuals(&self, instant: bool) {
@@ -584,6 +600,7 @@ impl AppsLauncherState {
         self.is_open = true;
         self.anim_phase = LaunchpadAnimPhase::Opening;
         self.anim_last_now = None;
+        self.notify_visible_range_changed();
     }
 
     /// Returns the current DirectComposition `HostBackdrop` opacity (`0.0..=1.0`).
@@ -800,7 +817,6 @@ impl AppsLauncherState {
         if !wheel_dy.is_finite() || wheel_dy.abs() < 1e-4 {
             return;
         }
-        let prev_idx = self.first_visible_item_index();
         let max_scroll = self.max_scroll_offset_y();
         self.scroll_offset_y = (self.scroll_offset_y - wheel_dy).clamp(0.0, max_scroll);
         if let Ok(mut pos) = self.live_scroll_pos.lock() {
@@ -808,9 +824,7 @@ impl AppsLauncherState {
         }
         self.context_menu_app_id = None;
         self.sync_scrollbar_visuals(true);
-        if self.first_visible_item_index() != prev_idx {
-            self.notify_visible_range_changed();
-        }
+        self.sync_visible_range_notification();
     }
 
     /// Moves keyboard selection one tile left in the application grid.
@@ -942,7 +956,6 @@ impl AppsLauncherState {
     }
 
     fn ensure_selected_visible(&mut self) {
-        let prev_idx = self.first_visible_item_index();
         let row_idx = self.selected_index / APPS_LAUNCHER_GRID_COLUMNS;
         let row_pitch = APPS_LAUNCHER_TILE_HEIGHT_DIP + APPS_LAUNCHER_TILE_GAP_DIP;
         let row_top = (row_idx as f32) * row_pitch;
@@ -954,9 +967,7 @@ impl AppsLauncherState {
             self.scroll_offset_y = (row_bottom - viewport_h).max(0.0);
         }
         self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.max_scroll_offset_y());
-        if self.first_visible_item_index() != prev_idx {
-            self.notify_visible_range_changed();
-        }
+        self.sync_visible_range_notification();
     }
 
     fn clamp_selection_and_scroll(&mut self) {
@@ -966,8 +977,12 @@ impl AppsLauncherState {
         } else if self.selected_index >= count {
             self.selected_index = count - 1;
         }
+        let max_scroll = self.max_scroll_offset_y();
+        self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, max_scroll);
+        if let Ok(mut pos) = self.live_scroll_pos.lock() {
+            pos.offset[1] = pos.offset[1].clamp(0.0, max_scroll);
+        }
         self.clamp_launchpad_page();
-        self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.max_scroll_offset_y());
         let _ = self.sync_virtual_row_window();
         self.sync_scrollbar_visuals(true);
     }

@@ -427,9 +427,10 @@ pub type Result<T> = std::result::Result<T, ShellWin32Error>;
 /// RAII COM initializer for a thread.
 ///
 /// Calls `CoUninitialize` on drop **only** if this guard actually initialized COM
-/// (i.e. `CoInitializeEx` returned `S_OK` or `S_FALSE`). If the thread already had
-/// COM initialized in a different apartment mode (`RPC_E_CHANGED_MODE`), COM calls
-/// still work and we intentionally do not call `CoUninitialize`.
+/// (i.e. `CoInitializeEx` returned `S_OK` or `S_FALSE`) and the process is not tearing down
+/// (`!is_process_shutting_down()`). If the thread already had COM initialized in a different
+/// apartment mode (`RPC_E_CHANGED_MODE`), COM calls still work and we intentionally do not call
+/// `CoUninitialize`.
 pub struct ComGuard {
     should_uninit: bool,
 }
@@ -513,7 +514,7 @@ pub(crate) fn is_process_shutting_down() -> bool {
 
 impl Drop for ComGuard {
     fn drop(&mut self) {
-        if self.should_uninit {
+        if self.should_uninit && !is_process_shutting_down() {
             unsafe {
                 windows::Win32::System::Com::CoUninitialize();
             }

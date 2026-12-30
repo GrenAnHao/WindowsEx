@@ -137,7 +137,10 @@ fn dispatch_os_service_event(
         OsServiceEvent::NotificationsChanged(notifs) => {
             handle_notifications_changed(notifs, rt, pop);
         }
-        OsServiceEvent::UwpAppsDiscovered(apps) => rt.set_discovered_uwp_apps(apps),
+        OsServiceEvent::UwpAppsDiscovered(apps) => {
+            rt.set_discovered_uwp_apps(apps);
+            crate::apps_launcher::prewarm_discovered_uwp_launcher_icons(rt);
+        }
     }
 }
 

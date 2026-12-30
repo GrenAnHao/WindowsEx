@@ -440,3 +440,72 @@ fn fullscreen_launchpad_metrics_scale_responsively_across_1440p_and_900p() {
     assert!(rt.presented("launchpad-search-pill").is_some());
     assert!(rt.presented("launchpad-grid").is_some());
 }
+
+#[test]
+fn fullscreen_launchpad_paging_reports_visible_start_for_icon_hydration() {
+    let reported = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let reported_cb = Arc::clone(&reported);
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks {
+        on_visible_range_change: Some(Arc::new(move |idx| {
+            reported_cb.lock().unwrap().push(idx);
+        })),
+        ..Default::default()
+    });
+    st.set_fullscreen_launchpad(true);
+    st.set_launchpad_grid(7, 5);
+    let catalog: Vec<AppsLauncherItem> = (0..105)
+        .map(|i| {
+            AppsLauncherItem::new(
+                format!("lp-{i:03}"),
+                format!("App {i:03}"),
+                AppsLauncherCategory::Utilities,
+            )
+        })
+        .collect();
+    st.set_all_apps(catalog);
+    assert_eq!(st.first_visible_item_index(), 0);
+
+    assert!(st.next_launchpad_page());
+    assert_eq!(st.first_visible_item_index(), 35);
+    assert!(st.accumulate_launchpad_wheel(0.0, -70.0));
+    assert_eq!(st.first_visible_item_index(), 70);
+    assert!(st.prev_launchpad_page());
+    assert_eq!(st.first_visible_item_index(), 35);
+    st.set_launchpad_page(0);
+    assert_eq!(st.first_visible_item_index(), 0);
+
+    // Standing on Page 2 (`70`), shrinking the list via `set_all_apps` / `set_filtered_apps`
+    // clamps `current_page` and MUST notify `on_visible_range_change` with the new page start.
+    st.set_launchpad_page(2);
+    assert_eq!(st.first_visible_item_index(), 70);
+    let two_pages: Vec<AppsLauncherItem> = (0..50)
+        .map(|i| {
+            AppsLauncherItem::new(
+                format!("lp-{i:03}"),
+                format!("App {i:03}"),
+                AppsLauncherCategory::Utilities,
+            )
+        })
+        .collect();
+    st.set_all_apps(two_pages);
+    assert_eq!(st.current_page, 1);
+    assert_eq!(st.first_visible_item_index(), 35);
+
+    let single_page: Vec<AppsLauncherItem> = (0..12)
+        .map(|i| {
+            AppsLauncherItem::new(
+                format!("lp-{i:03}"),
+                format!("App {i:03}"),
+                AppsLauncherCategory::Utilities,
+            )
+        })
+        .collect();
+    st.set_filtered_apps(single_page);
+    assert_eq!(st.current_page, 0);
+    assert_eq!(st.first_visible_item_index(), 0);
+
+    assert_eq!(
+        reported.lock().unwrap().as_slice(),
+        &[35, 70, 35, 0, 70, 35, 0]
+    );
+}

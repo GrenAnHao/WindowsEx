@@ -555,3 +555,61 @@ fn async_dock_icon_loader_panic_isolation_preserves_worker_for_subsequent_jobs()
     assert!(saw_panic_none && saw_apps_icon);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn launcher_cache_keys_dedup_paths_separate_domains_and_invalidate_on_file_change() {
+    let dir = unique_test_dir("launcher-keys");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let shortcut = dir.join("DemoApp.lnk");
+    fs::write(&shortcut, b"v1").expect("write shortcut v1");
+
+    let k_both = IconCacheKey::for_launcher_shortcut(
+        "app:Demo",
+        Some(&shortcut),
+        Some(&shortcut),
+        128,
+    );
+    let k_icon_only = IconCacheKey::for_launcher_shortcut(
+        "APP:demo",
+        Some(&shortcut),
+        None,
+        128,
+    );
+    assert_eq!(
+        k_both, k_icon_only,
+        "identical icon_path and launch_path must deduplicate and compare ASCII case-insensitively"
+    );
+
+    let k_uwp = IconCacheKey::for_launcher_uwp("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", 128);
+    let k_uwp_lower =
+        IconCacheKey::for_launcher_uwp("microsoft.windowsterminal_8wekyb3d8bbwe!app", 128);
+    let k_uwp_other_px =
+        IconCacheKey::for_launcher_uwp("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", 256);
+    assert_eq!(k_uwp, k_uwp_lower);
+    assert_ne!(k_uwp, k_uwp_other_px);
+    assert_ne!(k_both, k_uwp);
+
+    // Modifying the shortcut file size must invalidate its launcher cache key immediately.
+    fs::write(&shortcut, b"v2-updated-shortcut").expect("write shortcut v2");
+    let k_after = IconCacheKey::for_launcher_shortcut(
+        "app:Demo",
+        Some(&shortcut),
+        Some(&shortcut),
+        128,
+    );
+    assert_ne!(k_both, k_after, "file change must invalidate launcher shortcut cache key");
+
+    let cache = DiskIconCache::new(dir.join("cache"));
+    let payload = StraightIconRgba {
+        width: 4,
+        height: 4,
+        pixels: vec![0x77; 4 * 4 * 4],
+    };
+    cache.write_straight(k_after, &payload).expect("persist launcher icon");
+    assert_eq!(cache.read_straight(k_after), Some(payload));
+    assert!(cache.read_straight(k_both).is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}
