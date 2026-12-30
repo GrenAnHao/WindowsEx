@@ -62,10 +62,13 @@ fn execute_shift_new_instance_click(
     if !is_running && !rt_click.effective_reduce_motion() {
         let bounce_id = app_id.to_string();
         rt_click.mark_app_launch_bouncing(&bounce_id, true);
-        dock_handle.update(move |state, _| {
+        dock_handle.update_if(move |state, tx| {
             if let Some(live_idx) = state.find_live_app_index(&bounce_id) {
                 state.trigger_launch_bounce(live_idx);
+                tx.live_only();
+                tx.wake_after(Duration::ZERO);
             }
+            false
         });
         wake_surface();
     }
@@ -136,10 +139,13 @@ fn launch_dock_app_or_reopen(
         let cb: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
             rt_cold.mark_app_launch_bouncing(&id_cold, true);
             let id_ui = id_cold.clone();
-            dh_cold.update(move |state, _| {
+            dh_cold.update_if(move |state, tx| {
                 if let Some(live_idx) = state.find_live_app_index(&id_ui) {
                     state.trigger_launch_bounce(live_idx);
+                    tx.live_only();
+                    tx.wake_after(Duration::ZERO);
                 }
+                false
             });
             rt_cold.wake_dock_surface();
         });
@@ -408,7 +414,7 @@ pub(crate) fn execute_dock_app_click(
         .take_dock_press_snapshot()
         .filter(|snap| snap.pressed_app_id.as_deref().is_none_or(|id| id == app_id));
     if let Ok(mut ctrl) = pop_for_dock_click.lock() {
-        ctrl.close(rt_click);
+        ctrl.close_deferred(rt_click);
     }
     if is_virtual_apps_launcher_id(app_id) {
         let _ = rt_click.advance_focus_intent_gen();
@@ -532,7 +538,7 @@ pub(crate) fn execute_dock_app_middle_click(
         return;
     }
     if let Ok(mut ctrl) = pop_for_dock_click.lock() {
-        ctrl.close(rt_click);
+        ctrl.close_deferred(rt_click);
     }
 
     let entry_opt = rt_click.find_dock_entry_by_app_id(app_id);
@@ -563,10 +569,13 @@ pub(crate) fn execute_dock_app_middle_click(
     if !is_running && !is_bg_resident && !rt_click.effective_reduce_motion() {
         let bounce_id = app_id.to_string();
         rt_click.mark_app_launch_bouncing(&bounce_id, true);
-        dock_handle.update(move |state, _| {
+        dock_handle.update_if(move |state, tx| {
             if let Some(live_idx) = state.find_live_app_index(&bounce_id) {
                 state.trigger_launch_bounce(live_idx);
+                tx.live_only();
+                tx.wake_after(Duration::ZERO);
             }
+            false
         });
         wake_surface();
     }

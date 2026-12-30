@@ -394,3 +394,164 @@ fn middle_titlebar_click_rejects_min_button_hotzone_before_nchittest_ipc() {
         900, 90, 0, 0, 1280, 800, 2.0
     ));
 }
+
+#[test]
+fn custom_min_button_hotzone_excludes_left_tabs_middle_and_close_button() {
+    // Left-side tabs/menu bar (Chrome / VS Code) -> strictly excluded.
+    assert!(!is_point_in_custom_min_button_hotzone_for_dpi(
+        40, 20, 0, 0, 1280, 800, 1.0
+    ));
+    // Titlebar center -> excluded.
+    assert!(!is_point_in_custom_min_button_hotzone_for_dpi(
+        640, 20, 0, 0, 1280, 800, 1.0
+    ));
+    // Rightmost close (×) button (< 28px from right edge) -> excluded.
+    assert!(!is_point_in_custom_min_button_hotzone_for_dpi(
+        1265, 20, 0, 0, 1280, 800, 1.0
+    ));
+    // Below top 48px caption band -> excluded.
+    assert!(!is_point_in_custom_min_button_hotzone_for_dpi(
+        1180, 56, 0, 0, 1280, 800, 1.0
+    ));
+    // QQ / Electron right-side minimize button positions -> included.
+    assert!(is_point_in_custom_min_button_hotzone_for_dpi(
+        1180, 20, 0, 0, 1280, 800, 1.0
+    ));
+    assert!(is_point_in_custom_min_button_hotzone_for_dpi(
+        1220, 20, 0, 0, 1280, 800, 1.0
+    ));
+    // At 2.0x DPI, close margin scales to 56px and right band to 360px.
+    assert!(!is_point_in_custom_min_button_hotzone_for_dpi(
+        1250, 30, 0, 0, 1280, 800, 2.0
+    ));
+    assert!(is_point_in_custom_min_button_hotzone_for_dpi(
+        1040, 72, 0, 0, 1280, 800, 2.0
+    ));
+}
+
+#[test]
+fn custom_titlebar_hotzone_click_delivers_pre_minimize_snapshot_only_on_minimize_winevent() {
+    struct CustomTitlebarOps {
+        capture_calls: usize,
+        pulse_calls: usize,
+    }
+
+    impl GenieHookWorkerOps for CustomTitlebarOps {
+        fn hit_test_min_button_root(&mut self, _x: i32, _y: i32) -> Option<isize> {
+            None
+        }
+
+        fn hit_test_click_target(&mut self, _x: i32, _y: i32) -> ClickHotzoneTarget {
+            ClickHotzoneTarget::CustomCaptionHotzone(0x9901)
+        }
+
+        fn capture_bgra(&mut self, _hwnd: isize) -> Option<WindowBgraSnapshot> {
+            self.capture_calls += 1;
+            Some(WindowBgraSnapshot {
+                bgra: vec![200; 16],
+                width: 2,
+                height: 2,
+                x_px: 100,
+                y_px: 80,
+                w_px: 960,
+                h_px: 640,
+                pid: 77,
+                is_maximized: false,
+                seq: self.capture_calls as u64,
+                normal_rect_px: None,
+            })
+        }
+
+        fn is_min_button_or_iconic(&mut self, _hwnd: isize, _x: i32, _y: i32) -> bool {
+            false
+        }
+
+        fn is_eligible_root(&mut self, _hwnd: isize) -> bool {
+            true
+        }
+
+        fn pulse_min_animate_suppression(&mut self) {
+            self.pulse_calls += 1;
+        }
+    }
+
+    let disabled = Arc::new(AtomicBool::new(false));
+    let mut core = GenieHookWorkerCore::new(Arc::clone(&disabled));
+    let mut ops = CustomTitlebarOps {
+        capture_calls: 0,
+        pulse_calls: 0,
+    };
+    let triggers = Arc::new(std::sync::Mutex::new(Vec::<(isize, bool)>::new()));
+    let triggers_cb = Arc::clone(&triggers);
+    let on_min = move |t: GenieMinimizeTrigger| {
+        triggers_cb
+            .lock()
+            .unwrap()
+            .push((t.hwnd, t.snapshot.is_some()));
+    };
+
+    let t0 = Instant::now();
+    // 1. Clicking a custom-titlebar minimize button (e.g. QQ / Electron HTCLIENT):
+    //    Down captures without mutating OS iMinAnimate; near Up pulses timed suppression without
+    //    emitting a trigger; EVENT_SYSTEM_MINIMIZESTART delivers the fresh pre-minimize snapshot.
+    assert!(core.handle_event(HookMouseEvent::Down(1180, 18), t0, &mut ops, &on_min));
+    assert_eq!(ops.capture_calls, 1);
+    assert_eq!(ops.pulse_calls, 0);
+    assert!(core.handle_event(
+        HookMouseEvent::Up(1180, 18),
+        t0 + Duration::from_millis(30),
+        &mut ops,
+        &on_min,
+    ));
+    assert_eq!(ops.pulse_calls, 1);
+    assert!(
+        triggers.lock().unwrap().is_empty(),
+        "HTCLIENT release must never emit a minimize trigger by itself"
+    );
+    assert!(core.handle_event(
+        HookMouseEvent::WinEventMinimizeStart(0x9901),
+        t0 + Duration::from_millis(45),
+        &mut ops,
+        &on_min,
+    ));
+    assert_eq!(*triggers.lock().unwrap(), vec![(0x9901, true)]);
+
+    // 2. Dragging away from the hotzone issues 0 SPI_SETANIMATION pulses and discards the snapshot.
+    let t1 = t0 + Duration::from_secs(2);
+    assert!(core.handle_event(HookMouseEvent::Down(1180, 18), t1, &mut ops, &on_min));
+    assert!(core.handle_event(
+        HookMouseEvent::Up(900, 200),
+        t1 + Duration::from_millis(40),
+        &mut ops,
+        &on_min,
+    ));
+    assert_eq!(ops.pulse_calls, 1, "drag-away must never pulse iMinAnimate suppression");
+    assert!(core.handle_event(
+        HookMouseEvent::WinEventMinimizeStart(0x9901),
+        t1 + Duration::from_millis(60),
+        &mut ops,
+        &on_min,
+    ));
+    assert_eq!(*triggers.lock().unwrap(), vec![(0x9901, true), (0x9901, false)]);
+
+    // 3. A click whose WinEvent arrives after TTL (>500ms) does not attach the stale snapshot.
+    let t2 = t1 + Duration::from_secs(2);
+    assert!(core.handle_event(HookMouseEvent::Down(1180, 18), t2, &mut ops, &on_min));
+    assert!(core.handle_event(
+        HookMouseEvent::Up(1180, 18),
+        t2 + Duration::from_millis(20),
+        &mut ops,
+        &on_min,
+    ));
+    assert_eq!(ops.pulse_calls, 2);
+    assert!(core.handle_event(
+        HookMouseEvent::WinEventMinimizeStart(0x9901),
+        t2 + Duration::from_millis(650),
+        &mut ops,
+        &on_min,
+    ));
+    assert_eq!(
+        *triggers.lock().unwrap(),
+        vec![(0x9901, true), (0x9901, false), (0x9901, false)]
+    );
+}

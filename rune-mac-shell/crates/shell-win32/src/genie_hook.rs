@@ -26,12 +26,13 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, CHILDID_SELF, CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART,
     GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HHOOK, HOOKPROC, HTMINBUTTON, IsIconic, IsWindow, MSG,
+    GetWindowThreadProcessId, HHOOK, HOOKPROC, HTCLIENT, HTMINBUTTON, IsIconic, IsWindow, MSG,
     MSLLHOOKSTRUCT, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SMTO_ABORTIFHUNG,
     SPI_GETANIMATION, SPI_SETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
     SetWindowsHookExW, SystemParametersInfoW, UnhookWindowsHookEx, WH_MOUSE_LL,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST,
-    WM_QUIT, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
+    WM_QUIT, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_MINIMIZEBOX, WindowFromPoint,
 };
 
 #[cfg(test)]
@@ -42,7 +43,7 @@ pub use crate::genie_guards::{
 };
 #[cfg(test)]
 use crate::raii::{OwnedCompatDc, OwnedHBitmap, OwnedScreenDc, SelectedGdiObject};
-use crate::window_tracker::is_shell_desktop_or_taskbar_class;
+use crate::window_tracker::{is_screenshot_overlay_class, is_shell_desktop_or_taskbar_class};
 use crate::{Result, ShellWin32Error, utf16_slice_to_string};
 
 pub use snapshot::{
@@ -271,13 +272,15 @@ fn is_eligible_root_window(root: HWND, self_pid: u32) -> bool {
     }
     let style = unsafe { GetWindowLongPtrW(root, GWL_STYLE) } as u32;
     let ex_style = unsafe { GetWindowLongPtrW(root, GWL_EXSTYLE) } as u32;
+    let borderless_non_minimizable_topmost =
+        (style & (WS_CAPTION.0 | WS_MINIMIZEBOX.0)) == 0 && (ex_style & WS_EX_TOPMOST.0) != 0;
     if (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)) != 0
-        || ((style & WS_CAPTION.0) == 0 && (ex_style & WS_EX_TOPMOST.0) != 0)
+        || borderless_non_minimizable_topmost
     {
         return false;
     }
     let class = root_window_class_name(root);
-    if is_shell_desktop_or_taskbar_class(&class) {
+    if is_shell_desktop_or_taskbar_class(&class) || is_screenshot_overlay_class(&class) {
         return false;
     }
     let mut pid = 0u32;
@@ -316,22 +319,64 @@ pub(crate) fn is_point_in_min_button_hotzone_for_dpi(
     in_right_cluster || in_left_cluster
 }
 
-fn is_eligible_min_button_target(x: i32, y: i32, self_pid: u32) -> Option<HWND> {
+/// Narrower right-side geometric filter for custom-titlebar `HTCLIENT` minimize buttons
+/// (e.g. QQNT / Electron / Chromium custom chrome). Excludes the left-side tab/menu cluster
+/// and the rightmost close (`×`) button so normal tab/menu/close clicks never trigger
+/// pre-minimize captures or OS animation suppression.
+#[inline]
+pub(crate) fn is_point_in_custom_min_button_hotzone_for_dpi(
+    x: i32,
+    y: i32,
+    rc_left: i32,
+    rc_top: i32,
+    rc_right: i32,
+    rc_bottom: i32,
+    dpi_scale: f32,
+) -> bool {
+    if rc_right <= rc_left || rc_bottom <= rc_top {
+        return false;
+    }
+    let scale = dpi_scale.max(0.5);
+    let top_band_px = (48.0 * scale).round() as i32;
+    let right_outer_px = (180.0 * scale).round() as i32;
+    let close_margin_px = (28.0 * scale).round() as i32;
+    let caption_band_max_y = rc_top.saturating_add(top_band_px).min(rc_bottom);
+    if y < rc_top.saturating_sub(4) || y > caption_band_max_y {
+        return false;
+    }
+    let min_x = rc_right.saturating_sub(right_outer_px).max(rc_left);
+    let max_x = rc_right.saturating_sub(close_margin_px);
+    x >= min_x && x < max_x
+}
+
+const CUSTOM_CAPTION_SNAPSHOT_TTL: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClickHotzoneTarget {
+    None,
+    MinButton(isize),
+    CustomCaptionHotzone(isize),
+}
+
+fn classify_caption_hotzone_target(x: i32, y: i32, self_pid: u32) -> ClickHotzoneTarget {
     if crate::window_tracker::is_screenshot_overlay_active_hint() {
-        return None;
+        return ClickHotzoneTarget::None;
     }
     let hit_hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
     if hit_hwnd.0.is_null() {
-        return None;
+        return ClickHotzoneTarget::None;
     }
     let root = unsafe { GetAncestor(hit_hwnd, GA_ROOT) };
     if !is_eligible_root_window(root, self_pid) {
-        return None;
+        return ClickHotzoneTarget::None;
     }
     let mut rc = RECT::default();
+    let mut has_rect = false;
+    let mut scale = 1.0_f32;
     if unsafe { GetWindowRect(root, &mut rc) }.is_ok() {
+        has_rect = true;
         let win_dpi = unsafe { GetDpiForWindow(root) };
-        let scale = if win_dpi == 0 {
+        scale = if win_dpi == 0 {
             1.0
         } else {
             win_dpi as f32 / 96.0
@@ -339,13 +384,33 @@ fn is_eligible_min_button_target(x: i32, y: i32, self_pid: u32) -> Option<HWND> 
         if !is_point_in_min_button_hotzone_for_dpi(
             x, y, rc.left, rc.top, rc.right, rc.bottom, scale,
         ) {
-            return None;
+            return ClickHotzoneTarget::None;
         }
     }
-    if query_nchittest_at(root, x, y) == Some(HTMINBUTTON as isize) {
-        Some(root)
-    } else {
-        None
+    match query_nchittest_at(root, x, y) {
+        Some(ht) if ht == HTMINBUTTON as isize => ClickHotzoneTarget::MinButton(root.0 as isize),
+        Some(ht) if ht == HTCLIENT as isize => {
+            if !has_rect
+                || !is_point_in_custom_min_button_hotzone_for_dpi(
+                    x, y, rc.left, rc.top, rc.right, rc.bottom, scale,
+                )
+            {
+                return ClickHotzoneTarget::None;
+            }
+            let style = unsafe { GetWindowLongPtrW(root, GWL_STYLE) } as u32;
+            let ex_style = unsafe { GetWindowLongPtrW(root, GWL_EXSTYLE) } as u32;
+            let large_enough = (rc.right - rc.left) >= 200 && (rc.bottom - rc.top) >= 120;
+            if large_enough
+                && (style & WS_MINIMIZEBOX.0) != 0
+                && (ex_style & WS_EX_NOACTIVATE.0) == 0
+                && !unsafe { IsIconic(root) }.as_bool()
+            {
+                ClickHotzoneTarget::CustomCaptionHotzone(root.0 as isize)
+            } else {
+                ClickHotzoneTarget::None
+            }
+        }
+        _ => ClickHotzoneTarget::None,
     }
 }
 
@@ -353,9 +418,19 @@ fn is_eligible_min_button_target(x: i32, y: i32, self_pid: u32) -> Option<HWND> 
 /// deterministically (verifying 0 captures / 0 `WM_NCHITTEST` / 0 triggers when animations are disabled).
 trait GenieHookWorkerOps {
     fn hit_test_min_button_root(&mut self, x: i32, y: i32) -> Option<isize>;
+    fn hit_test_click_target(&mut self, x: i32, y: i32) -> ClickHotzoneTarget {
+        match self.hit_test_min_button_root(x, y) {
+            Some(hwnd) => ClickHotzoneTarget::MinButton(hwnd),
+            None => ClickHotzoneTarget::None,
+        }
+    }
     fn capture_bgra(&mut self, hwnd: isize) -> Option<WindowBgraSnapshot>;
     fn is_min_button_or_iconic(&mut self, hwnd: isize, x: i32, y: i32) -> bool;
     fn is_eligible_root(&mut self, hwnd: isize) -> bool;
+    /// Briefly suppresses native OS `iMinAnimate` zoom animation via a self-expiring timed pulse
+    /// (acquires and immediately drops [`MinAnimateSuppressor::acquire_with_delay`]), guaranteeing
+    /// OS `iMinAnimate` is always restored automatically even if no follow-up event arrives.
+    fn pulse_min_animate_suppression(&mut self) {}
 }
 
 struct Win32GenieHookWorkerOps {
@@ -364,7 +439,14 @@ struct Win32GenieHookWorkerOps {
 
 impl GenieHookWorkerOps for Win32GenieHookWorkerOps {
     fn hit_test_min_button_root(&mut self, x: i32, y: i32) -> Option<isize> {
-        is_eligible_min_button_target(x, y, self.self_pid).map(|h| h.0 as isize)
+        match classify_caption_hotzone_target(x, y, self.self_pid) {
+            ClickHotzoneTarget::MinButton(hwnd) => Some(hwnd),
+            _ => None,
+        }
+    }
+
+    fn hit_test_click_target(&mut self, x: i32, y: i32) -> ClickHotzoneTarget {
+        classify_caption_hotzone_target(x, y, self.self_pid)
     }
 
     fn capture_bgra(&mut self, hwnd: isize) -> Option<WindowBgraSnapshot> {
@@ -381,11 +463,19 @@ impl GenieHookWorkerOps for Win32GenieHookWorkerOps {
     fn is_eligible_root(&mut self, hwnd: isize) -> bool {
         is_eligible_root_window(HWND(hwnd as *mut c_void), self.self_pid)
     }
+
+    fn pulse_min_animate_suppression(&mut self) {
+        drop(MinAnimateSuppressor::acquire_with_delay(
+            Duration::from_millis(180),
+        ));
+    }
 }
 
 struct GenieHookWorkerCore {
     animations_disabled: Arc<AtomicBool>,
     armed: Option<(isize, i32, i32, WindowBgraSnapshot)>,
+    armed_custom: Option<(isize, i32, i32, WindowBgraSnapshot)>,
+    pending_custom_snapshot: Option<(isize, WindowBgraSnapshot, Instant)>,
     recent_triggered: HashMap<isize, Instant>,
 }
 
@@ -394,8 +484,16 @@ impl GenieHookWorkerCore {
         Self {
             animations_disabled,
             armed: None,
+            armed_custom: None,
+            pending_custom_snapshot: None,
             recent_triggered: HashMap::new(),
         }
+    }
+
+    fn clear_in_flight(&mut self) {
+        self.armed = None;
+        self.armed_custom = None;
+        self.pending_custom_snapshot = None;
     }
 
     /// Processes one queued hook event. Returns `false` on [`HookMouseEvent::Shutdown`].
@@ -409,27 +507,52 @@ impl GenieHookWorkerCore {
         F: Fn(GenieMinimizeTrigger),
     {
         if matches!(ev, HookMouseEvent::Shutdown) {
-            self.armed = None;
+            self.clear_in_flight();
             return false;
         }
         if self.animations_disabled.load(Ordering::Acquire) {
-            self.armed = None;
+            self.clear_in_flight();
             return true;
         }
 
         self.recent_triggered
             .retain(|_, ts| now.saturating_duration_since(*ts) < Duration::from_secs(1));
+        if self
+            .pending_custom_snapshot
+            .as_ref()
+            .is_some_and(|(_, _, ts)| {
+                now.saturating_duration_since(*ts) >= CUSTOM_CAPTION_SNAPSHOT_TTL
+            })
+        {
+            self.pending_custom_snapshot = None;
+        }
 
         match ev {
             HookMouseEvent::Down(x, y) => {
-                self.armed = ops
-                    .hit_test_min_button_root(x, y)
-                    .and_then(|hwnd_raw| ops.capture_bgra(hwnd_raw).map(|s| (hwnd_raw, x, y, s)));
+                self.armed = None;
+                self.armed_custom = None;
+                match ops.hit_test_click_target(x, y) {
+                    ClickHotzoneTarget::MinButton(hwnd_raw) => {
+                        self.armed = ops.capture_bgra(hwnd_raw).map(|s| (hwnd_raw, x, y, s));
+                    }
+                    ClickHotzoneTarget::CustomCaptionHotzone(hwnd_raw) => {
+                        self.armed_custom = ops.capture_bgra(hwnd_raw).map(|s| (hwnd_raw, x, y, s));
+                    }
+                    ClickHotzoneTarget::None => {}
+                }
             }
             HookMouseEvent::Up(x, y) => {
+                if let Some((hwnd_raw, dx, dy, snap)) = self.armed_custom.take() {
+                    let near = (x - dx).abs() <= 20 && (y - dy).abs() <= 20;
+                    if near {
+                        ops.pulse_min_animate_suppression();
+                        self.pending_custom_snapshot = Some((hwnd_raw, snap, now));
+                    }
+                }
                 if let Some((hwnd_raw, dx, dy, snap)) = self.armed.take() {
                     let near = (x - dx).abs() <= 20 && (y - dy).abs() <= 20;
                     if near && ops.is_min_button_or_iconic(hwnd_raw, x, y) {
+                        ops.pulse_min_animate_suppression();
                         self.recent_triggered.insert(hwnd_raw, now);
                         on_minimize(GenieMinimizeTrigger {
                             hwnd: hwnd_raw,
@@ -448,10 +571,25 @@ impl GenieHookWorkerCore {
                 if deduped || !ops.is_eligible_root(hwnd_raw) {
                     return true;
                 }
+                let custom_snapshot = if self
+                    .armed_custom
+                    .as_ref()
+                    .is_some_and(|(h, _, _, _)| *h == hwnd_raw)
+                {
+                    self.armed_custom.take().map(|(_, _, _, snap)| snap)
+                } else if self
+                    .pending_custom_snapshot
+                    .as_ref()
+                    .is_some_and(|(h, _, _)| *h == hwnd_raw)
+                {
+                    self.pending_custom_snapshot.take().map(|(_, snap, _)| snap)
+                } else {
+                    None
+                };
                 self.recent_triggered.insert(hwnd_raw, now);
                 on_minimize(GenieMinimizeTrigger {
                     hwnd: hwnd_raw,
-                    snapshot: None,
+                    snapshot: custom_snapshot,
                 });
             }
             HookMouseEvent::Shutdown => return false,

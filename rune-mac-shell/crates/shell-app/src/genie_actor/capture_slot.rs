@@ -5,7 +5,7 @@ use shell_win32::is_window_minimized;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 
 use crate::os_services::live_window_capture::{
-    AcquiredWgcFrame, LiveWindowCapture, check_frame_has_visible_content,
+    AcquiredWgcFrame, LiveWindowCapture, PendingLiveWindowCapture, check_frame_has_visible_content,
 };
 
 // ---------------------------------------------------------------------------
@@ -152,31 +152,34 @@ pub(super) fn poll_fresh_visible_frame_lease<F, T>(
     (lease(frame), verdict)
 }
 
-/// Starts the Path B WGC probe on this tick (strictly once per slot, and only once `hwnd` is
-/// non-iconic so WGC never binds to a minimized window). Failures are logged and leave the
-/// `HandoffHold` on its `max_hold_ms` fallback residence.
+/// Non-blockingly advances or launches lazy WGC capture on the OS MTA thread pool (strictly once
+/// per slot, and only once `hwnd` is non-iconic so WGC never binds to a minimized window).
+pub(super) fn ensure_lazy_wgc_capture_async(
+    capture_slot: &RefCell<LiveCaptureSlot>,
+    hwnd: isize,
+    dev: &ID3D11Device,
+    log_label: &'static str,
+) {
+    let mut slot = capture_slot.borrow_mut();
+    slot.poll_pending_capture(hwnd, log_label);
+    if slot.should_start_lazy_capture(is_window_minimized(hwnd)) {
+        slot.set_pending_start(LiveWindowCapture::start_async(hwnd, Some(dev)));
+    }
+}
+
+/// Starts or polls the Path B WGC probe asynchronously on this tick (strictly once per slot, and
+/// only once `hwnd` is non-iconic so WGC never binds to a minimized window). Failures are logged
+/// and leave the `HandoffHold` on its `max_hold_ms` fallback residence.
 pub(super) fn ensure_path_b_wgc_probe(
     capture_slot: &RefCell<LiveCaptureSlot>,
     hwnd: isize,
     dev: &ID3D11Device,
 ) {
-    let should_start = capture_slot
-        .borrow_mut()
-        .should_start_lazy_capture(is_window_minimized(hwnd));
-    if !should_start {
-        return;
-    }
-    match LiveWindowCapture::start(hwnd, Some(dev)) {
-        Ok(cap) => capture_slot.borrow_mut().set_capture(cap),
-        Err(err) => {
-            eprintln!(
-                "[shell-app] Genie Path B restore WGC probe unavailable for 0x{hwnd:X}: {err}"
-            );
-        }
-    }
+    ensure_lazy_wgc_capture_async(capture_slot, hwnd, dev, "Genie Path B restore WGC probe");
 }
 
-/// Owns an optional active [`LiveWindowCapture`] and the most recently leased [`AcquiredWgcFrame`].
+/// Owns an optional active [`LiveWindowCapture`], an optional in-flight async MTA startup handle,
+/// and the most recently leased [`AcquiredWgcFrame`].
 ///
 /// Keeping `last_frame` alive across `GpuGenieOverlay::update_texture_from_d3d11` prevents WGC from
 /// recycling the underlying `ID3D11Texture2D` before `CopySubresourceRegion` runs, while dropping
@@ -186,6 +189,7 @@ pub(super) fn ensure_path_b_wgc_probe(
 pub(super) struct LiveCaptureSlot {
     last_frame: Option<AcquiredWgcFrame>,
     pub(super) capture: Option<LiveWindowCapture>,
+    pending_start: Option<PendingLiveWindowCapture>,
     first_visible_latched: bool,
     start_attempted: bool,
     /// Verdict latch of the frame drained by the latest
@@ -202,10 +206,37 @@ impl LiveCaptureSlot {
         self.start_attempted = true;
     }
 
-    /// Pure latch deciding whether the caller should invoke `LiveWindowCapture::start` on this
-    /// tick (strictly once, and ONLY once `!is_iconic` so WGC never binds to a minimized window).
+    pub(super) fn set_pending_start(&mut self, pending: PendingLiveWindowCapture) {
+        self.pending_start = Some(pending);
+        self.start_attempted = true;
+    }
+
+    pub(super) fn poll_pending_capture(&mut self, hwnd: isize, log_label: &'static str) {
+        let Some(res) = self
+            .pending_start
+            .as_ref()
+            .and_then(PendingLiveWindowCapture::try_take)
+        else {
+            return;
+        };
+        self.pending_start = None;
+        match res {
+            Ok(cap) => self.set_capture(cap),
+            Err(err) => {
+                eprintln!("[shell-app] {log_label} unavailable for 0x{hwnd:X}: {err}");
+            }
+        }
+    }
+
+    /// Pure latch deciding whether the caller should invoke `LiveWindowCapture::start_async` on
+    /// this tick (strictly once, and ONLY once `!is_iconic` so WGC never binds to a minimized
+    /// window).
     pub(super) fn should_start_lazy_capture(&mut self, is_iconic: bool) -> bool {
-        if self.capture.is_some() || self.start_attempted || is_iconic {
+        if self.capture.is_some()
+            || self.pending_start.is_some()
+            || self.start_attempted
+            || is_iconic
+        {
             return false;
         }
         self.start_attempted = true;
@@ -289,12 +320,14 @@ impl LiveCaptureSlot {
     /// Path B hold tick: drains the newest WGC frame (always, so the pool never stalls), leases it
     /// as the live texture update whenever the target is non-iconic, and latches the readiness
     /// verdict of **that same frame** (never a second drain) for the subsequent
-    /// `poll_handoff_ready` call. The Genie sheet therefore shows the real, live window content
-    /// (CPU numbers ticking) composited over the opaque underlay while the cover is held.
+    /// `poll_handoff_ready` call. Once `needs_handoff_readback` becomes `false` (fresh frame
+    /// already latched by `HandoffHoldFsm`), skips `check_frame_has_visible_content` to avoid
+    /// redundant GPU-to-CPU `Map(D3D11_MAP_READ)` stalls during hold/dissolve frames.
     pub(super) fn poll_live_update_for_handoff(
         &mut self,
         hwnd: isize,
         pre_restore_frame_seq: u64,
+        needs_handoff_readback: bool,
         device: &ID3D11Device,
         ctx: &ID3D11DeviceContext,
     ) -> Option<LiveTextureUpdate> {
@@ -309,6 +342,9 @@ impl LiveCaptureSlot {
             || capture.take_latest_frame(),
             AcquiredWgcFrame::seq,
             |frame| {
+                if !needs_handoff_readback {
+                    return true;
+                }
                 frame.texture().ok().is_some_and(|tex| {
                     let (w, h) = frame.content_size();
                     check_frame_has_visible_content(device, ctx, &tex, w, h)
@@ -334,6 +370,7 @@ impl LiveCaptureSlot {
 
     pub(super) fn close(&mut self) {
         self.last_frame = None;
+        self.pending_start = None;
         self.first_visible_latched = false;
         self.start_attempted = false;
         self.last_handoff_ready = false;
@@ -347,6 +384,11 @@ impl LiveCaptureSlot {
     /// hitches on the animation compositor thread.
     pub(super) fn close_async(&mut self) {
         self.last_frame = None;
+        if let Some(pending) = self.pending_start.take()
+            && let Some(Ok(cap)) = pending.try_take()
+        {
+            cap.close_async();
+        }
         self.first_visible_latched = false;
         self.start_attempted = false;
         self.last_handoff_ready = false;

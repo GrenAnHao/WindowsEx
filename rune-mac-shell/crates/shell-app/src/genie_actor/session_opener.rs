@@ -15,8 +15,8 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use super::client::{reanchor_to_placement, snapshot_to_genie_rect};
 use super::routing::{
     GenieSessionCommand, arm_delayed_pre_capture, ensure_genie_compositor, focus_uncloaked_window,
-    minimize_hwnd_group, minimize_route_allows_live_wgc, resolve_collapse_snapshot,
-    run_genie_session_bypass, run_unhide_handoff_gated,
+    is_suppressed_by_recent_explicit_min, minimize_hwnd_group, minimize_route_allows_live_wgc,
+    resolve_collapse_snapshot, run_genie_session_bypass, run_unhide_handoff_gated,
 };
 use super::runtime_loop::ActorRuntimeState;
 use super::scheduler::Frame0Gate;
@@ -168,6 +168,7 @@ impl ActorRuntimeState {
             return resolve_collapse_snapshot(
                 hwnd,
                 minimize_route_allows_live_wgc(is_explicit, is_iconic_now),
+                is_iconic_now,
                 caller_snapshot,
                 registry,
                 &self.cache,
@@ -319,7 +320,9 @@ impl ActorRuntimeState {
         self.pre_capture_at.remove(&hwnd);
         self.delayed_pre_captures.remove(&hwnd);
         if parsed.cmd_target == GenieTarget::Minimized {
-            if !parsed.is_explicit && self.recent_explicit_min.contains_key(&hwnd) {
+            if !parsed.is_explicit
+                && is_suppressed_by_recent_explicit_min(&self.recent_explicit_min, hwnd, now_tick)
+            {
                 return;
             }
             if parsed.is_explicit {
@@ -328,6 +331,8 @@ impl ActorRuntimeState {
                     self.recent_explicit_min.insert(h, now_tick);
                 }
             }
+        } else {
+            self.recent_explicit_min.remove(&hwnd);
         }
 
         let duration = Duration::from_millis(u64::from(parsed.duration_ms.max(80)));
@@ -360,21 +365,21 @@ impl ActorRuntimeState {
         };
 
         let is_iconic_now = is_window_minimized(hwnd);
-        if was_idle {
-            let already_there = matches!(
-                (parsed.cmd_target, is_iconic_now),
-                (GenieTarget::Minimized, true) | (GenieTarget::Restored, false)
-            );
-            if already_there {
-                registry.settle(hwnd, now_tick);
-                if parsed.cmd_target == GenieTarget::Restored {
-                    if shell_win32::is_focus_intent_current(parsed.focus_gen) {
-                        focus_uncloaked_window(hwnd);
-                    }
-                    arm_delayed_pre_capture(&mut self.delayed_pre_captures, hwnd);
+        if was_idle
+            && super::routing::should_skip_already_in_target_state(
+                parsed.cmd_target,
+                parsed.is_explicit,
+                is_iconic_now,
+            )
+        {
+            registry.settle(hwnd, now_tick);
+            if parsed.cmd_target == GenieTarget::Restored {
+                if shell_win32::is_focus_intent_current(parsed.focus_gen) {
+                    focus_uncloaked_window(hwnd);
                 }
-                return;
+                arm_delayed_pre_capture(&mut self.delayed_pre_captures, hwnd);
             }
+            return;
         }
         if (start_u - target.u()).abs() <= f32::EPSILON {
             registry.settle_if_unchanged(hwnd, generation, now_tick);
@@ -442,8 +447,10 @@ impl ActorRuntimeState {
         now_tick: Instant,
     ) {
         self.pre_capture_at.remove(&focus_hwnd);
+        self.recent_explicit_min.remove(&focus_hwnd);
         for &h in &unhide_hwnds {
             self.pre_capture_at.remove(&h);
+            self.recent_explicit_min.remove(&h);
         }
 
         if let Some(existing) = self.active_sessions.get_mut(&focus_hwnd) {

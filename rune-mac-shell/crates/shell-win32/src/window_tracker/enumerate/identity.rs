@@ -264,13 +264,14 @@ pub(super) fn known_alias_family_stem(raw_stem: &str) -> Option<&'static str> {
         "weixin" | "wechat" | "wechatappex" | "weixinappex" | "wechatplayer" | "wechatbrowser" => {
             Some("weixin")
         }
+        "qq" | "qqsclauncher" => Some("qq"),
         _ => None,
     }
 }
 
 /// Maps Windows launcher/host/alias executable stems to a canonical application family key so
-/// launcher pins (`wt.exe`, `WeChat.exe`, etc.) unify seamlessly with real runtime host windows
-/// (`WindowsTerminal.exe`, `Weixin.exe`).
+/// launcher pins (`wt.exe`, `WeChat.exe`, `QQScLauncher.exe`, etc.) unify seamlessly with real
+/// runtime host windows (`WindowsTerminal.exe`, `Weixin.exe`, `QQ.exe`).
 pub fn canonical_app_family_stem(raw_stem: &str) -> String {
     let lower = raw_stem.trim().to_ascii_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
@@ -278,6 +279,7 @@ pub fn canonical_app_family_stem(raw_stem: &str) -> String {
         "wt" | "windowsterminal" | "windowsterminalpreview" => "windowsterminal".to_string(),
         "weixin" | "wechat" | "wechatappex" | "weixinappex" | "wechatplayer"
         | "wechatbrowser" => "weixin".to_string(),
+        "qq" | "qqsclauncher" => "qq".to_string(),
         _ => stem.to_string(),
     }
 }
@@ -293,6 +295,65 @@ pub(super) fn aumid_family_stem(norm_id: &str) -> Option<String> {
     }
     if norm_id.contains("tencent.weixin") || norm_id.contains("tencent.wechat") {
         return Some("weixin".to_string());
+    }
+    if norm_id.contains("tencent.qq") {
+        return Some("qq".to_string());
+    }
+    None
+}
+
+fn canonical_non_generic_exe_stem(path: &Path) -> Option<String> {
+    let norm = normalize_path_key(path);
+    if !norm.ends_with(".exe") {
+        return None;
+    }
+    let stem = Path::new(&norm).file_stem().and_then(|s| s.to_str())?;
+    let canonical = canonical_app_family_stem(stem);
+    if canonical.is_empty()
+        || matches!(
+            canonical.as_str(),
+            "update"
+                | "launcher"
+                | "applicationframehost"
+                | "explorer"
+                | "cmd"
+                | "powershell"
+                | "pwsh"
+                | "setup"
+                | "installer"
+        )
+    {
+        return None;
+    }
+    Some(canonical)
+}
+
+/// Resolves a canonical application family stem from an optional executable/launch path and/or
+/// AUMID/`app_id`, unifying aliases (such as `QQScLauncher.exe` / `QQ.exe` / `Tencent.QQ_*!App`)
+/// while skipping empty stems and generic wrappers (`update`, `launcher`, `applicationframehost`).
+pub fn resolve_app_family_stem(
+    exe_path: Option<&Path>,
+    app_id_or_aumid: Option<&str>,
+) -> Option<String> {
+    if let Some(path) = exe_path {
+        if let Some(fam) = canonical_non_generic_exe_stem(path) {
+            return Some(fam);
+        }
+        let path_norm = normalize_app_id(&path.to_string_lossy());
+        if let Some(fam) = aumid_family_stem(&path_norm) {
+            return Some(fam);
+        }
+    }
+    if let Some(raw_id) = app_id_or_aumid {
+        let norm_id = normalize_app_id(raw_id);
+        if let Some(fam) = aumid_family_stem(&norm_id) {
+            return Some(fam);
+        }
+        if norm_id.ends_with(".exe")
+            && let Some(fam) = canonical_non_generic_exe_stem(Path::new(&norm_id))
+        {
+            return Some(fam);
+        }
     }
     None
 }

@@ -269,11 +269,12 @@ impl PopoverController {
             .filter(|&id| id != 0)
     }
 
-    /// Closes the popover only when it is currently displaying a [`ActivePopoverSource::DockWindowFan`].
+    /// Closes the popover only when it is currently displaying a [`ActivePopoverSource::DockWindowFan`]
+    /// (hides visually right away and defers DX12 SwapChain teardown to avoid hover-switch GPU thrash).
     #[allow(dead_code)]
     pub fn close_window_fan_only(&mut self, runtime: &crate::state::ShellRuntime) {
         if self.is_window_fan_open() {
-            self.close(runtime);
+            self.close_deferred(runtime);
         }
     }
 

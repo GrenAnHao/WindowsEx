@@ -210,7 +210,7 @@ fn sample_rgba_avg_luminance(rgba: &[u8]) -> Option<f32> {
         }
         i += step;
     }
-    (count > 0).then(|| (sum / count as f64) as f32)
+    (count > 0).then_some((sum / count as f64) as f32)
 }
 
 impl DesktopWidgetsState {

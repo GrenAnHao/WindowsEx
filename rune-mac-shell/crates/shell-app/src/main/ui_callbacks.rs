@@ -184,7 +184,7 @@ fn wire_overlay_and_launcher_callbacks(surface: &ShellSurfaceApps, hosts: &Shell
     let on_window_fan_select = Arc::new(move |hwnd: isize, is_minimized: bool| {
         handle_window_fan_select_action(hwnd, is_minimized, &rt_fan_sel);
         if let Ok(mut ctrl) = pop_fan_sel.lock() {
-            ctrl.close(&rt_fan_sel);
+            ctrl.close_deferred(&rt_fan_sel);
         }
     });
     let rt_fan_hover = Arc::clone(runtime);

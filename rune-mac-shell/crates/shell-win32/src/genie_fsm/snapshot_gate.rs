@@ -121,6 +121,31 @@ pub fn window_snapshot_body_is_dead(
     dead * 100 >= total * SNAPSHOT_DEAD_RATIO_PCT
 }
 
+/// Validates a snapshot captured **before** a window minimized (used for hook-originated
+/// minimizes whose `EVENT_SYSTEM_MINIMIZESTART` arrives after `IsIconic(hwnd)` flips to `true`).
+/// Checks only the snapshot's own dimensions, buffer integrity, and non-dead body pixels without
+/// probing live `IsIconic` / `160x28` iconic stub bounds.
+pub fn evaluate_pre_minimize_snapshot(snapshot: &WindowBgraSnapshot) -> SnapshotVerdict {
+    if snapshot.w_px <= SNAPSHOT_MIN_FRAME_PX || snapshot.h_px <= SNAPSHOT_MIN_FRAME_PX {
+        return SnapshotVerdict::RejectStubSize;
+    }
+    if snapshot.width == 0
+        || snapshot.height == 0
+        || snapshot.bgra.len() != snapshot.width as usize * snapshot.height as usize * 4
+    {
+        return SnapshotVerdict::RejectMalformed;
+    }
+    if window_snapshot_body_is_dead(
+        snapshot.width,
+        snapshot.height,
+        snapshot.w_px,
+        &snapshot.bgra,
+    ) {
+        return SnapshotVerdict::RejectDeadPixels;
+    }
+    SnapshotVerdict::Accept
+}
+
 /// Pure four-fold gate over a probed window and a candidate snapshot.
 pub fn evaluate_window_snapshot(
     probe: &WindowSnapshotProbe,

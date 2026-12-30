@@ -357,3 +357,74 @@ fn legacy_finder_title_on_pinned_explorer_is_normalized_to_native_name() {
     assert!(!merged[0].title.eq_ignore_ascii_case("finder"));
 }
 
+#[test]
+fn pinned_qq_launcher_and_packaged_pin_merge_and_retain_runtime_exe_after_close() {
+    let qq_launcher_pin = PinnedShortcut {
+        app_id: r"c:\program files (x86)\tencent\qq\bin\qqsclauncher.exe".into(),
+        title: "QQ".into(),
+        exe_path: Some(PathBuf::from(
+            r"C:\Program Files (x86)\Tencent\QQ\Bin\QQScLauncher.exe",
+        )),
+        launch_path: PathBuf::from(r"C:\Pins\QQ.lnk"),
+        profile_directory: None,
+    };
+    let qq_running = RunningWindowInfo {
+        hwnd: 8801,
+        app_id: r"c:\program files (x86)\tencent\qq\bin\qq.exe".into(),
+        window_aumid: None,
+        process_aumid: None,
+        title: "QQ".into(),
+        app_name: "QQ".into(),
+        exe_path: Some(PathBuf::from(
+            r"C:\Program Files (x86)\Tencent\QQ\Bin\QQ.exe",
+        )),
+        profile_directory: None,
+        is_minimized: false,
+    };
+    let merged_classic =
+        merge_pinned_and_running(&[qq_launcher_pin], &[qq_running], 8801, &HashSet::new());
+    assert_eq!(merged_classic.len(), 1, "QQScLauncher pin must unify with QQ.exe");
+    assert!(merged_classic[0].is_pinned);
+    assert!(merged_classic[0].is_running);
+
+    let store_qq_pin = PinnedShortcut {
+        app_id: "tencent.qq_1234567890abc!app".into(),
+        title: "QQ".into(),
+        exe_path: None,
+        launch_path: PathBuf::from(r"shell:AppsFolder\Tencent.QQ_1234567890abc!App"),
+        profile_directory: None,
+    };
+    let store_qq_exe = PathBuf::from(
+        r"C:\Program Files\WindowsApps\Tencent.QQ_9.9.10_x64__1234567890abc\QQ.exe",
+    );
+    let store_qq_win = RunningWindowInfo {
+        hwnd: 8802,
+        app_id: "tencent.qq_1234567890abc!app".into(),
+        window_aumid: None,
+        process_aumid: Some("Tencent.QQ_1234567890abc!App".into()),
+        title: "QQ".into(),
+        app_name: "QQ".into(),
+        exe_path: Some(store_qq_exe.clone()),
+        profile_directory: None,
+        is_minimized: false,
+    };
+    let mut tracker = DockOrderTracker::new();
+    let while_open = tracker.merge(
+        std::slice::from_ref(&store_qq_pin),
+        &[store_qq_win],
+        8802,
+        &HashSet::new(),
+    );
+    assert_eq!(while_open.len(), 1);
+    assert_eq!(while_open[0].exe_path, Some(store_qq_exe.clone()));
+
+    let after_close_to_tray = tracker.merge(&[store_qq_pin], &[], 0, &HashSet::new());
+    assert_eq!(after_close_to_tray.len(), 1);
+    assert!(!after_close_to_tray[0].is_running);
+    assert_eq!(
+        after_close_to_tray[0].exe_path,
+        Some(store_qq_exe),
+        "runtime-discovered exe_path must survive window close for background tray dot matching"
+    );
+}
+

@@ -19,6 +19,8 @@ pub use click_input::{
 };
 pub use drag_and_pins::{make_apps_launcher_pin, sync_apps_launcher_pin};
 pub(super) use hit_test::{DOCK_POPOVER_OPEN_GLOBAL, DockLiveHitSnapshot};
+#[cfg(test)]
+pub(super) use hit_test::resolve_dock_slot_index_for_target;
 pub use hit_test::{
     DockSlotHit, compute_expanded_dock_keep_open_rect_px, is_dock_popover_open_global,
 };

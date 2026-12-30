@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use shell_ui::is_virtual_apps_launcher_id;
 use shell_win32::{
     DockAppEntry, DockClickInput, DockModifiers, DockSnapshot, DockWindowInfo, OtherAppWindows,
-    get_foreground_info, is_hwnd_app_hidden,
+    get_foreground_hwnd_fast, is_hwnd_app_hidden,
 };
 
 use super::hit_test::DockSlotHit;
@@ -345,14 +345,13 @@ impl ShellRuntime {
         hwnds
     }
 
-    /// Pure check for whether `entry` is a pinned app with 0 open desktop windows whose process
-    /// currently exposes a visible live tray icon inside `tray_entries`.
+    /// Pure check for whether `entry` (pinned or recent unpinned) has 0 open desktop windows yet
+    /// currently exposes a visible live system-tray icon inside `tray_entries`.
     pub fn is_entry_background_tray_resident_with_trays(
         entry: &DockAppEntry,
         tray_entries: &[shell_win32::TrayIconEntry],
     ) -> bool {
-        if !entry.is_pinned
-            || entry.is_running
+        if entry.is_running
             || !entry.windows.is_empty()
             || is_virtual_apps_launcher_id(&entry.app_id)
             || tray_entries.is_empty()
@@ -371,8 +370,7 @@ impl ShellRuntime {
 
     /// Returns `true` when `entry` is currently running solely in the system tray / background.
     pub fn is_entry_background_tray_resident(&self, entry: &DockAppEntry) -> bool {
-        if !entry.is_pinned
-            || entry.is_running
+        if entry.is_running
             || !entry.windows.is_empty()
             || is_virtual_apps_launcher_id(&entry.app_id)
         {
@@ -382,8 +380,9 @@ impl ShellRuntime {
         Self::is_entry_background_tray_resident_with_trays(entry, &trays)
     }
 
-    /// Snapshots canonical lowercase `app_id`s of all pinned non-running Dock slots currently
-    /// backed by a live tray icon (locks `dock_entries` and `tray_entries` sequentially, never nested).
+    /// Snapshots canonical lowercase `app_id`s of all non-running Dock slots (pinned and recent)
+    /// currently backed by a live tray icon (locks `dock_entries` and `tray_entries` sequentially,
+    /// never nested).
     pub fn pinned_background_resident_app_ids(&self) -> Vec<String> {
         let entries = self
             .dock_entries
@@ -483,7 +482,7 @@ impl ShellRuntime {
     /// on the Dock surface so `WM_LBUTTONUP` click execution never re-queries a drifted
     /// `GetForegroundWindow()`.
     pub fn capture_dock_press_snapshot(&self, client_x_dip: f32, client_y_dip: f32) {
-        let fg_hwnd = get_foreground_info().hwnd;
+        let fg_hwnd = get_foreground_hwnd_fast();
         let pressed_app_id = match self.hit_test_dock_slot_dip(client_x_dip, client_y_dip) {
             Some(DockSlotHit::App { entry, .. }) => Some(entry.app_id),
             _ => None,
@@ -673,7 +672,7 @@ impl ShellRuntime {
                 let remembered = snap.remembered_dock_fg.as_deref() == Some(entry.app_id.as_str());
                 (owned_by_entry, owned_by_other, was_active, remembered)
             } else {
-                let fg_hwnd = get_foreground_info().hwnd;
+                let fg_hwnd = get_foreground_hwnd_fast();
                 let owned_by_entry = fg_hwnd != 0
                     && (entry.hwnds.contains(&fg_hwnd)
                         || entry.windows.iter().any(|w| w.hwnd == fg_hwnd));

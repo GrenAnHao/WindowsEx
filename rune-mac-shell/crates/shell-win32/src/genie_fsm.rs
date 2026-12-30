@@ -47,9 +47,9 @@ pub use registry::{
     resolve_dock_click_genie_intent_with_clock,
 };
 pub use snapshot_gate::{
-    SnapshotVerdict, WindowSnapshotProbe, evaluate_window_snapshot, is_valid_window_snapshot,
-    is_valid_window_snapshot_with, probe_window_for_snapshot, window_snapshot_body_is_dead,
-    window_snapshot_dead_sample_counts,
+    SnapshotVerdict, WindowSnapshotProbe, evaluate_pre_minimize_snapshot, evaluate_window_snapshot,
+    is_valid_window_snapshot, is_valid_window_snapshot_with, probe_window_for_snapshot,
+    window_snapshot_body_is_dead, window_snapshot_dead_sample_counts,
 };
 pub use state_machine::{
     DOCK_CLICK_BOUNCE_FILTER_MS, GENIE_MAX_FRAME_DT_S, GENIE_MINIMIZE_BEZIER,

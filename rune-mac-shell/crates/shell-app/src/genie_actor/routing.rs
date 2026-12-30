@@ -9,10 +9,11 @@ use shell_compositor::{GenieHandoffStrategy, HandoffHoldConfig, HandoffHoldFsm};
 use shell_compositor::{GenieRect, GpuGenieCompositor};
 use shell_win32::{
     GenieRegistry, GenieSnapshotCache, GenieTarget, MinAnimateSuppressor, Win32WindowActionOps,
-    WindowActionOps, WindowBgraSnapshot, focus_specific_hwnd, global_focus_intent_clock,
-    is_live_window, is_valid_window_snapshot_with, is_window_minimized, launch_reopen_fallback,
-    minimize_foreground_app_windows, minimize_window, order_minimize_hwnds_secondary_first,
-    restore_minimized_window_atomic, restore_or_reopen_hwnd, try_activate_restored_hwnd,
+    WindowActionOps, WindowBgraSnapshot, evaluate_pre_minimize_snapshot, focus_specific_hwnd,
+    global_focus_intent_clock, is_live_window, is_valid_window_snapshot_with, is_window_minimized,
+    launch_reopen_fallback, minimize_foreground_app_windows, minimize_window,
+    order_minimize_hwnds_secondary_first, restore_minimized_window_atomic, restore_or_reopen_hwnd,
+    try_activate_restored_hwnd,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
@@ -620,16 +621,58 @@ pub(super) enum GenieSessionCommand {
     },
 }
 
+/// Pure predicate deciding whether an idle Genie session request is already satisfied and must
+/// settle immediately without animating.
+///
+/// Hook-originated minimize triggers (`!is_explicit && target == GenieTarget::Minimized`) are
+/// exempt when `is_iconic_now == true`: for custom-titlebar apps (e.g. QQ / Electron), Windows
+/// delivers out-of-context `EVENT_SYSTEM_MINIMIZESTART` only after the window is already marked
+/// `IsIconic`, yet the Genie sheet still needs to animate the pre-minimize snapshot into the Dock.
+#[inline]
+pub(super) const fn should_skip_already_in_target_state(
+    target: GenieTarget,
+    is_explicit: bool,
+    is_iconic_now: bool,
+) -> bool {
+    match (target, is_iconic_now) {
+        (GenieTarget::Minimized, true) => is_explicit,
+        (GenieTarget::Restored, false) => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` when `hwnd` was explicitly minimized within [`SELF_MINIMIZE_SUPPRESS_WINDOW`]
+/// of `now_tick` so a duplicate out-of-context WinEvent echo is suppressed without relying on
+/// idle housekeeping having pruned stale entries first.
+#[inline]
+pub(super) fn is_suppressed_by_recent_explicit_min(
+    recent_explicit_min: &HashMap<isize, Instant>,
+    hwnd: isize,
+    now_tick: Instant,
+) -> bool {
+    recent_explicit_min
+        .get_key_value(&hwnd)
+        .is_some_and(|(_, ts)| {
+            now_tick.saturating_duration_since(*ts) < SELF_MINIMIZE_SUPPRESS_WINDOW
+        })
+}
+
 pub(super) fn resolve_collapse_snapshot(
     hwnd: isize,
     try_fresh_wgc: bool,
+    is_iconic_now: bool,
     caller: Option<WindowBgraSnapshot>,
     registry: &GenieRegistry,
     cache: &Arc<Mutex<GenieSnapshotCache>>,
     dev: &ID3D11Device,
 ) -> Option<WindowBgraSnapshot> {
     let accept = |snap: WindowBgraSnapshot, store: bool| {
-        if !is_valid_window_snapshot_with(registry, hwnd, &snap).is_valid() {
+        let valid = if is_iconic_now {
+            evaluate_pre_minimize_snapshot(&snap).is_valid()
+        } else {
+            is_valid_window_snapshot_with(registry, hwnd, &snap).is_valid()
+        };
+        if !valid {
             if store {
                 eprintln!(
                     "[shell-app] Genie snapshot for 0x{hwnd:X} rejected by the integrity gate; keeping the previous texture"
@@ -657,6 +700,7 @@ pub(super) fn resolve_collapse_snapshot(
         return Some(accepted);
     }
     if try_fresh_wgc
+        && !is_iconic_now
         && let Some(snap) = capture_single_bgra_frame_with_device(
             hwnd,
             Some(dev),

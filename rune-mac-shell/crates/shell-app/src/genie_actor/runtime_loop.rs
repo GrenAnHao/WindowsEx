@@ -88,15 +88,19 @@ impl ActorRuntimeState {
         global_genie_registry().prune(now_tick, GENIE_FSM_IDLE_GRACE);
     }
 
+    fn prune_recent_explicit_min(&mut self, now_tick: Instant) {
+        self.recent_explicit_min.retain(|_, ts| {
+            now_tick.saturating_duration_since(*ts) < SELF_MINIMIZE_SUPPRESS_WINDOW
+        });
+    }
+
     fn run_idle_housekeeping(&mut self, now_tick: Instant, anim_disabled: bool) {
         if self.compositor.is_some()
             && (anim_disabled || self.overlay_lifecycle.take_expired(now_tick))
         {
             self.compositor = None;
         }
-        self.recent_explicit_min.retain(|_, ts| {
-            now_tick.saturating_duration_since(*ts) < SELF_MINIMIZE_SUPPRESS_WINDOW
-        });
+        self.prune_recent_explicit_min(now_tick);
 
         if anim_disabled {
             self.delayed_pre_captures.clear();
@@ -340,7 +344,7 @@ impl ActorRuntimeState {
                             comp.set_slot_live_underlay(hwnd, false);
                         }
                         let icon = Some(session.current_icon_rect());
-                        if let Err(err) = comp.draw_slot_frame(
+                        if let Err(err) = comp.draw_slot_frame_deferred(
                             hwnd,
                             u,
                             opacity,
@@ -361,9 +365,14 @@ impl ActorRuntimeState {
                         }
                         any_needs_dwm_flush = true;
                         let icon = Some(session.current_icon_rect());
-                        if let Err(err) =
-                            comp.draw_slot_frame(hwnd, 0.0, opacity, true, icon, Some(0))
-                        {
+                        if let Err(err) = comp.draw_slot_frame_deferred(
+                            hwnd,
+                            0.0,
+                            opacity,
+                            true,
+                            icon,
+                            Some(0),
+                        ) {
                             eprintln!(
                                 "[shell-app] Genie hold draw_slot_frame failed for 0x{hwnd:X}: {err}"
                             );
@@ -445,7 +454,19 @@ impl ActorRuntimeState {
 
                 let now_tick = Instant::now();
                 let anim_disabled = self.animations_disabled.load(Ordering::Acquire);
-                self.run_idle_housekeeping(now_tick, anim_disabled);
+                let is_interactive_anim = !anim_disabled
+                    && matches!(
+                        next_cmd,
+                        Some(
+                            GenieActorCmd::Minimize { .. }
+                                | GenieActorCmd::Restore { .. }
+                                | GenieActorCmd::UnhideAndFocus { .. }
+                        )
+                    );
+                self.prune_recent_explicit_min(now_tick);
+                if !is_interactive_anim {
+                    self.run_idle_housekeeping(now_tick, anim_disabled);
+                }
 
                 if let Some(cmd) = next_cmd
                     && !self.dispatch_cmd(cmd, now_tick, anim_disabled)
@@ -453,6 +474,9 @@ impl ActorRuntimeState {
                     break 'actor;
                 }
                 if self.active_sessions.is_empty() {
+                    if is_interactive_anim {
+                        self.run_idle_housekeeping(now_tick, anim_disabled);
+                    }
                     continue 'actor;
                 }
             }
@@ -468,6 +492,7 @@ impl ActorRuntimeState {
 
             // Drain all newly arrived commands non-blockingly at the start of every active frame
             // so a second window opens its concurrent slot on the very same tick.
+            self.prune_recent_explicit_min(frame_now);
             loop {
                 match rx.try_recv() {
                     Ok(cmd) => {

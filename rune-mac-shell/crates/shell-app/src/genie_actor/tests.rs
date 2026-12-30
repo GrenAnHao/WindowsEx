@@ -1396,3 +1396,66 @@ fn frame0_and_finish_flush_gates_enforce_multi_flush_composition_and_safety_cap(
         Some(true)
     );
 }
+
+#[test]
+fn hook_minimize_when_already_iconic_does_not_skip_genie_animation() {
+    // Out-of-context EVENT_SYSTEM_MINIMIZESTART for custom-titlebar apps (e.g. QQ) often arrives
+    // after IsIconic(hwnd) has already flipped to true; hook-originated minimize must still run.
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        false,
+        true
+    ));
+    assert!(should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        true,
+        true
+    ));
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        false,
+        false
+    ));
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Minimized,
+        true,
+        false
+    ));
+    assert!(should_skip_already_in_target_state(
+        GenieTarget::Restored,
+        false,
+        false
+    ));
+    assert!(should_skip_already_in_target_state(
+        GenieTarget::Restored,
+        true,
+        false
+    ));
+    assert!(!should_skip_already_in_target_state(
+        GenieTarget::Restored,
+        true,
+        true
+    ));
+}
+
+#[test]
+fn recent_explicit_min_suppression_expires_by_timestamp_without_housekeeping() {
+    let t0 = Instant::now();
+    let mut recent = HashMap::new();
+    recent.insert(0x4242, t0);
+
+    assert!(is_suppressed_by_recent_explicit_min(
+        &recent,
+        0x4242,
+        t0 + SELF_MINIMIZE_SUPPRESS_WINDOW - Duration::from_millis(1),
+    ));
+    assert!(
+        !is_suppressed_by_recent_explicit_min(
+            &recent,
+            0x4242,
+            t0 + SELF_MINIMIZE_SUPPRESS_WINDOW,
+        ),
+        "expired explicit minimize entry must never suppress a later titlebar minimize"
+    );
+    assert!(!is_suppressed_by_recent_explicit_min(&recent, 0x9999, t0));
+}
