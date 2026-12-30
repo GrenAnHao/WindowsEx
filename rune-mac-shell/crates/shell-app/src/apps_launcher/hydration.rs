@@ -225,19 +225,13 @@ pub(super) fn warm_disk_cache_wave_parallel(
         return vec![false; wave.len()];
     }
     let mut hits = vec![false; wave.len()];
-    windows_threading::for_each(0..wave.len(), |idx| {
-        let miss = &wave[idx];
-        let hit = rt.icon_store.try_load_launcher_icon_from_disk_cache(
+    windows_threading::for_each(hits.iter_mut().zip(wave.iter()), |(slot, miss)| {
+        *slot = rt.icon_store.try_load_launcher_icon_from_disk_cache(
             &miss.app_id,
             miss.icon_path.as_deref(),
             miss.launch_path.as_deref(),
             miss.aumid.as_deref(),
         );
-        // SAFETY: `windows_threading::for_each` visits each unique `idx` in `0..wave.len()`
-        // exactly once across worker threads; `hits` is not reallocated during the call.
-        unsafe {
-            *hits.as_ptr().add(idx).cast_mut() = hit;
-        }
     });
     hits
 }
