@@ -275,77 +275,51 @@ fn hydrator_page_priority_covers_full_7x5_page_then_next_and_prev_page_lookahead
         pick_next_hydration_index_with_window(&pending, 70, 35).expect("prev page lookahead");
     assert!(!prev_prio);
     assert_eq!(pending[prev_pos].app_id, "app-035");
+
+    // `take_priority_hydration_items` isolates recents + current visible page before offscreen.
+    let mut mixed = vec![
+        LauncherIconMiss {
+            grid_idx: Some(50),
+            app_id: "offscreen-50".into(),
+            icon_path: None,
+            launch_path: None,
+            aumid: None,
+        },
+        LauncherIconMiss {
+            grid_idx: Some(10),
+            app_id: "page0-10".into(),
+            icon_path: None,
+            launch_path: None,
+            aumid: None,
+        },
+        LauncherIconMiss {
+            grid_idx: None,
+            app_id: "recent-0".into(),
+            icon_path: None,
+            launch_path: None,
+            aumid: None,
+        },
+    ];
+    let prio_only = take_priority_hydration_items(&mut mixed, 0, 35);
+    assert_eq!(
+        prio_only
+            .iter()
+            .map(|m| m.app_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["recent-0", "page0-10"]
+    );
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].app_id, "offscreen-50");
 }
 
-#[test]
-fn prewarm_warms_disk_cached_shortcut_and_uwp_pages_for_zero_miss_first_open() {
+fn make_prewarm_test_runtime(
+    dir: &std::path::Path,
+    cache: shell_win32::DiskIconCache,
+    entries: Vec<SpotlightEntry>,
+    capacity: usize,
+) -> Arc<ShellRuntime> {
     use shell_ui::{DockState, MenuBarState, PopoverState, SpotlightState};
-    use shell_win32::{
-        AppsRecentRecord, DiskIconCache, IconCacheKey, PinStore, ShellSettingsStore,
-        SpotlightIndexer, StraightIconRgba,
-    };
-    use std::collections::{HashMap, HashSet};
-    use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
-
-    let dir = std::env::temp_dir().join(format!(
-        "rune_apps_launcher_prewarm_test_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-
-    let cache = DiskIconCache::new(dir.join("icon_cache"));
-    let rgba = StraightIconRgba {
-        width: 4,
-        height: 4,
-        pixels: vec![0xCC; 4 * 4 * 4],
-    };
-
-    // Build 40 catalog apps spanning Page 1 (0..35) and Page 2 (35..40), mixing Win32 + UWP.
-    let mut entries = Vec::new();
-    for i in 0..38usize {
-        let lnk = dir.join(format!("app-{i:02}.lnk"));
-        std::fs::write(&lnk, format!("stub-{i}")).expect("write lnk stub");
-        let app_id = format!("app:{i:02}");
-        let key = IconCacheKey::for_launcher_shortcut(
-            &app_id,
-            Some(&lnk),
-            Some(&lnk),
-            crate::state::LAUNCHER_ICON_TARGET_PX,
-        );
-        cache.write_straight(key, &rgba).expect("write shortcut disk cache");
-        entries.push(SpotlightEntry {
-            id: app_id,
-            title: format!("App {i:02}"),
-            subtitle: "Application".into(),
-            kind: shell_win32::SpotlightItemKind::Application,
-            category: AppCategory::Utilities,
-            launch_path: Some(lnk.clone()),
-            hwnd: None,
-            command_id: None,
-            icon_path: Some(lnk),
-            aumid: None,
-        });
-    }
-    for i in 0..2usize {
-        let aumid = format!("Contoso.TestApp{i}_8wekyb3d8bbwe!App");
-        let app_id = format!("uwp:{}", aumid.to_ascii_lowercase());
-        let key = IconCacheKey::for_launcher_uwp(&aumid, crate::state::LAUNCHER_ICON_TARGET_PX);
-        cache.write_straight(key, &rgba).expect("write uwp disk cache");
-        entries.push(SpotlightEntry {
-            id: app_id,
-            title: format!("UWP App {i}"),
-            subtitle: "Application".into(),
-            kind: shell_win32::SpotlightItemKind::Application,
-            category: AppCategory::Productivity,
-            launch_path: Some(PathBuf::from(format!(r"shell:AppsFolder\{aumid}"))),
-            hwnd: None,
-            command_id: None,
-            icon_path: None,
-            aumid: Some(aumid),
-        });
-    }
+    use shell_win32::{PinStore, ShellSettingsStore, SpotlightIndexer};
 
     let layout = crate::layout::compute_shell_layout_from_metrics(MonitorMetrics::from_raw(
         0, 0, 1920, 1080, 96,
@@ -374,8 +348,10 @@ fn prewarm_warms_disk_cached_shortcut_and_uwp_pages_for_zero_miss_first_open() {
         SpotlightState::default,
         shell_ui::spotlight_view,
     ));
-    let store = Arc::new(crate::state::UiIconStore::with_launcher_disk_cache(cache));
-    let runtime = Arc::new(ShellRuntime::new(
+    let store = Arc::new(
+        crate::state::UiIconStore::with_launcher_disk_cache_and_capacity(cache, capacity),
+    );
+    Arc::new(ShellRuntime::new(
         layout,
         true,
         store,
@@ -388,9 +364,106 @@ fn prewarm_warms_disk_cached_shortcut_and_uwp_pages_for_zero_miss_first_open() {
         ShellSettingsStore::load_or_default_at(dir.join("settings.json")),
         UiLocale::ZhCn,
         false,
-        Some(SpotlightIndexer::with_preloaded_apps(entries.clone())),
-    ));
+        Some(SpotlightIndexer::with_preloaded_apps(entries)),
+    ))
+}
 
+fn make_cached_shortcut_entry(
+    dir: &std::path::Path,
+    cache: &shell_win32::DiskIconCache,
+    idx: usize,
+) -> SpotlightEntry {
+    use shell_win32::{IconCacheKey, StraightIconRgba};
+
+    let lnk = dir.join(format!("app-{idx:02}.lnk"));
+    std::fs::write(&lnk, format!("stub-{idx}")).expect("write lnk stub");
+    let app_id = format!("app:{idx:02}");
+    let rgba = StraightIconRgba {
+        width: 4,
+        height: 4,
+        pixels: vec![0xCC; 4 * 4 * 4],
+    };
+    let key = IconCacheKey::for_launcher_shortcut(
+        &app_id,
+        Some(&lnk),
+        Some(&lnk),
+        crate::state::LAUNCHER_ICON_TARGET_PX,
+    );
+    cache
+        .write_straight(key, &rgba)
+        .expect("write shortcut disk cache");
+    SpotlightEntry {
+        id: app_id,
+        title: format!("App {idx:02}"),
+        subtitle: "Application".into(),
+        kind: shell_win32::SpotlightItemKind::Application,
+        category: AppCategory::Utilities,
+        launch_path: Some(lnk.clone()),
+        hwnd: None,
+        command_id: None,
+        icon_path: Some(lnk),
+        aumid: None,
+    }
+}
+
+fn make_cached_uwp_entry(
+    cache: &shell_win32::DiskIconCache,
+    aumid: &str,
+    title: &str,
+) -> SpotlightEntry {
+    use shell_win32::{IconCacheKey, StraightIconRgba};
+
+    let app_id = format!("uwp:{}", aumid.to_ascii_lowercase());
+    let rgba = StraightIconRgba {
+        width: 4,
+        height: 4,
+        pixels: vec![0xBB; 4 * 4 * 4],
+    };
+    let key = IconCacheKey::for_launcher_uwp(aumid, crate::state::LAUNCHER_ICON_TARGET_PX);
+    cache
+        .write_straight(key, &rgba)
+        .expect("write uwp disk cache");
+    SpotlightEntry {
+        id: app_id,
+        title: title.into(),
+        subtitle: "Application".into(),
+        kind: shell_win32::SpotlightItemKind::Application,
+        category: AppCategory::Productivity,
+        launch_path: Some(PathBuf::from(format!(r"shell:AppsFolder\{aumid}"))),
+        hwnd: None,
+        command_id: None,
+        icon_path: None,
+        aumid: Some(aumid.into()),
+    }
+}
+
+#[test]
+fn prewarm_warms_disk_cached_shortcut_and_uwp_pages_for_zero_miss_first_open() {
+    use shell_win32::{AppsRecentRecord, DiskIconCache};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    let dir = std::env::temp_dir().join(format!(
+        "rune_apps_launcher_prewarm_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let cache = DiskIconCache::new(dir.join("icon_cache"));
+    let mut entries: Vec<SpotlightEntry> = (0..38)
+        .map(|i| make_cached_shortcut_entry(&dir, &cache, i))
+        .collect();
+    for i in 0..2usize {
+        entries.push(make_cached_uwp_entry(
+            &cache,
+            &format!("Contoso.TestApp{i}_8wekyb3d8bbwe!App"),
+            &format!("UWP App {i}"),
+        ));
+    }
+
+    let runtime = make_prewarm_test_runtime(&dir, cache, entries.clone(), 512);
     let recents = vec![AppsRecentRecord {
         id: entries[39].id.clone(),
         title: entries[39].title.clone(),
@@ -399,18 +472,15 @@ fn prewarm_warms_disk_cached_shortcut_and_uwp_pages_for_zero_miss_first_open() {
         aumid: entries[39].aumid.clone(),
     }];
 
-    // Collect misses: recent entry comes first and duplicates in catalog are skipped.
-    let misses = collect_prewarm_misses(&recents, &entries, &runtime.icon_store);
-    assert_eq!(misses.len(), 40);
-    assert!(misses[0].grid_idx.is_none());
-    assert_eq!(misses[0].app_id, entries[39].id);
+    let plan = collect_prewarm_plan(&recents, &entries, &runtime.icon_store);
+    assert_eq!(plan.misses.len(), 40);
+    assert!(plan.misses[0].grid_idx.is_none());
+    assert_eq!(plan.misses[0].app_id, entries[39].id);
 
-    // Prewarm warms all 40 icons (Page 1 + Page 2) directly from DiskIconCache.
     let stop = Arc::new(AtomicBool::new(false));
-    let warmed = prewarm_launcher_misses_blocking(misses, &runtime, &stop);
+    let warmed = prewarm_launcher_plan_blocking(plan, &runtime, &stop);
     assert_eq!(warmed, 40);
 
-    // Opening Launchpad immediately gets 0 misses and 100% GPU icon handles across Page 1 & Page 2.
     let session = Mutex::new(HashMap::new());
     let (ui_items, open_misses) = catalog::build_apps_launcher_items_cached_only(
         &entries,
@@ -423,7 +493,107 @@ fn prewarm_warms_disk_cached_shortcut_and_uwp_pages_for_zero_miss_first_open() {
         "first open after prewarm must have 0 misses across all pages"
     );
     assert_eq!(ui_items.len(), 40);
-    assert!(ui_items.iter().all(|it| it.has_icon && it.gpu_icon.generation() > 0));
+    assert!(
+        ui_items
+            .iter()
+            .all(|it| it.has_icon && it.gpu_icon.generation() > 0)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prewarm_respects_lru_capacity_and_preserves_recents_and_page_one() {
+    use shell_win32::{AppsRecentRecord, DiskIconCache};
+    use std::sync::atomic::AtomicBool;
+
+    let dir = std::env::temp_dir().join(format!(
+        "rune_apps_launcher_prewarm_cap_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let cache = DiskIconCache::new(dir.join("icon_cache"));
+    let entries: Vec<SpotlightEntry> = (0..20)
+        .map(|i| make_cached_shortcut_entry(&dir, &cache, i))
+        .collect();
+    let recents = vec![
+        AppsRecentRecord {
+            id: entries[18].id.clone(),
+            title: entries[18].title.clone(),
+            launch_path: entries[18].launch_path.clone(),
+            icon_path: entries[18].icon_path.clone(),
+            aumid: None,
+        },
+        AppsRecentRecord {
+            id: entries[19].id.clone(),
+            title: entries[19].title.clone(),
+            launch_path: entries[19].launch_path.clone(),
+            icon_path: entries[19].icon_path.clone(),
+            aumid: None,
+        },
+    ];
+
+    // Bounded capacity (12) smaller than catalog (20): recents (2) + Page 1 (first 10) must stay
+    // resident without being evicted by tail items `10..18`.
+    let runtime = make_prewarm_test_runtime(&dir, cache.clone(), entries.clone(), 12);
+    let plan = collect_prewarm_plan(&recents, &entries, &runtime.icon_store);
+    assert_eq!(plan.priority_ids.len(), 12);
+    assert_eq!(plan.misses.len(), 12);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let warmed = prewarm_launcher_plan_blocking(plan, &runtime, &stop);
+    assert_eq!(warmed, 12);
+    assert!(runtime.icon_store.has_cached_launcher_icon("app:18"));
+    assert!(runtime.icon_store.has_cached_launcher_icon("app:19"));
+    for i in 0..10 {
+        assert!(
+            runtime
+                .icon_store
+                .has_cached_launcher_icon(&format!("app:{i:02}")),
+            "page-1 item app:{i:02} must remain resident"
+        );
+    }
+    assert!(!runtime.icon_store.has_cached_launcher_icon("app:10"));
+
+    // Late UWP discovery merging 2 high-priority apps at catalog head must evict only tail slots
+    // (`app:08`, `app:09`), never recents (`app:18`, `app:19`) or Page 1 head (`app:00..app:07`).
+    let mut merged = vec![
+        make_cached_uwp_entry(&cache, "Contoso.FrontA_8wekyb3d8bbwe!App", "Front A"),
+        make_cached_uwp_entry(&cache, "Contoso.FrontB_8wekyb3d8bbwe!App", "Front B"),
+    ];
+    merged.extend(entries);
+    let uwp_plan = collect_prewarm_plan(&recents, &merged, &runtime.icon_store);
+    assert_eq!(uwp_plan.misses.len(), 2);
+    let warmed_uwp = prewarm_launcher_plan_blocking(uwp_plan, &runtime, &stop);
+    assert_eq!(warmed_uwp, 2);
+    assert!(runtime.icon_store.has_cached_launcher_icon("app:18"));
+    assert!(runtime.icon_store.has_cached_launcher_icon("app:19"));
+    assert!(
+        runtime
+            .icon_store
+            .has_cached_launcher_icon("uwp:contoso.fronta_8wekyb3d8bbwe!app")
+    );
+    assert!(
+        runtime
+            .icon_store
+            .has_cached_launcher_icon("uwp:contoso.frontb_8wekyb3d8bbwe!app")
+    );
+    for i in 0..8 {
+        assert!(
+            runtime
+                .icon_store
+                .has_cached_launcher_icon(&format!("app:{i:02}")),
+            "head item app:{i:02} must not be evicted by late UWP prewarm"
+        );
+    }
+
+    // Setting shell quitting aborts subsequent prewarm passes cleanly.
+    runtime.quit_shell();
+    let tail_plan = collect_prewarm_plan(&[], &merged[10..], &runtime.icon_store);
+    assert!(!tail_plan.misses.is_empty());
+    assert_eq!(prewarm_launcher_plan_blocking(tail_plan, &runtime, &stop), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

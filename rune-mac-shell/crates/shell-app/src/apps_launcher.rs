@@ -40,10 +40,10 @@ use catalog::clear_closed_launcher_state;
 #[cfg(test)]
 use hydration::{
     LauncherIconMiss, pick_next_hydration_index, pick_next_hydration_index_with_window,
-    take_hydration_wave,
+    take_hydration_wave, take_priority_hydration_items,
 };
 #[cfg(test)]
-use prewarm::{collect_prewarm_misses, prewarm_launcher_misses_blocking};
+use prewarm::{collect_prewarm_plan, prewarm_launcher_plan_blocking};
 
 #[cfg(test)]
 mod tests {

@@ -42,13 +42,13 @@ impl UiIconStore {
             .get_mips(app_id)
     }
 
-    fn insert_launcher_straight_icon(
+    fn store_launcher_straight_icon(
         &self,
         app_id: &str,
         width: u32,
         height: u32,
         straight: Vec<u8>,
-    ) -> (u32, u32, Vec<u8>) {
+    ) {
         // Compute linear-premultiplied mip chain outside the LRU mutex so parallel warmers never
         // serialize on CPU mip generation.
         let mips = build_straight_rgba_mip_payload(width, height, straight.clone());
@@ -56,8 +56,19 @@ impl UiIconStore {
             .launcher_icons
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        cache.insert(app_id.to_string(), width, height, straight.clone(), mips);
-        (width, height, straight)
+        cache.insert(app_id.to_string(), width, height, straight, mips);
+    }
+
+    fn insert_launcher_straight_icon(
+        &self,
+        app_id: &str,
+        width: u32,
+        height: u32,
+        straight: Vec<u8>,
+    ) -> (u32, u32, Vec<u8>) {
+        let ret = straight.clone();
+        self.store_launcher_straight_icon(app_id, width, height, straight);
+        (width, height, ret)
     }
 
     /// Attempts to populate `launcher_icons` for `app_id` purely from the binary `DiskIconCache`
@@ -80,7 +91,7 @@ impl UiIconStore {
             if let Some(ref aumid_str) = resolved_aumid {
                 let key = IconCacheKey::for_launcher_uwp(aumid_str, LAUNCHER_ICON_TARGET_PX);
                 if let Some(loaded) = cache.read_straight(key) {
-                    self.insert_launcher_straight_icon(
+                    self.store_launcher_straight_icon(
                         app_id,
                         loaded.width,
                         loaded.height,
@@ -99,7 +110,7 @@ impl UiIconStore {
                 LAUNCHER_ICON_TARGET_PX,
             );
             if let Some(loaded) = cache.read_straight(key) {
-                self.insert_launcher_straight_icon(
+                self.store_launcher_straight_icon(
                     app_id,
                     loaded.width,
                     loaded.height,
@@ -111,7 +122,7 @@ impl UiIconStore {
         if let Some(ref aumid_str) = resolved_aumid {
             let key = IconCacheKey::for_launcher_uwp(aumid_str, LAUNCHER_ICON_TARGET_PX);
             if let Some(loaded) = cache.read_straight(key) {
-                self.insert_launcher_straight_icon(
+                self.store_launcher_straight_icon(
                     app_id,
                     loaded.width,
                     loaded.height,

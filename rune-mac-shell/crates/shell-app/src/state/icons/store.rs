@@ -120,12 +120,43 @@ impl UiIconStore {
     /// icons (without starting a Dock async worker thread; useful for tests).
     #[allow(dead_code)]
     pub fn with_launcher_disk_cache(cache: DiskIconCache) -> Self {
-        let store = Self::default();
+        Self::with_launcher_disk_cache_and_capacity(cache, APPS_LAUNCHER_ICON_CACHE_CAPACITY)
+    }
+
+    /// Creates a [`UiIconStore`] with a custom [`DiskIconCache`] and bounded Apps Launcher RAM
+    /// LRU capacity (useful for testing eviction and capacity-capped pre-warming).
+    #[allow(dead_code)]
+    pub fn with_launcher_disk_cache_and_capacity(cache: DiskIconCache, capacity: usize) -> Self {
+        let store = Self {
+            launcher_icons: Mutex::new(LauncherIconLru::new(capacity)),
+            ..Self::default()
+        };
         *store
             .launcher_disk_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(cache);
         store
+    }
+
+    /// Returns the maximum number of Apps Launcher icons retained simultaneously in RAM LRU.
+    #[inline]
+    pub fn launcher_icon_cache_capacity(&self) -> usize {
+        self.launcher_icons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .capacity()
+    }
+
+    /// Promotes cached Apps Launcher entries in priority order (`ids[0]` becomes freshest) so
+    /// recents and initial pages resist eviction when later entries are warmed into RAM LRU.
+    pub fn promote_launcher_icons_priority(&self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.launcher_icons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .promote_priority_order(ids);
     }
 
     #[inline]
