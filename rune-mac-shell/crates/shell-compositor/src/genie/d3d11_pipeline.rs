@@ -291,14 +291,19 @@ impl GenieGpuPipeline {
     }
 }
 
-fn cached_genie_shader_bytecode() -> Result<&'static (Vec<u8>, Vec<u8>)> {
-    static GENIE_SHADER_BYTECODE: OnceLock<std::result::Result<(Vec<u8>, Vec<u8>), String>> =
+struct CompiledGenieShaders {
+    vs: Vec<u8>,
+    ps: Vec<u8>,
+}
+
+fn cached_genie_shader_bytecode() -> Result<&'static CompiledGenieShaders> {
+    static GENIE_SHADER_BYTECODE: OnceLock<std::result::Result<CompiledGenieShaders, String>> =
         OnceLock::new();
     GENIE_SHADER_BYTECODE
         .get_or_init(|| {
             let vs = compile_hlsl(s!("vs"), s!("vs_4_0")).map_err(|e| e.to_string())?;
             let ps = compile_hlsl(s!("ps"), s!("ps_4_0")).map_err(|e| e.to_string())?;
-            Ok((vs, ps))
+            Ok(CompiledGenieShaders { vs, ps })
         })
         .as_ref()
         .map_err(|msg| CompositorError::win32("D3DCompile(genie)", msg.clone()))
@@ -307,13 +312,13 @@ fn cached_genie_shader_bytecode() -> Result<&'static (Vec<u8>, Vec<u8>)> {
 unsafe fn create_shaders_and_layout(
     dev: &ID3D11Device,
 ) -> Result<(ID3D11VertexShader, ID3D11PixelShader, ID3D11InputLayout)> {
-    let (vs_bytes, ps_bytes) = cached_genie_shader_bytecode()?;
+    let shaders = cached_genie_shader_bytecode()?;
 
     let mut vs_opt = None;
     let mut ps_opt = None;
-    unsafe { dev.CreateVertexShader(vs_bytes, None, Some(&mut vs_opt)) }
+    unsafe { dev.CreateVertexShader(&shaders.vs, None, Some(&mut vs_opt)) }
         .map_err(|e| CompositorError::win32("CreateVertexShader", e.to_string()))?;
-    unsafe { dev.CreatePixelShader(ps_bytes, None, Some(&mut ps_opt)) }
+    unsafe { dev.CreatePixelShader(&shaders.ps, None, Some(&mut ps_opt)) }
         .map_err(|e| CompositorError::win32("CreatePixelShader", e.to_string()))?;
 
     let elems = [
@@ -333,7 +338,7 @@ unsafe fn create_shaders_and_layout(
         },
     ];
     let mut layout_opt = None;
-    unsafe { dev.CreateInputLayout(&elems, vs_bytes, Some(&mut layout_opt)) }
+    unsafe { dev.CreateInputLayout(&elems, &shaders.vs, Some(&mut layout_opt)) }
         .map_err(|e| CompositorError::win32("CreateInputLayout", e.to_string()))?;
 
     Ok((

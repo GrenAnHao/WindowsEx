@@ -212,11 +212,11 @@ impl LiveCaptureSlot {
     }
 
     pub(super) fn poll_pending_capture(&mut self, hwnd: isize, log_label: &'static str) {
-        let result = match self.pending_start.as_ref() {
-            Some(pending) => pending.try_take(),
-            None => return,
-        };
-        let Some(res) = result else {
+        let Some(res) = self
+            .pending_start
+            .as_ref()
+            .and_then(PendingLiveWindowCapture::try_take)
+        else {
             return;
         };
         self.pending_start = None;

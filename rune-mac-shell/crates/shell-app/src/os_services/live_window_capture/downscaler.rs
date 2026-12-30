@@ -138,13 +138,18 @@ fn compile_shader_bytecode(source: &str, entry: PCSTR, target: PCSTR) -> Result<
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
 }
 
-fn cached_thumb_shader_bytecode() -> Result<&'static (Vec<u8>, Vec<u8>), String> {
-    static THUMB_SHADER_BYTECODE: OnceLock<Result<(Vec<u8>, Vec<u8>), String>> = OnceLock::new();
+struct CompiledThumbShaders {
+    vs: Vec<u8>,
+    ps: Vec<u8>,
+}
+
+fn cached_thumb_shader_bytecode() -> Result<&'static CompiledThumbShaders, String> {
+    static THUMB_SHADER_BYTECODE: OnceLock<Result<CompiledThumbShaders, String>> = OnceLock::new();
     THUMB_SHADER_BYTECODE
         .get_or_init(|| {
             let vs = compile_shader_bytecode(THUMB_BLIT_HLSL, s!("vs_main"), s!("vs_4_0"))?;
             let ps = compile_shader_bytecode(THUMB_BLIT_HLSL, s!("ps_main"), s!("ps_4_0"))?;
-            Ok((vs, ps))
+            Ok(CompiledThumbShaders { vs, ps })
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -162,15 +167,15 @@ fn create_pipeline_objects(
     ),
     String,
 > {
-    let (vs_bytes, ps_bytes) = cached_thumb_shader_bytecode()?;
+    let shaders = cached_thumb_shader_bytecode()?;
 
     let mut vs_opt = None;
-    unsafe { device.CreateVertexShader(vs_bytes, None, Some(&mut vs_opt)) }
+    unsafe { device.CreateVertexShader(&shaders.vs, None, Some(&mut vs_opt)) }
         .map_err(|e| format!("CreateVertexShader(thumb): {e}"))?;
     let vs = vs_opt.ok_or_else(|| "null thumb vertex shader".to_string())?;
 
     let mut ps_opt = None;
-    unsafe { device.CreatePixelShader(ps_bytes, None, Some(&mut ps_opt)) }
+    unsafe { device.CreatePixelShader(&shaders.ps, None, Some(&mut ps_opt)) }
         .map_err(|e| format!("CreatePixelShader(thumb): {e}"))?;
     let ps = ps_opt.ok_or_else(|| "null thumb pixel shader".to_string())?;
 
