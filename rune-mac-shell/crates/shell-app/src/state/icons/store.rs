@@ -1,12 +1,13 @@
 //! `UiIconStore` struct definition, constructors, invalidation, and fallback accessors.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rune::Pixels;
 use shell_ui::{MipmapIconHandle, RgbaImage, TrayPixelCache};
-use shell_win32::AsyncDockIconLoader;
+use shell_win32::{AsyncDockIconLoader, DiskIconCache};
 
 use super::lru::{
     APPS_LAUNCHER_ICON_CACHE_CAPACITY, LauncherIconLru, SPOTLIGHT_ICON_LRU_CAPACITY,
@@ -41,14 +42,29 @@ pub(super) struct CachedSpecialIcon {
     pub(super) failed_attempts: u32,
 }
 
+/// Owned RAII token marking an active interactive Apps Launcher hydration pass so low-priority
+/// background pre-warming yields until foreground icon loading settles.
+pub struct LauncherHydrationToken {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for LauncherHydrationToken {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Shared straight-alpha `rune::Pixels` texture cache with tiered icon resolution:
 /// - Dock & Recycle Bin: `128x128` RGBA (64 KB/icon, plus lightweight straight fallback for Window Fan)
 /// - MenuBar System Tray: `32x32` (<=150% DPI) or `48x48` (>150% DPI) with 64-bit hash dedup
 /// - Spotlight Search: lazy `64x64` decode only for visible top-8 matches with 32-entry LRU
 ///   cleared when Spotlight closes.
-/// - Apps Launcher: bounded 512-entry LRU `96x96` straight-alpha RGBA cache.
+/// - Apps Launcher: bounded 512-entry LRU `128x128` straight-alpha RGBA + mipmap cache backed by
+///   persistent binary [`DiskIconCache`].
 pub struct UiIconStore {
     async_loader: Mutex<Option<Arc<AsyncDockIconLoader>>>,
+    launcher_disk_cache: Mutex<Option<DiskIconCache>>,
+    active_launcher_hydrators: Arc<AtomicUsize>,
     pub(in crate::state) dock_pixels: Mutex<HashMap<String, CachedDockIcon>>,
     pub(super) dock_fallback_rgba: Mutex<HashMap<String, RgbaImage>>,
     /// `app_id -> (next_retry_at, failed_attempts)` for Dock slots whose icon could not be resolved
@@ -67,6 +83,8 @@ impl Default for UiIconStore {
     fn default() -> Self {
         Self {
             async_loader: Mutex::new(None),
+            launcher_disk_cache: Mutex::new(None),
+            active_launcher_hydrators: Arc::new(AtomicUsize::new(0)),
             dock_pixels: Mutex::new(HashMap::new()),
             dock_fallback_rgba: Mutex::new(HashMap::new()),
             dock_icon_retry: Mutex::new(HashMap::new()),
@@ -86,10 +104,27 @@ impl UiIconStore {
     /// performs zero synchronous `IShellItemImageFactory` / `SHGetFileInfoW` calls.
     pub fn with_async_loader(loader: Arc<AsyncDockIconLoader>) -> Self {
         let store = Self::default();
+        let disk_cache = loader.disk_cache().clone();
         *store
             .async_loader
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(loader);
+        *store
+            .launcher_disk_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(disk_cache);
+        store
+    }
+
+    /// Creates a [`UiIconStore`] wired with a dedicated [`DiskIconCache`] for Apps Launcher tile
+    /// icons (without starting a Dock async worker thread; useful for tests).
+    #[allow(dead_code)]
+    pub fn with_launcher_disk_cache(cache: DiskIconCache) -> Self {
+        let store = Self::default();
+        *store
+            .launcher_disk_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cache);
         store
     }
 
@@ -99,6 +134,40 @@ impl UiIconStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    #[inline]
+    pub(super) fn launcher_disk_cache(&self) -> Option<DiskIconCache> {
+        self.launcher_disk_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Returns `true` when persistent binary [`DiskIconCache`] is configured for launcher icons.
+    #[inline]
+    pub fn has_launcher_disk_cache(&self) -> bool {
+        self.launcher_disk_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Marks an interactive Apps Launcher hydration pass as active until the returned RAII token
+    /// drops, allowing background startup pre-warming to yield cleanly to visible tiles.
+    #[inline]
+    pub fn enter_launcher_hydration(&self) -> LauncherHydrationToken {
+        self.active_launcher_hydrators
+            .fetch_add(1, Ordering::AcqRel);
+        LauncherHydrationToken {
+            active: Arc::clone(&self.active_launcher_hydrators),
+        }
+    }
+
+    /// Returns `true` while any interactive Apps Launcher hydration pass is running.
+    #[inline]
+    pub fn has_active_launcher_hydration(&self) -> bool {
+        self.active_launcher_hydrators.load(Ordering::Acquire) > 0
     }
 
     /// Registers a wake hook invoked whenever the STA background icon worker finishes an icon so

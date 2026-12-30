@@ -249,6 +249,55 @@ impl IconCacheKey {
         h.write_u64(ini_size);
         Self(h.finish())
     }
+
+    /// Computes a deterministic disk-cache key for an Apps Launcher Win32 shortcut/executable tile
+    /// (`128x128` squircle-bleed straight-alpha RGBA8), tracking `mtime` and `size` of both
+    /// `icon_path` and `launch_path` so modified shortcuts or executables invalidate automatically.
+    pub fn for_launcher_shortcut(
+        app_id: &str,
+        icon_path: Option<&Path>,
+        launch_path: Option<&Path>,
+        target_px: u32,
+    ) -> Self {
+        let mut h = DualLaneHasher::new();
+        h.write_bytes(b"launcher-shortcut-v1");
+        h.write_str_lower(app_id.trim());
+        h.write_u32(target_px.max(16));
+
+        let norm_icon = icon_path.map(normalize_shell_parsing_path);
+        let norm_launch = launch_path.map(normalize_shell_parsing_path);
+
+        if let Some(ref ip) = norm_icon {
+            let (mtime_ns, size) = file_mtime_and_size(Path::new(ip));
+            h.write_bytes(b"icon");
+            h.write_str_lower(ip);
+            h.write_u128(mtime_ns);
+            h.write_u64(size);
+        }
+        if let Some(ref lp) = norm_launch
+            && norm_icon
+                .as_deref()
+                .is_none_or(|ip| !ip.eq_ignore_ascii_case(lp))
+        {
+            let (mtime_ns, size) = file_mtime_and_size(Path::new(lp));
+            h.write_bytes(b"launch");
+            h.write_str_lower(lp);
+            h.write_u128(mtime_ns);
+            h.write_u64(size);
+        }
+
+        Self(h.finish())
+    }
+
+    /// Computes a deterministic disk-cache key for an Apps Launcher packaged UWP/MSIX tile logo
+    /// (`128x128` squircle-bleed straight-alpha RGBA8).
+    pub fn for_launcher_uwp(aumid: &str, target_px: u32) -> Self {
+        let mut h = DualLaneHasher::new();
+        h.write_bytes(b"launcher-uwp-v1");
+        h.write_str_lower(aumid.trim());
+        h.write_u32(target_px.max(16));
+        Self(h.finish())
+    }
 }
 
 #[inline]

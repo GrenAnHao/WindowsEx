@@ -238,3 +238,192 @@ fn apps_launcher_sync_filter_increments_query_gen_and_resolves_stale_catalog_and
     let _ = std::fs::remove_file(pin_path);
     let _ = std::fs::remove_file(settings_path);
 }
+
+#[test]
+fn hydrator_page_priority_covers_full_7x5_page_then_next_and_prev_page_lookahead() {
+    let mut pending: Vec<LauncherIconMiss> = (0..140)
+        .map(|i| LauncherIconMiss {
+            grid_idx: Some(i),
+            app_id: format!("app-{i:03}"),
+            icon_path: None,
+            launch_path: None,
+            aumid: None,
+        })
+        .collect();
+
+    // Fullscreen Launchpad 7x5 = 35 tiles/page. Standing on page 2 (`visible_start = 70`),
+    // current page `70..105` must be selected first with `is_priority = true`.
+    let (wave_cur, prio_cur) = take_hydration_wave(&mut pending, 70, 35, 40, 48);
+    assert!(prio_cur);
+    assert_eq!(wave_cur.len(), 35);
+    assert_eq!(wave_cur.first().map(|m| m.app_id.as_str()), Some("app-070"));
+    assert_eq!(wave_cur.last().map(|m| m.app_id.as_str()), Some("app-104"));
+
+    // Next priority tier must be adjacent next page (`105..140`, 35 items) ahead of earlier pages.
+    let (next_pos, next_prio) =
+        pick_next_hydration_index_with_window(&pending, 70, 35).expect("next page lookahead");
+    assert!(!next_prio);
+    assert_eq!(pending[next_pos].app_id, "app-105");
+    let (wave_next, prio_next) = take_hydration_wave(&mut pending, 70, 35, 40, 35);
+    assert!(!prio_next);
+    assert_eq!(wave_next.len(), 35);
+    assert_eq!(wave_next.first().map(|m| m.app_id.as_str()), Some("app-105"));
+    assert_eq!(wave_next.last().map(|m| m.app_id.as_str()), Some("app-139"));
+
+    // Next tier must be adjacent previous page (`35..70`) ahead of page 0 (`0..35`).
+    let (prev_pos, prev_prio) =
+        pick_next_hydration_index_with_window(&pending, 70, 35).expect("prev page lookahead");
+    assert!(!prev_prio);
+    assert_eq!(pending[prev_pos].app_id, "app-035");
+}
+
+#[test]
+fn prewarm_warms_disk_cached_shortcut_and_uwp_pages_for_zero_miss_first_open() {
+    use shell_ui::{DockState, MenuBarState, PopoverState, SpotlightState};
+    use shell_win32::{
+        AppsRecentRecord, DiskIconCache, IconCacheKey, PinStore, ShellSettingsStore,
+        SpotlightIndexer, StraightIconRgba,
+    };
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    let dir = std::env::temp_dir().join(format!(
+        "rune_apps_launcher_prewarm_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let cache = DiskIconCache::new(dir.join("icon_cache"));
+    let rgba = StraightIconRgba {
+        width: 4,
+        height: 4,
+        pixels: vec![0xCC; 4 * 4 * 4],
+    };
+
+    // Build 40 catalog apps spanning Page 1 (0..35) and Page 2 (35..40), mixing Win32 + UWP.
+    let mut entries = Vec::new();
+    for i in 0..38usize {
+        let lnk = dir.join(format!("app-{i:02}.lnk"));
+        std::fs::write(&lnk, format!("stub-{i}")).expect("write lnk stub");
+        let app_id = format!("app:{i:02}");
+        let key = IconCacheKey::for_launcher_shortcut(
+            &app_id,
+            Some(&lnk),
+            Some(&lnk),
+            crate::state::LAUNCHER_ICON_TARGET_PX,
+        );
+        cache.write_straight(key, &rgba).expect("write shortcut disk cache");
+        entries.push(SpotlightEntry {
+            id: app_id,
+            title: format!("App {i:02}"),
+            subtitle: "Application".into(),
+            kind: shell_win32::SpotlightItemKind::Application,
+            category: AppCategory::Utilities,
+            launch_path: Some(lnk.clone()),
+            hwnd: None,
+            command_id: None,
+            icon_path: Some(lnk),
+            aumid: None,
+        });
+    }
+    for i in 0..2usize {
+        let aumid = format!("Contoso.TestApp{i}_8wekyb3d8bbwe!App");
+        let app_id = format!("uwp:{}", aumid.to_ascii_lowercase());
+        let key = IconCacheKey::for_launcher_uwp(&aumid, crate::state::LAUNCHER_ICON_TARGET_PX);
+        cache.write_straight(key, &rgba).expect("write uwp disk cache");
+        entries.push(SpotlightEntry {
+            id: app_id,
+            title: format!("UWP App {i}"),
+            subtitle: "Application".into(),
+            kind: shell_win32::SpotlightItemKind::Application,
+            category: AppCategory::Productivity,
+            launch_path: Some(PathBuf::from(format!(r"shell:AppsFolder\{aumid}"))),
+            hwnd: None,
+            command_id: None,
+            icon_path: None,
+            aumid: Some(aumid),
+        });
+    }
+
+    let layout = crate::layout::compute_shell_layout_from_metrics(MonitorMetrics::from_raw(
+        0, 0, 1920, 1080, 96,
+    ));
+    let mb_app = rune::App::new(rune::AppSpec::new(
+        "Test MB",
+        layout.menubar_size_dip,
+        MenuBarState::default,
+        shell_ui::menubar_view,
+    ));
+    let dock_app = rune::App::new(rune::AppSpec::new(
+        "Test Dock",
+        layout.dock_size_dip,
+        DockState::default,
+        shell_ui::dock_view,
+    ));
+    let pop_app = rune::App::new(rune::AppSpec::new(
+        "Test Pop",
+        (320.0, 240.0),
+        PopoverState::default,
+        shell_ui::popover_view,
+    ));
+    let sp_app = rune::App::new(rune::AppSpec::new(
+        "Test Spotlight",
+        (640.0, 64.0),
+        SpotlightState::default,
+        shell_ui::spotlight_view,
+    ));
+    let store = Arc::new(crate::state::UiIconStore::with_launcher_disk_cache(cache));
+    let runtime = Arc::new(ShellRuntime::new(
+        layout,
+        true,
+        store,
+        mb_app.handle(),
+        dock_app.handle(),
+        pop_app.handle(),
+        sp_app.handle(),
+        Vec::new(),
+        PinStore::load_or_seed_at(dir.join("pins.json"), Vec::new),
+        ShellSettingsStore::load_or_default_at(dir.join("settings.json")),
+        UiLocale::ZhCn,
+        false,
+        Some(SpotlightIndexer::with_preloaded_apps(entries.clone())),
+    ));
+
+    let recents = vec![AppsRecentRecord {
+        id: entries[39].id.clone(),
+        title: entries[39].title.clone(),
+        launch_path: entries[39].launch_path.clone(),
+        icon_path: entries[39].icon_path.clone(),
+        aumid: entries[39].aumid.clone(),
+    }];
+
+    // Collect misses: recent entry comes first and duplicates in catalog are skipped.
+    let misses = collect_prewarm_misses(&recents, &entries, &runtime.icon_store);
+    assert_eq!(misses.len(), 40);
+    assert!(misses[0].grid_idx.is_none());
+    assert_eq!(misses[0].app_id, entries[39].id);
+
+    // Prewarm warms all 40 icons (Page 1 + Page 2) directly from DiskIconCache.
+    let stop = Arc::new(AtomicBool::new(false));
+    let warmed = prewarm_launcher_misses_blocking(misses, &runtime, &stop);
+    assert_eq!(warmed, 40);
+
+    // Opening Launchpad immediately gets 0 misses and 100% GPU icon handles across Page 1 & Page 2.
+    let session = Mutex::new(HashMap::new());
+    let (ui_items, open_misses) = catalog::build_apps_launcher_items_cached_only(
+        &entries,
+        &HashSet::new(),
+        &runtime,
+        &session,
+    );
+    assert!(
+        open_misses.is_empty(),
+        "first open after prewarm must have 0 misses across all pages"
+    );
+    assert_eq!(ui_items.len(), 40);
+    assert!(ui_items.iter().all(|it| it.has_icon && it.gpu_icon.generation() > 0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

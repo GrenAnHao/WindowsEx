@@ -975,12 +975,14 @@ fn start_genie_services(ctx: &BootstrapContext, services_arc: &Arc<Mutex<LiveSer
 }
 
 fn finish_deferred_spotlight_and_benchmark(ctx: &BootstrapContext) {
-    // 7. Trigger deferred Spotlight Start Menu scan strictly >= 350ms after
-    //    Dock Frame 0 so disk traversal never contends with cold start.
+    // 7. Trigger deferred Spotlight Start Menu scan (>= 350ms post Frame 0) + launcher icon prewarm.
     if !ctx.stop_boot.load(Ordering::Acquire)
         && let Some(ref idx) = ctx.rt_boot.spotlight_indexer
     {
         idx.trigger_scan_after(Duration::from_millis(DEFAULT_SPOTLIGHT_SCAN_DELAY_MS));
+        if ctx.benchmark_startup_ms.is_none() {
+            crate::apps_launcher::spawn_startup_launcher_icon_prewarm(&ctx.rt_boot, &ctx.stop_boot);
+        }
     }
 
     // 8. Optional `--benchmark-startup[=MS]`: let background services settle,

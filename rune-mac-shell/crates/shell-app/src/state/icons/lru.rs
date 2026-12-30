@@ -93,6 +93,10 @@ impl LauncherIconLru {
         Some(entry)
     }
 
+    pub(in crate::state) fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
     pub(in crate::state) fn get(&mut self, key: &str) -> Option<(u32, u32, Vec<u8>)> {
         self.touch(key)
             .map(|entry| (entry.width, entry.height, entry.rgba.clone()))

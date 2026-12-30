@@ -169,8 +169,10 @@ impl AppsLauncherState {
 
     /// Switches between classic fullscreen Launchpad (`true`) and compact floating card (`false`).
     pub fn set_fullscreen_launchpad(&mut self, fullscreen: bool) {
+        let prev_idx = self.first_visible_item_index();
         self.fullscreen_launchpad = fullscreen;
         self.clamp_launchpad_page();
+        self.notify_visible_range_if_changed(prev_idx);
     }
 
     /// Sets the logical viewport `(width_dip, height_dip)` used in fullscreen Launchpad mode.
@@ -183,9 +185,11 @@ impl AppsLauncherState {
 
     /// Updates fullscreen Launchpad `(columns, rows)` clamped cleanly to `(5..=9, 3..=6)`.
     pub fn set_launchpad_grid(&mut self, columns: u8, rows: u8) {
+        let prev_idx = self.first_visible_item_index();
         self.grid_cols = columns.clamp(5, 9);
         self.grid_rows = rows.clamp(3, 6);
         self.clamp_launchpad_page();
+        self.notify_visible_range_if_changed(prev_idx);
     }
 
     /// Returns items per page (`grid_cols * grid_rows`) in fullscreen Launchpad mode.
@@ -216,19 +220,18 @@ impl AppsLauncherState {
 
     /// Navigates directly to a specific Launchpad page index.
     pub fn set_launchpad_page(&mut self, page: usize) {
+        let prev_idx = self.first_visible_item_index();
         let max_page = self.launchpad_page_count().saturating_sub(1);
         self.current_page = page.min(max_page);
         self.wheel_page_accum = 0.0;
         self.context_menu_app_id = None;
+        self.notify_visible_range_if_changed(prev_idx);
     }
 
     /// Advances to the next Launchpad page if available; returns `true` if page changed.
     pub fn next_launchpad_page(&mut self) -> bool {
-        let max_page = self.launchpad_page_count().saturating_sub(1);
-        if self.current_page < max_page {
-            self.current_page += 1;
-            self.wheel_page_accum = 0.0;
-            self.context_menu_app_id = None;
+        if self.current_page < self.launchpad_page_count().saturating_sub(1) {
+            self.set_launchpad_page(self.current_page + 1);
             true
         } else {
             false
@@ -238,9 +241,7 @@ impl AppsLauncherState {
     /// Returns to the previous Launchpad page if available; returns `true` if page changed.
     pub fn prev_launchpad_page(&mut self) -> bool {
         if self.current_page > 0 {
-            self.current_page -= 1;
-            self.wheel_page_accum = 0.0;
-            self.context_menu_app_id = None;
+            self.set_launchpad_page(self.current_page - 1);
             true
         } else {
             false
@@ -274,9 +275,11 @@ impl AppsLauncherState {
     }
 
     fn clamp_launchpad_page(&mut self) {
+        let prev_idx = self.first_visible_item_index();
         let max_page = self.launchpad_page_count().saturating_sub(1);
         if self.current_page > max_page {
             self.current_page = max_page;
+            self.notify_visible_range_if_changed(prev_idx);
         }
     }
 
@@ -443,10 +446,19 @@ impl AppsLauncherState {
         applied
     }
 
-    /// Returns the 0-based index of the first grid item currently visible in the scrolled viewport.
+    /// Returns the 0-based index of the first grid item currently visible (the active Launchpad
+    /// page offset in fullscreen paged mode, or the top scrolled grid item in compact card mode).
     #[inline]
     pub fn first_visible_item_index(&self) -> usize {
-        first_visible_item_index_for_offset(self.current_scroll_offset_y())
+        if self.fullscreen_launchpad {
+            let per_page = self.launchpad_page_size().max(1);
+            let page = self
+                .current_page
+                .min(self.launchpad_page_count().saturating_sub(1));
+            page.saturating_mul(per_page)
+        } else {
+            first_visible_item_index_for_offset(self.current_scroll_offset_y())
+        }
     }
 
     /// Returns the live native scroll offset reported by Rune (or the tracked `scroll_offset_y`
@@ -462,6 +474,12 @@ impl AppsLauncherState {
             live_y
         } else {
             self.scroll_offset_y.max(0.0)
+        }
+    }
+
+    fn notify_visible_range_if_changed(&self, prev_idx: usize) {
+        if self.first_visible_item_index() != prev_idx {
+            self.notify_visible_range_changed();
         }
     }
 
@@ -541,6 +559,7 @@ impl AppsLauncherState {
     /// remount across `release_gpu_when_closed()`, and arms entrance transition (`Reduce Motion`
     /// collapses scale to `1.0` with `<= 80 ms` pure opacity fade).
     pub fn reset_for_open(&mut self) {
+        let prev_idx = self.first_visible_item_index();
         self.query.clear();
         self.query.focused = true;
         self.selected_category = AppsLauncherCategory::All;
@@ -550,6 +569,7 @@ impl AppsLauncherState {
         self.wheel_page_accum = 0.0;
         self.context_menu_app_id = None;
         self.reset_scroll_tracking();
+        self.notify_visible_range_if_changed(prev_idx);
         self.is_open = true;
         self.open_generation = self.open_generation.wrapping_add(1);
         self.anim_phase = LaunchpadAnimPhase::Opening;
@@ -584,6 +604,7 @@ impl AppsLauncherState {
         self.is_open = true;
         self.anim_phase = LaunchpadAnimPhase::Opening;
         self.anim_last_now = None;
+        self.notify_visible_range_changed();
     }
 
     /// Returns the current DirectComposition `HostBackdrop` opacity (`0.0..=1.0`).
@@ -808,9 +829,7 @@ impl AppsLauncherState {
         }
         self.context_menu_app_id = None;
         self.sync_scrollbar_visuals(true);
-        if self.first_visible_item_index() != prev_idx {
-            self.notify_visible_range_changed();
-        }
+        self.notify_visible_range_if_changed(prev_idx);
     }
 
     /// Moves keyboard selection one tile left in the application grid.
@@ -954,9 +973,7 @@ impl AppsLauncherState {
             self.scroll_offset_y = (row_bottom - viewport_h).max(0.0);
         }
         self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.max_scroll_offset_y());
-        if self.first_visible_item_index() != prev_idx {
-            self.notify_visible_range_changed();
-        }
+        self.notify_visible_range_if_changed(prev_idx);
     }
 
     fn clamp_selection_and_scroll(&mut self) {

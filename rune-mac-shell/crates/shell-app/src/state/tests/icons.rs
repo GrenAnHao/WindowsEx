@@ -293,3 +293,79 @@ fn ui_icon_store_async_retries_failed_slot_after_entry_enrichment() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ui_icon_store_loads_launcher_shortcut_and_uwp_icons_from_disk_cache_and_tracks_active_guard() {
+    use shell_win32::{DiskIconCache, IconCacheKey, StraightIconRgba};
+
+    let dir = std::env::temp_dir().join(format!(
+        "rune_launcher_disk_cache_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let lnk = dir.join("Editor.lnk");
+    fs::write(&lnk, b"shortcut-bytes").expect("write dummy lnk");
+    let cache = DiskIconCache::new(dir.join("cache"));
+
+    let shortcut_icon = StraightIconRgba {
+        width: 4,
+        height: 4,
+        pixels: vec![0x42; 4 * 4 * 4],
+    };
+    let shortcut_key = IconCacheKey::for_launcher_shortcut(
+        "app:editor",
+        Some(&lnk),
+        Some(&lnk),
+        LAUNCHER_ICON_TARGET_PX,
+    );
+    cache
+        .write_straight(shortcut_key, &shortcut_icon)
+        .expect("write shortcut icon");
+
+    let uwp_aumid = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+    let uwp_icon = StraightIconRgba {
+        width: 4,
+        height: 4,
+        pixels: vec![0x99; 4 * 4 * 4],
+    };
+    let uwp_key = IconCacheKey::for_launcher_uwp(uwp_aumid, LAUNCHER_ICON_TARGET_PX);
+    cache
+        .write_straight(uwp_key, &uwp_icon)
+        .expect("write uwp icon");
+
+    let store = UiIconStore::with_launcher_disk_cache(cache);
+    assert!(store.has_launcher_disk_cache());
+    assert!(!store.has_cached_launcher_icon("app:editor"));
+    assert!(!store.has_cached_launcher_icon("uwp:terminal"));
+
+    assert!(store.try_load_launcher_icon_from_disk_cache(
+        "app:editor",
+        Some(&lnk),
+        Some(&lnk),
+        None
+    ));
+    assert!(store.has_cached_launcher_icon("app:editor"));
+    assert!(store.get_cached_launcher_icon_mips("app:editor").is_some());
+
+    let uwp_launch = PathBuf::from(format!(r"shell:AppsFolder\{uwp_aumid}"));
+    assert!(store.try_load_launcher_icon_from_disk_cache(
+        "uwp:terminal",
+        None,
+        Some(&uwp_launch),
+        Some(uwp_aumid)
+    ));
+    assert!(store.has_cached_launcher_icon("uwp:terminal"));
+    assert!(store.get_cached_launcher_icon_mips("uwp:terminal").is_some());
+
+    // RAII hydration token tracks active interactive hydration and releases automatically on drop.
+    assert!(!store.has_active_launcher_hydration());
+    {
+        let _token = store.enter_launcher_hydration();
+        assert!(store.has_active_launcher_hydration());
+    }
+    assert!(!store.has_active_launcher_hydration());
+
+    let _ = fs::remove_dir_all(&dir);
+}

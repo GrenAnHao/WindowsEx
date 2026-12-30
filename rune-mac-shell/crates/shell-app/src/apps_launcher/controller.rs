@@ -29,8 +29,8 @@ use super::catalog::{
     resolve_pinned_launcher_item_ids,
 };
 use super::hydration::{
-    LauncherIconMiss, hydrate_launcher_misses_on_sta, hydrate_uwp_launcher_misses_on_mta,
-    partition_launcher_misses,
+    APPS_LAUNCHER_VISIBLE_WINDOW_ITEMS, HydrationSessionCtx, LauncherIconMiss,
+    spawn_staged_launcher_hydration,
 };
 use super::window::begin_open_latency_trace;
 
@@ -49,6 +49,7 @@ pub struct AppsLauncherController {
     pub(super) reduce_transparency: bool,
     pub(super) query_gen: Arc<AtomicU64>,
     pub(super) visible_start_idx: Arc<AtomicUsize>,
+    pub(super) visible_window_items: Arc<AtomicUsize>,
     pub(super) release_on_close: bool,
     pub(super) pending_open: bool,
     pub(super) fullscreen: bool,
@@ -76,6 +77,7 @@ impl AppsLauncherController {
             reduce_transparency: false,
             query_gen: Arc::new(AtomicU64::new(0)),
             visible_start_idx: Arc::new(AtomicUsize::new(0)),
+            visible_window_items: Arc::new(AtomicUsize::new(APPS_LAUNCHER_VISIBLE_WINDOW_ITEMS)),
             release_on_close,
             pending_open: false,
             fullscreen: false,
@@ -202,6 +204,13 @@ impl AppsLauncherController {
         let fullscreen = runtime.launchpad_fullscreen();
         let grid_cols = runtime.launchpad_columns() as u8;
         let grid_rows = runtime.launchpad_rows() as u8;
+        let window_items = if fullscreen {
+            usize::from(grid_cols.clamp(5, 9)) * usize::from(grid_rows.clamp(3, 6))
+        } else {
+            APPS_LAUNCHER_VISIBLE_WINDOW_ITEMS
+        };
+        self.visible_window_items
+            .store(window_items, Ordering::Release);
         let mon = self.resolved_monitor(runtime);
         let mon_scale = mon.scale.max(0.5);
         let viewport_dip = (
@@ -543,6 +552,7 @@ impl AppsLauncherController {
         let gen_ref = Arc::clone(&self.query_gen);
         let open_ref = Arc::clone(&self.is_open_flag);
         let vis_ref = Arc::clone(&self.visible_start_idx);
+        let win_ref = Arc::clone(&self.visible_window_items);
         let self_weak = self.self_weak.clone();
         let rt = Arc::clone(runtime);
         let session = Arc::clone(&self.session_icons);
@@ -599,33 +609,17 @@ impl AppsLauncherController {
                     state.set_all_apps(all_ui_items);
                     state.set_recent_apps(recent_ui_items);
                 });
-                let (uwp_misses, sta_misses) = partition_launcher_misses(misses);
-                if !uwp_misses.is_empty() {
-                    let g_mta = Arc::clone(&gen_ref);
-                    let o_mta = Arc::clone(&open_ref);
-                    let v_mta = Arc::clone(&vis_ref);
-                    let rt_mta = Arc::clone(&rt);
-                    let s_mta = Arc::clone(&session);
-                    crate::os_services::thread_pool::submit_mta(move || {
-                        hydrate_uwp_launcher_misses_on_mta(
-                            uwp_misses,
-                            expected_gen,
-                            &g_mta,
-                            &o_mta,
-                            &v_mta,
-                            &rt_mta,
-                            &s_mta,
-                        );
-                    });
-                }
-                hydrate_launcher_misses_on_sta(
-                    sta_misses,
-                    expected_gen,
-                    &gen_ref,
-                    &open_ref,
-                    &vis_ref,
-                    &rt,
-                    &session,
+                spawn_staged_launcher_hydration(
+                    misses,
+                    HydrationSessionCtx {
+                        expected_gen,
+                        gen_ref,
+                        open_ref,
+                        vis_ref,
+                        win_ref,
+                        rt,
+                        session,
+                    },
                 );
             });
     }
@@ -639,47 +633,18 @@ impl AppsLauncherController {
         if misses.is_empty() {
             return;
         }
-        let (uwp_misses, sta_misses) = partition_launcher_misses(misses);
-
-        if !uwp_misses.is_empty() {
-            let gen_ref = Arc::clone(&self.query_gen);
-            let open_ref = Arc::clone(&self.is_open_flag);
-            let vis_ref = Arc::clone(&self.visible_start_idx);
-            let rt = Arc::clone(runtime);
-            let session = Arc::clone(&self.session_icons);
-            crate::os_services::thread_pool::submit_mta(move || {
-                hydrate_uwp_launcher_misses_on_mta(
-                    uwp_misses,
-                    expected_gen,
-                    &gen_ref,
-                    &open_ref,
-                    &vis_ref,
-                    &rt,
-                    &session,
-                );
-            });
-        }
-
-        if !sta_misses.is_empty() {
-            let gen_ref = Arc::clone(&self.query_gen);
-            let open_ref = Arc::clone(&self.is_open_flag);
-            let vis_ref = Arc::clone(&self.visible_start_idx);
-            let rt = Arc::clone(runtime);
-            let session = Arc::clone(&self.session_icons);
-            let _ = thread::Builder::new()
-                .name("shell-apps-launcher-icons".into())
-                .spawn(move || {
-                    hydrate_launcher_misses_on_sta(
-                        sta_misses,
-                        expected_gen,
-                        &gen_ref,
-                        &open_ref,
-                        &vis_ref,
-                        &rt,
-                        &session,
-                    );
-                });
-        }
+        spawn_staged_launcher_hydration(
+            misses,
+            HydrationSessionCtx {
+                expected_gen,
+                gen_ref: Arc::clone(&self.query_gen),
+                open_ref: Arc::clone(&self.is_open_flag),
+                vis_ref: Arc::clone(&self.visible_start_idx),
+                win_ref: Arc::clone(&self.visible_window_items),
+                rt: Arc::clone(runtime),
+                session: Arc::clone(&self.session_icons),
+            },
+        );
     }
 
     pub(super) fn clear_closed_catalog(&mut self) {
