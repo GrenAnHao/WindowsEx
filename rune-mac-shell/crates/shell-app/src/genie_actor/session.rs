@@ -514,9 +514,7 @@ impl GenieSessionControllerImpl {
             GenieCloakPath::Uncloakable => {
                 let needs_readback = {
                     let hold = self.hold_fsm.borrow();
-                    let Some(fsm) = hold.as_ref() else {
-                        return None;
-                    };
+                    let fsm = hold.as_ref()?;
                     !fsm.fresh_frame_latched()
                 };
                 ensure_path_b_wgc_probe(&self.capture_slot, self.hwnd, dev);
