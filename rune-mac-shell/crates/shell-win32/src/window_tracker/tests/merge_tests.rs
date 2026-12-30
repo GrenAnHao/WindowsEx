@@ -409,7 +409,12 @@ fn pinned_qq_launcher_and_packaged_pin_merge_and_retain_runtime_exe_after_close(
         is_minimized: false,
     };
     let mut tracker = DockOrderTracker::new();
-    let while_open = tracker.merge(&[store_qq_pin.clone()], &[store_qq_win], 8802, &HashSet::new());
+    let while_open = tracker.merge(
+        std::slice::from_ref(&store_qq_pin),
+        &[store_qq_win],
+        8802,
+        &HashSet::new(),
+    );
     assert_eq!(while_open.len(), 1);
     assert_eq!(while_open[0].exe_path, Some(store_qq_exe.clone()));
 
