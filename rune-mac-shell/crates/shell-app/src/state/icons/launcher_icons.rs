@@ -145,7 +145,7 @@ impl UiIconStore {
                 LAUNCHER_ICON_TARGET_PX,
             )
         });
-        if let (Some(ref cache), Some(key)) = (&disk_cache, disk_key)
+        if let (Some(cache), Some(key)) = (&disk_cache, disk_key)
             && let Some(loaded) = cache.read_straight(key)
         {
             return Some(self.insert_launcher_straight_icon(
