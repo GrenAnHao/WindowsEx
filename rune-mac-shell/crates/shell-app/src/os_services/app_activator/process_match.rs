@@ -17,8 +17,8 @@ use crate::os_services::raii_handles::OwnedKernelHandle;
 use shell_win32::TrayIconEntry;
 use shell_win32::raii::enumerate_wts_processes;
 use shell_win32::{
-    canonical_app_family_stem, extract_app_install_dirs, extract_msix_package_family_name,
-    normalize_path_key, query_hwnd_exe_path_cached, query_process_exe_path_cached,
+    extract_app_install_dirs, extract_msix_package_family_name, normalize_path_key,
+    query_hwnd_exe_path_cached, query_process_exe_path_cached, resolve_app_family_stem,
 };
 
 use super::identity::{AppExemption, AppTargetSpec, classify_app_exemption, leaf_file_name_lower};
@@ -520,11 +520,9 @@ pub fn entry_matches_live_tray_icon(
                 .find_map(|p| extract_msix_package_family_name(p))
         });
     let target_family = if is_uwp_packaged && target_paths.is_empty() {
-        canonical_app_family_stem(
+        resolve_app_family_stem(
             target.exe_path.as_deref().or(target.launch_path.as_deref()),
             target.aumid.as_deref().or(Some(target.app_id.as_str())),
-            None,
-            None,
         )
     } else {
         None
@@ -583,7 +581,7 @@ pub fn entry_matches_live_tray_icon(
         let pfn_hit = target_pfn.is_some()
             && target_pfn == extract_msix_package_family_name(&tray_norm);
         let uwp_family_hit = target_family.is_some()
-            && target_family == canonical_app_family_stem(Some(&tray_path), None, None, None);
+            && target_family == resolve_app_family_stem(Some(&tray_path), None);
 
         if exact_hit || squirrel_hit || dir_hit || leaf_hit || pfn_hit || uwp_family_hit {
             return true;

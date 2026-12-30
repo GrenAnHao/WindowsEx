@@ -15,8 +15,8 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use super::client::{reanchor_to_placement, snapshot_to_genie_rect};
 use super::routing::{
     GenieSessionCommand, arm_delayed_pre_capture, ensure_genie_compositor, focus_uncloaked_window,
-    minimize_hwnd_group, minimize_route_allows_live_wgc, resolve_collapse_snapshot,
-    run_genie_session_bypass, run_unhide_handoff_gated,
+    is_suppressed_by_recent_explicit_min, minimize_hwnd_group, minimize_route_allows_live_wgc,
+    resolve_collapse_snapshot, run_genie_session_bypass, run_unhide_handoff_gated,
 };
 use super::runtime_loop::ActorRuntimeState;
 use super::scheduler::Frame0Gate;
@@ -320,7 +320,9 @@ impl ActorRuntimeState {
         self.pre_capture_at.remove(&hwnd);
         self.delayed_pre_captures.remove(&hwnd);
         if parsed.cmd_target == GenieTarget::Minimized {
-            if !parsed.is_explicit && self.recent_explicit_min.contains_key(&hwnd) {
+            if !parsed.is_explicit
+                && is_suppressed_by_recent_explicit_min(&self.recent_explicit_min, hwnd, now_tick)
+            {
                 return;
             }
             if parsed.is_explicit {
@@ -329,6 +331,8 @@ impl ActorRuntimeState {
                     self.recent_explicit_min.insert(h, now_tick);
                 }
             }
+        } else {
+            self.recent_explicit_min.remove(&hwnd);
         }
 
         let duration = Duration::from_millis(u64::from(parsed.duration_ms.max(80)));
@@ -443,8 +447,10 @@ impl ActorRuntimeState {
         now_tick: Instant,
     ) {
         self.pre_capture_at.remove(&focus_hwnd);
+        self.recent_explicit_min.remove(&focus_hwnd);
         for &h in &unhide_hwnds {
             self.pre_capture_at.remove(&h);
+            self.recent_explicit_min.remove(&h);
         }
 
         if let Some(existing) = self.active_sessions.get_mut(&focus_hwnd) {

@@ -59,7 +59,8 @@ use self::client::{
 #[allow(unused_imports)]
 use self::routing::{
     GENIE_OVERLAY_IDLE_TIMEOUT, GENIE_OVERLAY_RETRY_BACKOFF, GenieMinimizePath,
-    GenieOverlayLifecycle, GenieRestoreDriver, GenieRestorePlan, compute_next_actor_deadline,
+    GenieOverlayLifecycle, GenieRestoreDriver, GenieRestorePlan, SELF_MINIMIZE_SUPPRESS_WINDOW,
+    compute_next_actor_deadline, is_suppressed_by_recent_explicit_min,
     minimize_route_allows_live_wgc, plan_minimize_with_ledger, plan_restore_with_ledger,
     should_skip_already_in_target_state,
 };

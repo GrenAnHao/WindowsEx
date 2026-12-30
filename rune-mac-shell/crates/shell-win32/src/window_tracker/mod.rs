@@ -35,8 +35,8 @@ pub use enumerate::{
     load_pinned_shortcuts_from_dir, load_pinned_taskbar_shortcuts, merge_pinned_and_running,
     native_file_explorer_name, normalize_explorer_display_title, normalize_helper_exe_path,
     normalize_path_key, pinned_match_score, query_hwnd_exe_path_cached,
-    query_process_exe_path_cached, resolve_shortcut_target_meta, safe_dock_launch_path,
-    squirrel_stub_matches,
+    query_process_exe_path_cached, resolve_app_family_stem, resolve_shortcut_target_meta,
+    safe_dock_launch_path, squirrel_stub_matches,
 };
 pub(crate) use enumerate::{
     has_window_title_nonblocking, normalize_app_id, query_process_exe_and_aumid,

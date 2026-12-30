@@ -1437,3 +1437,25 @@ fn hook_minimize_when_already_iconic_does_not_skip_genie_animation() {
         true
     ));
 }
+
+#[test]
+fn recent_explicit_min_suppression_expires_by_timestamp_without_housekeeping() {
+    let t0 = Instant::now();
+    let mut recent = HashMap::new();
+    recent.insert(0x4242, t0);
+
+    assert!(is_suppressed_by_recent_explicit_min(
+        &recent,
+        0x4242,
+        t0 + SELF_MINIMIZE_SUPPRESS_WINDOW - Duration::from_millis(1),
+    ));
+    assert!(
+        !is_suppressed_by_recent_explicit_min(
+            &recent,
+            0x4242,
+            t0 + SELF_MINIMIZE_SUPPRESS_WINDOW,
+        ),
+        "expired explicit minimize entry must never suppress a later titlebar minimize"
+    );
+    assert!(!is_suppressed_by_recent_explicit_min(&recent, 0x9999, t0));
+}

@@ -641,6 +641,22 @@ pub(super) const fn should_skip_already_in_target_state(
     }
 }
 
+/// Returns `true` when `hwnd` was explicitly minimized within [`SELF_MINIMIZE_SUPPRESS_WINDOW`]
+/// of `now_tick` so a duplicate out-of-context WinEvent echo is suppressed without relying on
+/// idle housekeeping having pruned stale entries first.
+#[inline]
+pub(super) fn is_suppressed_by_recent_explicit_min(
+    recent_explicit_min: &HashMap<isize, Instant>,
+    hwnd: isize,
+    now_tick: Instant,
+) -> bool {
+    recent_explicit_min
+        .get_key_value(&hwnd)
+        .is_some_and(|(_, ts)| {
+            now_tick.saturating_duration_since(*ts) < SELF_MINIMIZE_SUPPRESS_WINDOW
+        })
+}
+
 pub(super) fn resolve_collapse_snapshot(
     hwnd: isize,
     try_fresh_wgc: bool,

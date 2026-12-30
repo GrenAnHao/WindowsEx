@@ -165,3 +165,49 @@ fn explorer_friendly_name_uses_native_os_name_never_finder() {
     );
 }
 
+#[test]
+fn resolve_app_family_stem_unifies_qq_aliases_and_skips_generic_wrappers() {
+    assert_eq!(
+        resolve_app_family_stem(
+            Some(Path::new(r"C:\Program Files (x86)\Tencent\QQ\Bin\QQScLauncher.exe")),
+            None,
+        )
+        .as_deref(),
+        Some("qq")
+    );
+    assert_eq!(
+        resolve_app_family_stem(Some(Path::new(r"C:\Program Files\Tencent\QQNT\QQ.exe")), None)
+            .as_deref(),
+        Some("qq")
+    );
+    assert_eq!(
+        resolve_app_family_stem(None, Some("Tencent.QQ_1234567890abc!App")).as_deref(),
+        Some("qq")
+    );
+    assert_eq!(
+        resolve_app_family_stem(
+            Some(Path::new(r"shell:AppsFolder\Tencent.QQ_1234567890abc!App")),
+            None,
+        )
+        .as_deref(),
+        Some("qq")
+    );
+    assert_eq!(
+        resolve_app_family_stem(
+            Some(Path::new(r"C:\Windows\System32\ApplicationFrameHost.exe")),
+            Some("Tencent.QQ_1234567890abc!App"),
+        )
+        .as_deref(),
+        Some("qq")
+    );
+    assert_eq!(
+        resolve_app_family_stem(Some(Path::new(r"C:\Users\me\AppData\Local\Discord\Update.exe")), None),
+        None
+    );
+    assert_eq!(
+        resolve_app_family_stem(Some(Path::new(r"C:\Apps\Tool\launcher.exe")), None),
+        None
+    );
+    assert_eq!(resolve_app_family_stem(None, Some("")), None);
+}
+

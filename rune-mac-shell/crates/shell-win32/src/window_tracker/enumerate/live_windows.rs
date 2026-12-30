@@ -167,15 +167,20 @@ pub fn query_process_exe_path_cached(pid: u32) -> Option<PathBuf> {
         && let Ok(mut guard) = process_identity_cache().lock()
     {
         prune_process_identity_cache_if_full(&mut guard);
-        guard.insert(
-            pid,
-            CachedProcessIdentity {
-                creation_time,
-                exe_path: exe_path.clone(),
-                aumid: None,
-                aumid_queried: false,
-            },
-        );
+        let preserve_aumid = guard.get_key_value(&pid).is_some_and(|(_, existing)| {
+            existing.creation_time == creation_time && existing.aumid_queried
+        });
+        if !preserve_aumid {
+            guard.insert(
+                pid,
+                CachedProcessIdentity {
+                    creation_time,
+                    exe_path: exe_path.clone(),
+                    aumid: None,
+                    aumid_queried: false,
+                },
+            );
+        }
     }
     exe_path
 }

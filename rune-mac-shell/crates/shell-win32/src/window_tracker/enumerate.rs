@@ -19,7 +19,7 @@ pub use identity::{
     extract_profile_directory_arg, extract_squirrel_process_start_arg,
     is_file_explorer_identity, is_packaged_msix_aumid, is_protected_windows_apps_package_path,
     native_file_explorer_name, normalize_explorer_display_title, normalize_helper_exe_path,
-    normalize_path_key, safe_dock_launch_path, squirrel_stub_matches,
+    normalize_path_key, resolve_app_family_stem, safe_dock_launch_path, squirrel_stub_matches,
 };
 pub(crate) use identity::normalize_app_id;
 #[cfg(test)]

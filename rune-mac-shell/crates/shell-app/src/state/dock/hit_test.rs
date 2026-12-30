@@ -6,8 +6,8 @@ use std::sync::RwLock;
 
 use shell_ui::{DockBoundsDip, DockState, compute_dock_pill_bounds_for_layout_with_metrics};
 use shell_win32::{
-    DOCK_FISHEYE_HEADROOM_DIP, DockAppEntry, ScreenRectPx, canonical_app_family_stem,
-    normalize_path_key, query_hwnd_exe_path_cached,
+    DOCK_FISHEYE_HEADROOM_DIP, DockAppEntry, ScreenRectPx, normalize_path_key,
+    query_hwnd_exe_path_cached, resolve_app_family_stem,
 };
 
 use crate::layout::dock_scale_metrics_for_layout;
@@ -144,14 +144,12 @@ pub(crate) fn resolve_dock_slot_index_for_target(
         {
             return idx;
         }
-        let target_family = canonical_app_family_stem(Some(exe_path), None, None, None);
+        let target_family = resolve_app_family_stem(Some(exe_path), None);
         if let Some(ref family) = target_family
             && let Some(idx) = entries.iter().position(|e| {
-                let entry_family = canonical_app_family_stem(
+                let entry_family = resolve_app_family_stem(
                     e.exe_path.as_deref().or(e.launch_path.as_deref()),
                     Some(e.app_id.as_str()),
-                    None,
-                    None,
                 );
                 entry_family.as_deref() == Some(family.as_str())
             })

@@ -88,15 +88,19 @@ impl ActorRuntimeState {
         global_genie_registry().prune(now_tick, GENIE_FSM_IDLE_GRACE);
     }
 
+    fn prune_recent_explicit_min(&mut self, now_tick: Instant) {
+        self.recent_explicit_min.retain(|_, ts| {
+            now_tick.saturating_duration_since(*ts) < SELF_MINIMIZE_SUPPRESS_WINDOW
+        });
+    }
+
     fn run_idle_housekeeping(&mut self, now_tick: Instant, anim_disabled: bool) {
         if self.compositor.is_some()
             && (anim_disabled || self.overlay_lifecycle.take_expired(now_tick))
         {
             self.compositor = None;
         }
-        self.recent_explicit_min.retain(|_, ts| {
-            now_tick.saturating_duration_since(*ts) < SELF_MINIMIZE_SUPPRESS_WINDOW
-        });
+        self.prune_recent_explicit_min(now_tick);
 
         if anim_disabled {
             self.delayed_pre_captures.clear();
@@ -459,6 +463,7 @@ impl ActorRuntimeState {
                                 | GenieActorCmd::UnhideAndFocus { .. }
                         )
                     );
+                self.prune_recent_explicit_min(now_tick);
                 if !is_interactive_anim {
                     self.run_idle_housekeeping(now_tick, anim_disabled);
                 }
@@ -487,6 +492,7 @@ impl ActorRuntimeState {
 
             // Drain all newly arrived commands non-blockingly at the start of every active frame
             // so a second window opens its concurrent slot on the very same tick.
+            self.prune_recent_explicit_min(frame_now);
             loop {
                 match rx.try_recv() {
                     Ok(cmd) => {
